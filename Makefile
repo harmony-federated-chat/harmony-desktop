@@ -58,7 +58,7 @@ test-db:
 			--test chat_communities --test chat_messages --test chat_mls --test chat_misc \
 			--test sessions_repo --test oidc_login --test federation --test federation_client \
 			--test chat_federation -- --nocapture; \
-			cargo test -p harmony-client --test chat_e2e -- --nocapture'
+			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e -- --nocapture'
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
 image:
