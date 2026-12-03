@@ -1,0 +1,530 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `RealBackend` driven through the `Backend` trait against the real server router, in-process
+//! and with a real database (`HARMONY_TEST_DATABASE_URL`; the tests skip without it). Two
+//! users, as two desktop profiles, talk to each other. Nothing here touches MLS or envelopes.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use harmony_client::login::Hsat;
+use harmony_core::certs::{IdCert, IdCsr, Serial, ValidityPeriod};
+use harmony_core::fid::Fid;
+use harmony_core::keys::SigningKey;
+use harmony_core::session_id::SessionId as CoreSessionId;
+use harmony_e2ee::signing::serial_to_uint64s;
+use harmony_e2ee::{CertResolver, Lookup, SessionCerts};
+use harmony_server::chat::{CertLookup, ChatServices, StaticCerts, testing::StaticTokens};
+use harmony_server::gateway::{GatewayState, StaticServices};
+use harmony_server::{AppState, Config};
+use iced::futures::StreamExt as _;
+use iced::futures::stream::BoxStream;
+
+use super::*;
+use crate::backend::{Delivery, Event};
+
+const DOMAIN: &str = "example.org";
+const WAIT: Duration = Duration::from_secs(40);
+
+fn now_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn hex(n: usize) -> String {
+    (0..n)
+        .map(|_| char::from_digit(u32::from(rand::random::<u8>() % 16), 16).unwrap())
+        .collect()
+}
+
+#[derive(Default, Clone)]
+struct Directory(Arc<RwLock<HashMap<(String, String), SessionCerts>>>);
+
+impl CertResolver for Directory {
+    fn session_certs(&self, fid: &Fid, session: &CoreSessionId) -> Lookup<SessionCerts> {
+        match self
+            .0
+            .read()
+            .unwrap()
+            .get(&(fid.to_string(), session.to_string()))
+        {
+            Some(c) => Lookup::Found(c.clone()),
+            None => Lookup::NotFound,
+        }
+    }
+}
+
+struct World {
+    url: String,
+    home_key: SigningKey,
+    home_cert: IdCert,
+    serial: u64,
+    tokens: Arc<StaticTokens>,
+    certs: Arc<StaticCerts>,
+    directory: Directory,
+    _attachments: tempfile::TempDir,
+}
+
+impl World {
+    async fn new() -> Option<Self> {
+        let Ok(db) = std::env::var("HARMONY_TEST_DATABASE_URL") else {
+            eprintln!("skipped: HARMONY_TEST_DATABASE_URL not set");
+            return None;
+        };
+        let pool = harmony_server::db::connect(&db, Duration::from_secs(30), 10)
+            .await
+            .unwrap();
+        harmony_server::db::migrate(&pool).await.unwrap();
+        let attachments = tempfile::tempdir().unwrap();
+        let vars = [
+            ("HARMONY_DATABASE_URL", db.as_str()),
+            ("HARMONY_DOMAIN", DOMAIN),
+            ("HARMONY_WEB_DIR", "/nonexistent/harmony-web"),
+        ];
+        let config = Config::from_sources(None, |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        })
+        .unwrap();
+        let tokens = Arc::new(StaticTokens::default());
+        let certs = Arc::new(StaticCerts::default());
+        let gateway = GatewayState::new(
+            config.gateway.clone(),
+            tokens.clone(),
+            Arc::new(StaticServices::new([harmony_server::chat::SERVICE])),
+        );
+        let state = AppState::new(config, pool).with_gateway(gateway);
+        let mut settings = state.config.chat.clone();
+        settings.storage_dir = attachments.path().to_path_buf();
+        let services = ChatServices::new(&state)
+            .with_auth(tokens.clone())
+            .with_certs(certs.clone())
+            .with_settings(settings);
+        let (extension, handle) = harmony_server::chat::extension_with_handle(&state, services);
+        handle.install(&state.gateway);
+        let app = harmony_server::router_with(state, vec![extension]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home_key = SigningKey::generate_ed25519(&mut rand::rngs::OsRng);
+        let csr = IdCsr::home_server(DOMAIN, &home_key).unwrap();
+        let home_cert = IdCert::self_sign(
+            &csr,
+            &home_key,
+            Serial::try_from(1).unwrap(),
+            ValidityPeriod {
+                not_before: now_s() - 7200,
+                not_after: now_s() + 365 * 86400,
+            },
+        )
+        .unwrap();
+        Some(Self {
+            url,
+            home_key,
+            home_cert,
+            serial: 1000,
+            tokens,
+            certs,
+            directory: Directory::default(),
+            _attachments: attachments,
+        })
+    }
+
+    /// A user's desktop: its own profile directory and backend, with a session the server knows.
+    fn desktop(&mut self, name: &str) -> (Desktop, String) {
+        let fid = format!("{name}{}@{DOMAIN}", hex(6));
+        let session = format!("s{}", hex(6));
+        let key = SigningKey::generate_ed25519(&mut rand::rngs::OsRng);
+        let csr = IdCsr::actor(
+            &fid.parse::<Fid>().unwrap(),
+            session.parse::<CoreSessionId>().unwrap(),
+            &key,
+        )
+        .unwrap();
+        self.serial += 1;
+        let cert = IdCert::issue(
+            &csr,
+            &self.home_cert,
+            &self.home_key,
+            Serial::try_from(self.serial).unwrap(),
+            ValidityPeriod {
+                not_before: now_s() - 3600,
+                not_after: now_s() + 30 * 86400,
+            },
+            now_s(),
+        )
+        .unwrap();
+        let token = format!("tok-{}", hex(16));
+        self.tokens.insert(&token, &fid, &session);
+        self.certs.insert(
+            &fid,
+            &session,
+            &serial_to_uint64s(cert.serial()).unwrap(),
+            CertLookup::Verified(key.verifying_key()),
+        );
+        self.directory
+            .0
+            .write()
+            .unwrap()
+            .entry((fid.clone(), session.clone()))
+            .or_insert_with(|| SessionCerts {
+                home_server: self.home_cert.clone(),
+                certs: Vec::new(),
+                revoked_at: None,
+            })
+            .certs
+            .push(cert.clone());
+        let saved =
+            SavedSession::new(&self.url, &fid, &session, &Hsat::new(token), &key, &cert).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let backend = RealBackend::with_resolver(
+            Profile::new(root.path(), name),
+            Arc::new(self.directory.clone()),
+        );
+        (
+            Desktop {
+                backend,
+                saved,
+                events: None,
+                _root: root,
+            },
+            fid,
+        )
+    }
+}
+
+struct Desktop {
+    backend: RealBackend,
+    saved: SavedSession,
+    events: Option<BoxStream<'static, Event>>,
+    _root: tempfile::TempDir,
+}
+
+impl Desktop {
+    async fn sign_in(&mut self) -> User {
+        let me = self.backend.sign_in_with(self.saved.clone()).await.unwrap();
+        self.events = Some(self.backend.events());
+        me
+    }
+
+    /// The next event `f` accepts; the others are skipped.
+    async fn expect<T>(&mut self, what: &str, f: impl Fn(&Event) -> Option<T>) -> T {
+        let events = self.events.as_mut().unwrap();
+        let mut seen = Vec::new();
+        let found = tokio::time::timeout(WAIT, async {
+            while let Some(e) = events.next().await {
+                if let Some(v) = f(&e) {
+                    return Some(v);
+                }
+                seen.push(format!("{e:?}").chars().take(120).collect::<String>());
+            }
+            None
+        })
+        .await;
+        match found {
+            Ok(Some(v)) => v,
+            _ => panic!("waiting for {what}; skipped events: {seen:#?}"),
+        }
+    }
+
+    async fn expect_message(&mut self, text: &str) -> Message {
+        let text = text.to_owned();
+        self.expect(&format!("message {text:?}"), move |e| match e {
+            Event::MessageNew(m) | Event::MessageReplaced(m) if m.content == text => {
+                Some(m.clone())
+            }
+            _ => None,
+        })
+        .await
+    }
+}
+
+fn general(d: &CommunityDetail) -> ChannelId {
+    d.categories
+        .iter()
+        .flat_map(|c| c.channels.iter())
+        .find(|c| c.name == "general")
+        .unwrap_or_else(|| panic!("no general channel in {d:?}"))
+        .id
+        .clone()
+}
+
+#[tokio::test]
+async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice");
+    let (mut bob, bob_fid) = world.desktop("bob");
+    let a_me = alice.sign_in().await;
+    let b_me = bob.sign_in().await;
+    assert_eq!(a_me.id.0, alice_fid);
+    assert!(
+        a_me.name.starts_with("alice"),
+        "named after the account: {a_me:?}"
+    );
+    assert_eq!(b_me.handle, bob_fid);
+
+    // A community with its default channel, and an invite link that Bob follows.
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let channel = general(&detail);
+    assert_eq!(detail.members.len(), 1);
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    assert!(
+        link.starts_with(&world.url) && link.contains("/invite/"),
+        "{link}"
+    );
+    let joined = bob.backend.accept_invite(link).await.unwrap();
+    assert_eq!(joined.id, club.id);
+    let b_detail = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(b_detail.members.len(), 2);
+    assert_eq!(b_detail.users.len(), 2);
+    assert_eq!(bob.backend.list_communities().await.unwrap().len(), 1);
+    // Alice is told that someone joined.
+    alice
+        .expect("the community changing", |e| {
+            matches!(e, Event::CommunityChanged(c) if *c == club.id).then_some(())
+        })
+        .await;
+
+    // Alice writes, Bob reads it decrypted.
+    let sent = alice
+        .backend
+        .send_message(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: MessageId::new("local-1"),
+            content: "hello bob".into(),
+            reply_to: None,
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(sent.content, "hello bob");
+    assert_eq!(sent.delivery, Delivery::Sent);
+    let got = bob.expect_message("hello bob").await;
+    assert_eq!(got.author.0, alice_fid);
+    assert_eq!(got.delivery, Delivery::Sent);
+
+    // Bob replies; the reply knows what it refers to. Then he edits, reacts and deletes.
+    let reply = bob
+        .backend
+        .send_message(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: MessageId::new("local-2"),
+            content: "hi alice".into(),
+            reply_to: Some(got.id.clone()),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.reply_to.as_ref().unwrap().snippet, "hello bob");
+    let seen = alice.expect_message("hi alice").await;
+    assert_eq!(seen.reply_to.as_ref().unwrap().id, got.id);
+    bob.backend
+        .edit_message(channel.clone(), reply.id.clone(), "hi alice!".into())
+        .await
+        .unwrap();
+    alice
+        .expect("the edit", |e| match e {
+            Event::MessageEdited { content, .. } if content == "hi alice!" => Some(()),
+            _ => None,
+        })
+        .await;
+    bob.backend
+        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), true)
+        .await
+        .unwrap();
+    alice
+        .expect("the reaction", |e| match e {
+            Event::Reaction {
+                emoji, added: true, ..
+            } if emoji == "👍" => Some(()),
+            _ => None,
+        })
+        .await;
+    let page = alice
+        .backend
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
+    let texts: Vec<_> = page.messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(texts, ["hello bob", "hi alice!"]);
+    assert_eq!(page.messages[0].reactions.len(), 1);
+    assert!(page.messages.iter().all(|m| m.delivery == Delivery::Sent));
+    bob.backend
+        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), false)
+        .await
+        .unwrap();
+    alice
+        .expect("the reaction going away", |e| {
+            matches!(e, Event::Reaction { added: false, .. }).then_some(())
+        })
+        .await;
+    bob.backend
+        .delete_message(channel.clone(), reply.id.clone())
+        .await
+        .unwrap();
+    alice
+        .expect("the deletion", |e| {
+            matches!(e, Event::MessageDeleted { id, .. } if *id == reply.id).then_some(())
+        })
+        .await;
+
+    // A file travels encrypted and its description arrives.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, "some notes").unwrap();
+    let file = alice.backend.upload_attachment(path).await.unwrap();
+    assert_eq!(
+        (file.name.as_str(), file.size, file.mime.as_str()),
+        ("notes.txt", 10, "text/plain")
+    );
+    alice
+        .backend
+        .send_message(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: MessageId::new("local-3"),
+            content: "see file".into(),
+            reply_to: None,
+            attachments: vec![file],
+        })
+        .await
+        .unwrap();
+    let with_file = bob.expect_message("see file").await;
+    assert_eq!(with_file.attachments[0].name, "notes.txt");
+
+    // Typing, presence and read state go through without error. Typing and presence are
+    // sent to those who look at the community.
+    alice.backend.focus(Some(club.id.clone()));
+    bob.backend.focus(Some(club.id.clone()));
+    bob.backend.send_typing(channel.clone()).await.unwrap();
+    alice
+        .expect("typing", |e| {
+            matches!(e, Event::Typing { user, .. } if user.0 == bob_fid).then_some(())
+        })
+        .await;
+    bob.backend
+        .mark_read(channel.clone(), with_file.id.clone())
+        .await
+        .unwrap();
+    bob.backend.set_presence(Presence::Dnd).await.unwrap();
+    alice
+        .expect("presence", |e| {
+            matches!(e, Event::PresenceChanged { user, presence: Presence::Dnd } if user.0 == bob_fid)
+                .then_some(())
+        })
+        .await;
+
+    // A new channel shows up in the detail.
+    let made = alice
+        .backend
+        .create_channel(club.id.clone(), None, "Plans".into(), "what next".into())
+        .await
+        .unwrap();
+    assert_eq!(made.name, "plans");
+    let after = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(
+        after
+            .categories
+            .iter()
+            .flat_map(|c| &c.channels)
+            .any(|c| c.name == "plans")
+    );
+
+    // Direct messages: Bob starts one, Alice is told and answers.
+    let dm = bob
+        .backend
+        .open_dm(vec![UserId::new(&alice_fid)])
+        .await
+        .unwrap();
+    assert_eq!(dm.participants[0].id.0, alice_fid);
+    bob.backend
+        .send_message(OutgoingMessage {
+            channel: dm.id.clone(),
+            client_id: MessageId::new("local-4"),
+            content: "psst".into(),
+            reply_to: None,
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    alice
+        .expect("the new conversation", |e| {
+            matches!(e, Event::DmsChanged).then_some(())
+        })
+        .await;
+    let dms = alice.backend.list_dms().await.unwrap();
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].id, dm.id);
+    alice.expect_message("psst").await;
+    alice
+        .backend
+        .send_message(OutgoingMessage {
+            channel: dm.id.clone(),
+            client_id: MessageId::new("local-5"),
+            content: "pssst".into(),
+            reply_to: None,
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    bob.expect_message("pssst").await;
+}
+
+#[tokio::test]
+async fn a_backend_without_a_session_refuses_work_and_logout_forgets_the_profile() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice");
+    let err = alice.backend.list_communities().await.unwrap_err();
+    assert!(err.0.contains("not signed in"), "{err}");
+    assert_eq!(
+        alice.backend.login_status().await.unwrap(),
+        LoginStatus::SignedOut
+    );
+    alice.backend.profile.save(&alice.saved).unwrap();
+    alice.sign_in().await;
+    assert!(matches!(
+        alice.backend.login_status().await.unwrap(),
+        LoginStatus::SignedIn(_)
+    ));
+    // The logout call to the (stub-authenticated) server may be refused; the profile goes anyway.
+    alice.backend.logout().await.unwrap();
+    assert!(alice.backend.profile.load().unwrap().is_none());
+    assert!(alice.backend.list_communities().await.is_err());
+}
+
+#[test]
+fn servers_without_a_scheme_get_one() {
+    assert_eq!(normalize_server("localhost:8080"), "http://localhost:8080");
+    assert_eq!(normalize_server("a.localhost"), "http://a.localhost");
+    assert_eq!(
+        normalize_server("chat.example.org/"),
+        "https://chat.example.org"
+    );
+    assert_eq!(normalize_server("https://x.test"), "https://x.test");
+    assert_eq!(normalize_server(" http://x.test:1/ "), "http://x.test:1");
+}
+
+#[test]
+fn files_are_typed_by_their_extension() {
+    assert_eq!(mime_of("a.PNG"), "image/png");
+    assert_eq!(mime_of("a.txt"), "text/plain");
+    assert_eq!(mime_of("noext"), "application/octet-stream");
+}

@@ -663,3 +663,49 @@ fn relative_time_labels() {
     assert_eq!(format_ago(T0 + 61 * MIN, T0), "1 hour ago");
     assert_eq!(format_ago(T0 + 3 * DAY, T0), "3 days ago");
 }
+
+#[test]
+fn a_changed_dm_list_asks_for_a_reload_and_notices_change_no_chat_state() {
+    let mut c = chat();
+    assert_eq!(c.on_event(Event::DmsChanged, T0), vec![Effect::LoadDms]);
+    assert!(c.on_event(Event::Notice("hi".into()), T0).is_empty());
+    assert!(c.on_event(Event::SessionEnded("bye".into()), T0).is_empty());
+}
+
+#[test]
+fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
+    let mut c = chat();
+    let before = c.dms.len();
+    let mut dms = c.dms.clone();
+    dms.push(DmChannel {
+        id: ChannelId::new("dm-new"),
+        participants: vec![user("newcomer")],
+        name: None,
+        unread: 1,
+        last_activity: T0,
+    });
+    c.set_dms(dms);
+    assert_eq!(c.dms.len(), before + 1);
+    assert_eq!(c.user_name(&uid("newcomer")), "newcomer");
+}
+
+#[test]
+fn a_message_that_becomes_readable_replaces_its_placeholder_without_an_edit_mark() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let mut waiting = msg("m1", "ada", T0);
+    waiting.content = "Waiting for the keys".into();
+    waiting.delivery = Delivery::Problem("cannot be read yet".into());
+    c.on_event(Event::MessageNew(waiting), T0);
+    let mut readable = msg("m1", "ada", T0);
+    readable.content = "the real text".into();
+    c.on_event(Event::MessageReplaced(readable), T0);
+    let m = c
+        .timeline(&ChannelId::new("c1"))
+        .unwrap()
+        .get(&MessageId::new("m1"))
+        .unwrap();
+    assert_eq!(m.content, "the real text");
+    assert_eq!(m.delivery, Delivery::Sent);
+    assert!(!m.edited);
+}

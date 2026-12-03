@@ -1,0 +1,511 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Pure mappings from the SDK's types to the UI's. No I/O here.
+
+use std::collections::{BTreeMap, HashMap};
+
+use harmony_client::chat as sdk;
+
+use crate::backend::{
+    Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, Presence, Reaction, ReplyRef, Role,
+    RoleId, User, UserId,
+};
+
+/// The role every member has, when the server sent none for a member.
+pub const EVERYONE: &str = "everyone";
+/// The category of channels that have no category.
+const NO_CATEGORY: &str = "-";
+
+/// `ada` of `ada@example.org`.
+pub fn local_part(fid: &str) -> &str {
+    fid.split('@').next().unwrap_or(fid)
+}
+
+/// Looks up what is known about people.
+#[derive(Debug, Default, Clone)]
+pub struct People {
+    pub names: HashMap<String, String>,
+    pub presence: HashMap<String, Presence>,
+}
+
+impl People {
+    pub fn user(&self, fid: &str) -> User {
+        User {
+            id: UserId::new(fid),
+            name: self
+                .names
+                .get(fid)
+                .filter(|n| !n.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| local_part(fid).to_owned()),
+            handle: fid.to_owned(),
+            presence: self.presence.get(fid).copied().unwrap_or(Presence::Offline),
+            status: None,
+        }
+    }
+}
+
+pub fn presence_from(status: &str) -> Presence {
+    match status {
+        "online" => Presence::Online,
+        "idle" => Presence::Idle,
+        "dnd" => Presence::Dnd,
+        _ => Presence::Offline,
+    }
+}
+
+pub fn presence_to_status(p: Presence) -> &'static str {
+    match p {
+        Presence::Online => "online",
+        Presence::Idle => "idle",
+        Presence::Dnd => "dnd",
+        Presence::Offline => "offline",
+    }
+}
+
+fn rgb(color: Option<u32>) -> [u8; 3] {
+    let c = color.filter(|c| *c != 0).unwrap_or(0x99_aa_b5);
+    let [_, r, g, b] = c.to_be_bytes();
+    [r, g, b]
+}
+
+/// Unread and mention counts from the account's read states: a channel with a newer message
+/// than the last one read counts as one unread. The SDK does not count messages.
+pub fn counts<'a>(
+    channels: impl IntoIterator<Item = &'a sdk::Channel>,
+    states: &[sdk::ReadState],
+) -> Counts {
+    let mut out = Counts::new();
+    for c in channels {
+        let state = states.iter().find(|s| s.channel_id == c.id);
+        let read = state.and_then(|s| s.last_read_id.as_deref());
+        let unread = u32::from(
+            c.last_message_id
+                .as_deref()
+                .is_some_and(|last| read.is_none_or(|r| r < last)),
+        );
+        let mentions = state.map_or(0, |s| u32::try_from(s.mention_count).unwrap_or(u32::MAX));
+        if unread > 0 || mentions > 0 {
+            out.insert(
+                c.id.clone(),
+                (unread.max(u32::from(mentions > 0)), mentions),
+            );
+        }
+    }
+    out
+}
+
+pub fn millis(ts: u64) -> Millis {
+    Millis::try_from(ts).unwrap_or(Millis::MAX)
+}
+
+pub fn community(c: &sdk::Community) -> Community {
+    Community {
+        id: CommunityId::new(&c.id),
+        name: c.name.clone(),
+    }
+}
+
+fn role(r: &sdk::Role) -> Role {
+    Role {
+        id: RoleId::new(&r.id),
+        name: r.name.clone(),
+        color: rgb(r.color),
+        rank: u32::try_from(r.position.max(0)).unwrap_or(0),
+        hoisted: r.hoist,
+    }
+}
+
+/// Channel read state: how many unread and how many mentions, by channel id.
+pub type Counts = HashMap<String, (u32, u32)>;
+
+fn is_text(kind: &str) -> bool {
+    matches!(kind, "text" | "announcement")
+}
+
+/// The categories of a community with their text channels, in order. Voice channels are left
+/// out: voice is not built yet.
+pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
+    let mut by_position = channels.to_vec();
+    by_position.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+    let ui = |c: &sdk::Channel| {
+        let (unread, mentions) = counts.get(&c.id).copied().unwrap_or((0, 0));
+        Channel {
+            id: ChannelId::new(&c.id),
+            name: c.name.clone().unwrap_or_else(|| "channel".to_owned()),
+            topic: c.topic.clone().unwrap_or_default(),
+            unread,
+            mentions,
+        }
+    };
+    let mut loose = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<Channel>> = BTreeMap::new();
+    let known: Vec<&str> = by_position
+        .iter()
+        .filter(|c| c.kind == "category")
+        .map(|c| c.id.as_str())
+        .collect();
+    for c in by_position.iter().filter(|c| is_text(&c.kind)) {
+        match c.parent_id.as_deref().filter(|p| known.contains(p)) {
+            Some(p) => grouped.entry(p.to_owned()).or_default().push(ui(c)),
+            None => loose.push(ui(c)),
+        }
+    }
+    let mut out = Vec::new();
+    if !loose.is_empty() {
+        out.push(Category {
+            id: CategoryId::new(NO_CATEGORY),
+            name: "Channels".to_owned(),
+            channels: loose,
+        });
+    }
+    for cat in by_position.iter().filter(|c| c.kind == "category") {
+        out.push(Category {
+            id: CategoryId::new(&cat.id),
+            name: cat.name.clone().unwrap_or_else(|| "Category".to_owned()),
+            channels: grouped.remove(&cat.id).unwrap_or_default(),
+        });
+    }
+    out
+}
+
+/// Everything the UI shows of one community.
+pub fn detail(
+    view: &sdk::CommunityView,
+    members: &[sdk::Member],
+    people: &People,
+    counts: &Counts,
+) -> CommunityDetail {
+    let mut roles: Vec<Role> = view.roles.iter().map(role).collect();
+    roles.sort_by_key(|r| std::cmp::Reverse(r.rank));
+    let ui_members: Vec<Member> = members
+        .iter()
+        .map(|m| Member {
+            user: UserId::new(&m.fid),
+            role: m
+                .roles
+                .iter()
+                .filter_map(|id| roles.iter().find(|r| r.id.0 == *id))
+                .max_by_key(|r| r.rank)
+                .map_or_else(|| RoleId::new(EVERYONE), |r| r.id.clone()),
+        })
+        .collect();
+    if ui_members.iter().any(|m| m.role.0 == EVERYONE) && !roles.iter().any(|r| r.id.0 == EVERYONE)
+    {
+        roles.push(Role {
+            id: RoleId::new(EVERYONE),
+            name: "Members".to_owned(),
+            color: rgb(None),
+            rank: 0,
+            hoisted: false,
+        });
+    }
+    CommunityDetail {
+        community: community(&view.community),
+        categories: categories(&view.channels, counts),
+        roles,
+        users: members.iter().map(|m| people.user(&m.fid)).collect(),
+        members: ui_members,
+    }
+}
+
+/// A DM as the UI lists it. `me` is left out of the participants.
+pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) -> DmChannel {
+    DmChannel {
+        id: ChannelId::new(&channel.id),
+        participants: channel
+            .recipients
+            .iter()
+            .flatten()
+            .filter(|f| f.as_str() != me)
+            .map(|f| people.user(f))
+            .collect(),
+        name: channel.name.clone().filter(|n| !n.trim().is_empty()),
+        unread: counts.get(&channel.id).map_or(0, |c| c.0),
+        last_activity: millis(channel.created_at),
+    }
+}
+
+/// The text of a message and how it was delivered. A message that cannot be read yet or is
+/// invalid says so, and nothing else about encryption ever shows.
+pub fn content(content: &sdk::MessageContent) -> (String, Delivery) {
+    match content {
+        sdk::MessageContent::Ready(body) => (body.text.clone(), Delivery::Sent),
+        sdk::MessageContent::Pending(_) => (
+            "Waiting for the keys to read this message...".to_owned(),
+            Delivery::Problem(
+                "This message cannot be read yet. It appears once this device has the keys."
+                    .to_owned(),
+            ),
+        ),
+        sdk::MessageContent::Rejected(why) => (
+            "This message could not be verified.".to_owned(),
+            Delivery::Problem(why.clone()),
+        ),
+    }
+}
+
+pub fn attachment(a: &harmony_e2ee::attachment::AttachmentRef) -> Attachment {
+    Attachment {
+        name: a.name.clone(),
+        size: a.size,
+        mime: a.mime.clone(),
+    }
+}
+
+/// Reactions the UI can show: the SDK only tells how many reacted and whether this actor did,
+/// so the others are anonymous placeholders. Reactions whose emoji is not readable are left out.
+pub fn reactions(list: &[sdk::Reaction], me: &str) -> Vec<Reaction> {
+    list.iter()
+        .filter_map(|r| {
+            let emoji = r.emoji.clone()?;
+            let mut users = Vec::new();
+            if r.me {
+                users.push(UserId::new(me));
+            }
+            let others = r.count.saturating_sub(u64::from(r.me));
+            users.extend((0..others).map(|i| UserId::new(format!("someone-{}-{i}", r.tag))));
+            (!users.is_empty()).then_some(Reaction { emoji, users })
+        })
+        .collect()
+}
+
+pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Message {
+    let (text, delivery) = content(&m.content);
+    let attachments = match &m.content {
+        sdk::MessageContent::Ready(b) => b.attachments.iter().map(attachment).collect(),
+        _ => Vec::new(),
+    };
+    Message {
+        id: MessageId::new(&m.id),
+        channel: ChannelId::new(&m.channel_id),
+        author: UserId::new(&m.author),
+        content: text,
+        timestamp: millis(m.created_at),
+        edited: m.edited,
+        reply_to,
+        reactions: reactions(&m.reactions, me),
+        attachments,
+        delivery,
+    }
+}
+
+/// The id of the message this one replies to.
+pub fn reply_id(m: &sdk::Message) -> Option<String> {
+    match &m.content {
+        sdk::MessageContent::Ready(b) => b.reply_to.clone(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use harmony_client::chat::{Mentions, MessageBody, Pending};
+    use harmony_e2ee::Verification;
+
+    use super::*;
+
+    fn ch(id: &str, kind: &str, name: &str, parent: Option<&str>, position: i32) -> sdk::Channel {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": kind, "name": name, "parent_id": parent, "position": position,
+            "community_id": "c1", "host": "x.org"
+        }))
+        .unwrap()
+    }
+
+    fn view() -> sdk::CommunityView {
+        serde_json::from_value(serde_json::json!({
+            "community": { "id": "c1", "host": "x.org", "name": "Club", "owner": "ada@x.org" },
+            "channels": [
+                { "id": "k1", "type": "category", "name": "Text", "position": 0 },
+                { "id": "t2", "type": "text", "name": "random", "parent_id": "k1", "position": 2 },
+                { "id": "t1", "type": "text", "name": "general", "parent_id": "k1", "position": 1 },
+                { "id": "v1", "type": "voice", "name": "Lounge", "parent_id": "k1", "position": 3 },
+                { "id": "t3", "type": "text", "name": "lost", "parent_id": "gone", "position": 0 }
+            ],
+            "roles": [
+                { "id": "r0", "community_id": "c1", "name": "Admin", "color": 16711680,
+                  "position": 5, "permissions": "0", "hoist": true },
+                { "id": "r1", "community_id": "c1", "name": "Mod", "position": 3, "permissions": "0" }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn member(fid: &str, roles: &[&str]) -> sdk::Member {
+        serde_json::from_value(serde_json::json!({
+            "community_id": "c1", "fid": fid, "roles": roles
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn channels_group_by_category_in_order_and_voice_is_left_out() {
+        let cats = categories(&view().channels, &Counts::new());
+        let names: Vec<_> = cats
+            .iter()
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    c.channels
+                        .iter()
+                        .map(|x| x.name.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Channels", vec!["lost"]),
+                ("Text", vec!["general", "random"])
+            ]
+        );
+    }
+
+    #[test]
+    fn unread_counts_come_from_the_read_state() {
+        let counts = Counts::from([("t1".to_owned(), (3, 1))]);
+        let cats = categories(&view().channels, &counts);
+        let general = &cats[1].channels[0];
+        assert_eq!((general.unread, general.mentions), (3, 1));
+    }
+
+    #[test]
+    fn members_get_their_highest_role_and_a_fallback_role() {
+        let people = People {
+            names: HashMap::from([("ada@x.org".to_owned(), "Ada L".to_owned())]),
+            presence: HashMap::from([("ada@x.org".to_owned(), Presence::Online)]),
+        };
+        let d = detail(
+            &view(),
+            &[member("ada@x.org", &["r1", "r0"]), member("bob@x.org", &[])],
+            &people,
+            &Counts::new(),
+        );
+        assert_eq!(d.members[0].role.0, "r0");
+        assert_eq!(d.members[1].role.0, EVERYONE);
+        assert!(d.roles.iter().any(|r| r.id.0 == EVERYONE));
+        assert_eq!(d.roles[0].id.0, "r0", "highest first");
+        assert_eq!(d.roles[0].color, [255, 0, 0]);
+        assert!(d.roles[0].hoisted);
+        assert_eq!(d.users[0].name, "Ada L");
+        assert_eq!(d.users[0].presence, Presence::Online);
+        assert_eq!(d.users[1].name, "bob", "falls back to the local part");
+        assert_eq!(d.users[1].handle, "bob@x.org");
+    }
+
+    #[test]
+    fn a_dm_leaves_me_out_of_the_participants() {
+        let c: sdk::Channel = serde_json::from_value(serde_json::json!({
+            "id": "d1", "type": "dm", "recipients": ["ada@x.org", "bob@y.org"], "created_at": 5
+        }))
+        .unwrap();
+        let d = dm(
+            &c,
+            "ada@x.org",
+            &People::default(),
+            &Counts::from([("d1".into(), (2, 0))]),
+        );
+        assert_eq!(d.participants.len(), 1);
+        assert_eq!(d.participants[0].id.0, "bob@y.org");
+        assert_eq!(d.unread, 2);
+        assert!(!d.is_group());
+    }
+
+    fn ready(text: &str) -> sdk::MessageContent {
+        sdk::MessageContent::Ready(MessageBody {
+            text: text.into(),
+            format: "markdown".into(),
+            reply_to: Some("m0".into()),
+            attachments: vec![],
+            mentions: Mentions::default(),
+            silent: false,
+            verification: Verification::CurrentVerified,
+        })
+    }
+
+    #[test]
+    fn only_unreadable_messages_show_a_problem() {
+        assert_eq!(content(&ready("hi")), ("hi".to_owned(), Delivery::Sent));
+        let (text, d) = content(&sdk::MessageContent::Pending(Pending::Key));
+        assert!(text.contains("Waiting"));
+        assert!(matches!(d, Delivery::Problem(_)));
+        let (_, d) = content(&sdk::MessageContent::Rejected("bad signature".into()));
+        assert_eq!(d, Delivery::Problem("bad signature".into()));
+    }
+
+    #[test]
+    fn reactions_keep_their_count_and_mark_mine() {
+        let list = vec![
+            sdk::Reaction {
+                tag: "a".into(),
+                emoji: Some("+1".into()),
+                count: 3,
+                me: true,
+            },
+            sdk::Reaction {
+                tag: "b".into(),
+                emoji: None,
+                count: 1,
+                me: false,
+            },
+        ];
+        let r = reactions(&list, "me@x.org");
+        assert_eq!(r.len(), 1, "unreadable emoji are left out");
+        assert_eq!(r[0].users.len(), 3);
+        assert!(r[0].users.contains(&UserId::new("me@x.org")));
+    }
+
+    #[test]
+    fn unread_means_a_newer_message_than_the_last_read_one() {
+        let mk = |id: &str, last: Option<&str>| -> sdk::Channel {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "type": "text", "last_message_id": last
+            }))
+            .unwrap()
+        };
+        let channels = [
+            mk("a", Some("05")),
+            mk("b", Some("05")),
+            mk("c", None),
+            mk("d", Some("05")),
+        ];
+        let states: Vec<sdk::ReadState> = serde_json::from_value(serde_json::json!([
+            { "channel_id": "a", "last_read_id": "03" },
+            { "channel_id": "b", "last_read_id": "05" },
+            { "channel_id": "d", "last_read_id": "05", "mention_count": 2 },
+        ]))
+        .unwrap();
+        let c = counts(&channels, &states);
+        assert_eq!(c.get("a"), Some(&(1, 0)), "newer than the last read");
+        assert_eq!(c.get("b"), None, "read up to the newest");
+        assert_eq!(c.get("c"), None, "no messages");
+        assert_eq!(c.get("d"), Some(&(1, 2)), "mentions count as unread");
+        assert_eq!(
+            counts(&channels[..1], &[]).get("a"),
+            Some(&(1, 0)),
+            "never read"
+        );
+    }
+
+    #[test]
+    fn presence_round_trips() {
+        for p in [
+            Presence::Online,
+            Presence::Idle,
+            Presence::Dnd,
+            Presence::Offline,
+        ] {
+            assert_eq!(presence_from(presence_to_status(p)), p);
+        }
+        assert_eq!(presence_from("something-new"), Presence::Offline);
+    }
+
+    #[test]
+    fn a_channel_helper_builds() {
+        assert_eq!(ch("a", "text", "n", None, 0).name.as_deref(), Some("n"));
+    }
+}

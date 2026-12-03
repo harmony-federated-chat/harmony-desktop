@@ -1,0 +1,667 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The running part of a session: the chat client, the cache that maps its state to the UI's,
+//! and the task that turns SDK events into UI events.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use harmony_client::certs::HttpCertResolver;
+use harmony_client::chat::{self as sdk, ChatEvents};
+use iced::futures::future::join_all;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::invite::InviteTarget;
+use super::map::{self, Counts, People};
+use super::profile::{Profile, SavedSession};
+use super::{Client, sdk as call};
+use crate::backend::{
+    ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, Message, MessageId,
+    Presence, ReplyRef, Result, User, UserId,
+};
+
+#[derive(Default)]
+struct Cache {
+    ready: bool,
+    home: Vec<sdk::CommunityView>,
+    foreign: Vec<sdk::CommunityView>,
+    dms: Vec<sdk::Channel>,
+    counts: Counts,
+    people: People,
+    /// The emoji of a reaction tag, by `(message, tag)`: removals only carry the tag.
+    emoji: HashMap<(String, String), String>,
+    /// Author and first line of messages seen, to show what a reply refers to.
+    snippets: HashMap<String, (String, String)>,
+    /// Messages shown as unreadable, to try again when keys arrive.
+    pending: Vec<(String, String)>,
+    /// How to reach other servers, by domain.
+    urls: HashMap<String, String>,
+}
+
+pub struct Live {
+    pub client: Client,
+    pub saved: SavedSession,
+    /// The home domain: what the account's FID ends with.
+    pub domain: String,
+    /// The host the server is reached at (differs from `domain` only in tests and tunnels).
+    pub server_host: String,
+    pub http: reqwest::Client,
+    resolver: Option<HttpCertResolver>,
+    profile: Profile,
+    ui: mpsc::UnboundedSender<Event>,
+    cache: Mutex<Cache>,
+    first: Mutex<Option<oneshot::Sender<std::result::Result<(), String>>>>,
+    offline: AtomicBool,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Live {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        client: Client,
+        saved: SavedSession,
+        domain: String,
+        http: reqwest::Client,
+        resolver: Option<HttpCertResolver>,
+        ui: mpsc::UnboundedSender<Event>,
+        events: ChatEvents,
+        first: oneshot::Sender<std::result::Result<(), String>>,
+        profile: Profile,
+    ) -> Arc<Self> {
+        let server_host = reqwest::Url::parse(&saved.server)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let live = Arc::new(Self {
+            client,
+            saved,
+            domain,
+            server_host,
+            http,
+            resolver: resolver.clone(),
+            profile,
+            ui,
+            cache: Mutex::new(Cache::default()),
+            first: Mutex::new(Some(first)),
+            offline: AtomicBool::new(false),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
+        if let Some(resolver) = resolver {
+            // A certificate that arrived may unlock messages that were waiting for it.
+            let (client, updated) = (live.client.clone(), resolver.updated());
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    updated.notified().await;
+                    client.retry_pending().await;
+                }
+            }));
+        }
+        *lock(&live.tasks) = tasks;
+        live
+    }
+
+    pub fn shutdown(&self) {
+        self.client.close();
+        for t in lock(&self.tasks).drain(..) {
+            t.abort();
+        }
+    }
+
+    pub fn me(&self) -> User {
+        let mut me = lock(&self.cache).people.user(&self.saved.fid);
+        if me.presence == Presence::Offline {
+            me.presence = Presence::Online;
+        }
+        me
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.ui.send(e);
+    }
+
+    // ---- state from the server ----------------------------------------------------
+
+    fn apply_ready(&self, r: &sdk::Ready) -> bool {
+        let mut c = lock(&self.cache);
+        let first = !c.ready;
+        c.ready = true;
+        c.home.clone_from(&r.communities);
+        c.dms.clone_from(&r.dms);
+        let channels = r
+            .communities
+            .iter()
+            .flat_map(|v| v.channels.iter())
+            .chain(r.dms.iter());
+        c.counts = map::counts(channels, &r.read_states);
+        for p in &r.presences {
+            c.people
+                .presence
+                .insert(p.fid.clone(), map::presence_from(&p.status));
+        }
+        if let Some(name) = r.profile.as_ref().and_then(|p| p.display_name.clone()) {
+            c.people.names.insert(r.fid.clone(), name);
+        }
+        first
+    }
+
+    pub fn remember_view(&self, view: sdk::CommunityView) {
+        let mut c = lock(&self.cache);
+        let list = if view.community.host.is_empty() || view.community.host == self.domain {
+            &mut c.home
+        } else {
+            &mut c.foreign
+        };
+        match list
+            .iter_mut()
+            .find(|v| v.community.id == view.community.id)
+        {
+            Some(old) => *old = view,
+            None => list.push(view),
+        }
+    }
+
+    fn view(&self, id: &str) -> Option<sdk::CommunityView> {
+        let c = lock(&self.cache);
+        c.home
+            .iter()
+            .chain(c.foreign.iter())
+            .find(|v| v.community.id == id)
+            .cloned()
+    }
+
+    pub fn communities(&self) -> Vec<Community> {
+        let c = lock(&self.cache);
+        c.home
+            .iter()
+            .chain(c.foreign.iter())
+            .map(|v| map::community(&v.community))
+            .collect()
+    }
+
+    /// Fetches the display names of people not seen before.
+    async fn learn_names(&self, fids: Vec<String>) {
+        let unknown: Vec<String> = {
+            let c = lock(&self.cache);
+            let mut v: Vec<String> = fids
+                .into_iter()
+                .filter(|f| !c.people.names.contains_key(f))
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let found = join_all(unknown.iter().take(200).map(|f| async move {
+            let name = self
+                .client
+                .get_profile(f)
+                .await
+                .ok()
+                .and_then(|p| p.display_name)
+                .unwrap_or_default();
+            (f.clone(), name)
+        }))
+        .await;
+        let mut c = lock(&self.cache);
+        for (fid, name) in found {
+            c.people.names.insert(fid, name);
+        }
+    }
+
+    pub async fn community_detail(&self, id: &str) -> Result<CommunityDetail> {
+        let view = call(self.client.get_community(id).await)?;
+        let mut members = Vec::new();
+        let mut after: Option<String> = None;
+        while members.len() < 1000 {
+            let page = call(
+                self.client
+                    .list_members(id, after.as_deref(), Some(100))
+                    .await,
+            )?;
+            let next = page
+                .next
+                .as_ref()
+                .and_then(|v| v.as_str().map(str::to_owned));
+            members.extend(page.items);
+            if next.is_none() {
+                break;
+            }
+            after = next;
+        }
+        self.learn_names(members.iter().map(|m| m.fid.clone()).collect())
+            .await;
+        self.remember_view(view.clone());
+        let c = lock(&self.cache);
+        Ok(map::detail(&view, &members, &c.people, &c.counts))
+    }
+
+    pub async fn dm_from(&self, channel: &sdk::Channel) -> Result<DmChannel> {
+        self.learn_names(channel.recipients.clone().unwrap_or_default())
+            .await;
+        let mut c = lock(&self.cache);
+        if !c.dms.iter().any(|d| d.id == channel.id) {
+            c.dms.push(channel.clone());
+        }
+        Ok(map::dm(channel, &self.saved.fid, &c.people, &c.counts))
+    }
+
+    pub async fn dms(&self) -> Result<Vec<DmChannel>> {
+        let list = call(self.client.list_dms(None).await)?;
+        self.learn_names(
+            list.iter()
+                .flat_map(|d| d.recipients.clone().unwrap_or_default())
+                .collect(),
+        )
+        .await;
+        let mut c = lock(&self.cache);
+        c.dms.clone_from(&list);
+        let mut out: Vec<DmChannel> = list
+            .iter()
+            .map(|d| map::dm(d, &self.saved.fid, &c.people, &c.counts))
+            .collect();
+        out.sort_by_key(|d| std::cmp::Reverse(d.last_activity));
+        Ok(out)
+    }
+
+    pub fn cleared(&self, channel: &str) {
+        lock(&self.cache).counts.remove(channel);
+    }
+
+    /// The category new channels go into when none is chosen: the one of the first text channel.
+    pub async fn default_category(&self, community: &str) -> Option<String> {
+        let view = match self.view(community) {
+            Some(v) => v,
+            None => self.client.get_community(community).await.ok()?,
+        };
+        view.channels
+            .iter()
+            .find(|c| matches!(c.kind.as_str(), "text" | "announcement"))
+            .and_then(|c| c.parent_id.clone())
+    }
+
+    pub fn invite_link(&self, community: &str, code: &str) -> String {
+        let host = self
+            .view(community)
+            .map(|v| v.community.host)
+            .filter(|h| !h.is_empty() && *h != self.domain);
+        let base = match host {
+            None => self.saved.server.clone(),
+            Some(h) => lock(&self.cache)
+                .urls
+                .get(&h)
+                .cloned()
+                .unwrap_or_else(|| format!("https://{h}")),
+        };
+        format!("{}/invite/{code}", base.trim_end_matches('/'))
+    }
+
+    pub async fn accept(&self, target: InviteTarget) -> Result<Community> {
+        let joined = match target {
+            InviteTarget::Home { code } => {
+                let joined = call(self.client.accept_invite(&code).await)?;
+                if let Ok(view) = self.client.get_community(&joined.community.id).await {
+                    self.remember_view(view);
+                }
+                joined
+            }
+            InviteTarget::Foreign {
+                domain,
+                server_url,
+                code,
+            } => {
+                self.client.set_host_url(&domain, &server_url);
+                if let Some(r) = &self.resolver {
+                    r.set_server(&domain, &server_url);
+                }
+                lock(&self.cache).urls.insert(domain.clone(), server_url);
+                let joined = call(self.client.accept_invite_on(&domain, &code).await)?;
+                if let Ok(view) = self.client.get_community(&joined.community.id).await {
+                    self.remember_view(view);
+                }
+                // The home server remembers the space, so it is back after a restart.
+                let host = if joined.community.host.is_empty() {
+                    domain
+                } else {
+                    joined.community.host.clone()
+                };
+                let _ = self
+                    .client
+                    .put_space(&sdk::Space {
+                        key: format!("{host}/{}", joined.community.id),
+                        host,
+                        kind: "community".to_owned(),
+                        id: joined.community.id.clone(),
+                        position: 0,
+                    })
+                    .await;
+                joined
+            }
+        };
+        Ok(map::community(&joined.community))
+    }
+
+    /// Reconnects to the communities of other servers that the home server remembers.
+    async fn restore_foreign(&self) {
+        let Ok(spaces) = self.client.list_spaces().await else {
+            return;
+        };
+        for space in spaces
+            .into_iter()
+            .filter(|s| s.kind == "community" && s.host != self.domain)
+        {
+            if self.client.connect_host(&space.host).await.is_err() {
+                continue;
+            }
+            if let Ok(view) = self.client.get_community(&space.id).await {
+                let id = view.community.id.clone();
+                self.remember_view(view);
+                self.emit(Event::CommunityChanged(CommunityId::new(id)));
+            }
+        }
+    }
+
+    // ---- messages -----------------------------------------------------------------------
+
+    async fn reply_ref(&self, channel: &str, id: &str) -> ReplyRef {
+        let known = lock(&self.cache).snippets.get(id).cloned();
+        let (author, snippet) = match known {
+            Some(k) => k,
+            None => match self.client.get_message(channel, id).await {
+                Ok(m) => {
+                    self.remember(&m);
+                    lock(&self.cache)
+                        .snippets
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default()
+                }
+                Err(_) => (String::new(), "Original message not available".to_owned()),
+            },
+        };
+        ReplyRef {
+            id: MessageId::new(id),
+            author: UserId::new(author),
+            snippet,
+        }
+    }
+
+    fn remember(&self, m: &sdk::Message) {
+        let mut c = lock(&self.cache);
+        c.snippets.insert(
+            m.id.clone(),
+            (
+                m.author.clone(),
+                crate::state::snippet(m.text().unwrap_or("")),
+            ),
+        );
+        for r in &m.reactions {
+            if let Some(e) = &r.emoji {
+                c.emoji.insert((m.id.clone(), r.tag.clone()), e.clone());
+            }
+        }
+        let key = (m.channel_id.clone(), m.id.clone());
+        c.pending.retain(|p| *p != key);
+        if matches!(m.content, sdk::MessageContent::Pending(_)) {
+            c.pending.push(key);
+        }
+    }
+
+    pub async fn ui_message(&self, m: &sdk::Message) -> Message {
+        self.remember(m);
+        let reply = match map::reply_id(m) {
+            Some(id) => Some(self.reply_ref(&m.channel_id, &id).await),
+            None => None,
+        };
+        map::message(m, &self.saved.fid, reply)
+    }
+
+    /// Tries again to read the messages shown as unreadable.
+    async fn recheck_pending(&self) -> Vec<Event> {
+        let waiting = std::mem::take(&mut lock(&self.cache).pending);
+        let mut out = Vec::new();
+        for (channel, id) in waiting {
+            match self.client.get_message(&channel, &id).await {
+                Ok(m) if matches!(m.content, sdk::MessageContent::Ready(_)) => {
+                    out.push(Event::MessageReplaced(self.ui_message(&m).await));
+                }
+                Ok(_) => lock(&self.cache).pending.push((channel, id)),
+                Err(_) => {}
+            }
+        }
+        out
+    }
+
+    // ---- events ---------------------------------------------------------------------------
+
+    fn community_of(&self, channel_or_community: Option<&str>) -> Vec<Event> {
+        channel_or_community
+            .map(|c| vec![Event::CommunityChanged(CommunityId::new(c))])
+            .unwrap_or_default()
+    }
+
+    async fn closed(&self, reason: &str) -> Vec<Event> {
+        // A closed connection is the end of the session only if the server refuses the token.
+        let sessions = super::RealBackend::sessions_client(self);
+        let refused = match sessions {
+            Ok(s) => matches!(
+                s.list().await,
+                Err(harmony_client::login::LoginError::Server { status: 401, .. })
+            ),
+            Err(_) => false,
+        };
+        if refused {
+            let _ = self.profile.delete();
+            vec![Event::SessionEnded(
+                "Your session has ended. Sign in again.".to_owned(),
+            )]
+        } else {
+            vec![Event::Notice(format!("A connection was closed: {reason}"))]
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn translate(&self, event: sdk::Event) -> Vec<Event> {
+        use sdk::Event as E;
+        let me = self.saved.fid.as_str();
+        match event {
+            E::Connected { .. } => {
+                if self.offline.swap(false, Ordering::AcqRel) {
+                    vec![Event::Notice("Back online.".to_owned())]
+                } else {
+                    vec![]
+                }
+            }
+            E::Disconnected { .. } => {
+                self.offline.store(true, Ordering::Release);
+                vec![Event::Notice("Connection lost. Reconnecting...".to_owned())]
+            }
+            E::Closed { reason } => {
+                if let Some(tx) = lock(&self.first).take() {
+                    let _ = tx.send(Err(format!("The server refused the session ({reason}).")));
+                    return vec![];
+                }
+                self.closed(&reason).await
+            }
+            E::Ready(ready) => {
+                let first = self.apply_ready(&ready);
+                self.learn_names(vec![me.to_owned()]).await;
+                if first {
+                    if let Some(tx) = lock(&self.first).take() {
+                        let _ = tx.send(Ok(()));
+                    }
+                    return vec![];
+                }
+                let mut out: Vec<Event> = ready
+                    .communities
+                    .iter()
+                    .map(|v| Event::CommunityChanged(CommunityId::new(&v.community.id)))
+                    .collect();
+                out.push(Event::DmsChanged);
+                out
+            }
+            E::CommunityCreated(view) => {
+                let id = view.community.id.clone();
+                self.remember_view(view);
+                vec![Event::CommunityChanged(CommunityId::new(id))]
+            }
+            E::CommunityUpdated(c) => {
+                let id = c.id.clone();
+                {
+                    let mut guard = lock(&self.cache);
+                    let cache = &mut *guard;
+                    for v in cache.home.iter_mut().chain(cache.foreign.iter_mut()) {
+                        if v.community.id == c.id {
+                            v.community = c.clone();
+                        }
+                    }
+                }
+                vec![Event::CommunityChanged(CommunityId::new(id))]
+            }
+            E::CommunityRemoved {
+                community_id,
+                reason,
+            } => {
+                let name = self.view(&community_id).map(|v| v.community.name);
+                let mut cache = lock(&self.cache);
+                cache.home.retain(|v| v.community.id != community_id);
+                cache.foreign.retain(|v| v.community.id != community_id);
+                drop(cache);
+                vec![Event::Notice(format!(
+                    "You are no longer in {} ({reason}). Restart the app to refresh the list.",
+                    name.as_deref().unwrap_or("a community")
+                ))]
+            }
+            E::ChannelCreated(c) | E::ChannelUpdated(c) => {
+                self.community_of(c.community_id.as_deref())
+            }
+            E::ChannelDeleted { community_id, .. }
+            | E::RoleCreated(sdk::Role { community_id, .. })
+            | E::RoleUpdated(sdk::Role { community_id, .. })
+            | E::RoleDeleted { community_id, .. }
+            | E::MemberJoined(sdk::Member { community_id, .. })
+            | E::MemberUpdated(sdk::Member { community_id, .. })
+            | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
+            E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
+            E::MessageCreated(m) => vec![Event::MessageNew(self.ui_message(&m).await)],
+            E::MessageDecrypted(m) => vec![Event::MessageReplaced(self.ui_message(&m).await)],
+            E::MessageUpdated {
+                channel_id,
+                message_id,
+                edit,
+            } => edit
+                .map(|body| Event::MessageEdited {
+                    channel: ChannelId::new(channel_id),
+                    id: MessageId::new(message_id),
+                    content: body.text,
+                })
+                .into_iter()
+                .collect(),
+            E::MessageDeleted { channel_id, id } => vec![Event::MessageDeleted {
+                channel: ChannelId::new(channel_id),
+                id: MessageId::new(id),
+            }],
+            E::ReactionAdded {
+                channel_id,
+                message_id,
+                tag,
+                emoji,
+                fid,
+                ..
+            } => {
+                let mut cache = lock(&self.cache);
+                let key = (message_id.clone(), tag);
+                let emoji = emoji.or_else(|| cache.emoji.get(&key).cloned());
+                let Some(emoji) = emoji else { return vec![] };
+                cache.emoji.insert(key, emoji.clone());
+                vec![Event::Reaction {
+                    channel: ChannelId::new(channel_id),
+                    id: MessageId::new(message_id),
+                    emoji,
+                    user: UserId::new(fid),
+                    added: true,
+                }]
+            }
+            E::ReactionRemoved {
+                channel_id,
+                message_id,
+                tag,
+                fid,
+                ..
+            } => {
+                let emoji = lock(&self.cache)
+                    .emoji
+                    .get(&(message_id.clone(), tag))
+                    .cloned();
+                emoji
+                    .map(|emoji| Event::Reaction {
+                        channel: ChannelId::new(channel_id),
+                        id: MessageId::new(message_id),
+                        emoji,
+                        user: UserId::new(fid),
+                        added: false,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            E::Typing {
+                channel_id, fid, ..
+            } if fid != me => vec![Event::Typing {
+                channel: ChannelId::new(channel_id),
+                user: UserId::new(fid),
+            }],
+            E::Presence(p) => {
+                let presence = map::presence_from(&p.status);
+                lock(&self.cache)
+                    .people
+                    .presence
+                    .insert(p.fid.clone(), presence);
+                vec![Event::PresenceChanged {
+                    user: UserId::new(p.fid),
+                    presence,
+                }]
+            }
+            E::KeysUpdated => self.recheck_pending().await,
+            E::DeviceRemoved { session_id } if session_id == self.saved.session_id => {
+                let _ = self.profile.delete();
+                vec![Event::SessionEnded(
+                    "This device was signed out from another session.".to_owned(),
+                )]
+            }
+            E::CommandError {
+                command, message, ..
+            } => vec![Event::Notice(format!("{command}: {message}"))],
+            _ => vec![],
+        }
+    }
+}
+
+async fn pump(live: Arc<Live>, mut events: ChatEvents) {
+    let restore = {
+        let live = Arc::clone(&live);
+        tokio::spawn(async move {
+            // Wait for the account's state before reaching for other servers.
+            while !lock(&live.cache).ready {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            live.restore_foreign().await;
+        })
+    };
+    while let Some(event) = events.next_event().await {
+        for out in live.translate(event).await {
+            live.emit(out);
+        }
+    }
+    restore.abort();
+    if let Some(tx) = lock(&live.first).take() {
+        let _ = tx.send(Err(
+            "The connection closed before the server answered.".to_owned()
+        ));
+    }
+}

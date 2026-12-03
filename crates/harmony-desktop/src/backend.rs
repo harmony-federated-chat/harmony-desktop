@@ -278,6 +278,15 @@ pub enum Event {
     },
     /// The channel set of a community changed (created, renamed, removed).
     CommunityChanged(CommunityId),
+    /// A message already shown changed as a whole, for example because it was waiting for
+    /// keys and can be read now.
+    MessageReplaced(Message),
+    /// The list of direct conversations changed (someone started one, or one was removed).
+    DmsChanged,
+    /// Something to tell the user, for example a refused command or a lost connection.
+    Notice(String),
+    /// The session is over (revoked, or its token no longer works): sign in again.
+    SessionEnded(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,6 +306,16 @@ pub type Fut<'a, T> = BoxFuture<'a, Result<T>>;
 /// Everything the UI asks of the protocol client. Futures are boxed so the trait stays
 /// object-safe; the app holds an `Arc<dyn Backend>`.
 pub trait Backend: Send + Sync + 'static {
+    /// The server the sign-in screen starts with. `None` for a backend without servers.
+    fn default_server(&self) -> Option<String> {
+        None
+    }
+
+    /// Name of the profile, shown in the window title when it is not the default.
+    fn profile_name(&self) -> Option<String> {
+        None
+    }
+
     // Session
     fn login_status(&self) -> Fut<'_, LoginStatus>;
     /// Starts OIDC login in the system browser and resolves once it completes.
@@ -332,6 +351,9 @@ pub trait Backend: Send + Sync + 'static {
     fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
 
     // Ephemeral state
+    /// The community the user is looking at, or `None` at home. Servers send typing and
+    /// presence updates only for the community in view.
+    fn focus(&self, _community: Option<CommunityId>) {}
     fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()>;
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()>;
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()>;
