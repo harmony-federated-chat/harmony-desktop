@@ -1679,16 +1679,21 @@ dependencies = [
 name = "harmony-client"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "futures-util",
  "harmony-core",
+ "harmony-e2ee",
+ "harmony-server",
  "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tracing",
  "url",
 ]
 
