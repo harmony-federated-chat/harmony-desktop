@@ -5,12 +5,16 @@
 PODMAN ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)
 IMAGE  := localhost/harmony-dev
 
+RUN_NET = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
+	-v harmony-cargo-registry:/usr/local/cargo/registry \
+	-v harmony-cargo-target:/cache/target \
+	-e CARGO_TARGET_DIR=/cache/target -w /src --network $$net
 RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
 	-v harmony-cargo-target:/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test build check
+.PHONY: dev-image fmt lint test test-db build image smoke check
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -32,4 +36,24 @@ build:
 		cargo build -p harmony-wasm --target wasm32-unknown-unknown; \
 		cd web && npm ci && npm run build'
 
-check: lint test build
+# Runs the database-backed tests against a throwaway Postgres container.
+test-db:
+	@set -e; \
+	net=harmony-testdb-$$$$; pg=$$net-pg; \
+	trap '$(PODMAN) rm -f $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
+	$(PODMAN) network create $$net >/dev/null; \
+	$(PODMAN) run -d --name $$pg --network $$net -e POSTGRES_PASSWORD=test \
+		docker.io/library/postgres:17 >/dev/null; \
+	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
+	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
+		$(IMAGE) cargo test -p harmony-server --test readyz -- --nocapture
+
+# Builds the server container image (Docker format keeps HEALTHCHECK).
+image:
+	$(PODMAN) build --format docker -t localhost/harmony-server:dev -f Containerfile .
+
+# End-to-end test of the compose stack.
+smoke:
+	PODMAN="$(PODMAN)" scripts/smoke.sh
+
+check: lint test test-db build
