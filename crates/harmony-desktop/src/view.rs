@@ -1,0 +1,1455 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Rendering. Pure functions from [`App`] to widgets; no logic worth unit tests lives here.
+
+use iced::widget::{
+    Column, Row, button, center, column, container, mouse_area, opaque, row, rule, scrollable,
+    space, stack, text, text_editor, text_input, toggler,
+};
+use iced::{Alignment, Color, Element, Font, Length, Padding, font};
+
+use crate::app::{App, Dialog, Form, Login, Msg, Screen, SettingsTab, TIMELINE, initials};
+use crate::backend::{ChannelId, CommunityId, Delivery, Message, Presence, UserId};
+use crate::state::{
+    Chat, Item, Nav, format_ago, format_day, format_time, group_messages, typing_text,
+};
+use crate::theme::{self, ACCENTS};
+
+type El<'a> = Element<'a, Msg>;
+
+const BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
+const SEMI: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+pub fn view(app: &App) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let body: El<'_> = match &app.screen {
+        Screen::Boot => center(text("Starting Harmony...").color(theme::TEXT_MUTED)).into(),
+        Screen::Login(l) => login(l, accent),
+        Screen::Main => match &app.chat {
+            Some(chat) if app.settings.is_some() => settings(app, chat),
+            Some(chat) => main_view(app, chat),
+            None => center(text("Loading...")).into(),
+        },
+    };
+    let mut layers: Vec<El<'_>> = vec![body];
+    if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
+        layers.push(dialog(app, chat, d));
+    }
+    if let Some((msg, _)) = &app.toast {
+        layers.push(
+            container(
+                mouse_area(
+                    container(text(msg.as_str()).size(13))
+                        .padding([8, 14])
+                        .style(|_| theme::round(theme::DANGER, 8.0)(&iced::Theme::Dark)),
+                )
+                .on_press(Msg::DismissToast),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .padding(24)
+            .into(),
+        );
+    }
+    stack(layers).into()
+}
+
+// ---- small pieces ----
+
+fn avatar<'a>(name: &str, seed: &str, size: f32, presence: Option<Presence>) -> El<'a> {
+    let face = container(
+        text(initials(name))
+            .size(size * 0.4)
+            .font(BOLD)
+            .color(Color::WHITE),
+    )
+    .width(size)
+    .height(size)
+    .center_x(size)
+    .center_y(size)
+    .style(theme::round(theme::avatar_color(seed), size / 2.0));
+    let Some(p) = presence else {
+        return face.into();
+    };
+    let dot = size * 0.34;
+    let badge = container(space::horizontal())
+        .width(dot)
+        .height(dot)
+        .style(move |_| container::Style {
+            background: Some(theme::presence_color(p).into()),
+            border: iced::Border {
+                color: theme::BG_SIDEBAR,
+                width: 2.0,
+                radius: (dot / 2.0).into(),
+            },
+            ..container::Style::default()
+        });
+    stack![
+        face,
+        container(badge)
+            .width(size)
+            .height(size)
+            .align_x(Alignment::End)
+            .align_y(Alignment::End)
+    ]
+    .width(size)
+    .height(size)
+    .into()
+}
+
+fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(12).color(theme::TEXT_MUTED)
+}
+
+fn pill<'a>(n: u32, color: Color) -> El<'a> {
+    container(
+        text(if n > 99 {
+            "99+".to_owned()
+        } else {
+            n.to_string()
+        })
+        .size(11)
+        .font(BOLD)
+        .color(Color::WHITE),
+    )
+    .padding([1, 6])
+    .style(theme::round(color, 9.0))
+    .into()
+}
+
+fn human_size(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if b < 1024.0 {
+        format!("{bytes} B")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    }
+}
+
+// ---- login ----
+
+fn login(l: &Login, accent: Color) -> El<'_> {
+    let mut form = column![
+        text("Harmony").size(34).font(BOLD),
+        text("Sign in to start chatting.").color(theme::TEXT_MUTED),
+        space::vertical().height(8),
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
+    let mut sign_in = button(center(
+        text(if l.busy {
+            "Waiting for your browser..."
+        } else {
+            "Sign in"
+        })
+        .font(SEMI),
+    ))
+    .width(Length::Fill)
+    .height(42)
+    .style(theme::primary(accent));
+    if !l.busy {
+        sign_in = sign_in.on_press(Msg::SignIn);
+    }
+    if l.show_server {
+        form = form.push(
+            text_input("https://chat.example.org", &l.server)
+                .on_input(Msg::ServerInput)
+                .on_submit(Msg::SignIn)
+                .padding(10)
+                .style(theme::input(accent)),
+        );
+    }
+    form = form.push(sign_in);
+    form = form.push(
+        button(
+            text(if l.show_server {
+                "Use the default server"
+            } else {
+                "Use a different server"
+            })
+            .size(13),
+        )
+        .on_press(Msg::ToggleServerField)
+        .style(theme::flat(false, 6.0)),
+    );
+    if let Some(e) = &l.error {
+        form = form.push(text(e.as_str()).size(13).color(theme::DANGER));
+    }
+    if l.busy {
+        form = form.push(muted(
+            "Finish signing in with your browser, then come back here.",
+        ));
+    }
+    center(
+        container(form.spacing(12).width(340))
+            .padding(32)
+            .style(theme::card),
+    )
+    .into()
+}
+
+// ---- main layout ----
+
+fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let content = row![
+        rail(chat, accent),
+        sidebar(app, chat, accent),
+        main_area(app, chat, accent)
+    ];
+    container(content).style(theme::bg(theme::BG_MAIN)).into()
+}
+
+fn initials_of_community(name: &str) -> String {
+    initials(name)
+}
+
+fn rail<'a>(chat: &'a Chat, accent: Color) -> El<'a> {
+    let home_selected = matches!(chat.nav, Nav::Home | Nav::Dm(_));
+    let home_unread = chat.dm_unread_total();
+    let mut col = Column::new()
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .padding([10, 0]);
+    col = col.push(rail_button(
+        "DM",
+        home_selected,
+        (home_unread > 0 && !home_selected).then_some(0),
+        (home_unread, theme::DANGER),
+        Msg::GoHome,
+        accent,
+        theme::BG_RAISED,
+    ));
+    col = col.push(container(rule::horizontal(2)).width(32));
+    for c in &chat.communities {
+        let selected = chat.current_community() == Some(&c.id);
+        let (unread, mentions) = chat.community_badge(&c.id);
+        col = col.push(rail_button(
+            &initials_of_community(&c.name),
+            selected,
+            (unread > 0 && !selected).then_some(0),
+            (mentions, theme::DANGER),
+            Msg::SelectCommunity(c.id.clone()),
+            accent,
+            theme::avatar_color(&c.id.0),
+        ));
+    }
+    col = col.push(
+        button(center(text("+").size(24).color(theme::SUCCESS)))
+            .width(48)
+            .height(48)
+            .on_press(Msg::OpenDialog(Dialog::Add))
+            .style(theme::rail(false, theme::BG_RAISED, accent)),
+    );
+    container(scrollable(col).height(Length::Fill))
+        .width(72)
+        .height(Length::Fill)
+        .style(theme::bg(theme::BG_RAIL))
+        .into()
+}
+
+fn rail_button<'a>(
+    label: &str,
+    selected: bool,
+    dot: Option<u8>,
+    badge: (u32, Color),
+    on_press: Msg,
+    accent: Color,
+    base: Color,
+) -> El<'a> {
+    let icon = button(center(text(label.to_owned()).size(16).font(BOLD)))
+        .width(48)
+        .height(48)
+        .on_press(on_press)
+        .style(theme::rail(selected, base, accent));
+    let marker_h = if selected {
+        28.0
+    } else if dot.is_some() {
+        8.0
+    } else {
+        0.0
+    };
+    let marker = container(
+        container(space::horizontal())
+            .width(4)
+            .height(marker_h)
+            .style(theme::round(Color::WHITE, 2.0)),
+    )
+    .width(8)
+    .height(48)
+    .align_y(Alignment::Center);
+    let mut stacked = stack![row![marker, icon].align_y(Alignment::Center)];
+    if badge.0 > 0 {
+        stacked = stacked.push(
+            container(container(pill(badge.0, badge.1)).style(|_| container::Style::default()))
+                .width(72)
+                .height(48)
+                .padding(Padding {
+                    right: 6.0,
+                    ..Padding::ZERO
+                })
+                .align_x(Alignment::End)
+                .align_y(Alignment::End),
+        );
+    }
+    container(stacked).width(72).height(48).into()
+}
+
+fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
+    let list: El<'a> = match &chat.nav {
+        Nav::Home | Nav::Dm(_) => dm_list(chat),
+        Nav::Channel(g, _) => channel_list(chat, g, accent),
+    };
+    container(column![list, user_panel(app, chat, accent)])
+        .width(244)
+        .height(Length::Fill)
+        .style(theme::bg(theme::BG_SIDEBAR))
+        .into()
+}
+
+fn section_title<'a>(s: &str) -> El<'a> {
+    text(s.to_uppercase())
+        .size(11)
+        .font(BOLD)
+        .color(theme::TEXT_FAINT)
+        .into()
+}
+
+fn dm_list(chat: &Chat) -> El<'_> {
+    let mut col = Column::new().spacing(2).padding([0, 8]);
+    col = col.push(container(section_title("Direct messages")).padding([6, 8]));
+    for d in &chat.dms {
+        let selected = chat.nav == Nav::Dm(d.id.clone());
+        let first = d.participants.first();
+        let face = if d.is_group() {
+            avatar(&d.title(), &d.id.0, 32.0, None)
+        } else {
+            avatar(
+                first.map_or("?", |u| u.name.as_str()),
+                first.map_or("?", |u| u.id.0.as_str()),
+                32.0,
+                first.map(|u| chat.presence_of(&u.id)),
+            )
+        };
+        let sub = if d.is_group() {
+            format!("{} members", d.participants.len() + 1)
+        } else {
+            String::new()
+        };
+        let mut label = column![
+            text(d.title())
+                .size(14)
+                .font(if d.unread > 0 { BOLD } else { Font::DEFAULT })
+                .color(if d.unread > 0 || selected {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_MUTED
+                })
+        ];
+        if !sub.is_empty() {
+            label = label.push(text(sub).size(11).color(theme::TEXT_FAINT));
+        }
+        let mut r = row![face, label.width(Length::Fill)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        if d.unread > 0 {
+            r = r.push(pill(d.unread, theme::DANGER));
+        }
+        col = col.push(
+            button(r)
+                .width(Length::Fill)
+                .padding([5, 8])
+                .on_press(Msg::SelectDm(d.id.clone()))
+                .style(theme::flat(selected, 6.0)),
+        );
+    }
+    column![
+        container(text("Messages").size(15).font(BOLD))
+            .padding([14, 16])
+            .width(Length::Fill),
+        rule::horizontal(1),
+        scrollable(col).height(Length::Fill)
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a> {
+    let Some(detail) = chat.detail(g) else {
+        return container(muted("Loading..."))
+            .padding(16)
+            .height(Length::Fill)
+            .into();
+    };
+    let header = row![
+        text(detail.community.name.as_str())
+            .size(15)
+            .font(BOLD)
+            .width(Length::Fill),
+        button(text("Invite").size(12))
+            .padding([3, 8])
+            .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
+            .style(theme::secondary),
+    ]
+    .align_y(Alignment::Center);
+    let mut col = Column::new().spacing(1).padding([0, 8]);
+    for cat in &detail.categories {
+        let collapsed = chat.is_collapsed(&cat.id);
+        col = col.push(
+            row![
+                button(
+                    text(format!(
+                        "{}  {}",
+                        if collapsed { "▸" } else { "▾" },
+                        cat.name.to_uppercase()
+                    ))
+                    .size(11)
+                    .font(BOLD)
+                    .color(theme::TEXT_FAINT)
+                )
+                .width(Length::Fill)
+                .padding([8, 6])
+                .on_press(Msg::ToggleCategory(cat.id.clone()))
+                .style(theme::flat(false, 4.0)),
+                button(text("+").size(14).color(theme::TEXT_FAINT))
+                    .padding([2, 8])
+                    .on_press(Msg::OpenDialog(Dialog::NewChannel(
+                        g.clone(),
+                        Form::default()
+                    )))
+                    .style(theme::flat(false, 4.0)),
+            ]
+            .align_y(Alignment::Center),
+        );
+        for ch in &cat.channels {
+            let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
+            // Collapsed categories still show channels that need attention.
+            if collapsed && !selected && ch.unread == 0 {
+                continue;
+            }
+            let strong = ch.unread > 0 || selected;
+            let mut r = row![
+                text("#").size(16).color(theme::TEXT_FAINT),
+                text(ch.name.as_str())
+                    .size(14)
+                    .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
+                    .color(if strong {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    })
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if ch.mentions > 0 {
+                r = r.push(pill(ch.mentions, theme::DANGER));
+            } else if ch.unread > 0 {
+                r = r.push(
+                    container(space::horizontal())
+                        .width(8)
+                        .height(8)
+                        .style(theme::round(theme::TEXT, 4.0)),
+                );
+            }
+            col = col.push(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
+                    .style(theme::flat(selected, 6.0)),
+            );
+        }
+    }
+    let _ = accent;
+    column![
+        container(header).padding([10, 16]).width(Length::Fill),
+        rule::horizontal(1),
+        scrollable(col).height(Length::Fill)
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
+    let me = &chat.me;
+    let status = me
+        .status
+        .clone()
+        .unwrap_or_else(|| me.presence.label().to_owned());
+    let _ = accent;
+    container(
+        row![
+            avatar(&me.name, &me.id.0, 36.0, Some(me.presence)),
+            column![
+                text(me.name.as_str()).size(14).font(BOLD),
+                text(status).size(11).color(theme::TEXT_MUTED)
+            ]
+            .width(Length::Fill),
+            button(text("Settings").size(12))
+                .padding([5, 9])
+                .on_press(Msg::OpenSettings)
+                .style(theme::secondary),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::bg(theme::BG_PANEL))
+    .id_hint(app)
+    .into()
+}
+
+trait IdHint<'a> {
+    fn id_hint(self, app: &App) -> Self;
+}
+impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
+    fn id_hint(self, _: &App) -> Self {
+        self
+    }
+}
+
+fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
+    let Some(channel) = chat.current_channel().filter(|c| !c.0.is_empty()) else {
+        return container(center(
+            column![
+                text("Pick a conversation").size(20).font(BOLD),
+                muted("Choose a channel or a direct message to get started.")
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        ))
+        .width(Length::Fill)
+        .into();
+    };
+    let (title, topic, is_dm) = match &chat.nav {
+        Nav::Channel(_, c) => {
+            let ch = chat.channel(c);
+            (
+                format!("# {}", ch.map_or("", |c| c.name.as_str())),
+                ch.map(|c| c.topic.clone()).unwrap_or_default(),
+                false,
+            )
+        }
+        Nav::Dm(c) => (
+            chat.dm(c)
+                .map(crate::backend::DmChannel::title)
+                .unwrap_or_default(),
+            String::new(),
+            true,
+        ),
+        Nav::Home => (String::new(), String::new(), true),
+    };
+    let mut head = row![text(title).size(16).font(BOLD)]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if !topic.is_empty() {
+        head = head.push(text("|").color(theme::TEXT_FAINT));
+        head = head.push(text(topic).size(13).color(theme::TEXT_MUTED));
+    }
+    head = head.push(space::horizontal());
+    head = head.push(
+        button(text("Search  Ctrl+K").size(12).color(theme::TEXT_MUTED))
+            .padding([5, 10])
+            .on_press(Msg::OpenDialog(Dialog::Switcher {
+                query: String::new(),
+                selected: 0,
+            }))
+            .style(theme::secondary),
+    );
+    if !is_dm {
+        head = head.push(
+            button(
+                text(if app.show_members {
+                    "Hide members"
+                } else {
+                    "Show members"
+                })
+                .size(12),
+            )
+            .padding([5, 10])
+            .on_press(Msg::ToggleMembers)
+            .style(theme::flat(app.show_members, 6.0)),
+        );
+    }
+    let header = container(head)
+        .padding([10, 16])
+        .width(Length::Fill)
+        .height(52)
+        .align_y(Alignment::Center);
+
+    let timeline_col = column![
+        timeline(app, chat, channel, accent),
+        composer(app, chat, channel, accent)
+    ]
+    .width(Length::Fill);
+    let mut body = row![timeline_col];
+    if app.show_members && !is_dm {
+        if let Some(g) = chat.current_community() {
+            body = body.push(members(chat, g));
+        }
+    }
+    column![header, rule::horizontal(1), body.height(Length::Fill)]
+        .width(Length::Fill)
+        .into()
+}
+
+// ---- timeline ----
+
+fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Color) -> El<'a> {
+    let Some(tl) = chat.timeline(channel).filter(|t| t.loaded) else {
+        return container(center(muted("Loading messages...")))
+            .height(Length::Fill)
+            .into();
+    };
+    let mut col = Column::new().spacing(0).padding([12, 0]);
+    if tl.loading_older {
+        col = col.push(
+            container(muted("Loading older messages..."))
+                .center_x(Length::Fill)
+                .padding(8),
+        );
+    } else if !tl.has_more {
+        let name = match &chat.nav {
+            Nav::Channel(_, c) => chat
+                .channel(c)
+                .map_or(String::new(), |c| format!("#{}", c.name)),
+            Nav::Dm(c) => chat
+                .dm(c)
+                .map(crate::backend::DmChannel::title)
+                .unwrap_or_default(),
+            Nav::Home => String::new(),
+        };
+        col = col.push(
+            container(
+                column![
+                    text(format!("Welcome to {name}")).size(22).font(BOLD),
+                    muted("This is the start of the conversation.")
+                ]
+                .spacing(4),
+            )
+            .padding([16, 20]),
+        );
+    }
+    let today = crate::state::day_number(app.now, app.tz_offset_min);
+    for item in group_messages(&tl.messages, app.tz_offset_min) {
+        match item {
+            Item::Day(d) => {
+                col = col.push(
+                    container(
+                        row![
+                            rule::horizontal(1),
+                            text(format_day(d, today))
+                                .size(11)
+                                .font(BOLD)
+                                .color(theme::TEXT_MUTED),
+                            rule::horizontal(1)
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([10, 20]),
+                );
+            }
+            Item::Message { index, header } => {
+                col = col.push(message(app, chat, &tl.messages[index], header, accent));
+            }
+        }
+    }
+    scrollable(col)
+        .id(TIMELINE)
+        .anchor_bottom()
+        .on_scroll(Msg::Scrolled)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn message<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    m: &'a Message,
+    header: bool,
+    accent: Color,
+) -> El<'a> {
+    let hovered = app.hovered.as_ref() == Some(&m.id);
+    let gutter = 56.0;
+    let name_color = chat
+        .current_community()
+        .and_then(|g| chat.role_color(g, &m.author))
+        .map_or(theme::TEXT, |[r, g, b]| Color::from_rgb8(r, g, b));
+
+    let mut body = Column::new().spacing(3).width(Length::Fill);
+    if let Some(r) = &m.reply_to {
+        body = body.push(
+            row![
+                text("↳").size(13).color(theme::TEXT_FAINT),
+                text(chat.user_name(&r.author))
+                    .size(12)
+                    .font(BOLD)
+                    .color(theme::TEXT_MUTED),
+                text(r.snippet.as_str()).size(12).color(theme::TEXT_FAINT),
+            ]
+            .spacing(6),
+        );
+    }
+    if header {
+        let mut h = row![
+            text(chat.user_name(&m.author))
+                .size(14)
+                .font(BOLD)
+                .color(name_color),
+            text(format_time(m.timestamp, app.tz_offset_min))
+                .size(11)
+                .color(theme::TEXT_FAINT),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if m.edited {
+            h = h.push(text("(edited)").size(11).color(theme::TEXT_FAINT));
+        }
+        body = body.push(h);
+    }
+    match &m.delivery {
+        Delivery::Problem(reason) => {
+            body = body.push(text(format!("[!] {reason}")).size(13).color(theme::WARNING));
+        }
+        _ if !m.content.is_empty() => {
+            let color = if m.delivery == Delivery::Sending {
+                theme::TEXT_FAINT
+            } else {
+                theme::TEXT
+            };
+            let mut line = row![text(m.content.as_str()).size(14).color(color)];
+            if m.edited && !header {
+                line = line.push(text(" (edited)").size(11).color(theme::TEXT_FAINT));
+            }
+            body = body.push(line);
+        }
+        _ => {}
+    }
+    if let Delivery::Failed(reason) = &m.delivery {
+        body = body.push(
+            row![
+                text(format!("Not sent: {reason}"))
+                    .size(12)
+                    .color(theme::DANGER),
+                button(text("Retry").size(12))
+                    .padding([2, 8])
+                    .on_press(Msg::Retry(m.id.clone()))
+                    .style(theme::secondary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if !m.attachments.is_empty() {
+        let mut chips = Row::new().spacing(6);
+        for a in &m.attachments {
+            chips = chips.push(
+                container(
+                    row![
+                        text(a.name.as_str()).size(13),
+                        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT)
+                    ]
+                    .spacing(8),
+                )
+                .padding([6, 10])
+                .style(theme::chip),
+            );
+        }
+        body = body.push(chips.wrap());
+    }
+    if !m.reactions.is_empty() {
+        let mut rs = Row::new().spacing(6);
+        for r in &m.reactions {
+            let mine = r.users.contains(&chat.me.id);
+            rs = rs.push(
+                button(text(format!("{} {}", r.emoji, r.users.len())).size(12))
+                    .padding([2, 8])
+                    .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
+                    .style(move |_, status| {
+                        let hot = matches!(status, button::Status::Hovered);
+                        iced::widget::button::Style {
+                            background: Some(
+                                if mine {
+                                    theme::with_alpha(accent, 0.22)
+                                } else if hot {
+                                    theme::BG_SELECTED
+                                } else {
+                                    theme::BG_RAISED
+                                }
+                                .into(),
+                            ),
+                            text_color: theme::TEXT,
+                            border: iced::Border {
+                                color: if mine { accent } else { theme::BG_RAISED },
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..iced::widget::button::Style::default()
+                        }
+                    }),
+            );
+        }
+        body = body.push(rs.wrap());
+    }
+
+    let left: El<'a> = if header {
+        container(avatar(&chat.user_name(&m.author), &m.author.0, 40.0, None))
+            .width(gutter)
+            .padding(Padding {
+                left: 16.0,
+                ..Padding::ZERO
+            })
+            .into()
+    } else {
+        let t: El<'a> = if hovered {
+            text(format_time(m.timestamp, app.tz_offset_min))
+                .size(10)
+                .color(theme::TEXT_FAINT)
+                .into()
+        } else {
+            space::horizontal().into()
+        };
+        container(t)
+            .width(gutter)
+            .padding(Padding {
+                left: 16.0,
+                ..Padding::ZERO
+            })
+            .align_x(Alignment::Start)
+            .into()
+    };
+    let row_ = row![left, body].spacing(0).width(Length::Fill);
+    let row_pad = Padding {
+        top: if header { 6.0 } else { 1.0 },
+        bottom: 1.0,
+        right: 20.0,
+        left: 0.0,
+    };
+    let base = container(row_)
+        .padding(row_pad)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: hovered.then(|| theme::BG_HOVER.scale_alpha(0.55).into()),
+            ..container::Style::default()
+        });
+
+    let mut layered = stack![base];
+    if hovered && m.delivery != Delivery::Sending {
+        layered = layered.push(
+            container(toolbar(chat, m))
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(Padding {
+                    right: 24.0,
+                    top: 0.0,
+                    ..Padding::ZERO
+                }),
+        );
+    }
+    mouse_area(layered)
+        .on_enter(Msg::Hover(Some(m.id.clone())))
+        .on_exit(Msg::Hover(None))
+        .into()
+}
+
+fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
+    let mut r = Row::new().spacing(2);
+    for e in ["+1", "★", "✓", "☺"] {
+        r = r.push(
+            button(text(e).size(13))
+                .padding([3, 6])
+                .on_press(Msg::React(m.id.clone(), e.to_owned()))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
+    r = r.push(
+        button(text("Reply").size(12))
+            .padding([3, 8])
+            .on_press(Msg::Reply(m.id.clone()))
+            .style(theme::flat(false, 6.0)),
+    );
+    if m.author == chat.me.id {
+        r = r.push(
+            button(text("Edit").size(12))
+                .padding([3, 8])
+                .on_press(Msg::Edit(m.id.clone()))
+                .style(theme::flat(false, 6.0)),
+        );
+        r = r.push(
+            button(text("Delete").size(12).color(theme::DANGER))
+                .padding([3, 8])
+                .on_press(Msg::Delete(m.id.clone()))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
+    container(r)
+        .padding(2)
+        .style(|_| container::Style {
+            background: Some(theme::BG_SIDEBAR.into()),
+            border: iced::Border {
+                color: theme::BG_SELECTED,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+// ---- composer ----
+
+fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Color) -> El<'a> {
+    let mut col = Column::new().spacing(6).padding([0, 16]);
+    let names = chat.typing_names(channel, app.now);
+    col = col.push(
+        container(
+            text(typing_text(&names).unwrap_or_default())
+                .size(12)
+                .color(theme::TEXT_MUTED),
+        )
+        .height(18)
+        .padding([0, 4]),
+    );
+    if let Some(id) = &app.reply_to {
+        if let Some(m) = chat.timeline(channel).and_then(|t| t.get(id)) {
+            col = col.push(
+                container(
+                    row![
+                        text(format!("Replying to {}", chat.user_name(&m.author)))
+                            .size(12)
+                            .color(theme::TEXT_MUTED),
+                        text(crate::state::snippet(&m.content))
+                            .size(12)
+                            .color(theme::TEXT_FAINT)
+                            .width(Length::Fill),
+                        button(text("Cancel").size(12))
+                            .padding([2, 8])
+                            .on_press(Msg::CancelCompose)
+                            .style(theme::flat(false, 6.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 12])
+                .style(theme::reply_bar(accent)),
+            );
+        }
+    }
+    if app.editing.is_some() {
+        col = col.push(
+            container(
+                row![
+                    text("Editing message. Enter to save, Esc to cancel.")
+                        .size(12)
+                        .color(theme::TEXT_MUTED)
+                        .width(Length::Fill),
+                    button(text("Cancel").size(12))
+                        .padding([2, 8])
+                        .on_press(Msg::CancelCompose)
+                        .style(theme::flat(false, 6.0)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .style(theme::reply_bar(accent)),
+        );
+    }
+    if !app.attachments.is_empty() || app.uploading > 0 {
+        let mut chips = Row::new().spacing(6);
+        for (i, a) in app.attachments.iter().enumerate() {
+            chips = chips.push(
+                container(
+                    row![
+                        text(a.name.as_str()).size(12),
+                        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT),
+                        button(text("x").size(11))
+                            .padding([0, 5])
+                            .on_press(Msg::RemoveAttachment(i))
+                            .style(theme::flat(false, 4.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(theme::chip),
+            );
+        }
+        if app.uploading > 0 {
+            chips = chips.push(muted("Uploading..."));
+        }
+        col = col.push(chips.wrap());
+    }
+    let placeholder = match &chat.nav {
+        Nav::Channel(_, c) => format!(
+            "Message #{}",
+            chat.channel(c).map_or("", |c| c.name.as_str())
+        ),
+        Nav::Dm(c) => format!(
+            "Message {}",
+            chat.dm(c)
+                .map(crate::backend::DmChannel::title)
+                .unwrap_or_default()
+        ),
+        Nav::Home => String::new(),
+    };
+    let editor = text_editor(&app.composer)
+        .id("composer")
+        .placeholder(placeholder)
+        .on_action(Msg::Composer)
+        .height(iced::Length::Shrink)
+        .min_height(44)
+        .max_height(180)
+        .padding(12)
+        .key_binding(|kp| {
+            use iced::keyboard::{Key, key::Named};
+            use text_editor::Binding;
+            match kp.key.as_ref() {
+                Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
+                Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
+                Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
+                _ => Binding::from_key_press(kp),
+            }
+        })
+        .style(theme::editor(accent));
+    col = col.push(editor);
+    col = col.push(
+        container(
+            muted("Enter to send, Shift+Enter for a new line. Drop files here to attach.").size(11),
+        )
+        .padding([2, 4]),
+    );
+    container(col.width(Length::Fill))
+        .padding(Padding {
+            bottom: 8.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+// ---- members ----
+
+fn members<'a>(chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
+    let mut col = Column::new().spacing(2).padding([12, 10]);
+    for group in chat.member_groups(g) {
+        col = col.push(
+            container(
+                text(format!(
+                    "{} - {}",
+                    group.title.to_uppercase(),
+                    group.members.len()
+                ))
+                .size(11)
+                .font(BOLD)
+                .color(theme::TEXT_FAINT),
+            )
+            .padding(Padding {
+                top: 10.0,
+                bottom: 4.0,
+                left: 8.0,
+                right: 0.0,
+            }),
+        );
+        for u in &group.members {
+            col = col.push(member_row(chat, g, u));
+        }
+    }
+    container(scrollable(col).height(Length::Fill))
+        .width(232)
+        .height(Length::Fill)
+        .style(theme::bg(theme::BG_SIDEBAR))
+        .into()
+}
+
+fn member_row<'a>(chat: &'a Chat, g: &CommunityId, u: &UserId) -> El<'a> {
+    let name = chat.user_name(u);
+    let p = chat.presence_of(u);
+    let color = chat
+        .role_color(g, u)
+        .map_or(theme::TEXT, |[r, g, b]| Color::from_rgb8(r, g, b));
+    let color = if p == Presence::Offline {
+        color.scale_alpha(0.5)
+    } else {
+        color
+    };
+    let status = chat.user(u).and_then(|x| x.status.clone());
+    let mut label = column![text(name.clone()).size(14).color(color)];
+    if let Some(s) = status {
+        label = label.push(text(s).size(11).color(theme::TEXT_FAINT));
+    }
+    button(
+        row![avatar(&name, &u.0, 32.0, Some(p)), label]
+            .spacing(10)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([4, 8])
+    .on_press(Msg::OpenDm(u.clone()))
+    .style(theme::flat(false, 6.0))
+    .into()
+}
+
+// ---- dialogs ----
+
+fn modal<'a>(content: El<'a>) -> El<'a> {
+    let card = container(content).padding(24).width(420).style(theme::card);
+    opaque(
+        mouse_area(
+            container(center(opaque(card)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::scrim),
+        )
+        .on_press(Msg::CloseDialog),
+    )
+}
+
+fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let input = |placeholder: &'a str, value: &'a str, field: usize, main: bool| {
+        let mut i = text_input(placeholder, value)
+            .on_input(move |s| Msg::DialogInput(field, s))
+            .on_submit(Msg::DialogSubmit)
+            .padding(10)
+            .style(theme::input(accent));
+        if main {
+            i = i.id("dialog-input");
+        }
+        i
+    };
+    let buttons = |label: &'a str, busy: bool| {
+        let mut ok = button(text(if busy { "Working..." } else { label }).font(SEMI))
+            .padding([8, 18])
+            .style(theme::primary(accent));
+        if !busy {
+            ok = ok.on_press(Msg::DialogSubmit);
+        }
+        row![
+            space::horizontal(),
+            button(text("Cancel"))
+                .padding([8, 14])
+                .on_press(Msg::CloseDialog)
+                .style(theme::flat(false, 8.0)),
+            ok
+        ]
+        .spacing(8)
+    };
+    let err = |f: &'a Form| {
+        f.error
+            .as_deref()
+            .map(|e| text(e).size(13).color(theme::DANGER))
+    };
+    match d {
+        Dialog::Add => modal(
+            column![
+                text("Add a community").size(20).font(BOLD),
+                muted(
+                    "Communities are shared spaces with channels for your friends, team or club."
+                ),
+                button(center(text("Create my own").font(SEMI)))
+                    .width(Length::Fill)
+                    .height(42)
+                    .on_press(Msg::OpenDialog(Dialog::Create(Form::default())))
+                    .style(theme::primary(accent)),
+                button(center(text("Join with an invite").font(SEMI)))
+                    .width(Length::Fill)
+                    .height(42)
+                    .on_press(Msg::OpenDialog(Dialog::Join(Form::default())))
+                    .style(theme::secondary),
+            ]
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::Create(f) => modal(
+            column![
+                text("Create a community").size(20).font(BOLD),
+                input("Community name", &f.a, 0, true)
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Create", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::Join(f) => modal(
+            column![
+                text("Join a community").size(20).font(BOLD),
+                muted("Paste an invite code. Try cafe-2026 in this demo."),
+                input("Invite code", &f.a, 0, true)
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Join", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::NewChannel(g, f) => {
+            let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
+            modal(
+                column![
+                    text("New channel").size(20).font(BOLD),
+                    muted(format!("In {name}")),
+                    input("channel-name", &f.a, 0, true),
+                    input("Topic (optional)", &f.b, 1, false),
+                ]
+                .extend(err(f).map(Element::from))
+                .push(buttons("Create", f.busy))
+                .spacing(14)
+                .into(),
+            )
+        }
+        Dialog::Invite(_, code) => modal(
+            column![
+                text("Invite people").size(20).font(BOLD),
+                muted("Share this code. Whoever has it can join."),
+                container(
+                    text(code.as_deref().unwrap_or("Creating..."))
+                        .size(22)
+                        .font(BOLD)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::chip),
+                row![
+                    space::horizontal(),
+                    button(text("Done"))
+                        .padding([8, 18])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::primary(accent))
+                ],
+            ]
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::Switcher { query, selected } => {
+            let hits = chat.switcher_results(query);
+            let mut list = Column::new().spacing(2);
+            for (i, h) in hits.iter().take(9).enumerate() {
+                list = list.push(
+                    button(
+                        row![
+                            text(if matches!(h.target, Nav::Dm(_)) {
+                                "@"
+                            } else {
+                                "#"
+                            })
+                            .color(theme::TEXT_FAINT),
+                            text(h.label.clone()).width(Length::Fill),
+                            text(h.context.clone()).size(12).color(theme::TEXT_FAINT),
+                        ]
+                        .spacing(8),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 10])
+                    .on_press(Msg::Jump(h.target.clone()))
+                    .style(theme::flat(i == *selected, 6.0)),
+                );
+            }
+            if hits.is_empty() {
+                list = list.push(muted("Nothing matches."));
+            }
+            modal(
+                column![
+                    text_input("Jump to a channel or conversation", query)
+                        .id("dialog-input")
+                        .on_input(Msg::SwitcherQuery)
+                        .on_submit(Msg::DialogSubmit)
+                        .padding(10)
+                        .style(theme::input(accent)),
+                    list
+                ]
+                .spacing(12)
+                .into(),
+            )
+        }
+    }
+}
+
+// ---- settings ----
+
+fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let Some(s) = &app.settings else {
+        return space::horizontal().into();
+    };
+    let tab = |label: &'a str, t: SettingsTab| {
+        button(text(label))
+            .width(Length::Fill)
+            .padding([8, 12])
+            .on_press(Msg::SettingsTab(t))
+            .style(theme::flat(s.tab == t, 6.0))
+    };
+    let nav = column![
+        text("Settings")
+            .size(12)
+            .font(BOLD)
+            .color(theme::TEXT_FAINT),
+        tab("Account", SettingsTab::Account),
+        tab("Sessions", SettingsTab::Sessions),
+        tab("Appearance", SettingsTab::Appearance),
+        space::vertical().height(Length::Fill),
+        button(text("Sign out").color(theme::DANGER))
+            .width(Length::Fill)
+            .padding([8, 12])
+            .on_press(Msg::SignOut)
+            .style(theme::flat(false, 6.0)),
+    ]
+    .spacing(4)
+    .width(200)
+    .height(Length::Fill);
+
+    let content: El<'a> = match s.tab {
+        SettingsTab::Account => {
+            let me = &chat.me;
+            let mut presence = Row::new().spacing(8);
+            for p in [
+                Presence::Online,
+                Presence::Idle,
+                Presence::Dnd,
+                Presence::Offline,
+            ] {
+                presence = presence.push(
+                    button(
+                        row![
+                            container(space::horizontal())
+                                .width(10)
+                                .height(10)
+                                .style(theme::round(theme::presence_color(p), 5.0)),
+                            text(p.label()).size(13)
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 12])
+                    .on_press(Msg::SetPresence(p))
+                    .style(theme::flat(me.presence == p, 8.0)),
+                );
+            }
+            column![
+                text("My account").size(22).font(BOLD),
+                container(
+                    row![
+                        avatar(&me.name, &me.id.0, 72.0, None),
+                        column![
+                            text(me.name.as_str()).size(20).font(BOLD),
+                            muted(me.handle.as_str())
+                        ]
+                        .spacing(2)
+                    ]
+                    .spacing(16)
+                    .align_y(Alignment::Center)
+                )
+                .padding(16)
+                .width(Length::Fill)
+                .style(theme::chip),
+                text("Status").font(BOLD),
+                presence.wrap(),
+            ]
+            .spacing(14)
+            .into()
+        }
+        SettingsTab::Sessions => {
+            let mut col = column![
+                text("Sessions").size(22).font(BOLD),
+                muted(
+                    "Devices that are signed in to your account. Revoke any you do not recognise."
+                ),
+            ]
+            .spacing(10);
+            match &s.sessions {
+                None => col = col.push(muted("Loading...")),
+                Some(list) => {
+                    for x in list {
+                        let mut r = row![
+                            column![
+                                text(x.device.as_str()).font(SEMI),
+                                muted(format!(
+                                    "{} - {}",
+                                    x.location,
+                                    if x.current {
+                                        "active now".to_owned()
+                                    } else {
+                                        format_ago(app.now, x.last_active)
+                                    }
+                                )),
+                            ]
+                            .width(Length::Fill)
+                        ]
+                        .align_y(Alignment::Center);
+                        r = if x.current {
+                            r.push(text("This device").size(12).color(theme::SUCCESS))
+                        } else {
+                            r.push(
+                                button(text("Revoke").size(13))
+                                    .padding([6, 12])
+                                    .on_press(Msg::Revoke(x.id.clone()))
+                                    .style(theme::danger),
+                            )
+                        };
+                        col = col.push(
+                            container(r)
+                                .padding(14)
+                                .width(Length::Fill)
+                                .style(theme::chip),
+                        );
+                    }
+                }
+            }
+            col.into()
+        }
+        SettingsTab::Appearance => {
+            let mut sw = Row::new().spacing(10);
+            for (i, (name, color)) in ACCENTS.iter().enumerate() {
+                sw = sw.push(
+                    button(center(
+                        text(if app.accent == i { "✓" } else { "" }).color(Color::WHITE),
+                    ))
+                    .width(40)
+                    .height(40)
+                    .on_press(Msg::SetAccent(i))
+                    .style(theme::rail(false, *color, *color)),
+                );
+                let _ = name;
+            }
+            column![
+                text("Appearance").size(22).font(BOLD),
+                text("Accent colour").font(BOLD),
+                sw,
+                toggler(app.show_members)
+                    .label("Show the member list in communities")
+                    .on_toggle(|_| Msg::ToggleMembers),
+            ]
+            .spacing(14)
+            .into()
+        }
+    };
+    let close = button(text("Close  (Esc)").size(13))
+        .padding([6, 12])
+        .on_press(Msg::CloseSettings)
+        .style(theme::secondary);
+    let _ = accent;
+    container(row![
+        container(nav)
+            .padding(16)
+            .style(theme::bg(theme::BG_SIDEBAR)),
+        container(scrollable(container(content).max_width(640).padding(32)))
+            .width(Length::Fill)
+            .height(Length::Fill),
+        container(close).padding(16),
+    ])
+    .style(theme::bg(theme::BG_MAIN))
+    .into()
+}

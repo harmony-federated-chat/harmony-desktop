@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "harmony-desktop"
+description = "Harmony desktop chat client (iced)"
+license = "Apache-2.0 OR MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# No linux-theme-detection (pulls in D-Bus); the app has its own dark theme.
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
+] }
+# Async sleeps for the mock backend (iced's tokio feature already brings the runtime in).
+tokio = { version = "1", features = ["time"] }
+
+[lints]
+workspace = true

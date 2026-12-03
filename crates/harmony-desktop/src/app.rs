@@ -1,0 +1,926 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Elm-style shell: application state, messages and `update`. Anything with real logic
+//! lives in [`crate::state`]; this module wires it to the backend and to iced.
+
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::futures::StreamExt;
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{operation, scrollable, text_editor};
+use iced::{Subscription, Task, event, window};
+
+use crate::backend::{
+    Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
+    DmChannel, Event, Invite, LoginStatus, Message as ChatMessage, MessageId, MessagePage, Millis,
+    Presence, SessionId, SessionInfo, User, UserId, now_ms,
+};
+use crate::state::{Chat, Effect, Nav};
+
+pub const TIMELINE: &str = "timeline";
+pub const PAGE_SIZE: usize = 40;
+const TOAST_MS: Millis = 6_000;
+
+type Res<T> = Result<T, BackendError>;
+
+#[derive(Debug, Clone)]
+pub struct Initial {
+    pub communities: Vec<Community>,
+    pub details: Vec<CommunityDetail>,
+    pub dms: Vec<DmChannel>,
+}
+
+#[derive(Debug, Clone)]
+pub enum DialogOk {
+    Community(Community),
+    Channel(CommunityId),
+    Invite(Invite),
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    // startup and login
+    LoginChecked(Res<LoginStatus>),
+    ServerInput(String),
+    ToggleServerField,
+    SignIn,
+    LoggedIn(Res<User>),
+    Initial(Res<Initial>),
+    // navigation
+    GoHome,
+    SelectCommunity(CommunityId),
+    SelectChannel(CommunityId, ChannelId),
+    SelectDm(ChannelId),
+    ToggleCategory(crate::backend::CategoryId),
+    ToggleMembers,
+    // data coming back
+    Page {
+        channel: ChannelId,
+        older: bool,
+        result: Res<MessagePage>,
+    },
+    DetailLoaded(Res<CommunityDetail>, bool),
+    Scrolled(scrollable::Viewport),
+    Event(Event),
+    Tick,
+    // composer and messages
+    Composer(text_editor::Action),
+    Submit,
+    SendDone {
+        channel: ChannelId,
+        client_id: MessageId,
+        result: Res<ChatMessage>,
+    },
+    Retry(MessageId),
+    Hover(Option<MessageId>),
+    Reply(MessageId),
+    Edit(MessageId),
+    Delete(MessageId),
+    React(MessageId, String),
+    FileDropped(PathBuf),
+    Uploaded(Res<Attachment>),
+    RemoveAttachment(usize),
+    CancelCompose,
+    // dialogs
+    OpenDialog(Dialog),
+    DialogInput(usize, String),
+    DialogSubmit,
+    DialogDone(Res<DialogOk>),
+    CloseDialog,
+    SwitcherQuery(String),
+    SwitcherMove(i32),
+    Jump(Nav),
+    OpenDm(UserId),
+    DmOpened(Res<DmChannel>),
+    // settings
+    OpenSettings,
+    CloseSettings,
+    SettingsTab(SettingsTab),
+    SessionsLoaded(Res<Vec<SessionInfo>>),
+    Revoke(SessionId),
+    Revoked(SessionId, Res<()>),
+    SetPresence(Presence),
+    SetAccent(usize),
+    SignOut,
+    SignedOut,
+    // misc
+    Escape,
+    DismissToast,
+    Ignored(Res<()>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Account,
+    Sessions,
+    Appearance,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Form {
+    pub a: String,
+    pub b: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Dialog {
+    Add,
+    Create(Form),
+    Join(Form),
+    NewChannel(CommunityId, Form),
+    Invite(CommunityId, Option<String>),
+    Switcher { query: String, selected: usize },
+}
+
+#[derive(Default)]
+pub struct Login {
+    pub server: String,
+    pub show_server: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub enum Screen {
+    Boot,
+    Login(Login),
+    Main,
+}
+
+pub struct Settings {
+    pub tab: SettingsTab,
+    pub sessions: Option<Vec<SessionInfo>>,
+}
+
+pub struct App {
+    pub backend: Arc<dyn Backend>,
+    pub screen: Screen,
+    pub chat: Option<Chat>,
+    pub now: Millis,
+    pub tz_offset_min: i32,
+    pub composer: text_editor::Content,
+    pub reply_to: Option<MessageId>,
+    pub editing: Option<MessageId>,
+    pub attachments: Vec<Attachment>,
+    pub uploading: usize,
+    pub hovered: Option<MessageId>,
+    pub dialog: Option<Dialog>,
+    pub settings: Option<Settings>,
+    pub show_members: bool,
+    pub accent: usize,
+    pub toast: Option<(String, Millis)>,
+}
+
+/// Identifies the event subscription; one per backend instance.
+struct EventSource(Arc<dyn Backend>);
+
+impl Hash for EventSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.0).cast::<()>() as usize).hash(state);
+    }
+}
+
+fn local_offset_minutes() -> i32 {
+    let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
+        return 0;
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    let s = s.trim();
+    let (sign, digits) = match s.as_bytes().first() {
+        Some(b'-') => (-1, &s[1..]),
+        Some(b'+') => (1, &s[1..]),
+        _ => return 0,
+    };
+    let (Some(h), Some(m)) = (digits.get(0..2), digits.get(2..4)) else {
+        return 0;
+    };
+    sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
+}
+
+impl App {
+    pub fn boot(backend: Arc<dyn Backend>) -> (Self, Task<Msg>) {
+        let app = Self {
+            backend: Arc::clone(&backend),
+            screen: Screen::Boot,
+            chat: None,
+            now: now_ms(),
+            tz_offset_min: local_offset_minutes(),
+            composer: text_editor::Content::new(),
+            reply_to: None,
+            editing: None,
+            attachments: vec![],
+            uploading: 0,
+            hovered: None,
+            dialog: None,
+            settings: None,
+            show_members: true,
+            accent: 0,
+            toast: None,
+        };
+        let task = Task::perform(
+            async move { backend.login_status().await },
+            Msg::LoginChecked,
+        );
+        (app, task)
+    }
+
+    pub fn title(&self) -> String {
+        "Harmony".to_owned()
+    }
+
+    pub fn theme(&self) -> iced::Theme {
+        crate::theme::app_theme(self.accent)
+    }
+
+    pub fn subscription(&self) -> Subscription<Msg> {
+        let mut subs = vec![
+            iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
+            event::listen_with(|event, _status, _id| match event {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                    match key.as_ref() {
+                        Key::Named(Named::Escape) => Some(Msg::Escape),
+                        Key::Named(Named::ArrowDown) => Some(Msg::SwitcherMove(1)),
+                        Key::Named(Named::ArrowUp) => Some(Msg::SwitcherMove(-1)),
+                        Key::Character("k") if modifiers.control() => {
+                            Some(Msg::OpenDialog(Dialog::Switcher {
+                                query: String::new(),
+                                selected: 0,
+                            }))
+                        }
+                        _ => None,
+                    }
+                }
+                iced::Event::Window(window::Event::FileDropped(path)) => {
+                    Some(Msg::FileDropped(path))
+                }
+                _ => None,
+            }),
+        ];
+        if self.chat.is_some() {
+            subs.push(Subscription::run_with(
+                EventSource(Arc::clone(&self.backend)),
+                |src| src.0.events().map(Msg::Event).boxed(),
+            ));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), self.now));
+    }
+
+    fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Arc<dyn Backend>) -> iced::futures::future::BoxFuture<'static, Res<T>>
+        + Send
+        + 'static,
+        map: impl Fn(Res<T>) -> Msg + Send + 'static,
+    ) -> Task<Msg> {
+        Task::perform(f(Arc::clone(&self.backend)), map)
+    }
+
+    /// Turns state-machine effects into backend calls.
+    fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
+        Task::batch(effects.into_iter().map(|fx| match fx {
+            Effect::LoadMessages { channel, before } => {
+                let older = before.is_some();
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.load_messages(ch, before, PAGE_SIZE).await }),
+                    move |result| Msg::Page {
+                        channel: channel.clone(),
+                        older,
+                        result,
+                    },
+                )
+            }
+            Effect::LoadCommunity(id) => self.call(
+                move |b| Box::pin(async move { b.community_detail(id).await }),
+                |r| Msg::DetailLoaded(r, false),
+            ),
+            Effect::MarkRead { channel, up_to } => self.call(
+                move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
+                Msg::Ignored,
+            ),
+        }))
+    }
+
+    fn after_navigation(&mut self, effects: Vec<Effect>) -> Task<Msg> {
+        self.reply_to = None;
+        self.editing = None;
+        self.hovered = None;
+        self.attachments.clear();
+        self.composer = text_editor::Content::new();
+        Task::batch([self.run_effects(effects), operation::snap_to_end(TIMELINE)])
+    }
+
+    fn start_main(&mut self, me: User) -> Task<Msg> {
+        self.chat = Some(Chat::new(me));
+        self.screen = Screen::Main;
+        self.call(
+            |b| {
+                Box::pin(async move {
+                    let communities = b.list_communities().await?;
+                    let details = iced::futures::future::join_all(
+                        communities.iter().map(|c| b.community_detail(c.id.clone())),
+                    )
+                    .await
+                    .into_iter()
+                    .collect::<Res<Vec<_>>>()?;
+                    let dms = b.list_dms().await?;
+                    Ok(Initial {
+                        communities,
+                        details,
+                        dms,
+                    })
+                })
+            },
+            Msg::Initial,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
+                return self.start_main(me);
+            }
+            Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
+                self.screen = Screen::Login(Login::default());
+            }
+            Msg::LoginChecked(Err(e)) => {
+                self.screen = Screen::Login(Login {
+                    error: Some(e.0),
+                    ..Login::default()
+                });
+            }
+            Msg::ServerInput(s) => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.server = s;
+                }
+            }
+            Msg::ToggleServerField => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.show_server = !l.show_server;
+                }
+            }
+            Msg::SignIn => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.busy = true;
+                    l.error = None;
+                    let server = Some(l.server.trim().to_owned()).filter(|s| !s.is_empty());
+                    return self.call(
+                        move |b| Box::pin(async move { b.start_login(server).await }),
+                        Msg::LoggedIn,
+                    );
+                }
+            }
+            Msg::LoggedIn(Err(e)) => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.busy = false;
+                    l.error = Some(e.0);
+                }
+            }
+            Msg::Initial(Ok(init)) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                chat.set_communities(init.communities);
+                for d in init.details {
+                    chat.set_detail(d);
+                }
+                chat.set_dms(init.dms);
+                let first = chat.communities.first().map(|c| c.id.clone());
+                let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
+                return self.after_navigation(fx);
+            }
+            Msg::Initial(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
+
+            Msg::GoHome => {
+                if let Some(chat) = &mut self.chat {
+                    chat.go_home();
+                    // Open the most recent conversation, like a chat list would.
+                    let fx = chat
+                        .dms
+                        .first()
+                        .map(|d| d.id.clone())
+                        .map_or_else(Vec::new, |id| chat.select_dm(&id));
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::SelectCommunity(id) => {
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.select_community(&id);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::SelectChannel(g, c) => {
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.select_channel(&g, &c);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::SelectDm(c) => {
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.select_dm(&c);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::ToggleCategory(id) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.toggle_category(&id);
+                }
+            }
+            Msg::ToggleMembers => self.show_members = !self.show_members,
+
+            Msg::Page {
+                channel,
+                older,
+                result,
+            } => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(page) => {
+                        let fx = chat.on_page(&channel, page, older);
+                        return self.run_effects(fx);
+                    }
+                    Err(e) => {
+                        chat.older_failed(&channel);
+                        self.toast(format!("Could not load messages: {e}"));
+                    }
+                }
+            }
+            Msg::DetailLoaded(Ok(detail), select) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let id = detail.community.id.clone();
+                chat.add_community(detail.community.clone());
+                chat.set_detail(detail);
+                if select {
+                    let fx = chat.select_community(&id);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::DetailLoaded(Err(e), _) => self.toast(format!("Could not load community: {e}")),
+            Msg::Scrolled(vp) => {
+                if vp.absolute_offset_reversed().y < 160.0 {
+                    if let Some(chat) = &mut self.chat {
+                        if let Some(ch) = chat.current_channel().cloned() {
+                            let fx = chat.request_older(&ch);
+                            return self.run_effects(fx);
+                        }
+                    }
+                }
+            }
+            Msg::Event(ev) => {
+                let now = now_ms();
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.on_event(ev, now);
+                    return self.run_effects(fx);
+                }
+            }
+            Msg::Tick => {
+                self.now = now_ms();
+                if let Some(chat) = &mut self.chat {
+                    chat.prune_typing(self.now);
+                }
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, at)| self.now - at > TOAST_MS)
+                {
+                    self.toast = None;
+                }
+            }
+
+            Msg::Composer(action) => {
+                let is_edit = action.is_edit();
+                self.composer.perform(action);
+                if is_edit {
+                    let now = now_ms();
+                    if let Some(chat) = &mut self.chat {
+                        if let Some(ch) = chat.current_channel().cloned() {
+                            if chat.should_send_typing(now)
+                                && !self.composer.text().trim().is_empty()
+                            {
+                                return self.call(
+                                    move |b| Box::pin(async move { b.send_typing(ch).await }),
+                                    Msg::Ignored,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::Submit => return self.submit(),
+            Msg::SendDone {
+                channel,
+                client_id,
+                result,
+            } => {
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.send_result(&channel, &client_id, result);
+                    return self.run_effects(fx);
+                }
+            }
+            Msg::Retry(id) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                if let Some(out) = chat.retry(&ch, &id) {
+                    return self.dispatch_send(out);
+                }
+            }
+            Msg::Hover(id) => self.hovered = id,
+            Msg::Reply(id) => {
+                self.reply_to = Some(id);
+                self.editing = None;
+                return operation::focus("composer");
+            }
+            Msg::Edit(id) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel() else {
+                    return Task::none();
+                };
+                if let Some(m) = chat.timeline(ch).and_then(|t| t.get(&id)) {
+                    self.composer = text_editor::Content::with_text(&m.content);
+                    self.composer
+                        .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                    self.editing = Some(id);
+                    self.reply_to = None;
+                    return operation::focus("composer");
+                }
+            }
+            Msg::Delete(id) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                chat.delete_local(&ch, &id);
+                return self.call(
+                    move |b| Box::pin(async move { b.delete_message(ch, id).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::React(id, emoji) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                if let Some(added) = chat.toggle_reaction(&ch, &id, &emoji) {
+                    return self.call(
+                        move |b| {
+                            Box::pin(async move { b.set_reaction(ch, id, emoji, added).await })
+                        },
+                        Msg::Ignored,
+                    );
+                }
+            }
+            Msg::FileDropped(path) => {
+                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    self.uploading += 1;
+                    return self.call(
+                        move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                        Msg::Uploaded,
+                    );
+                }
+            }
+            Msg::Uploaded(r) => {
+                self.uploading = self.uploading.saturating_sub(1);
+                match r {
+                    Ok(a) => self.attachments.push(a),
+                    Err(e) => self.toast(format!("Upload failed: {e}")),
+                }
+            }
+            Msg::RemoveAttachment(i) => {
+                if i < self.attachments.len() {
+                    self.attachments.remove(i);
+                }
+            }
+            Msg::CancelCompose => {
+                self.reply_to = None;
+                if self.editing.take().is_some() {
+                    self.composer = text_editor::Content::new();
+                }
+            }
+
+            Msg::OpenDialog(d) => {
+                if self.chat.is_none() {
+                    return Task::none();
+                }
+                let focus = matches!(
+                    d,
+                    Dialog::Switcher { .. }
+                        | Dialog::Create(_)
+                        | Dialog::Join(_)
+                        | Dialog::NewChannel(..)
+                );
+                let invite = if let Dialog::Invite(g, None) = &d {
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                self.dialog = Some(d);
+                let mut tasks = vec![];
+                if focus {
+                    tasks.push(operation::focus("dialog-input"));
+                }
+                if let Some(g) = invite {
+                    tasks.push(self.call(
+                        move |b| Box::pin(async move { b.create_invite(g).await }),
+                        |r| Msg::DialogDone(r.map(DialogOk::Invite)),
+                    ));
+                }
+                return Task::batch(tasks);
+            }
+            Msg::DialogInput(field, value) => match &mut self.dialog {
+                Some(Dialog::Create(f) | Dialog::Join(f) | Dialog::NewChannel(_, f)) => {
+                    if field == 0 { f.a = value } else { f.b = value }
+                }
+                _ => {}
+            },
+            Msg::SwitcherQuery(q) => {
+                if let Some(Dialog::Switcher { query, selected }) = &mut self.dialog {
+                    *query = q;
+                    *selected = 0;
+                }
+            }
+            Msg::SwitcherMove(delta) => {
+                if let (Some(Dialog::Switcher { query, selected }), Some(chat)) =
+                    (&mut self.dialog, &self.chat)
+                {
+                    let n = chat.switcher_results(query).len().max(1);
+                    let next = (i64::try_from(*selected).unwrap_or(0) + i64::from(delta))
+                        .rem_euclid(i64::try_from(n).unwrap_or(1));
+                    *selected = usize::try_from(next).unwrap_or(0);
+                }
+            }
+            Msg::Jump(target) => {
+                self.dialog = None;
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.navigate(&target);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::OpenDm(user) => {
+                if self.chat.as_ref().is_some_and(|c| c.me.id == user) {
+                    return Task::none();
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.open_dm(vec![user]).await }),
+                    Msg::DmOpened,
+                );
+            }
+            Msg::DmOpened(Ok(dm)) => {
+                if let Some(chat) = &mut self.chat {
+                    let id = dm.id.clone();
+                    chat.add_dm(dm);
+                    let fx = chat.select_dm(&id);
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::DmOpened(Err(e)) => self.toast(e.0),
+            Msg::DialogSubmit => return self.dialog_submit(),
+            Msg::DialogDone(result) => return self.dialog_done(result),
+            Msg::CloseDialog => self.dialog = None,
+
+            Msg::OpenSettings => {
+                self.settings = Some(Settings {
+                    tab: SettingsTab::Account,
+                    sessions: None,
+                });
+                self.dialog = None;
+            }
+            Msg::CloseSettings => self.settings = None,
+            Msg::SettingsTab(tab) => {
+                if let Some(s) = &mut self.settings {
+                    s.tab = tab;
+                    if tab == SettingsTab::Sessions && s.sessions.is_none() {
+                        return self.call(
+                            move |b| Box::pin(async move { b.list_sessions().await }),
+                            Msg::SessionsLoaded,
+                        );
+                    }
+                }
+            }
+            Msg::SessionsLoaded(r) => match (r, &mut self.settings) {
+                (Ok(list), Some(s)) => s.sessions = Some(list),
+                (Err(e), _) => self.toast(format!("Could not load sessions: {e}")),
+                _ => {}
+            },
+            Msg::Revoke(id) => {
+                let id2 = id.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.revoke_session(id).await }),
+                    move |r| Msg::Revoked(id2.clone(), r),
+                );
+            }
+            Msg::Revoked(id, r) => match r {
+                Ok(()) => {
+                    if let Some(list) = self.settings.as_mut().and_then(|s| s.sessions.as_mut()) {
+                        list.retain(|x| x.id != id);
+                    }
+                }
+                Err(e) => self.toast(e.0),
+            },
+            Msg::SetPresence(p) => {
+                if let Some(chat) = &mut self.chat {
+                    let me = chat.me.id.clone();
+                    chat.on_event(
+                        Event::PresenceChanged {
+                            user: me,
+                            presence: p,
+                        },
+                        self.now,
+                    );
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_presence(p).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::SetAccent(i) => self.accent = i,
+            Msg::SignOut => {
+                return self.call(
+                    |b| Box::pin(async move { b.logout().await }),
+                    |_| Msg::SignedOut,
+                );
+            }
+            Msg::SignedOut => {
+                self.chat = None;
+                self.settings = None;
+                self.dialog = None;
+                self.screen = Screen::Login(Login::default());
+            }
+
+            Msg::Escape => {
+                if self.dialog.is_some() {
+                    self.dialog = None;
+                } else if self.settings.is_some() {
+                    self.settings = None;
+                } else {
+                    return self.update(Msg::CancelCompose);
+                }
+            }
+            Msg::DismissToast => self.toast = None,
+            Msg::Ignored(r) => {
+                if let Err(e) = r {
+                    self.toast(e.0);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn dispatch_send(&self, out: crate::backend::OutgoingMessage) -> Task<Msg> {
+        let (channel, client_id) = (out.channel.clone(), out.client_id.clone());
+        self.call(
+            move |b| Box::pin(async move { b.send_message(out).await }),
+            move |result| Msg::SendDone {
+                channel: channel.clone(),
+                client_id: client_id.clone(),
+                result,
+            },
+        )
+    }
+
+    fn submit(&mut self) -> Task<Msg> {
+        let text = self.composer.text();
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        if let Some(id) = self.editing.take() {
+            let content = text.trim().to_owned();
+            let Some(ch) = chat.current_channel().cloned() else {
+                return Task::none();
+            };
+            self.composer = text_editor::Content::new();
+            if content.is_empty() {
+                return Task::none();
+            }
+            chat.edit_local(&ch, &id, content.clone());
+            return self.call(
+                move |b| Box::pin(async move { b.edit_message(ch, id, content).await }),
+                Msg::Ignored,
+            );
+        }
+        if self.uploading > 0 {
+            return Task::none();
+        }
+        let attachments = std::mem::take(&mut self.attachments);
+        let Some(out) = chat.send(&text, self.reply_to.take(), attachments.clone(), now_ms())
+        else {
+            self.attachments = attachments;
+            return Task::none();
+        };
+        self.composer = text_editor::Content::new();
+        Task::batch([self.dispatch_send(out), operation::snap_to_end(TIMELINE)])
+    }
+
+    fn dialog_submit(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        match &mut self.dialog {
+            Some(Dialog::Create(f)) if !f.busy => {
+                f.busy = true;
+                let name = f.a.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.create_community(name).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Community)),
+                )
+            }
+            Some(Dialog::Join(f)) if !f.busy => {
+                f.busy = true;
+                let code = f.a.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.accept_invite(code).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Community)),
+                )
+            }
+            Some(Dialog::NewChannel(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, name, topic) = (g.clone(), f.a.clone(), f.b.clone());
+                let g2 = g.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.create_channel(g, None, name, topic).await }),
+                    move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
+                )
+            }
+            Some(Dialog::Switcher { query, selected }) => {
+                let hits = chat.switcher_results(query);
+                let target = hits.get(*selected).map(|h| h.target.clone());
+                self.dialog = None;
+                match (target, &mut self.chat) {
+                    (Some(t), Some(chat)) => {
+                        let fx = chat.navigate(&t);
+                        self.after_navigation(fx)
+                    }
+                    _ => Task::none(),
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn dialog_done(&mut self, result: Res<DialogOk>) -> Task<Msg> {
+        match result {
+            Ok(DialogOk::Community(c)) => {
+                self.dialog = None;
+                let id = c.id;
+                self.call(
+                    move |b| Box::pin(async move { b.community_detail(id).await }),
+                    |r| Msg::DetailLoaded(r, true),
+                )
+            }
+            Ok(DialogOk::Channel(g)) => {
+                self.dialog = None;
+                self.run_effects(vec![Effect::LoadCommunity(g)])
+            }
+            Ok(DialogOk::Invite(inv)) => {
+                if let Some(Dialog::Invite(_, code)) = &mut self.dialog {
+                    *code = Some(inv.code);
+                }
+                Task::none()
+            }
+            Err(e) => {
+                match &mut self.dialog {
+                    Some(Dialog::Create(f) | Dialog::Join(f) | Dialog::NewChannel(_, f)) => {
+                        f.busy = false;
+                        f.error = Some(e.0);
+                    }
+                    _ => self.toast(e.0),
+                }
+                Task::none()
+            }
+        }
+    }
+}
+
+pub fn initials(name: &str) -> String {
+    let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
+    let first = it.next();
+    let second = it.next();
+    first
+        .into_iter()
+        .chain(second)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
