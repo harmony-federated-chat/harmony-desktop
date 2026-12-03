@@ -6,12 +6,17 @@ PODMAN ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo distr
 IMAGE  := localhost/harmony-dev
 # Separate target caches let parallel worktrees build without blocking each other.
 CARGO_TARGET_VOL ?= harmony-cargo-target
+# In a git worktree, .git points into the main repo's git dir. Mounting that dir at the same path
+# lets tools in the container (reuse) see the repository and its .gitignore. SELinux labelling is
+# disabled for those runs so the shared git dir is never relabelled.
+GIT_COMMON := $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+GIT_MOUNT  := $(if $(filter-out $(CURDIR)/.git,$(GIT_COMMON)),--security-opt label=disable -v "$(GIT_COMMON)":"$(GIT_COMMON)":ro)
 
 RUN_NET = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src --network $$net
-RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
+RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
