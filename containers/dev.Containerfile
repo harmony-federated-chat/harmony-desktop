@@ -12,6 +12,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && rustup component add rustfmt clippy \
     && rustup target add wasm32-unknown-unknown \
     && apt-get update \
-    && apt-get install -y --no-install-recommends reuse \
+    && apt-get install -y --no-install-recommends python3-venv \
+    && python3 -m venv /opt/reuse \
+    && /opt/reuse/bin/pip install --no-cache-dir reuse==6.3.0 \
+    && ln -s /opt/reuse/bin/reuse /usr/local/bin/reuse \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
