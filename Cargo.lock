@@ -537,9 +537,11 @@ version = "0.0.0"
 name = "harmony-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
+ "sha2",
  "thiserror",
 ]
 
