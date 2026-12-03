@@ -4,14 +4,16 @@
 # All targets run inside the dev container. Override with PODMAN=docker etc.
 PODMAN ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)
 IMAGE  := localhost/harmony-dev
+# Separate target caches let parallel worktrees build without blocking each other.
+CARGO_TARGET_VOL ?= harmony-cargo-target
 
 RUN_NET = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
-	-v harmony-cargo-target:/cache/target \
+	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src --network $$net
 RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
-	-v harmony-cargo-target:/cache/target \
+	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
 .PHONY: dev-image fmt lint test test-db build image smoke check
