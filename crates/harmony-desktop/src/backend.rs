@@ -31,10 +31,24 @@ macro_rules! id_type {
     )*};
 }
 
-id_type!(UserId, CommunityId, CategoryId, ChannelId, MessageId, RoleId, SessionId);
+id_type!(
+    UserId,
+    CommunityId,
+    CategoryId,
+    ChannelId,
+    MessageId,
+    RoleId,
+    SessionId
+);
 
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
+
+pub fn now_ms() -> Millis {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| Millis::try_from(d.as_millis()).unwrap_or(0))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Presence {
@@ -135,7 +149,11 @@ impl DmChannel {
 
     pub fn title(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
-            self.participants.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", ")
+            self.participants
+                .iter()
+                .map(|u| u.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         })
     }
 }
@@ -223,16 +241,41 @@ pub enum LoginStatus {
     SignedIn(User),
 }
 
-/// Live updates pushed by the backend.
+/// Live updates pushed by the backend. The mock only produces some of these; the rest are
+/// emitted by the real backend.
+#[allow(dead_code, reason = "emitted by the real backend, handled by the UI")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     MessageNew(Message),
-    MessageEdited { channel: ChannelId, id: MessageId, content: String },
-    MessageDeleted { channel: ChannelId, id: MessageId },
-    Reaction { channel: ChannelId, id: MessageId, emoji: String, user: UserId, added: bool },
-    Typing { channel: ChannelId, user: UserId },
-    PresenceChanged { user: UserId, presence: Presence },
-    DeliveryChanged { channel: ChannelId, id: MessageId, delivery: Delivery },
+    MessageEdited {
+        channel: ChannelId,
+        id: MessageId,
+        content: String,
+    },
+    MessageDeleted {
+        channel: ChannelId,
+        id: MessageId,
+    },
+    Reaction {
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        user: UserId,
+        added: bool,
+    },
+    Typing {
+        channel: ChannelId,
+        user: UserId,
+    },
+    PresenceChanged {
+        user: UserId,
+        presence: Presence,
+    },
+    DeliveryChanged {
+        channel: ChannelId,
+        id: MessageId,
+        delivery: Delivery,
+    },
     /// The channel set of a community changed (created, renamed, removed).
     CommunityChanged(CommunityId),
 }

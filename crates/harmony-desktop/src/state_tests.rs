@@ -39,18 +39,33 @@ fn msg(id: &str, author: &str, ts: Millis) -> Message {
 }
 
 fn channel(id: &str) -> Channel {
-    Channel { id: ChannelId::new(id), name: id.to_owned(), topic: String::new(), unread: 0, mentions: 0 }
+    Channel {
+        id: ChannelId::new(id),
+        name: id.to_owned(),
+        topic: String::new(),
+        unread: 0,
+        mentions: 0,
+    }
 }
 
 fn chat() -> Chat {
     let mut chat = Chat::new(user("me"));
     chat.set_communities(vec![
-        Community { id: CommunityId::new("g1"), name: "One".into() },
-        Community { id: CommunityId::new("g2"), name: "Two".into() },
+        Community {
+            id: CommunityId::new("g1"),
+            name: "One".into(),
+        },
+        Community {
+            id: CommunityId::new("g2"),
+            name: "Two".into(),
+        },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
         chat.set_detail(CommunityDetail {
-            community: Community { id: CommunityId::new(g), name: g.into() },
+            community: Community {
+                id: CommunityId::new(g),
+                name: g.into(),
+            },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
                 name: "Text".into(),
@@ -116,15 +131,28 @@ fn clock_format() {
 
 #[test]
 fn groups_same_author_within_window() {
-    let ms = vec![msg("1", "ada", T0), msg("2", "ada", T0 + MIN), msg("3", "bob", T0 + 2 * MIN)];
+    let ms = vec![
+        msg("1", "ada", T0),
+        msg("2", "ada", T0 + MIN),
+        msg("3", "bob", T0 + 2 * MIN),
+    ];
     let items = group_messages(&ms, 0);
     assert_eq!(
         items,
         vec![
             Item::Day(day_number(T0, 0)),
-            Item::Message { index: 0, header: true },
-            Item::Message { index: 1, header: false },
-            Item::Message { index: 2, header: true },
+            Item::Message {
+                index: 0,
+                header: true
+            },
+            Item::Message {
+                index: 1,
+                header: false
+            },
+            Item::Message {
+                index: 2,
+                header: true
+            },
         ]
     );
 }
@@ -132,8 +160,17 @@ fn groups_same_author_within_window() {
 #[test]
 fn new_header_after_long_gap_reply_and_day_change() {
     let mut reply = msg("3", "ada", T0 + 11 * MIN);
-    reply.reply_to = Some(ReplyRef { id: "1".into(), author: uid("bob"), snippet: "x".into() });
-    let ms = vec![msg("1", "ada", T0), msg("2", "ada", T0 + 10 * MIN), reply, msg("4", "ada", T0 + DAY)];
+    reply.reply_to = Some(ReplyRef {
+        id: "1".into(),
+        author: uid("bob"),
+        snippet: "x".into(),
+    });
+    let ms = vec![
+        msg("1", "ada", T0),
+        msg("2", "ada", T0 + 10 * MIN),
+        reply,
+        msg("4", "ada", T0 + DAY),
+    ];
     let items = group_messages(&ms, 0);
     let headers: Vec<bool> = items
         .iter()
@@ -143,7 +180,10 @@ fn new_header_after_long_gap_reply_and_day_change() {
         })
         .collect();
     assert_eq!(headers, vec![true, true, true, true]);
-    assert_eq!(items.iter().filter(|i| matches!(i, Item::Day(_))).count(), 2);
+    assert_eq!(
+        items.iter().filter(|i| matches!(i, Item::Day(_))).count(),
+        2
+    );
 }
 
 // ---- timeline: pagination ----
@@ -151,11 +191,21 @@ fn new_header_after_long_gap_reply_and_day_change() {
 #[test]
 fn initial_page_then_older_page_prepends() {
     let mut t = Timeline::default();
-    assert_eq!(t.begin_load_older(), None, "nothing to page before the first load");
-    t.apply_initial(MessagePage { messages: vec![msg("3", "a", T0), msg("4", "a", T0)], has_more: true });
+    assert_eq!(
+        t.begin_load_older(),
+        None,
+        "nothing to page before the first load"
+    );
+    t.apply_initial(MessagePage {
+        messages: vec![msg("3", "a", T0), msg("4", "a", T0)],
+        has_more: true,
+    });
     assert_eq!(t.begin_load_older(), Some("3".into()));
     assert_eq!(t.begin_load_older(), None, "a request is already in flight");
-    t.apply_older(MessagePage { messages: vec![msg("1", "a", T0), msg("2", "a", T0)], has_more: false });
+    t.apply_older(MessagePage {
+        messages: vec![msg("1", "a", T0), msg("2", "a", T0)],
+        has_more: false,
+    });
     let ids: Vec<_> = t.messages.iter().map(|m| m.id.0.as_str()).collect();
     assert_eq!(ids, ["1", "2", "3", "4"]);
     assert_eq!(t.begin_load_older(), None, "no more history");
@@ -164,16 +214,25 @@ fn initial_page_then_older_page_prepends() {
 #[test]
 fn older_page_skips_duplicates() {
     let mut t = Timeline::default();
-    t.apply_initial(MessagePage { messages: vec![msg("2", "a", T0)], has_more: true });
+    t.apply_initial(MessagePage {
+        messages: vec![msg("2", "a", T0)],
+        has_more: true,
+    });
     t.begin_load_older();
-    t.apply_older(MessagePage { messages: vec![msg("1", "a", T0), msg("2", "a", T0)], has_more: true });
+    t.apply_older(MessagePage {
+        messages: vec![msg("1", "a", T0), msg("2", "a", T0)],
+        has_more: true,
+    });
     assert_eq!(t.messages.len(), 2);
 }
 
 #[test]
 fn failed_older_load_can_retry() {
     let mut t = Timeline::default();
-    t.apply_initial(MessagePage { messages: vec![msg("2", "a", T0)], has_more: true });
+    t.apply_initial(MessagePage {
+        messages: vec![msg("2", "a", T0)],
+        has_more: true,
+    });
     t.begin_load_older();
     t.older_failed();
     assert!(t.begin_load_older().is_some());
@@ -184,7 +243,10 @@ fn failed_older_load_can_retry() {
 #[test]
 fn optimistic_send_reconciles_in_place() {
     let mut t = Timeline::default();
-    t.apply_initial(MessagePage { messages: vec![msg("1", "a", T0)], has_more: false });
+    t.apply_initial(MessagePage {
+        messages: vec![msg("1", "a", T0)],
+        has_more: false,
+    });
     let mut local = msg("local-1", "me", T0 + MIN);
     local.delivery = Delivery::Sending;
     t.push_pending(local);
@@ -245,13 +307,25 @@ fn reaction_toggle_adds_then_removes() {
     let mut t = Timeline::default();
     t.push_incoming(msg("1", "a", T0));
     assert_eq!(t.toggle_reaction(&"1".into(), "+1", &uid("me")), Some(true));
-    assert_eq!(t.messages[0].reactions, vec![Reaction { emoji: "+1".into(), users: vec![uid("me")] }]);
+    assert_eq!(
+        t.messages[0].reactions,
+        vec![Reaction {
+            emoji: "+1".into(),
+            users: vec![uid("me")]
+        }]
+    );
     t.apply_reaction(&"1".into(), "+1", &uid("bob"), true);
     assert_eq!(t.messages[0].reactions[0].users.len(), 2);
-    assert_eq!(t.toggle_reaction(&"1".into(), "+1", &uid("me")), Some(false));
+    assert_eq!(
+        t.toggle_reaction(&"1".into(), "+1", &uid("me")),
+        Some(false)
+    );
     assert_eq!(t.messages[0].reactions[0].users, vec![uid("bob")]);
     t.apply_reaction(&"1".into(), "+1", &uid("bob"), false);
-    assert!(t.messages[0].reactions.is_empty(), "empty reactions disappear");
+    assert!(
+        t.messages[0].reactions.is_empty(),
+        "empty reactions disappear"
+    );
 }
 
 #[test]
@@ -292,24 +366,43 @@ fn selecting_clears_unread_and_requests_history_and_read_marker() {
     incoming(&mut c, "c2", "ada", "hello", "m1");
     let fx = c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c2"));
     assert_eq!(c.channel(&ChannelId::new("c2")).unwrap().unread, 0);
-    assert!(fx.contains(&Effect::LoadMessages { channel: "c2".into(), before: None }));
+    assert!(fx.contains(&Effect::LoadMessages {
+        channel: "c2".into(),
+        before: None
+    }));
     // The page arrives later; only then is there something to mark read.
     let fx = c.on_page(
         &"c2".into(),
-        MessagePage { messages: vec![msg("a", "ada", T0), msg("b", "ada", T0)], has_more: false },
+        MessagePage {
+            messages: vec![msg("a", "ada", T0), msg("b", "ada", T0)],
+            has_more: false,
+        },
         false,
     );
-    assert!(fx.contains(&Effect::MarkRead { channel: "c2".into(), up_to: "b".into() }));
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: "c2".into(),
+        up_to: "b".into()
+    }));
 }
 
 #[test]
 fn incoming_in_open_channel_appends_and_marks_read() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    c.on_page(&"c1".into(), MessagePage { messages: vec![], has_more: false }, false);
+    c.on_page(
+        &"c1".into(),
+        MessagePage {
+            messages: vec![],
+            has_more: false,
+        },
+        false,
+    );
     let fx = incoming(&mut c, "c1", "ada", "hi", "m1");
     assert_eq!(c.timeline(&"c1".into()).unwrap().messages.len(), 1);
-    assert!(fx.contains(&Effect::MarkRead { channel: "c1".into(), up_to: "m1".into() }));
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: "c1".into(),
+        up_to: "m1".into()
+    }));
     assert_eq!(c.channel(&ChannelId::new("c1")).unwrap().unread, 0);
 }
 
@@ -357,8 +450,17 @@ fn category_collapse_toggles() {
 fn send_creates_optimistic_message_with_reply_snippet() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    c.on_page(&"c1".into(), MessagePage { messages: vec![msg("1", "ada", T0)], has_more: false }, false);
-    let out = c.send("  hello  ", Some("1".into()), vec![], T0 + MIN).unwrap();
+    c.on_page(
+        &"c1".into(),
+        MessagePage {
+            messages: vec![msg("1", "ada", T0)],
+            has_more: false,
+        },
+        false,
+    );
+    let out = c
+        .send("  hello  ", Some("1".into()), vec![], T0 + MIN)
+        .unwrap();
     assert_eq!(out.content, "hello");
     assert_eq!(out.reply_to, Some("1".into()));
     let t = c.timeline(&"c1".into()).unwrap();
@@ -374,7 +476,11 @@ fn empty_send_without_attachments_is_ignored() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     assert!(c.send("   \n ", None, vec![], T0).is_none());
-    let att = Attachment { name: "a.png".into(), size: 3, mime: "image/png".into() };
+    let att = Attachment {
+        name: "a.png".into(),
+        size: 3,
+        mime: "image/png".into(),
+    };
     assert!(c.send("", None, vec![att], T0).is_some());
 }
 
@@ -388,7 +494,10 @@ fn send_result_reconciles_or_fails() {
     let mut stored = msg("srv-1", "me", T0);
     stored.content = "one".into();
     let fx = c.send_result(&a.channel, &a.client_id, Ok(stored));
-    assert!(fx.contains(&Effect::MarkRead { channel: "c1".into(), up_to: "srv-1".into() }));
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: "c1".into(),
+        up_to: "srv-1".into()
+    }));
     c.send_result(&b.channel, &b.client_id, Err(BackendError("boom".into())));
     let t = c.timeline(&"c1".into()).unwrap();
     assert_eq!(t.messages[0].id, MessageId::new("srv-1"));
@@ -400,16 +509,37 @@ fn send_result_reconciles_or_fails() {
 #[test]
 fn typing_expires_and_ignores_self() {
     let mut c = chat();
-    c.on_event(Event::Typing { channel: "c1".into(), user: uid("ada") }, T0);
-    c.on_event(Event::Typing { channel: "c1".into(), user: uid("me") }, T0);
-    assert_eq!(c.typing_names(&"c1".into(), T0 + 1_000), vec!["ada".to_owned()]);
+    c.on_event(
+        Event::Typing {
+            channel: "c1".into(),
+            user: uid("ada"),
+        },
+        T0,
+    );
+    c.on_event(
+        Event::Typing {
+            channel: "c1".into(),
+            user: uid("me"),
+        },
+        T0,
+    );
+    assert_eq!(
+        c.typing_names(&"c1".into(), T0 + 1_000),
+        vec!["ada".to_owned()]
+    );
     assert!(c.typing_names(&"c1".into(), T0 + 10_000).is_empty());
 }
 
 #[test]
 fn incoming_message_clears_that_users_typing() {
     let mut c = chat();
-    c.on_event(Event::Typing { channel: "c1".into(), user: uid("ada") }, T0);
+    c.on_event(
+        Event::Typing {
+            channel: "c1".into(),
+            user: uid("ada"),
+        },
+        T0,
+    );
     incoming(&mut c, "c1", "ada", "done", "m1");
     assert!(c.typing_names(&"c1".into(), T0).is_empty());
 }
@@ -426,8 +556,14 @@ fn own_typing_is_throttled() {
 fn typing_text_variants() {
     assert_eq!(typing_text(&[]), None);
     assert_eq!(typing_text(&["ada".into()]).unwrap(), "ada is typing...");
-    assert_eq!(typing_text(&["ada".into(), "bob".into()]).unwrap(), "ada and bob are typing...");
-    assert_eq!(typing_text(&["a".into(), "b".into(), "c".into()]).unwrap(), "Several people are typing...");
+    assert_eq!(
+        typing_text(&["ada".into(), "bob".into()]).unwrap(),
+        "ada and bob are typing..."
+    );
+    assert_eq!(
+        typing_text(&["a".into(), "b".into(), "c".into()]).unwrap(),
+        "Several people are typing..."
+    );
 }
 
 // ---- presence ----
@@ -435,7 +571,13 @@ fn typing_text_variants() {
 #[test]
 fn presence_events_update_users() {
     let mut c = chat();
-    c.on_event(Event::PresenceChanged { user: uid("ada"), presence: Presence::Offline }, T0);
+    c.on_event(
+        Event::PresenceChanged {
+            user: uid("ada"),
+            presence: Presence::Offline,
+        },
+        T0,
+    );
     assert_eq!(c.user(&uid("ada")).unwrap().presence, Presence::Offline);
 }
 
@@ -451,4 +593,73 @@ fn switcher_matches_channels_communities_and_dms() {
     assert!(all.len() >= 5);
     let ada = c.switcher_results("ada");
     assert!(ada.iter().any(|h| matches!(h.target, Nav::Dm(_))));
+}
+
+// ---- member list ----
+
+#[test]
+fn member_groups_by_hoisted_role_then_online_then_offline() {
+    let mut c = Chat::new(user("me"));
+    let role = |id: &str, rank, hoisted| Role {
+        id: RoleId::new(id),
+        name: id.to_owned(),
+        color: [1, 2, 3],
+        rank,
+        hoisted,
+    };
+    let mut users = vec![user("zed"), user("amy"), user("bo"), user("cy")];
+    users[3].presence = Presence::Offline; // cy is an offline admin
+    c.set_detail(CommunityDetail {
+        community: Community {
+            id: "g1".into(),
+            name: "One".into(),
+        },
+        categories: vec![],
+        roles: vec![role("member", 1, false), role("admin", 3, true)],
+        members: vec![
+            Member {
+                user: uid("zed"),
+                role: "admin".into(),
+            },
+            Member {
+                user: uid("amy"),
+                role: "member".into(),
+            },
+            Member {
+                user: uid("bo"),
+                role: "admin".into(),
+            },
+            Member {
+                user: uid("cy"),
+                role: "admin".into(),
+            },
+        ],
+        users,
+    });
+    let groups = c.member_groups(&"g1".into());
+    let shape: Vec<(String, Vec<String>)> = groups
+        .iter()
+        .map(|g| {
+            (
+                g.title.clone(),
+                g.members.iter().map(|u| u.0.clone()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("admin".to_owned(), vec!["bo".to_owned(), "zed".to_owned()]),
+            ("Online".to_owned(), vec!["amy".to_owned()]),
+            ("Offline".to_owned(), vec!["cy".to_owned()]),
+        ]
+    );
+}
+
+#[test]
+fn relative_time_labels() {
+    assert_eq!(format_ago(T0 + 20_000, T0), "just now");
+    assert_eq!(format_ago(T0 + 5 * MIN, T0), "5 minutes ago");
+    assert_eq!(format_ago(T0 + 61 * MIN, T0), "1 hour ago");
+    assert_eq!(format_ago(T0 + 3 * DAY, T0), "3 days ago");
 }

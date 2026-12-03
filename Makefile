@@ -16,7 +16,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke check
+.PHONY: dev-image fmt lint test test-db build image smoke check desktop
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -57,5 +57,11 @@ image:
 # End-to-end test of the compose stack.
 smoke:
 	PODMAN="$(PODMAN)" scripts/smoke.sh
+
+# Release build of the desktop client into dist/ (gitignored). It links dynamically against
+# the container's older glibc, so it runs on a current Fedora host.
+desktop:
+	mkdir -p dist
+	$(RUN) sh -ec 'cargo build --release -p harmony-desktop && cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/'
 
 check: lint test test-db build
