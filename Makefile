@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke check desktop
+.PHONY: dev-image fmt lint test test-db build image smoke check desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -56,7 +56,8 @@ test-db:
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
 		$(IMAGE) sh -ec 'cargo test -p harmony-server --test readyz --test repo --test idp_store --test scim --test idcert --test server_identity \
 			--test chat_communities --test chat_messages --test chat_mls --test chat_misc \
-			--test sessions_repo --test oidc_login -- --nocapture; \
+			--test sessions_repo --test oidc_login --test federation --test federation_client \
+			--test chat_federation -- --nocapture; \
 			cargo test -p harmony-client --test chat_e2e -- --nocapture'
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
@@ -66,6 +67,20 @@ image:
 # End-to-end test of the compose stack.
 smoke:
 	PODMAN="$(PODMAN)" scripts/smoke.sh
+
+# Two full stacks (a.localhost, b.localhost) with a private test CA, to try and test
+# federation; see docs/federation-testing.md. Needs port 443 unless FED_HTTPS_PORT is set.
+fed-up:
+	PODMAN="$(PODMAN)" scripts/fed.sh up
+
+fed-down:
+	PODMAN="$(PODMAN)" scripts/fed.sh down
+
+# End-to-end test of federation between the two stacks (brings them up on spare ports
+# and always tears them down).
+fed-smoke:
+	$(RUN) cargo build -p harmony-client --example fed_probe
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" FED_PROBE_VOL="$(CARGO_TARGET_VOL)" scripts/fed-smoke.sh
 
 # Release build of the desktop client into dist/ (gitignored). It links dynamically against
 # the container's older glibc, so it runs on a current Fedora host.
