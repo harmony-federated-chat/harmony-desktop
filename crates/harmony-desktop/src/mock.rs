@@ -1,0 +1,1201 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! In-memory backend with demo data, simulated latency, incoming messages and typing.
+//!
+//! Tricks for demos: a message containing `/fail` fails to send, and messages in a DM get an
+//! answer a few seconds later. The invite code `cafe-2026` joins a community you are not in yet.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use iced::futures::StreamExt;
+use iced::futures::stream::{self, BoxStream};
+
+use crate::backend::{
+    Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
+    CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
+    Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef, Role,
+    RoleId, SessionId, SessionInfo, User, UserId, now_ms,
+};
+
+const MIN: Millis = 60_000;
+const HOUR: Millis = 60 * MIN;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n.max(1) as u64).unwrap_or(0)
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+enum Scheduled {
+    Typing {
+        channel: ChannelId,
+        user: UserId,
+    },
+    Post {
+        channel: ChannelId,
+        user: UserId,
+        content: String,
+    },
+}
+
+struct State {
+    me: User,
+    signed_in: bool,
+    users: Vec<User>,
+    communities: Vec<CommunityDetail>,
+    /// Communities that exist but that we have not joined (reachable by invite).
+    joinable: HashMap<String, CommunityDetail>,
+    dms: Vec<DmChannel>,
+    messages: HashMap<ChannelId, Vec<Message>>,
+    sessions: Vec<SessionInfo>,
+    invites: HashMap<String, CommunityId>,
+    scheduled: Vec<(Millis, Scheduled)>,
+    next_ambient: Millis,
+    next_id: u64,
+    rng: Rng,
+}
+
+impl State {
+    fn id(&mut self, prefix: &str) -> String {
+        self.next_id += 1;
+        format!("{prefix}{}", self.next_id)
+    }
+
+    fn user(&self, id: &str) -> User {
+        self.users
+            .iter()
+            .find(|u| u.id.0 == id)
+            .cloned()
+            .unwrap_or_else(|| self.me.clone())
+    }
+
+    fn channel_mut(&mut self, id: &ChannelId) -> Option<&mut Channel> {
+        self.communities
+            .iter_mut()
+            .flat_map(|d| d.categories.iter_mut())
+            .flat_map(|c| c.channels.iter_mut())
+            .find(|c| &c.id == id)
+    }
+
+    fn all_channels(&self) -> Vec<(CommunityId, ChannelId)> {
+        self.communities
+            .iter()
+            .flat_map(|d| {
+                d.categories
+                    .iter()
+                    .flat_map(|c| c.channels.iter())
+                    .map(|c| (d.community.id.clone(), c.id.clone()))
+            })
+            .collect()
+    }
+
+    fn members_of(&self, channel: &ChannelId) -> Vec<UserId> {
+        self.communities
+            .iter()
+            .find(|d| {
+                d.categories
+                    .iter()
+                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+            })
+            .map(|d| d.members.iter().map(|m| m.user.clone()).collect())
+            .or_else(|| {
+                self.dms
+                    .iter()
+                    .find(|d| &d.id == channel)
+                    .map(|d| d.participants.iter().map(|u| u.id.clone()).collect())
+            })
+            .unwrap_or_default()
+    }
+
+    fn post(
+        &mut self,
+        channel: &ChannelId,
+        user: &UserId,
+        content: String,
+        now: Millis,
+    ) -> Message {
+        let id = MessageId::new(self.id("m"));
+        let msg = Message {
+            id,
+            channel: channel.clone(),
+            author: user.clone(),
+            content,
+            timestamp: now,
+            edited: false,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: Delivery::Sent,
+        };
+        self.messages
+            .entry(channel.clone())
+            .or_default()
+            .push(msg.clone());
+        if let Some(ch) = self.channel_mut(channel) {
+            ch.unread += 1;
+            ch.mentions += u32::from(msg.content.contains("@Sam"));
+        } else if let Some(d) = self.dms.iter_mut().find(|d| &d.id == channel) {
+            d.unread += 1;
+            d.last_activity = now;
+        }
+        msg
+    }
+
+    /// Advances the simulation; returns events that became due.
+    fn tick(&mut self, now: Millis) -> Vec<Event> {
+        let mut events = vec![];
+        // Ambient chatter in a random community channel.
+        if now >= self.next_ambient {
+            self.next_ambient = now + 7_000 + self.rng.below(9_000) as Millis;
+            let chans = self.all_channels();
+            if !chans.is_empty() {
+                let (_, channel) = chans[self.rng.below(chans.len())].clone();
+                let members: Vec<UserId> = self
+                    .members_of(&channel)
+                    .into_iter()
+                    .filter(|u| u != &self.me.id)
+                    .collect();
+                if !members.is_empty() {
+                    let user = members[self.rng.below(members.len())].clone();
+                    let content = (*self.rng.pick(AMBIENT)).to_owned();
+                    self.scheduled.push((
+                        now,
+                        Scheduled::Typing {
+                            channel: channel.clone(),
+                            user: user.clone(),
+                        },
+                    ));
+                    self.scheduled.push((
+                        now + 2_500,
+                        Scheduled::Post {
+                            channel,
+                            user,
+                            content,
+                        },
+                    ));
+                }
+            }
+            // Someone reacts to a recent message now and then.
+            if self.rng.below(2) == 0 {
+                let (_, channel) = chans[self.rng.below(chans.len())].clone();
+                let members = self.members_of(&channel);
+                let emoji = (*self.rng.pick(&["+1", "★", "✓", "☺"])).to_owned();
+                let user = self.rng.pick(&members).clone();
+                if let Some(m) = self.messages.get_mut(&channel).and_then(|v| v.last_mut()) {
+                    if user != self.me.id
+                        && !m
+                            .reactions
+                            .iter()
+                            .any(|r| r.emoji == emoji && r.users.contains(&user))
+                    {
+                        match m.reactions.iter_mut().find(|r| r.emoji == emoji) {
+                            Some(r) => r.users.push(user.clone()),
+                            None => m.reactions.push(Reaction {
+                                emoji: emoji.clone(),
+                                users: vec![user.clone()],
+                            }),
+                        }
+                        events.push(Event::Reaction {
+                            channel,
+                            id: m.id.clone(),
+                            emoji,
+                            user,
+                            added: true,
+                        });
+                    }
+                }
+            }
+            // Someone changes presence now and then.
+            if self.rng.below(3) == 0 {
+                let i = self.rng.below(self.users.len());
+                if self.users[i].id != self.me.id {
+                    let p = *self.rng.pick(&[
+                        Presence::Online,
+                        Presence::Idle,
+                        Presence::Offline,
+                        Presence::Dnd,
+                    ]);
+                    self.users[i].presence = p;
+                    events.push(Event::PresenceChanged {
+                        user: self.users[i].id.clone(),
+                        presence: p,
+                    });
+                }
+            }
+        }
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.scheduled)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.scheduled = later;
+        for (_, s) in due {
+            match s {
+                Scheduled::Typing { channel, user } => events.push(Event::Typing { channel, user }),
+                Scheduled::Post {
+                    channel,
+                    user,
+                    content,
+                } => {
+                    events.push(Event::MessageNew(self.post(&channel, &user, content, now)));
+                }
+            }
+        }
+        events
+    }
+}
+
+pub struct MockBackend {
+    state: Arc<Mutex<State>>,
+}
+
+impl MockBackend {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(seed(now_ms()))),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn latency(&self) {
+        let ms = 60 + self.lock().rng.below(220) as u64;
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
+fn err<T>(msg: &str) -> Result<T, BackendError> {
+    Err(BackendError(msg.to_owned()))
+}
+
+impl Backend for MockBackend {
+    fn login_status(&self) -> Fut<'_, LoginStatus> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            Ok(if s.signed_in {
+                LoginStatus::SignedIn(s.me.clone())
+            } else {
+                LoginStatus::SignedOut
+            })
+        })
+    }
+
+    fn start_login(&self, _server: Option<String>) -> Fut<'_, User> {
+        Box::pin(async move {
+            // Pretend the browser round trip takes a moment.
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            let mut s = self.lock();
+            s.signed_in = true;
+            Ok(s.me.clone())
+        })
+    }
+
+    fn logout(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            self.lock().signed_in = false;
+            Ok(())
+        })
+    }
+
+    fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().sessions.clone())
+        })
+    }
+
+    fn revoke_session(&self, id: SessionId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            if s.sessions.iter().any(|x| x.id == id && x.current) {
+                return err("You cannot revoke the session you are using.");
+            }
+            s.sessions.retain(|x| x.id != id);
+            Ok(())
+        })
+    }
+
+    fn list_communities(&self) -> Fut<'_, Vec<Community>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self
+                .lock()
+                .communities
+                .iter()
+                .map(|d| d.community.clone())
+                .collect())
+        })
+    }
+
+    fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            s.communities
+                .iter()
+                .find(|d| d.community.id == id)
+                .cloned()
+                .ok_or_else(|| BackendError("Community not found".into()))
+        })
+    }
+
+    fn list_dms(&self) -> Fut<'_, Vec<DmChannel>> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut dms = self.lock().dms.clone();
+            dms.sort_by_key(|d| std::cmp::Reverse(d.last_activity));
+            Ok(dms)
+        })
+    }
+
+    fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let participants: Vec<User> = users.iter().map(|u| s.user(&u.0)).collect();
+            if let Some(d) = s.dms.iter().find(|d| {
+                d.participants.len() == participants.len()
+                    && participants
+                        .iter()
+                        .all(|p| d.participants.iter().any(|q| q.id == p.id))
+            }) {
+                return Ok(d.clone());
+            }
+            let dm = DmChannel {
+                id: ChannelId::new(s.id("dm")),
+                participants,
+                name: None,
+                unread: 0,
+                last_activity: now_ms(),
+            };
+            s.dms.push(dm.clone());
+            Ok(dm)
+        })
+    }
+
+    fn load_messages(
+        &self,
+        channel: ChannelId,
+        before: Option<MessageId>,
+        limit: usize,
+    ) -> Fut<'_, MessagePage> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let all = s.messages.get(&channel).map_or(&[][..], Vec::as_slice);
+            let end = match before {
+                Some(id) => all.iter().position(|m| m.id == id).unwrap_or(all.len()),
+                None => all.len(),
+            };
+            let start = end.saturating_sub(limit);
+            Ok(MessagePage {
+                messages: all[start..end].to_vec(),
+                has_more: start > 0,
+            })
+        })
+    }
+
+    fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message> {
+        Box::pin(async move {
+            self.latency().await;
+            if msg.content.contains("/fail") {
+                return err("The server could not be reached.");
+            }
+            let mut s = self.lock();
+            let now = now_ms();
+            let me = s.me.id.clone();
+            let reply_to = msg.reply_to.as_ref().and_then(|id| {
+                let m = s.messages.get(&msg.channel)?.iter().find(|m| &m.id == id)?;
+                Some(ReplyRef {
+                    id: id.clone(),
+                    author: m.author.clone(),
+                    snippet: crate::state::snippet(&m.content),
+                })
+            });
+            let id = MessageId::new(s.id("m"));
+            let sent = Message {
+                id,
+                channel: msg.channel.clone(),
+                author: me,
+                content: msg.content,
+                timestamp: now,
+                edited: false,
+                reply_to,
+                reactions: vec![],
+                attachments: msg.attachments,
+                delivery: Delivery::Sent,
+            };
+            s.messages
+                .entry(msg.channel.clone())
+                .or_default()
+                .push(sent.clone());
+            // A DM partner answers.
+            let partners: Vec<UserId> = s
+                .dms
+                .iter_mut()
+                .find(|d| d.id == msg.channel)
+                .map(|d| {
+                    d.last_activity = now;
+                    d.participants.iter().map(|u| u.id.clone()).collect()
+                })
+                .unwrap_or_default();
+            if !partners.is_empty() {
+                let user = partners[s.rng.below(partners.len())].clone();
+                let content = (*s.rng.pick(REPLIES)).to_owned();
+                s.scheduled.push((
+                    now + 900,
+                    Scheduled::Typing {
+                        channel: msg.channel.clone(),
+                        user: user.clone(),
+                    },
+                ));
+                s.scheduled.push((
+                    now + 3_200,
+                    Scheduled::Post {
+                        channel: msg.channel,
+                        user,
+                        content,
+                    },
+                ));
+            }
+            Ok(sent)
+        })
+    }
+
+    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let m = s
+                .messages
+                .get_mut(&channel)
+                .and_then(|v| v.iter_mut().find(|m| m.id == id))
+                .ok_or_else(|| BackendError("Message not found".into()))?;
+            m.content = content;
+            m.edited = true;
+            Ok(())
+        })
+    }
+
+    fn delete_message(&self, channel: ChannelId, id: MessageId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            if let Some(v) = self.lock().messages.get_mut(&channel) {
+                v.retain(|m| m.id != id);
+            }
+            Ok(())
+        })
+    }
+
+    fn set_reaction(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        added: bool,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let me = s.me.id.clone();
+            if let Some(m) = s
+                .messages
+                .get_mut(&channel)
+                .and_then(|v| v.iter_mut().find(|m| m.id == id))
+            {
+                match (m.reactions.iter().position(|r| r.emoji == emoji), added) {
+                    (Some(i), true) => m.reactions[i].users.push(me),
+                    (None, true) => m.reactions.push(Reaction {
+                        emoji,
+                        users: vec![me],
+                    }),
+                    (Some(i), false) => {
+                        m.reactions[i].users.retain(|u| u != &me);
+                        if m.reactions[i].users.is_empty() {
+                            m.reactions.remove(i);
+                        }
+                    }
+                    (None, false) => {}
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let size = std::fs::metadata(&path).map_or(48_213, |m| m.len());
+            let mime = match path.extension().and_then(|e| e.to_str()) {
+                Some("png") => "image/png",
+                Some("jpg" | "jpeg") => "image/jpeg",
+                Some("pdf") => "application/pdf",
+                Some("txt" | "md") => "text/plain",
+                _ => "application/octet-stream",
+            };
+            Ok(Attachment {
+                name,
+                size,
+                mime: mime.to_owned(),
+            })
+        })
+    }
+
+    fn send_typing(&self, _channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_presence(&self, presence: Presence) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().me.presence = presence;
+            Ok(())
+        })
+    }
+
+    fn mark_read(&self, channel: ChannelId, _up_to: MessageId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            if let Some(ch) = s.channel_mut(&channel) {
+                ch.unread = 0;
+                ch.mentions = 0;
+            } else if let Some(d) = s.dms.iter_mut().find(|d| d.id == channel) {
+                d.unread = 0;
+            }
+            Ok(())
+        })
+    }
+
+    fn create_community(&self, name: String) -> Fut<'_, Community> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return err("Give the community a name.");
+            }
+            let mut s = self.lock();
+            let community = Community {
+                id: CommunityId::new(s.id("g")),
+                name,
+            };
+            let me = s.me.clone();
+            let ch = Channel {
+                id: ChannelId::new(s.id("c")),
+                name: "general".into(),
+                topic: "Say hello".into(),
+                unread: 0,
+                mentions: 0,
+            };
+            let detail = CommunityDetail {
+                community: community.clone(),
+                categories: vec![Category {
+                    id: CategoryId::new(s.id("cat")),
+                    name: "Text".into(),
+                    channels: vec![ch],
+                }],
+                roles: vec![admin_role(&community.id)],
+                members: vec![Member {
+                    user: me.id.clone(),
+                    role: RoleId::new(format!("{}-admin", community.id)),
+                }],
+                users: vec![me],
+            };
+            s.communities.push(detail);
+            Ok(community)
+        })
+    }
+
+    fn create_channel(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+    ) -> Fut<'_, Channel> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = name.trim().to_lowercase().replace(' ', "-");
+            if name.is_empty() {
+                return err("Give the channel a name.");
+            }
+            let mut s = self.lock();
+            let ch = Channel {
+                id: ChannelId::new(s.id("c")),
+                name,
+                topic,
+                unread: 0,
+                mentions: 0,
+            };
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            let cat = match category {
+                Some(id) => d.categories.iter_mut().find(|c| c.id == id),
+                None => d.categories.first_mut(),
+            }
+            .ok_or_else(|| BackendError("Category not found".into()))?;
+            cat.channels.push(ch.clone());
+            Ok(ch)
+        })
+    }
+
+    fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let code = format!("hm-{:06x}", s.rng.next() & 0xff_ffff);
+            s.invites.insert(code.clone(), community.clone());
+            Ok(Invite { code, community })
+        })
+    }
+
+    fn accept_invite(&self, code: String) -> Fut<'_, Community> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let code = code.trim().to_owned();
+            if let Some(d) = s.joinable.remove(&code) {
+                let c = d.community.clone();
+                s.communities.push(d);
+                return Ok(c);
+            }
+            match s.invites.get(&code).cloned() {
+                Some(id) => s
+                    .communities
+                    .iter()
+                    .find(|d| d.community.id == id)
+                    .map(|d| d.community.clone())
+                    .ok_or_else(|| BackendError("Invite expired.".into())),
+                None => err("That invite does not exist or has expired."),
+            }
+        })
+    }
+
+    fn events(&self) -> BoxStream<'static, Event> {
+        let state = Arc::clone(&self.state);
+        stream::unfold(state, |state| async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let events = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick(now_ms());
+            Some((stream::iter(events), state))
+        })
+        .flatten()
+        .boxed()
+    }
+}
+
+// ---- seed data ----
+
+const AMBIENT: &[&str] = &[
+    "Has anyone looked at the new build yet?",
+    "I just pushed a fix for that, give it a try.",
+    "lol that is exactly what happened to me last week",
+    "Does anybody have a good recommendation for a standing desk?",
+    "@Sam can you take a look at my draft when you have a minute?",
+    "Meeting notes are up in the wiki.",
+    "Coffee machine is broken again. Send help.",
+    "I think we should split that into two PRs.",
+    "Nice, that works on my machine too.",
+    "Reminder: the maintenance window starts at 22:00.",
+    "TIL you can pipe that through sort -u. Mind blown.",
+    "Who is joining the game night on Friday?",
+    "Anyone else seeing the flaky test on CI?",
+];
+
+const REPLIES: &[&str] = &[
+    "Haha, yes!",
+    "Give me a few minutes, I will get back to you.",
+    "Sounds good to me.",
+    "Oh, that is interesting. Tell me more?",
+    "I was just about to write the same thing.",
+    "Let us talk about it tomorrow.",
+];
+
+const PAST: &[&str] = &[
+    "Morning everyone!",
+    "Did the deploy go through?",
+    "Yes, all green on my side.",
+    "I will have a look at the issue this afternoon.",
+    "Can someone review my change? It is small, I promise.",
+    "Looks good, merging.",
+    "That is a fair point, I had not considered it.",
+    "We should write that down somewhere.",
+    "Did you see the announcement?",
+    "Thanks, that helped a lot!",
+    "I am out for lunch, back in 30.",
+    "Quick question about the roadmap: are we still targeting the end of the month?",
+    "Works for me.",
+    "Let me check and get back to you.",
+    "Great idea, let us try it.",
+    "Heads up, I am restarting the staging server in five minutes.",
+    "This is the third time this week. We need a proper fix.",
+    "Agreed, filing a ticket now.",
+    "Happy Friday, folks.",
+    "Here is the link to the document I mentioned.",
+];
+
+fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User {
+    User {
+        id: UserId::new(format!("u-{id}")),
+        name: name.to_owned(),
+        handle: format!("{id}@harmony.example"),
+        presence,
+        status: status.map(str::to_owned),
+    }
+}
+
+fn admin_role(g: &CommunityId) -> Role {
+    Role {
+        id: RoleId::new(format!("{g}-admin")),
+        name: "Admin".into(),
+        color: [237, 112, 112],
+        rank: 3,
+        hoisted: true,
+    }
+}
+
+fn roles(g: &str) -> Vec<Role> {
+    vec![
+        Role {
+            id: RoleId::new(format!("{g}-admin")),
+            name: "Admin".into(),
+            color: [237, 112, 112],
+            rank: 3,
+            hoisted: true,
+        },
+        Role {
+            id: RoleId::new(format!("{g}-mod")),
+            name: "Moderator".into(),
+            color: [96, 190, 150],
+            rank: 2,
+            hoisted: true,
+        },
+        Role {
+            id: RoleId::new(format!("{g}-member")),
+            name: "Member".into(),
+            color: [190, 196, 210],
+            rank: 1,
+            hoisted: false,
+        },
+    ]
+}
+
+fn seed(now: Millis) -> State {
+    let me = user("sam", "Sam", Presence::Online, Some("Writing docs"));
+    let users = vec![
+        me.clone(),
+        user("ada", "Ada", Presence::Online, Some("Compiling...")),
+        user("bob", "Bob", Presence::Idle, None),
+        user("carol", "Carol", Presence::Online, None),
+        user(
+            "dmitri",
+            "Dmitri",
+            Presence::Dnd,
+            Some("Heads down until 15:00"),
+        ),
+        user("eve", "Eve", Presence::Offline, None),
+        user("farid", "Farid", Presence::Online, None),
+        user(
+            "grace",
+            "Grace",
+            Presence::Idle,
+            Some("At the climbing gym"),
+        ),
+        user("hiro", "Hiro", Presence::Offline, None),
+        user("ines", "Ines", Presence::Online, None),
+        user("jonas", "Jonas", Presence::Offline, None),
+    ];
+
+    struct Spec<'a> {
+        id: &'a str,
+        name: &'a str,
+        members: &'a [(&'a str, &'a str)],
+        cats: &'a [(&'a str, &'a [(&'a str, &'a str)])],
+    }
+    let specs = [
+        Spec {
+            id: "g-hq",
+            name: "Harmony HQ",
+            members: &[
+                ("sam", "admin"),
+                ("ada", "admin"),
+                ("bob", "mod"),
+                ("carol", "mod"),
+                ("dmitri", "member"),
+                ("eve", "member"),
+                ("farid", "member"),
+                ("grace", "member"),
+                ("ines", "member"),
+            ],
+            cats: &[
+                (
+                    "Welcome",
+                    &[
+                        ("welcome", "Start here"),
+                        ("announcements", "News from the team"),
+                    ],
+                ),
+                (
+                    "Chat",
+                    &[
+                        ("general", "Talk about anything"),
+                        ("random", "Memes, links and everything else"),
+                        ("dev", "Building Harmony"),
+                    ],
+                ),
+                ("Help", &[("support", "Ask questions, get answers")]),
+            ],
+        },
+        Spec {
+            id: "g-rust",
+            name: "Rustaceans",
+            members: &[
+                ("sam", "mod"),
+                ("ada", "admin"),
+                ("farid", "mod"),
+                ("hiro", "member"),
+                ("ines", "member"),
+                ("jonas", "member"),
+                ("carol", "member"),
+            ],
+            cats: &[
+                (
+                    "Text",
+                    &[
+                        ("general", "All things Rust"),
+                        ("showcase", "Show off your crates"),
+                        ("help", "Borrow checker therapy"),
+                    ],
+                ),
+                (
+                    "Off-topic",
+                    &[
+                        ("memes", "Ferris approved"),
+                        ("music", "What are you listening to?"),
+                    ],
+                ),
+            ],
+        },
+        Spec {
+            id: "g-games",
+            name: "Game Night",
+            members: &[
+                ("sam", "member"),
+                ("bob", "admin"),
+                ("grace", "mod"),
+                ("dmitri", "member"),
+                ("jonas", "member"),
+                ("eve", "member"),
+            ],
+            cats: &[
+                ("Lobby", &[("lobby", "Find a party")]),
+                (
+                    "Games",
+                    &[("minecraft", "Blocks"), ("chess", "Daily puzzle at 18:00")],
+                ),
+            ],
+        },
+    ];
+
+    let mut s = State {
+        me: me.clone(),
+        // HARMONY_MOCK_SIGNED_IN=1 skips the login screen (handy for screenshots and tests).
+        signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
+        users: users.clone(),
+        communities: vec![],
+        joinable: HashMap::new(),
+        dms: vec![],
+        messages: HashMap::new(),
+        sessions: vec![
+            SessionInfo {
+                id: SessionId::new("s1"),
+                device: "Harmony Desktop on Linux".into(),
+                location: "Berlin, DE".into(),
+                last_active: now,
+                current: true,
+            },
+            SessionInfo {
+                id: SessionId::new("s2"),
+                device: "Firefox on Windows".into(),
+                location: "Hamburg, DE".into(),
+                last_active: now - 5 * HOUR,
+                current: false,
+            },
+            SessionInfo {
+                id: SessionId::new("s3"),
+                device: "Harmony Web on Android".into(),
+                location: "Berlin, DE".into(),
+                last_active: now - 3 * 24 * HOUR,
+                current: false,
+            },
+        ],
+        invites: HashMap::new(),
+        scheduled: vec![],
+        next_ambient: now + 6_000,
+        next_id: 1000,
+        rng: Rng(0x9e37_79b9_7f4a_7c15),
+    };
+
+    let find = |id: &str| {
+        users
+            .iter()
+            .find(|u| u.id.0 == format!("u-{id}"))
+            .cloned()
+            .unwrap_or_else(|| me.clone())
+    };
+    let build = |s: &mut State, spec: &Spec<'_>| -> CommunityDetail {
+        let categories: Vec<Category> = spec
+            .cats
+            .iter()
+            .map(|(cat, chans)| Category {
+                id: CategoryId::new(format!("{}-{}", spec.id, cat.to_lowercase())),
+                name: (*cat).to_owned(),
+                channels: chans
+                    .iter()
+                    .map(|(n, t)| Channel {
+                        id: ChannelId::new(format!("{}-{n}", spec.id)),
+                        name: (*n).to_owned(),
+                        topic: (*t).to_owned(),
+                        unread: 0,
+                        mentions: 0,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let member_ids: Vec<UserId> = spec
+            .members
+            .iter()
+            .map(|(u, _)| UserId::new(format!("u-{u}")))
+            .collect();
+        for ch in categories.iter().flat_map(|c| c.channels.iter()) {
+            let hist = history(&mut s.rng, &ch.id, &member_ids, now);
+            s.messages.insert(ch.id.clone(), hist);
+        }
+        CommunityDetail {
+            community: Community {
+                id: CommunityId::new(spec.id),
+                name: spec.name.to_owned(),
+            },
+            categories,
+            roles: roles(spec.id),
+            members: spec
+                .members
+                .iter()
+                .map(|(u, r)| Member {
+                    user: UserId::new(format!("u-{u}")),
+                    role: RoleId::new(format!("{}-{r}", spec.id)),
+                })
+                .collect(),
+            users: spec.members.iter().map(|(u, _)| find(u)).collect(),
+        }
+    };
+    for spec in &specs {
+        let d = build(&mut s, spec);
+        s.communities.push(d);
+    }
+    // A few unread markers, one mention.
+    for (ch, n, m) in [
+        ("g-hq-announcements", 1, 0),
+        ("g-hq-dev", 4, 1),
+        ("g-rust-showcase", 2, 0),
+    ] {
+        if let Some(c) = s.channel_mut(&ChannelId::new(ch)) {
+            c.unread = n;
+            c.mentions = m;
+        }
+    }
+
+    // A community reachable through an invite.
+    let cafe = Spec {
+        id: "g-cafe",
+        name: "Open Source Cafe",
+        members: &[("ada", "admin"), ("hiro", "member"), ("ines", "member")],
+        cats: &[("Text", &[("lounge", "Pull up a chair")])],
+    };
+    let d = build(&mut s, &cafe);
+    s.joinable.insert("cafe-2026".to_owned(), d);
+
+    // DMs and a group DM.
+    let dm = |id: &str, names: &[&str], name: Option<&str>, unread: u32, ago: Millis| DmChannel {
+        id: ChannelId::new(id),
+        participants: names.iter().map(|n| find(n)).collect(),
+        name: name.map(str::to_owned),
+        unread,
+        last_activity: now - ago,
+    };
+    s.dms = vec![
+        dm("dm-ada", &["ada"], None, 2, 12 * MIN),
+        dm("dm-bob", &["bob"], None, 0, 3 * HOUR),
+        dm("dm-grace", &["grace"], None, 0, 26 * HOUR),
+        dm(
+            "dm-trip",
+            &["carol", "farid", "ines"],
+            Some("Weekend trip"),
+            0,
+            5 * HOUR,
+        ),
+    ];
+    for (id, who, ago) in [
+        ("dm-ada", "u-ada", 40 * MIN),
+        ("dm-bob", "u-bob", 4 * HOUR),
+        ("dm-grace", "u-grace", 27 * HOUR),
+        ("dm-trip", "u-carol", 6 * HOUR),
+    ] {
+        let ch = ChannelId::new(id);
+        let mut v = vec![];
+        let who = UserId::new(who);
+        let lines = [
+            "Hey, got a minute?",
+            "Sure, what is up?",
+            "Just wanted to check the plan for tomorrow.",
+            "Ten o'clock works for me.",
+        ];
+        for (i, l) in lines.iter().enumerate() {
+            let author = if i % 2 == 0 {
+                who.clone()
+            } else {
+                me.id.clone()
+            };
+            v.push(Message {
+                id: MessageId::new(format!("{id}-{i}")),
+                channel: ch.clone(),
+                author,
+                content: (*l).to_owned(),
+                timestamp: now - ago + i as Millis * MIN,
+                edited: false,
+                reply_to: None,
+                reactions: vec![],
+                attachments: vec![],
+                delivery: Delivery::Sent,
+            });
+        }
+        if id == "dm-ada" {
+            for (i, l) in [
+                "Also: did you see the new design?",
+                "I think the sidebar looks great.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                v.push(Message {
+                    id: MessageId::new(format!("{id}-x{i}")),
+                    channel: ch.clone(),
+                    author: who.clone(),
+                    content: (*l).to_owned(),
+                    timestamp: now - 12 * MIN + i as Millis * MIN,
+                    edited: false,
+                    reply_to: None,
+                    reactions: vec![],
+                    attachments: vec![],
+                    delivery: Delivery::Sent,
+                });
+            }
+        }
+        if id == "dm-grace" {
+            v[1].delivery = Delivery::Problem("This message could not be decrypted.".to_owned());
+            v[1].content = String::new();
+        }
+        s.messages.insert(ch, v);
+    }
+    s
+}
+
+/// Generates a few days of history for a channel, oldest first.
+fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) -> Vec<Message> {
+    let count = 90 + rng.below(40);
+    let mut out: Vec<Message> = Vec::with_capacity(count);
+    // Walk backwards in time, then reverse.
+    let mut t = now - 20 * MIN;
+    for i in 0..count {
+        let author = rng.pick(members).clone();
+        // Messages from the same person tend to cluster.
+        let burst = i > 0 && rng.below(3) == 0;
+        let author = if burst {
+            out.last().map_or(author.clone(), |m| m.author.clone())
+        } else {
+            author
+        };
+        let gap = if burst {
+            20_000 + rng.below(90_000) as Millis
+        } else {
+            2 * MIN + rng.below(70) as Millis * MIN
+        };
+        let mut content = (*rng.pick(PAST)).to_owned();
+        if rng.below(12) == 0 {
+            content.push_str("\nSecond line with a bit more detail so the layout wraps nicely when the window is narrow.");
+        }
+        let mut m = Message {
+            id: MessageId::new(format!("{channel}-h{i}")),
+            channel: channel.clone(),
+            author,
+            content,
+            timestamp: t,
+            edited: rng.below(15) == 0,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: Delivery::Sent,
+        };
+        if rng.below(8) == 0 {
+            let n = 1 + rng.below(3);
+            m.reactions.push(Reaction {
+                emoji: (*rng.pick(&["+1", "★", "✓", "☺"])).to_owned(),
+                users: (0..n)
+                    .map(|_| rng.pick(members).clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            });
+        }
+        if rng.below(20) == 0 {
+            m.attachments.push(Attachment {
+                name: (*rng.pick(&["notes.pdf", "screenshot.png", "build-log.txt"])).to_owned(),
+                size: 10_000 + rng.below(900_000) as u64,
+                mime: "application/octet-stream".into(),
+            });
+        }
+        t -= gap;
+        out.push(m);
+    }
+    out.reverse();
+    // Replies to the previous distinct message.
+    for i in 3..out.len() {
+        if rng.below(10) == 0 {
+            let target = out[i - 2 - rng.below(2)].clone();
+            out[i].reply_to = Some(ReplyRef {
+                id: target.id,
+                author: target.author,
+                snippet: crate::state::snippet(&target.content),
+            });
+        }
+    }
+    out
+}

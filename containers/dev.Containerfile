@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Harmony contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Development and CI toolchain: Rust, the WASM target, Node and reuse.
+# Development and CI toolchain: Rust, the WASM target, Node and reuse, plus the
+# system libraries the iced desktop client (crates/harmony-desktop) builds against.
 FROM docker.io/library/node:26-bookworm-slim AS node
 
 FROM docker.io/library/rust:1.100.1-bookworm
@@ -12,7 +13,11 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && rustup component add rustfmt clippy \
     && rustup target add wasm32-unknown-unknown \
     && apt-get update \
-    && apt-get install -y --no-install-recommends python3-venv \
+    && apt-get install -y --no-install-recommends python3-venv pkg-config \
+        libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
+        libxrandr-dev libxi-dev libxcb1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
+        libxcb-render0-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+        libvulkan-dev libgl1-mesa-dev \
     && python3 -m venv /opt/reuse \
     && /opt/reuse/bin/pip install --no-cache-dir reuse==6.3.0 \
     && ln -s /opt/reuse/bin/reuse /usr/local/bin/reuse \

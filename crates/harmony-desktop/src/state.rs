@@ -1,0 +1,970 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Pure application state and its transitions. Nothing here touches iced or the backend:
+//! methods mutate the model and return [`Effect`]s that the app turns into backend calls.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::backend::{
+    Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
+    CommunityId, Delivery, DmChannel, Event, Message, MessageId, MessagePage, Millis,
+    OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId,
+};
+
+/// Messages from the same author closer together than this share a header.
+pub const GROUP_WINDOW_MS: Millis = 7 * 60_000;
+/// How long a "typing" notice stays visible without a refresh.
+pub const TYPING_TTL_MS: Millis = 6_000;
+/// Minimum gap between our own typing notices.
+pub const TYPING_SEND_INTERVAL_MS: Millis = 3_000;
+const DAY_MS: Millis = 86_400_000;
+
+// ---- dates ----
+
+/// Days since the Unix epoch for a timestamp, in the local day given by `offset_min`.
+pub fn day_number(ts: Millis, offset_min: i32) -> i64 {
+    (ts + Millis::from(offset_min) * 60_000).div_euclid(DAY_MS)
+}
+
+/// Gregorian (year, month, day) for a day number since 1970-01-01.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
+    let m = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+pub fn format_day(day: i64, today: i64) -> String {
+    match today - day {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        _ => {
+            let (y, m, d) = civil_from_days(day);
+            format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+        }
+    }
+}
+
+pub fn format_time(ts: Millis, offset_min: i32) -> String {
+    let ms = (ts + Millis::from(offset_min) * 60_000).rem_euclid(DAY_MS);
+    format!("{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60)
+}
+
+/// "5 minutes ago" style label.
+pub fn format_ago(now: Millis, then: Millis) -> String {
+    let secs = ((now - then) / 1000).max(0);
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match secs {
+        0..=44 => "just now".to_owned(),
+        45..=3_599 => plural((secs + 30) / 60, "minute"),
+        3_600..=86_399 => plural(secs / 3_600, "hour"),
+        _ => plural(secs / 86_400, "day"),
+    }
+}
+
+// ---- timeline ----
+
+/// A row of the rendered timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Day(i64),
+    Message { index: usize, header: bool },
+}
+
+/// Inserts day separators and decides which messages start a new author group.
+pub fn group_messages(messages: &[Message], offset_min: i32) -> Vec<Item> {
+    let mut items = Vec::with_capacity(messages.len() + 4);
+    let mut prev: Option<(&Message, i64)> = None;
+    for (index, m) in messages.iter().enumerate() {
+        let day = day_number(m.timestamp, offset_min);
+        let new_day = prev.is_none_or(|(_, d)| d != day);
+        if new_day {
+            items.push(Item::Day(day));
+        }
+        let header = new_day
+            || m.reply_to.is_some()
+            || prev.is_none_or(|(p, _)| {
+                p.author != m.author || m.timestamp - p.timestamp >= GROUP_WINDOW_MS
+            });
+        items.push(Item::Message { index, header });
+        prev = Some((m, day));
+    }
+    items
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Timeline {
+    /// Oldest first.
+    pub messages: Vec<Message>,
+    pub has_more: bool,
+    pub loading_older: bool,
+    pub loaded: bool,
+}
+
+impl Timeline {
+    pub fn apply_initial(&mut self, page: MessagePage) {
+        // Keep anything that arrived (or is pending) while the page was loading.
+        let extra: Vec<Message> = std::mem::take(&mut self.messages)
+            .into_iter()
+            .filter(|m| !page.messages.iter().any(|p| p.id == m.id))
+            .collect();
+        self.messages = page.messages;
+        self.messages.extend(extra);
+        self.has_more = page.has_more;
+        self.loaded = true;
+    }
+
+    /// Returns the id to page before, or `None` if nothing should be requested now.
+    pub fn begin_load_older(&mut self) -> Option<MessageId> {
+        if !self.loaded || !self.has_more || self.loading_older {
+            return None;
+        }
+        let first = self
+            .messages
+            .iter()
+            .find(|m| m.delivery != Delivery::Sending)?;
+        self.loading_older = true;
+        Some(first.id.clone())
+    }
+
+    pub fn apply_older(&mut self, page: MessagePage) {
+        let mut older: Vec<Message> = page
+            .messages
+            .into_iter()
+            .filter(|p| !self.messages.iter().any(|m| m.id == p.id))
+            .collect();
+        older.append(&mut self.messages);
+        self.messages = older;
+        self.has_more = page.has_more;
+        self.loading_older = false;
+    }
+
+    pub fn older_failed(&mut self) {
+        self.loading_older = false;
+    }
+
+    /// Returns `false` if the message was already present.
+    pub fn push_incoming(&mut self, msg: Message) -> bool {
+        if self.messages.iter().any(|m| m.id == msg.id) {
+            return false;
+        }
+        self.messages.push(msg);
+        true
+    }
+
+    pub fn push_pending(&mut self, msg: Message) {
+        self.messages.push(msg);
+    }
+
+    /// Replaces the optimistic copy `client_id` with the stored message.
+    pub fn reconcile(&mut self, client_id: &MessageId, mut sent: Message) {
+        sent.delivery = Delivery::Sent;
+        let already = self.messages.iter().any(|m| m.id == sent.id);
+        let Some(pos) = self.messages.iter().position(|m| &m.id == client_id) else {
+            if !already {
+                self.messages.push(sent);
+            }
+            return;
+        };
+        if already {
+            self.messages.remove(pos);
+        } else {
+            self.messages[pos] = sent;
+        }
+    }
+
+    pub fn mark_failed(&mut self, client_id: &MessageId, reason: String) {
+        if let Some(m) = self.messages.iter_mut().find(|m| &m.id == client_id) {
+            m.delivery = Delivery::Failed(reason);
+        }
+    }
+
+    pub fn restart_send(&mut self, client_id: &MessageId) {
+        if let Some(m) = self.messages.iter_mut().find(|m| &m.id == client_id) {
+            m.delivery = Delivery::Sending;
+        }
+    }
+
+    pub fn set_delivery(&mut self, id: &MessageId, delivery: Delivery) {
+        if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
+            m.delivery = delivery;
+        }
+    }
+
+    pub fn edit(&mut self, id: &MessageId, content: String) {
+        if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
+            m.content = content;
+            m.edited = true;
+        }
+    }
+
+    pub fn delete(&mut self, id: &MessageId) {
+        self.messages.retain(|m| &m.id != id);
+    }
+
+    pub fn get(&self, id: &MessageId) -> Option<&Message> {
+        self.messages.iter().find(|m| &m.id == id)
+    }
+
+    /// Applies a reaction change; idempotent. Returns whether anything changed.
+    pub fn apply_reaction(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        user: &UserId,
+        added: bool,
+    ) -> bool {
+        let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) else {
+            return false;
+        };
+        let pos = m.reactions.iter().position(|r| r.emoji == emoji);
+        match (pos, added) {
+            (Some(i), true) if !m.reactions[i].users.contains(user) => {
+                m.reactions[i].users.push(user.clone());
+                true
+            }
+            (None, true) => {
+                m.reactions.push(Reaction {
+                    emoji: emoji.to_owned(),
+                    users: vec![user.clone()],
+                });
+                true
+            }
+            (Some(i), false) if m.reactions[i].users.contains(user) => {
+                m.reactions[i].users.retain(|u| u != user);
+                if m.reactions[i].users.is_empty() {
+                    m.reactions.remove(i);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Toggles `user`'s reaction. Returns the new state (`true` = now reacted).
+    pub fn toggle_reaction(&mut self, id: &MessageId, emoji: &str, user: &UserId) -> Option<bool> {
+        let m = self.get(id)?;
+        let has = m
+            .reactions
+            .iter()
+            .any(|r| r.emoji == emoji && r.users.contains(user));
+        self.apply_reaction(id, emoji, user, !has);
+        Some(!has)
+    }
+}
+
+// ---- typing ----
+
+#[derive(Debug, Default)]
+struct Typing {
+    seen: HashMap<(ChannelId, UserId), Millis>,
+}
+
+pub fn typing_text(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [a] => Some(format!("{a} is typing...")),
+        [a, b] => Some(format!("{a} and {b} are typing...")),
+        _ => Some("Several people are typing...".to_owned()),
+    }
+}
+
+// ---- navigation ----
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Nav {
+    Home,
+    Dm(ChannelId),
+    Channel(CommunityId, ChannelId),
+}
+
+/// Work the app must do after a state transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    LoadMessages {
+        channel: ChannelId,
+        before: Option<MessageId>,
+    },
+    LoadCommunity(CommunityId),
+    MarkRead {
+        channel: ChannelId,
+        up_to: MessageId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberGroup {
+    pub title: String,
+    pub color: Option<[u8; 3]>,
+    pub members: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitcherHit {
+    pub label: String,
+    pub context: String,
+    pub target: Nav,
+}
+
+pub struct Chat {
+    pub me: User,
+    users: HashMap<UserId, User>,
+    pub communities: Vec<Community>,
+    details: HashMap<CommunityId, CommunityDetail>,
+    pub dms: Vec<DmChannel>,
+    timelines: HashMap<ChannelId, Timeline>,
+    pub nav: Nav,
+    last_channel: HashMap<CommunityId, ChannelId>,
+    collapsed: HashSet<CategoryId>,
+    typing: Typing,
+    last_typing_sent: Option<Millis>,
+    next_local: u64,
+}
+
+impl Chat {
+    pub fn new(me: User) -> Self {
+        let mut users = HashMap::new();
+        users.insert(me.id.clone(), me.clone());
+        Self {
+            me,
+            users,
+            communities: vec![],
+            details: HashMap::new(),
+            dms: vec![],
+            timelines: HashMap::new(),
+            nav: Nav::Home,
+            last_channel: HashMap::new(),
+            collapsed: HashSet::new(),
+            typing: Typing::default(),
+            last_typing_sent: None,
+            next_local: 1,
+        }
+    }
+
+    // -- data in --
+
+    pub fn set_communities(&mut self, list: Vec<Community>) {
+        self.communities = list;
+    }
+
+    pub fn add_community(&mut self, c: Community) {
+        if !self.communities.iter().any(|x| x.id == c.id) {
+            self.communities.push(c);
+        }
+    }
+
+    pub fn set_detail(&mut self, detail: CommunityDetail) {
+        for u in &detail.users {
+            self.users.insert(u.id.clone(), u.clone());
+        }
+        // Unread counters are local state once loaded; keep them across refreshes.
+        let old = self.details.get(&detail.community.id);
+        let mut detail = detail;
+        if let Some(old) = old {
+            for ch in detail
+                .categories
+                .iter_mut()
+                .flat_map(|c| c.channels.iter_mut())
+            {
+                if let Some(prev) = old
+                    .categories
+                    .iter()
+                    .flat_map(|c| c.channels.iter())
+                    .find(|p| p.id == ch.id)
+                {
+                    ch.unread = prev.unread;
+                    ch.mentions = prev.mentions;
+                }
+            }
+        }
+        self.details.insert(detail.community.id.clone(), detail);
+    }
+
+    pub fn set_dms(&mut self, dms: Vec<DmChannel>) {
+        for u in dms.iter().flat_map(|d| d.participants.iter()) {
+            self.users.insert(u.id.clone(), u.clone());
+        }
+        self.dms = dms;
+    }
+
+    pub fn add_dm(&mut self, dm: DmChannel) {
+        for u in &dm.participants {
+            self.users.insert(u.id.clone(), u.clone());
+        }
+        if !self.dms.iter().any(|d| d.id == dm.id) {
+            self.dms.insert(0, dm);
+        }
+    }
+
+    // -- lookups --
+
+    pub fn user(&self, id: &UserId) -> Option<&User> {
+        self.users.get(id)
+    }
+
+    pub fn user_name(&self, id: &UserId) -> String {
+        self.users
+            .get(id)
+            .map_or_else(|| "Unknown user".to_owned(), |u| u.name.clone())
+    }
+
+    pub fn detail(&self, id: &CommunityId) -> Option<&CommunityDetail> {
+        self.details.get(id)
+    }
+
+    pub fn timeline(&self, id: &ChannelId) -> Option<&Timeline> {
+        self.timelines.get(id)
+    }
+
+    pub fn channel(&self, id: &ChannelId) -> Option<&Channel> {
+        self.details
+            .values()
+            .flat_map(|d| d.categories.iter())
+            .flat_map(|c| c.channels.iter())
+            .find(|c| &c.id == id)
+    }
+
+    fn channel_mut(&mut self, id: &ChannelId) -> Option<&mut Channel> {
+        self.details
+            .values_mut()
+            .flat_map(|d| d.categories.iter_mut())
+            .flat_map(|c| c.channels.iter_mut())
+            .find(|c| &c.id == id)
+    }
+
+    pub fn dm(&self, id: &ChannelId) -> Option<&DmChannel> {
+        self.dms.iter().find(|d| &d.id == id)
+    }
+
+    pub fn current_channel(&self) -> Option<&ChannelId> {
+        match &self.nav {
+            Nav::Home => None,
+            Nav::Dm(c) | Nav::Channel(_, c) => Some(c),
+        }
+    }
+
+    pub fn current_community(&self) -> Option<&CommunityId> {
+        match &self.nav {
+            Nav::Channel(g, _) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// (unread, mentions) summed over a community's channels.
+    pub fn community_badge(&self, id: &CommunityId) -> (u32, u32) {
+        self.details.get(id).map_or((0, 0), |d| {
+            d.categories
+                .iter()
+                .flat_map(|c| c.channels.iter())
+                .fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions))
+        })
+    }
+
+    pub fn dm_unread_total(&self) -> u32 {
+        self.dms.iter().map(|d| d.unread).sum()
+    }
+
+    // -- navigation --
+
+    pub fn go_home(&mut self) {
+        self.nav = Nav::Home;
+    }
+
+    pub fn select_community(&mut self, id: &CommunityId) -> Vec<Effect> {
+        let Some(detail) = self.details.get(id) else {
+            return vec![Effect::LoadCommunity(id.clone())];
+        };
+        let remembered = self
+            .last_channel
+            .get(id)
+            .filter(|c| self.channel(c).is_some())
+            .cloned();
+        let first = detail
+            .categories
+            .iter()
+            .flat_map(|c| c.channels.iter())
+            .next()
+            .map(|c| c.id.clone());
+        if let Some(ch) = remembered.or(first) {
+            return self.select_channel(id, &ch);
+        }
+        self.nav = Nav::Channel(id.clone(), ChannelId::new(""));
+        vec![]
+    }
+
+    pub fn select_channel(&mut self, community: &CommunityId, channel: &ChannelId) -> Vec<Effect> {
+        self.nav = Nav::Channel(community.clone(), channel.clone());
+        self.last_channel.insert(community.clone(), channel.clone());
+        if let Some(ch) = self.channel_mut(channel) {
+            ch.unread = 0;
+            ch.mentions = 0;
+        }
+        self.after_open(channel)
+    }
+
+    pub fn select_dm(&mut self, channel: &ChannelId) -> Vec<Effect> {
+        self.nav = Nav::Dm(channel.clone());
+        if let Some(d) = self.dms.iter_mut().find(|d| &d.id == channel) {
+            d.unread = 0;
+        }
+        self.after_open(channel)
+    }
+
+    pub fn navigate(&mut self, target: &Nav) -> Vec<Effect> {
+        match target {
+            Nav::Home => {
+                self.go_home();
+                vec![]
+            }
+            Nav::Dm(c) => self.select_dm(c),
+            Nav::Channel(g, c) => self.select_channel(g, c),
+        }
+    }
+
+    fn after_open(&mut self, channel: &ChannelId) -> Vec<Effect> {
+        let tl = self.timelines.entry(channel.clone()).or_default();
+        let mut fx = vec![];
+        if tl.loaded {
+            if let Some(last) = tl
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.delivery != Delivery::Sending)
+            {
+                fx.push(Effect::MarkRead {
+                    channel: channel.clone(),
+                    up_to: last.id.clone(),
+                });
+            }
+        } else {
+            fx.push(Effect::LoadMessages {
+                channel: channel.clone(),
+                before: None,
+            });
+        }
+        fx
+    }
+
+    pub fn toggle_category(&mut self, id: &CategoryId) {
+        if !self.collapsed.remove(id) {
+            self.collapsed.insert(id.clone());
+        }
+    }
+
+    pub fn is_collapsed(&self, id: &CategoryId) -> bool {
+        self.collapsed.contains(id)
+    }
+
+    // -- history --
+
+    pub fn on_page(&mut self, channel: &ChannelId, page: MessagePage, older: bool) -> Vec<Effect> {
+        let tl = self.timelines.entry(channel.clone()).or_default();
+        if older {
+            tl.apply_older(page);
+            return vec![];
+        }
+        tl.apply_initial(page);
+        if self.current_channel() == Some(channel) {
+            if let Some(last) = self.timelines[channel].messages.last() {
+                return vec![Effect::MarkRead {
+                    channel: channel.clone(),
+                    up_to: last.id.clone(),
+                }];
+            }
+        }
+        vec![]
+    }
+
+    /// Called when the user scrolls near the top of the current timeline.
+    pub fn request_older(&mut self, channel: &ChannelId) -> Vec<Effect> {
+        self.timelines
+            .get_mut(channel)
+            .and_then(Timeline::begin_load_older)
+            .map(|before| Effect::LoadMessages {
+                channel: channel.clone(),
+                before: Some(before),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    pub fn older_failed(&mut self, channel: &ChannelId) {
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.older_failed();
+        }
+    }
+
+    // -- sending --
+
+    /// Adds an optimistic message to the current channel and returns what to send.
+    pub fn send(
+        &mut self,
+        text: &str,
+        reply_to: Option<MessageId>,
+        attachments: Vec<Attachment>,
+        now: Millis,
+    ) -> Option<OutgoingMessage> {
+        let channel = self.current_channel()?.clone();
+        let content = text.trim().to_owned();
+        if content.is_empty() && attachments.is_empty() {
+            return None;
+        }
+        let client_id = MessageId::new(format!("local-{}", self.next_local));
+        self.next_local += 1;
+        let reply_ref = reply_to.as_ref().and_then(|id| {
+            let m = self.timelines.get(&channel)?.get(id)?;
+            Some(ReplyRef {
+                id: id.clone(),
+                author: m.author.clone(),
+                snippet: snippet(&m.content),
+            })
+        });
+        let local = Message {
+            id: client_id.clone(),
+            channel: channel.clone(),
+            author: self.me.id.clone(),
+            content: content.clone(),
+            timestamp: now,
+            edited: false,
+            reply_to: reply_ref,
+            reactions: vec![],
+            attachments: attachments.clone(),
+            delivery: Delivery::Sending,
+        };
+        self.timelines
+            .entry(channel.clone())
+            .or_default()
+            .push_pending(local);
+        Some(OutgoingMessage {
+            channel,
+            client_id,
+            content,
+            reply_to,
+            attachments,
+        })
+    }
+
+    pub fn send_result(
+        &mut self,
+        channel: &ChannelId,
+        client_id: &MessageId,
+        result: Result<Message, BackendError>,
+    ) -> Vec<Effect> {
+        let tl = self.timelines.entry(channel.clone()).or_default();
+        match result {
+            Ok(sent) => {
+                let id = sent.id.clone();
+                tl.reconcile(client_id, sent);
+                if self.current_channel() == Some(channel) {
+                    return vec![Effect::MarkRead {
+                        channel: channel.clone(),
+                        up_to: id,
+                    }];
+                }
+            }
+            Err(e) => tl.mark_failed(client_id, e.0),
+        }
+        vec![]
+    }
+
+    /// The outgoing message for a failed local copy, flipping it back to "sending".
+    pub fn retry(&mut self, channel: &ChannelId, client_id: &MessageId) -> Option<OutgoingMessage> {
+        let tl = self.timelines.get_mut(channel)?;
+        let m = tl.get(client_id)?.clone();
+        tl.restart_send(client_id);
+        Some(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: client_id.clone(),
+            content: m.content,
+            reply_to: m.reply_to.map(|r| r.id),
+            attachments: m.attachments,
+        })
+    }
+
+    pub fn edit_local(&mut self, channel: &ChannelId, id: &MessageId, content: String) {
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.edit(id, content);
+        }
+    }
+
+    pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.delete(id);
+        }
+    }
+
+    /// Optimistically toggles our reaction; returns the new state for the backend call.
+    pub fn toggle_reaction(
+        &mut self,
+        channel: &ChannelId,
+        id: &MessageId,
+        emoji: &str,
+    ) -> Option<bool> {
+        let me = self.me.id.clone();
+        self.timelines
+            .get_mut(channel)?
+            .toggle_reaction(id, emoji, &me)
+    }
+
+    // -- typing --
+
+    pub fn should_send_typing(&mut self, now: Millis) -> bool {
+        if self
+            .last_typing_sent
+            .is_some_and(|t| now - t < TYPING_SEND_INTERVAL_MS)
+        {
+            return false;
+        }
+        self.last_typing_sent = Some(now);
+        true
+    }
+
+    pub fn typing_names(&self, channel: &ChannelId, now: Millis) -> Vec<String> {
+        let mut who: Vec<(&UserId, Millis)> = self
+            .typing
+            .seen
+            .iter()
+            .filter(|((c, u), at)| c == channel && now - **at < TYPING_TTL_MS && *u != self.me.id)
+            .map(|((_, u), at)| (u, *at))
+            .collect();
+        who.sort_by_key(|(_, at)| *at);
+        who.into_iter().map(|(u, _)| self.user_name(u)).collect()
+    }
+
+    /// Drops expired typing entries.
+    pub fn prune_typing(&mut self, now: Millis) {
+        self.typing.seen.retain(|_, at| now - *at < TYPING_TTL_MS);
+    }
+
+    // -- events --
+
+    pub fn on_event(&mut self, event: Event, now: Millis) -> Vec<Effect> {
+        match event {
+            Event::MessageNew(m) => self.incoming(m),
+            Event::MessageEdited {
+                channel,
+                id,
+                content,
+            } => {
+                self.edit_local(&channel, &id, content);
+                vec![]
+            }
+            Event::MessageDeleted { channel, id } => {
+                self.delete_local(&channel, &id);
+                vec![]
+            }
+            Event::Reaction {
+                channel,
+                id,
+                emoji,
+                user,
+                added,
+            } => {
+                if let Some(t) = self.timelines.get_mut(&channel) {
+                    t.apply_reaction(&id, &emoji, &user, added);
+                }
+                vec![]
+            }
+            Event::Typing { channel, user } => {
+                self.typing.seen.insert((channel, user), now);
+                vec![]
+            }
+            Event::PresenceChanged { user, presence } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.presence = presence;
+                }
+                if user == self.me.id {
+                    self.me.presence = presence;
+                }
+                vec![]
+            }
+            Event::DeliveryChanged {
+                channel,
+                id,
+                delivery,
+            } => {
+                if let Some(t) = self.timelines.get_mut(&channel) {
+                    t.set_delivery(&id, delivery);
+                }
+                vec![]
+            }
+            Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
+        }
+    }
+
+    fn incoming(&mut self, m: Message) -> Vec<Effect> {
+        self.typing
+            .seen
+            .remove(&(m.channel.clone(), m.author.clone()));
+        let channel = m.channel.clone();
+        let mine = m.author == self.me.id;
+        let viewing = self.current_channel() == Some(&channel);
+        let mention = !mine && m.content.contains(&format!("@{}", self.me.name));
+        let id = m.id.clone();
+        if let Some(tl) = self.timelines.get_mut(&channel) {
+            if !tl.push_incoming(m) {
+                return vec![];
+            }
+        }
+        if viewing {
+            return vec![Effect::MarkRead { channel, up_to: id }];
+        }
+        if mine {
+            return vec![];
+        }
+        if let Some(ch) = self.channel_mut(&channel) {
+            ch.unread += 1;
+            ch.mentions += u32::from(mention);
+        } else if let Some(d) = self.dms.iter_mut().find(|d| d.id == channel) {
+            d.unread += 1;
+            d.last_activity = d.last_activity.max(0);
+        }
+        vec![]
+    }
+
+    // -- quick switcher --
+
+    pub fn switcher_results(&self, query: &str) -> Vec<SwitcherHit> {
+        let q = query.trim().to_lowercase();
+        let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
+        let mut out = vec![];
+        for c in &self.communities {
+            let Some(d) = self.details.get(&c.id) else {
+                continue;
+            };
+            for (cat, ch) in d
+                .categories
+                .iter()
+                .flat_map(|k| k.channels.iter().map(move |ch| (k, ch)))
+            {
+                let _: &Category = cat;
+                if hit(&ch.name) {
+                    out.push(SwitcherHit {
+                        label: ch.name.clone(),
+                        context: c.name.clone(),
+                        target: Nav::Channel(c.id.clone(), ch.id.clone()),
+                    });
+                }
+            }
+        }
+        for d in &self.dms {
+            let title = d.title();
+            if hit(&title) {
+                out.push(SwitcherHit {
+                    label: title,
+                    context: "Direct message".to_owned(),
+                    target: Nav::Dm(d.id.clone()),
+                });
+            }
+        }
+        out
+    }
+
+    /// Members grouped for the member list: hoisted roles (highest first), then everyone else
+    /// who is online, then offline members. Empty groups are left out.
+    pub fn member_groups(&self, community: &CommunityId) -> Vec<MemberGroup> {
+        let Some(d) = self.details.get(community) else {
+            return vec![];
+        };
+        let name_of = |u: &UserId| self.user_name(u).to_lowercase();
+        let sorted = |mut v: Vec<UserId>| {
+            v.sort_by_key(|u| name_of(u));
+            v
+        };
+        let online = |u: &UserId| self.presence_of(u) != Presence::Offline;
+        let mut groups = vec![];
+        let mut hoisted: Vec<&Role> = d.roles.iter().filter(|r| r.hoisted).collect();
+        hoisted.sort_by_key(|r| std::cmp::Reverse(r.rank));
+        let mut placed: HashSet<&UserId> = HashSet::new();
+        for role in hoisted {
+            let members: Vec<UserId> = d
+                .members
+                .iter()
+                .filter(|m| m.role == role.id && online(&m.user))
+                .map(|m| m.user.clone())
+                .collect();
+            placed.extend(
+                d.members
+                    .iter()
+                    .filter(|m| m.role == role.id && online(&m.user))
+                    .map(|m| &m.user),
+            );
+            if !members.is_empty() {
+                groups.push(MemberGroup {
+                    title: role.name.clone(),
+                    color: Some(role.color),
+                    members: sorted(members),
+                });
+            }
+        }
+        let rest = |want_online: bool| -> Vec<UserId> {
+            d.members
+                .iter()
+                .filter(|m| !placed.contains(&m.user) && online(&m.user) == want_online)
+                .map(|m| m.user.clone())
+                .collect()
+        };
+        for (title, members) in [("Online", rest(true)), ("Offline", rest(false))] {
+            if !members.is_empty() {
+                groups.push(MemberGroup {
+                    title: title.to_owned(),
+                    color: None,
+                    members: sorted(members),
+                });
+            }
+        }
+        groups
+    }
+
+    /// The display colour of a member's role, if any, in a community.
+    pub fn role_color(&self, community: &CommunityId, user: &UserId) -> Option<[u8; 3]> {
+        let d = self.details.get(community)?;
+        let m = d.members.iter().find(|m| &m.user == user)?;
+        d.roles
+            .iter()
+            .find(|r| r.id == m.role && r.hoisted)
+            .map(|r| r.color)
+    }
+
+    pub fn presence_of(&self, id: &UserId) -> Presence {
+        self.users.get(id).map_or(Presence::Offline, |u| u.presence)
+    }
+}
+
+/// One-line preview of a message for reply references.
+pub fn snippet(content: &str) -> String {
+    let line = content.lines().next().unwrap_or("");
+    if line.chars().count() > 80 {
+        let mut s: String = line.chars().take(80).collect();
+        s.push_str("...");
+        s
+    } else {
+        line.to_owned()
+    }
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;
