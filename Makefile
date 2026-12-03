@@ -41,6 +41,7 @@ test:
 build:
 	$(RUN) sh -ec 'cargo build --workspace; \
 		cargo build -p harmony-wasm --target wasm32-unknown-unknown; \
+		cargo build -p harmony-e2ee --target wasm32-unknown-unknown; \
 		cd web && npm ci && npm run build'
 
 # Runs the database-backed tests against a throwaway Postgres container.
