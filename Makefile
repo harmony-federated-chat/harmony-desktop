@@ -53,7 +53,8 @@ test-db:
 		docker.io/library/postgres:17 >/dev/null; \
 	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
-		$(IMAGE) cargo test -p harmony-server --test readyz --test repo --test idp_store -- --nocapture
+		$(IMAGE) cargo test -p harmony-server --test readyz --test repo --test idp_store \
+			--test chat_communities --test chat_messages --test chat_mls --test chat_misc -- --nocapture
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
 image:
