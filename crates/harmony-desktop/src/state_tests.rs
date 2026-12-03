@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use super::*;
+use crate::backend::*;
+
+const MIN: Millis = 60_000;
+const DAY: Millis = 86_400_000;
+/// 2026-03-10 12:00 UTC.
+const T0: Millis = 1_773_144_000_000;
+
+fn uid(s: &str) -> UserId {
+    UserId::new(s)
+}
+
+fn user(id: &str) -> User {
+    User {
+        id: uid(id),
+        name: id.to_owned(),
+        handle: format!("{id}@example.org"),
+        presence: Presence::Online,
+        status: None,
+    }
+}
+
+fn msg(id: &str, author: &str, ts: Millis) -> Message {
+    Message {
+        id: MessageId::new(id),
+        channel: ChannelId::new("c1"),
+        author: uid(author),
+        content: format!("text {id}"),
+        timestamp: ts,
+        edited: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+        delivery: Delivery::Sent,
+    }
+}
+
+fn channel(id: &str) -> Channel {
+    Channel { id: ChannelId::new(id), name: id.to_owned(), topic: String::new(), unread: 0, mentions: 0 }
+}
+
+fn chat() -> Chat {
+    let mut chat = Chat::new(user("me"));
+    chat.set_communities(vec![
+        Community { id: CommunityId::new("g1"), name: "One".into() },
+        Community { id: CommunityId::new("g2"), name: "Two".into() },
+    ]);
+    for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
+        chat.set_detail(CommunityDetail {
+            community: Community { id: CommunityId::new(g), name: g.into() },
+            categories: vec![Category {
+                id: CategoryId::new(format!("cat-{g}")),
+                name: "Text".into(),
+                channels: chans.iter().map(|c| channel(c)).collect(),
+            }],
+            roles: vec![],
+            members: vec![],
+            users: vec![user("ada"), user("bob")],
+        });
+    }
+    chat.set_dms(vec![DmChannel {
+        id: ChannelId::new("d1"),
+        participants: vec![user("ada")],
+        name: None,
+        unread: 0,
+        last_activity: T0,
+    }]);
+    chat
+}
+
+fn open(chat: &mut Chat, g: &str, c: &str) {
+    chat.select_channel(&CommunityId::new(g), &ChannelId::new(c));
+}
+
+fn incoming(chat: &mut Chat, channel: &str, author: &str, content: &str, id: &str) -> Vec<Effect> {
+    let mut m = msg(id, author, T0);
+    m.channel = ChannelId::new(channel);
+    m.content = content.to_owned();
+    chat.on_event(Event::MessageNew(m), T0)
+}
+
+// ---- time formatting ----
+
+#[test]
+fn civil_dates() {
+    assert_eq!(civil_from_days(0), (1970, 1, 1));
+    assert_eq!(civil_from_days(day_number(T0, 0)), (2026, 3, 10));
+    assert_eq!(civil_from_days(-1), (1969, 12, 31));
+}
+
+#[test]
+fn day_number_respects_offset() {
+    // 23:30 UTC is already the next day at UTC+2.
+    let ts = T0 + 11 * 60 * MIN + 30 * MIN;
+    assert_eq!(day_number(ts, 0) + 1, day_number(ts, 120));
+}
+
+#[test]
+fn day_labels() {
+    let today = day_number(T0, 0);
+    assert_eq!(format_day(today, today), "Today");
+    assert_eq!(format_day(today - 1, today), "Yesterday");
+    assert_eq!(format_day(today - 3, today), "7 March 2026");
+}
+
+#[test]
+fn clock_format() {
+    assert_eq!(format_time(T0 + 5 * MIN, 0), "12:05");
+    assert_eq!(format_time(T0, 120), "14:00");
+}
+
+// ---- grouping ----
+
+#[test]
+fn groups_same_author_within_window() {
+    let ms = vec![msg("1", "ada", T0), msg("2", "ada", T0 + MIN), msg("3", "bob", T0 + 2 * MIN)];
+    let items = group_messages(&ms, 0);
+    assert_eq!(
+        items,
+        vec![
+            Item::Day(day_number(T0, 0)),
+            Item::Message { index: 0, header: true },
+            Item::Message { index: 1, header: false },
+            Item::Message { index: 2, header: true },
+        ]
+    );
+}
+
+#[test]
+fn new_header_after_long_gap_reply_and_day_change() {
+    let mut reply = msg("3", "ada", T0 + 11 * MIN);
+    reply.reply_to = Some(ReplyRef { id: "1".into(), author: uid("bob"), snippet: "x".into() });
+    let ms = vec![msg("1", "ada", T0), msg("2", "ada", T0 + 10 * MIN), reply, msg("4", "ada", T0 + DAY)];
+    let items = group_messages(&ms, 0);
+    let headers: Vec<bool> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Message { header, .. } => Some(*header),
+            Item::Day(_) => None,
+        })
+        .collect();
+    assert_eq!(headers, vec![true, true, true, true]);
+    assert_eq!(items.iter().filter(|i| matches!(i, Item::Day(_))).count(), 2);
+}
+
+// ---- timeline: pagination ----
+
+#[test]
+fn initial_page_then_older_page_prepends() {
+    let mut t = Timeline::default();
+    assert_eq!(t.begin_load_older(), None, "nothing to page before the first load");
+    t.apply_initial(MessagePage { messages: vec![msg("3", "a", T0), msg("4", "a", T0)], has_more: true });
+    assert_eq!(t.begin_load_older(), Some("3".into()));
+    assert_eq!(t.begin_load_older(), None, "a request is already in flight");
+    t.apply_older(MessagePage { messages: vec![msg("1", "a", T0), msg("2", "a", T0)], has_more: false });
+    let ids: Vec<_> = t.messages.iter().map(|m| m.id.0.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3", "4"]);
+    assert_eq!(t.begin_load_older(), None, "no more history");
+}
+
+#[test]
+fn older_page_skips_duplicates() {
+    let mut t = Timeline::default();
+    t.apply_initial(MessagePage { messages: vec![msg("2", "a", T0)], has_more: true });
+    t.begin_load_older();
+    t.apply_older(MessagePage { messages: vec![msg("1", "a", T0), msg("2", "a", T0)], has_more: true });
+    assert_eq!(t.messages.len(), 2);
+}
+
+#[test]
+fn failed_older_load_can_retry() {
+    let mut t = Timeline::default();
+    t.apply_initial(MessagePage { messages: vec![msg("2", "a", T0)], has_more: true });
+    t.begin_load_older();
+    t.older_failed();
+    assert!(t.begin_load_older().is_some());
+}
+
+// ---- timeline: optimistic send ----
+
+#[test]
+fn optimistic_send_reconciles_in_place() {
+    let mut t = Timeline::default();
+    t.apply_initial(MessagePage { messages: vec![msg("1", "a", T0)], has_more: false });
+    let mut local = msg("local-1", "me", T0 + MIN);
+    local.delivery = Delivery::Sending;
+    t.push_pending(local);
+    let mut sent = msg("srv-9", "me", T0 + MIN + 5);
+    sent.content = "text local-1".into();
+    t.reconcile(&"local-1".into(), sent);
+    assert_eq!(t.messages.len(), 2);
+    assert_eq!(t.messages[1].id, MessageId::new("srv-9"));
+    assert_eq!(t.messages[1].delivery, Delivery::Sent);
+}
+
+#[test]
+fn event_before_reconcile_does_not_duplicate() {
+    let mut t = Timeline::default();
+    let mut local = msg("local-1", "me", T0);
+    local.delivery = Delivery::Sending;
+    t.push_pending(local);
+    assert!(t.push_incoming(msg("srv-9", "me", T0)));
+    t.reconcile(&"local-1".into(), msg("srv-9", "me", T0));
+    assert_eq!(t.messages.len(), 1);
+    assert_eq!(t.messages[0].id, MessageId::new("srv-9"));
+}
+
+#[test]
+fn failed_send_is_marked_and_retriable() {
+    let mut t = Timeline::default();
+    let mut local = msg("local-1", "me", T0);
+    local.delivery = Delivery::Sending;
+    t.push_pending(local);
+    t.mark_failed(&"local-1".into(), "offline".into());
+    assert_eq!(t.messages[0].delivery, Delivery::Failed("offline".into()));
+    t.restart_send(&"local-1".into());
+    assert_eq!(t.messages[0].delivery, Delivery::Sending);
+}
+
+#[test]
+fn incoming_duplicate_ignored() {
+    let mut t = Timeline::default();
+    assert!(t.push_incoming(msg("1", "a", T0)));
+    assert!(!t.push_incoming(msg("1", "a", T0)));
+}
+
+#[test]
+fn edit_and_delete() {
+    let mut t = Timeline::default();
+    t.push_incoming(msg("1", "a", T0));
+    t.edit(&"1".into(), "new".into());
+    assert_eq!(t.messages[0].content, "new");
+    assert!(t.messages[0].edited);
+    t.delete(&"1".into());
+    assert!(t.messages.is_empty());
+}
+
+// ---- reactions ----
+
+#[test]
+fn reaction_toggle_adds_then_removes() {
+    let mut t = Timeline::default();
+    t.push_incoming(msg("1", "a", T0));
+    assert_eq!(t.toggle_reaction(&"1".into(), "+1", &uid("me")), Some(true));
+    assert_eq!(t.messages[0].reactions, vec![Reaction { emoji: "+1".into(), users: vec![uid("me")] }]);
+    t.apply_reaction(&"1".into(), "+1", &uid("bob"), true);
+    assert_eq!(t.messages[0].reactions[0].users.len(), 2);
+    assert_eq!(t.toggle_reaction(&"1".into(), "+1", &uid("me")), Some(false));
+    assert_eq!(t.messages[0].reactions[0].users, vec![uid("bob")]);
+    t.apply_reaction(&"1".into(), "+1", &uid("bob"), false);
+    assert!(t.messages[0].reactions.is_empty(), "empty reactions disappear");
+}
+
+#[test]
+fn reaction_event_is_idempotent() {
+    let mut t = Timeline::default();
+    t.push_incoming(msg("1", "a", T0));
+    t.apply_reaction(&"1".into(), "x", &uid("bob"), true);
+    t.apply_reaction(&"1".into(), "x", &uid("bob"), true);
+    assert_eq!(t.messages[0].reactions[0].users.len(), 1);
+}
+
+// ---- navigation and unread ----
+
+#[test]
+fn incoming_in_other_channel_counts_unread_and_mentions() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m1");
+    incoming(&mut c, "c3", "ada", "hey @me look", "m2");
+    let ch = c.channel(&ChannelId::new("c3")).unwrap();
+    assert_eq!((ch.unread, ch.mentions), (2, 1));
+    assert_eq!(c.community_badge(&CommunityId::new("g2")), (2, 1));
+    assert_eq!(c.community_badge(&CommunityId::new("g1")), (0, 0));
+}
+
+#[test]
+fn own_messages_never_count_as_unread() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c2", "me", "from another device", "m1");
+    assert_eq!(c.channel(&ChannelId::new("c2")).unwrap().unread, 0);
+}
+
+#[test]
+fn selecting_clears_unread_and_requests_history_and_read_marker() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c2", "ada", "hello", "m1");
+    let fx = c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c2"));
+    assert_eq!(c.channel(&ChannelId::new("c2")).unwrap().unread, 0);
+    assert!(fx.contains(&Effect::LoadMessages { channel: "c2".into(), before: None }));
+    // The page arrives later; only then is there something to mark read.
+    let fx = c.on_page(
+        &"c2".into(),
+        MessagePage { messages: vec![msg("a", "ada", T0), msg("b", "ada", T0)], has_more: false },
+        false,
+    );
+    assert!(fx.contains(&Effect::MarkRead { channel: "c2".into(), up_to: "b".into() }));
+}
+
+#[test]
+fn incoming_in_open_channel_appends_and_marks_read() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), MessagePage { messages: vec![], has_more: false }, false);
+    let fx = incoming(&mut c, "c1", "ada", "hi", "m1");
+    assert_eq!(c.timeline(&"c1".into()).unwrap().messages.len(), 1);
+    assert!(fx.contains(&Effect::MarkRead { channel: "c1".into(), up_to: "m1".into() }));
+    assert_eq!(c.channel(&ChannelId::new("c1")).unwrap().unread, 0);
+}
+
+#[test]
+fn dm_unread_counts_and_home_badge() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "d1", "ada", "psst", "m1");
+    assert_eq!(c.dm_unread_total(), 1);
+    c.select_dm(&"d1".into());
+    assert_eq!(c.dm_unread_total(), 0);
+    assert_eq!(c.nav, Nav::Dm("d1".into()));
+}
+
+#[test]
+fn navigation_state() {
+    let mut c = chat();
+    assert_eq!(c.nav, Nav::Home);
+    open(&mut c, "g2", "c4");
+    assert_eq!(c.nav, Nav::Channel("g2".into(), "c4".into()));
+    c.go_home();
+    assert_eq!(c.nav, Nav::Home);
+    // Selecting a community remembers the last channel and defaults to the first.
+    let fx = c.select_community(&"g1".into());
+    assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
+    assert!(!fx.is_empty());
+    c.select_community(&"g2".into());
+    assert_eq!(c.nav, Nav::Channel("g2".into(), "c4".into()));
+}
+
+#[test]
+fn category_collapse_toggles() {
+    let mut c = chat();
+    let id = CategoryId::new("cat-g1");
+    assert!(!c.is_collapsed(&id));
+    c.toggle_category(&id);
+    assert!(c.is_collapsed(&id));
+    c.toggle_category(&id);
+    assert!(!c.is_collapsed(&id));
+}
+
+// ---- sending through Chat ----
+
+#[test]
+fn send_creates_optimistic_message_with_reply_snippet() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), MessagePage { messages: vec![msg("1", "ada", T0)], has_more: false }, false);
+    let out = c.send("  hello  ", Some("1".into()), vec![], T0 + MIN).unwrap();
+    assert_eq!(out.content, "hello");
+    assert_eq!(out.reply_to, Some("1".into()));
+    let t = c.timeline(&"c1".into()).unwrap();
+    let m = t.messages.last().unwrap();
+    assert_eq!(m.id, out.client_id);
+    assert_eq!(m.delivery, Delivery::Sending);
+    assert_eq!(m.reply_to.as_ref().unwrap().author, uid("ada"));
+    assert_eq!(m.reply_to.as_ref().unwrap().snippet, "text 1");
+}
+
+#[test]
+fn empty_send_without_attachments_is_ignored() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    assert!(c.send("   \n ", None, vec![], T0).is_none());
+    let att = Attachment { name: "a.png".into(), size: 3, mime: "image/png".into() };
+    assert!(c.send("", None, vec![att], T0).is_some());
+}
+
+#[test]
+fn send_result_reconciles_or_fails() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let a = c.send("one", None, vec![], T0).unwrap();
+    let b = c.send("two", None, vec![], T0).unwrap();
+    assert_ne!(a.client_id, b.client_id);
+    let mut stored = msg("srv-1", "me", T0);
+    stored.content = "one".into();
+    let fx = c.send_result(&a.channel, &a.client_id, Ok(stored));
+    assert!(fx.contains(&Effect::MarkRead { channel: "c1".into(), up_to: "srv-1".into() }));
+    c.send_result(&b.channel, &b.client_id, Err(BackendError("boom".into())));
+    let t = c.timeline(&"c1".into()).unwrap();
+    assert_eq!(t.messages[0].id, MessageId::new("srv-1"));
+    assert_eq!(t.messages[1].delivery, Delivery::Failed("boom".into()));
+}
+
+// ---- typing ----
+
+#[test]
+fn typing_expires_and_ignores_self() {
+    let mut c = chat();
+    c.on_event(Event::Typing { channel: "c1".into(), user: uid("ada") }, T0);
+    c.on_event(Event::Typing { channel: "c1".into(), user: uid("me") }, T0);
+    assert_eq!(c.typing_names(&"c1".into(), T0 + 1_000), vec!["ada".to_owned()]);
+    assert!(c.typing_names(&"c1".into(), T0 + 10_000).is_empty());
+}
+
+#[test]
+fn incoming_message_clears_that_users_typing() {
+    let mut c = chat();
+    c.on_event(Event::Typing { channel: "c1".into(), user: uid("ada") }, T0);
+    incoming(&mut c, "c1", "ada", "done", "m1");
+    assert!(c.typing_names(&"c1".into(), T0).is_empty());
+}
+
+#[test]
+fn own_typing_is_throttled() {
+    let mut c = chat();
+    assert!(c.should_send_typing(T0));
+    assert!(!c.should_send_typing(T0 + 1_000));
+    assert!(c.should_send_typing(T0 + 4_000));
+}
+
+#[test]
+fn typing_text_variants() {
+    assert_eq!(typing_text(&[]), None);
+    assert_eq!(typing_text(&["ada".into()]).unwrap(), "ada is typing...");
+    assert_eq!(typing_text(&["ada".into(), "bob".into()]).unwrap(), "ada and bob are typing...");
+    assert_eq!(typing_text(&["a".into(), "b".into(), "c".into()]).unwrap(), "Several people are typing...");
+}
+
+// ---- presence ----
+
+#[test]
+fn presence_events_update_users() {
+    let mut c = chat();
+    c.on_event(Event::PresenceChanged { user: uid("ada"), presence: Presence::Offline }, T0);
+    assert_eq!(c.user(&uid("ada")).unwrap().presence, Presence::Offline);
+}
+
+// ---- quick switcher ----
+
+#[test]
+fn switcher_matches_channels_communities_and_dms() {
+    let c = chat();
+    let hits = c.switcher_results("c3");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].label, "c3");
+    let all = c.switcher_results("");
+    assert!(all.len() >= 5);
+    let ada = c.switcher_results("ada");
+    assert!(ada.iter().any(|h| matches!(h.target, Nav::Dm(_))));
+}

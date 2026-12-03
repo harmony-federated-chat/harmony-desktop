@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The seam between the UI and the protocol client.
+//!
+//! The UI only ever talks to a [`Backend`]. [`crate::mock::MockBackend`] implements it with
+//! in-memory demo data; the real implementation (login, chat, E2EE) plugs in here later.
+//! Encryption is invisible: the only trace of it is [`Delivery::Problem`], used when a message
+//! cannot be decrypted or verified.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use iced::futures::future::BoxFuture;
+use iced::futures::stream::BoxStream;
+
+macro_rules! id_type {
+    ($($(#[$m:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$m])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(pub String);
+        impl $name {
+            pub fn new(s: impl Into<String>) -> Self { Self(s.into()) }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
+        }
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self { Self(s.to_owned()) }
+        }
+    )*};
+}
+
+id_type!(UserId, CommunityId, CategoryId, ChannelId, MessageId, RoleId, SessionId);
+
+/// Milliseconds since the Unix epoch.
+pub type Millis = i64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Presence {
+    Online,
+    Idle,
+    Dnd,
+    Offline,
+}
+
+impl Presence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Idle => "Away",
+            Self::Dnd => "Do not disturb",
+            Self::Offline => "Offline",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+    /// Federated address, e.g. `ada@example.org`.
+    pub handle: String,
+    pub presence: Presence,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Community {
+    pub id: CommunityId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Role {
+    pub id: RoleId,
+    pub name: String,
+    /// Display colour as RGB.
+    pub color: [u8; 3],
+    /// Roles are listed highest first.
+    pub rank: u32,
+    /// Whether members with this role get their own group in the member list.
+    pub hoisted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub user: UserId,
+    pub role: RoleId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+    pub topic: String,
+    pub unread: u32,
+    pub mentions: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Category {
+    pub id: CategoryId,
+    pub name: String,
+    pub channels: Vec<Channel>,
+}
+
+/// Everything the UI needs to show one community.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommunityDetail {
+    pub community: Community,
+    pub categories: Vec<Category>,
+    pub roles: Vec<Role>,
+    pub members: Vec<Member>,
+    /// Users referenced by `members`.
+    pub users: Vec<User>,
+}
+
+/// A direct or group conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmChannel {
+    pub id: ChannelId,
+    /// Other participants (not including the current user).
+    pub participants: Vec<User>,
+    /// Name of a group DM, if it has one.
+    pub name: Option<String>,
+    pub unread: u32,
+    pub last_activity: Millis,
+}
+
+impl DmChannel {
+    pub fn is_group(&self) -> bool {
+        self.participants.len() > 1
+    }
+
+    pub fn title(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.participants.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", ")
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub users: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplyRef {
+    pub id: MessageId,
+    pub author: UserId,
+    pub snippet: String,
+}
+
+/// Per-message delivery state. Encryption never shows up unless something is wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    Sending,
+    Sent,
+    Failed(String),
+    /// The message could not be decrypted or its sender could not be verified.
+    Problem(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub id: MessageId,
+    pub channel: ChannelId,
+    pub author: UserId,
+    pub content: String,
+    pub timestamp: Millis,
+    pub edited: bool,
+    pub reply_to: Option<ReplyRef>,
+    pub reactions: Vec<Reaction>,
+    pub attachments: Vec<Attachment>,
+    pub delivery: Delivery,
+}
+
+/// One page of history, oldest message first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessagePage {
+    pub messages: Vec<Message>,
+    /// Whether older messages exist before the first one in `messages`.
+    pub has_more: bool,
+}
+
+/// A message to send. `client_id` is the id of the optimistic local copy.
+#[derive(Debug, Clone)]
+pub struct OutgoingMessage {
+    pub channel: ChannelId,
+    pub client_id: MessageId,
+    pub content: String,
+    pub reply_to: Option<MessageId>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invite {
+    pub code: String,
+    pub community: CommunityId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub device: String,
+    pub location: String,
+    pub last_active: Millis,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoginStatus {
+    SignedOut,
+    SignedIn(User),
+}
+
+/// Live updates pushed by the backend.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    MessageNew(Message),
+    MessageEdited { channel: ChannelId, id: MessageId, content: String },
+    MessageDeleted { channel: ChannelId, id: MessageId },
+    Reaction { channel: ChannelId, id: MessageId, emoji: String, user: UserId, added: bool },
+    Typing { channel: ChannelId, user: UserId },
+    PresenceChanged { user: UserId, presence: Presence },
+    DeliveryChanged { channel: ChannelId, id: MessageId, delivery: Delivery },
+    /// The channel set of a community changed (created, renamed, removed).
+    CommunityChanged(CommunityId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendError(pub String);
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+pub type Result<T> = std::result::Result<T, BackendError>;
+pub type Fut<'a, T> = BoxFuture<'a, Result<T>>;
+
+/// Everything the UI asks of the protocol client. Futures are boxed so the trait stays
+/// object-safe; the app holds an `Arc<dyn Backend>`.
+pub trait Backend: Send + Sync + 'static {
+    // Session
+    fn login_status(&self) -> Fut<'_, LoginStatus>;
+    /// Starts OIDC login in the system browser and resolves once it completes.
+    fn start_login(&self, server: Option<String>) -> Fut<'_, User>;
+    fn logout(&self) -> Fut<'_, ()>;
+    fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
+    fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
+
+    // Navigation data
+    fn list_communities(&self) -> Fut<'_, Vec<Community>>;
+    fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail>;
+    fn list_dms(&self) -> Fut<'_, Vec<DmChannel>>;
+    fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel>;
+
+    // Messages
+    fn load_messages(
+        &self,
+        channel: ChannelId,
+        before: Option<MessageId>,
+        limit: usize,
+    ) -> Fut<'_, MessagePage>;
+    /// Returns the stored message (with its server id).
+    fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message>;
+    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()>;
+    fn delete_message(&self, channel: ChannelId, id: MessageId) -> Fut<'_, ()>;
+    fn set_reaction(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        added: bool,
+    ) -> Fut<'_, ()>;
+    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
+
+    // Ephemeral state
+    fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()>;
+    fn set_presence(&self, presence: Presence) -> Fut<'_, ()>;
+    fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()>;
+
+    // Communities
+    fn create_community(&self, name: String) -> Fut<'_, Community>;
+    fn create_channel(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+    ) -> Fut<'_, Channel>;
+    fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite>;
+    fn accept_invite(&self, code: String) -> Fut<'_, Community>;
+
+    /// Live events. Called once; the stream lives as long as the app.
+    fn events(&self) -> BoxStream<'static, Event>;
+}
