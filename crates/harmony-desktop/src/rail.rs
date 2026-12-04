@@ -385,8 +385,7 @@ impl Rail {
         };
         match dragged {
             RailItem::Community(c) => {
-                let loose_and_last =
-                    at + 1 == self.entries.len() && self.folder_of(c).is_none();
+                let loose_and_last = at + 1 == self.entries.len() && self.folder_of(c).is_none();
                 if loose_and_last {
                     return false;
                 }

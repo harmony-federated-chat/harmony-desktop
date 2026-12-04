@@ -568,8 +568,12 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             .style(theme::rail(false, theme::BG_RAISED, accent)),
     );
     // The empty space below the items (and between them) takes a drop: last place in the rail.
-    let backdrop = mouse_area(container(space::horizontal()).width(72).height(Length::Fill))
-        .on_release(Msg::RailReleaseEnd);
+    let backdrop = mouse_area(
+        container(space::horizontal())
+            .width(72)
+            .height(Length::Fill),
+    )
+    .on_release(Msg::RailReleaseEnd);
     container(stack![backdrop, scrollable(col).height(Length::Fill)])
         .width(72)
         .height(Length::Fill)
