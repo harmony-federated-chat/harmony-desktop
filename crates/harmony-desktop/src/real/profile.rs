@@ -131,6 +131,21 @@ impl Profile {
         self.dir.join(KEYS_DIR)
     }
 
+    /// Creates the encryption state directory, readable by the owner only; a directory made by
+    /// an earlier version with wider rights is tightened.
+    pub fn ensure_keys_dir(&self) -> Result<PathBuf, String> {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let dir = self.keys_dir();
+        let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(io)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        Ok(dir)
+    }
+
     /// The saved session, if there is one.
     pub fn load(&self) -> Result<Option<SavedSession>, String> {
         match std::fs::read(self.dir.join(SESSION_FILE)) {
@@ -220,6 +235,20 @@ mod tests {
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&p.dir().join("session.json")), 0o600);
         assert_eq!(mode(p.dir()), 0o700);
+    }
+
+    #[test]
+    fn the_keys_dir_is_private_even_when_an_older_version_made_it_wider() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::new(root.path(), "alice");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = p.ensure_keys_dir().unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.ensure_keys_dir().unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(p.dir()), 0o700, "the parents are private too");
     }
 
     #[test]

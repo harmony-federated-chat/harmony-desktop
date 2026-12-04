@@ -182,9 +182,8 @@ impl RealBackend {
             (None, Some(r)) => Arc::new(r.clone()),
             (None, None) => unreachable!("one of the resolvers exists"),
         };
-        std::fs::create_dir_all(self.profile.keys_dir())
-            .map_err(|e| BackendError(format!("{}: {e}", self.profile.keys_dir().display())))?;
-        let store = FileStore::open_device(&self.profile.keys_dir(), &saved.fid, &saved.session_id)
+        let keys_dir = self.profile.ensure_keys_dir().map_err(BackendError)?;
+        let store = FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id)
             .map_err(|e| BackendError(format!("the key storage: {e}")))?;
         let tokens = Arc::new(StaticTokenSource::from_hsat(
             &creds.hsat,

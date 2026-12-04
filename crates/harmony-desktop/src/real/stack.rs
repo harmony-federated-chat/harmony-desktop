@@ -158,11 +158,6 @@ async fn wait_for<T>(
 async fn the_event_stream_carries_presence_live_messages_and_history() {
     let server = var("HARMONY_STACK_SERVER");
     let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
-    // Alice has used other devices before: they signed in, registered, and were abandoned.
-    for old in ["alice2", "alice3"] {
-        let (stale, _) = desktop(&root, old, &server).await;
-        stale.logout_keep_profile();
-    }
     let (alice, a_me) = desktop(&root, "alice", &server).await;
     let (bob, b_me) = desktop(&root, "bob", &server).await;
     let mut alice_events = alice.events();
@@ -183,6 +178,14 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
         .unwrap_or_else(|e| panic!("sending {text:?} failed: {e}"));
         assert_eq!(sent.delivery, Delivery::Sent);
     }
+
+    // Alice used another device and signed it out. Its leaf stays in the group until the host
+    // removes it; a device that joins meanwhile must still be able to read.
+    let (alice2, _) = desktop(&root, "alice2", &server).await;
+    read_all(&alice2, &channel, 2).await;
+    alice2.logout().await.unwrap();
+    let (alice3, _) = desktop(&root, "alice3", &server).await;
+    let mut alice3_events = alice3.events();
 
     let link = alice.create_invite(club.id.clone()).await.unwrap().code;
     bob.accept_invite(link).await.unwrap();
@@ -223,6 +226,25 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
         unread.remove(&id);
     }
 
+    // The new device of alice, who joined while the signed-out one was still a leaf, reads too.
+    let page = alice3.load_messages(channel.clone(), None, 50).await.unwrap();
+    let mut unread: std::collections::HashSet<String> = page
+        .messages
+        .iter()
+        .filter(|m| m.content != "before one" && m.content != "before two")
+        .map(|m| m.id.0.clone())
+        .collect();
+    while !unread.is_empty() {
+        let id = wait_for(&mut alice3_events, "history keys for alice's new device", 60, |e| {
+            match e {
+                Event::MessageReplaced(m) if unread.contains(&m.id.0) => Some(m.id.0.clone()),
+                _ => None,
+            }
+        })
+        .await;
+        unread.remove(&id);
+    }
+
     // A message sent now arrives as an event, and alice's own sending completes.
     let sent = tokio::time::timeout(
         Duration::from_secs(30),
@@ -240,4 +262,21 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     })
     .await;
     assert_eq!(got.delivery, Delivery::Sent);
+}
+
+/// Polls until `backend` lists `count` readable messages (setup only; the checks use events).
+async fn read_all(backend: &RealBackend, channel: &ChannelId, count: usize) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let page = backend.load_messages(channel.clone(), None, 50).await.unwrap();
+            if page.messages.len() == count
+                && page.messages.iter().all(|m| m.content.starts_with("before"))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("the second device never read the messages");
 }

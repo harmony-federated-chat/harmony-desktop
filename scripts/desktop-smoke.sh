@@ -121,5 +121,5 @@ for user in alice bob alice2 alice3; do
 done
 echo "ok: alice (three devices) and bob signed in with the app's own enrolment"
 in_dev -w /src -e HARMONY_STACK_SERVER="$base" -e HARMONY_STACK_ROOT=/data/harmony-desktop "$IMAGE" \
-    cargo test -p harmony-desktop real::stack -- --ignored --nocapture
+    cargo test -p harmony-desktop real::stack -- --ignored --nocapture --test-threads=1
 echo "desktop smoke test passed"
