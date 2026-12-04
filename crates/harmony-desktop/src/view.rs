@@ -1282,10 +1282,25 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
             }
         })
         .style(theme::editor(accent));
-    col = col.push(editor);
+    let attach = tooltip(
+        button(text("\u{1F4CE}").font(EMOJI).size(20))
+            .padding([8, 10])
+            .on_press(Msg::AttachPick)
+            .style(theme::secondary),
+        container(text("Attach files").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        tooltip::Position::Top,
+    )
+    .gap(4);
+    col = col.push(
+        row![editor, attach]
+            .spacing(8)
+            .align_y(Alignment::End),
+    );
     col = col.push(
         container(
-            muted("Enter to send, Shift+Enter for a new line. Drop files here to attach.").size(11),
+            muted("Enter to send, Shift+Enter for a new line. Attach files with the paperclip or drop them here.").size(11),
         )
         .padding([2, 4]),
     );
@@ -1380,6 +1395,49 @@ fn modal<'a>(content: El<'a>) -> El<'a> {
         )
         .on_press(Msg::CloseDialog),
     )
+}
+
+/// The picture part of the avatar and icon dialogs: the preview of what was chosen, the button
+/// that opens the system file dialog and, only when no dialog can be shown, a field for a path.
+fn picture_chooser<'a>(f: &'a Form, placeholder: &'a str, accent: Color) -> Vec<El<'a>> {
+    let mut out: Vec<El<'a>> = vec![];
+    if let Some(handle) = &f.preview {
+        out.push(
+            container(
+                image(handle.clone())
+                    .width(96)
+                    .height(96)
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(12),
+            )
+            .center_x(Length::Fill)
+            .into(),
+        );
+    }
+    let label = if f.preview.is_some() {
+        "Choose another picture"
+    } else {
+        "Choose a picture..."
+    };
+    out.push(
+        button(text(label))
+            .padding([8, 14])
+            .on_press_maybe((!f.busy).then_some(Msg::PickImage))
+            .style(theme::secondary)
+            .into(),
+    );
+    if f.typed_path {
+        out.push(
+            text_input(placeholder, &f.a)
+                .on_input(|s| Msg::DialogInput(0, s))
+                .on_submit(Msg::DialogSubmit)
+                .padding(10)
+                .style(theme::input(accent))
+                .id("dialog-input")
+                .into(),
+        );
+    }
+    out
 }
 
 fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
@@ -1509,9 +1567,9 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         Dialog::Avatar(f) => modal(
             column![
                 text("Change your avatar").size(20).font(BOLD),
-                muted("Drop an image on the window, or type where it is. PNG, JPEG or WebP, up to 2 MB."),
-                input("/path/to/picture.png", &f.a, 0, true)
+                muted("PNG, JPEG or WebP, up to 2 MB. You can also drop a picture on the window."),
             ]
+            .extend(picture_chooser(f, "/path/to/picture.png", accent))
             .extend(err(f).map(Element::from))
             .push(buttons("Use this picture", f.busy))
             .spacing(14)
@@ -1524,9 +1582,9 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     text("Community settings").size(20).font(BOLD),
                     muted(format!("{name}. Only people who manage the community can change this.")),
                     text("Icon").font(BOLD),
-                    input("/path/to/icon.png", &f.a, 0, true),
                     muted("PNG, JPEG or WebP, up to 2 MB."),
                 ]
+                .extend(picture_chooser(f, "/path/to/icon.png", accent))
                 .extend(err(f).map(Element::from))
                 .push(buttons("Set icon", f.busy))
                 .spacing(12)
