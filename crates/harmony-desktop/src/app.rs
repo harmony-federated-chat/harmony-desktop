@@ -1510,9 +1510,8 @@ mod hover_tests {
     fn a_late_exit_does_not_clear_the_newly_hovered_message() {
         let a = MessageId("a".into());
         let b = MessageId("b".into());
-        // Moving up: b (earlier in the tree) enters before a exits.
-        let mut hovered = Some(a.clone());
-        hovered = Some(b.clone());
+        // Moving up: b (earlier in the tree) enters before a exits, so a's exit comes second.
+        let mut hovered = Some(b.clone());
         unhover(&mut hovered, &a);
         assert_eq!(hovered, Some(b.clone()));
         unhover(&mut hovered, &b);
