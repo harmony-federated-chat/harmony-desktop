@@ -876,14 +876,17 @@ fn message<'a>(
                 }
             });
             let who = chat.reactor_names(r);
-            let tip = container(
-                text(if who.is_empty() {
-                    "Nobody".to_owned()
-                } else {
-                    format!("{who} reacted with {}", r.emoji)
-                })
-                .size(12),
-            )
+            let tip = container(if who.is_empty() {
+                text("Nobody").size(12).into()
+            } else {
+                rich(
+                    chat,
+                    &format!("{who} reacted with {}", r.emoji),
+                    12.0,
+                    theme::TEXT,
+                    accent,
+                )
+            })
             .padding([4, 8])
             .style(theme::card);
             rs = rs.push(
@@ -1199,7 +1202,9 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         ),
         Nav::Home => String::new(),
     };
-    if let Some(pop) = &app.mention {
+    // The suggestions float over the timeline (a stack layer, not a column child): changing the
+    // column's children made the editor lose its focus.
+    let suggestions: El<'a> = if let Some(pop) = &app.mention {
         let mut list = Column::new().spacing(2);
         for (i, c) in pop.candidates.iter().enumerate() {
             list = list.push(
@@ -1218,8 +1223,14 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 .style(theme::flat(i == pop.selected, 6.0)),
             );
         }
-        col = col.push(container(list).padding(4).width(320).style(theme::card));
-    }
+        container(list)
+            .padding(4)
+            .width(320)
+            .style(theme::card)
+            .into()
+    } else {
+        space::vertical().height(0).into()
+    };
     let popup_open = app.mention.as_ref().map(|p| p.selected);
     let editor = text_editor(&app.composer)
         .id("composer")
@@ -1258,12 +1269,20 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         )
         .padding([2, 4]),
     );
-    container(col.width(Length::Fill))
+    let base = container(col.width(Length::Fill)).padding(Padding {
+        bottom: 8.0,
+        ..Padding::ZERO
+    });
+    let layer = container(suggestions)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
         .padding(Padding {
-            bottom: 8.0,
+            left: 16.0,
+            bottom: 112.0,
             ..Padding::ZERO
-        })
-        .into()
+        });
+    stack![base, layer].into()
 }
 
 // ---- members ----
@@ -1511,10 +1530,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     container(center(opaque(
                         container(
                             column![
-                                scrollable(picture).direction(scrollable::Direction::Both {
-                                    vertical: scrollable::Scrollbar::default(),
-                                    horizontal: scrollable::Scrollbar::default(),
-                                }),
+                                container(picture).center_x(Length::Fill).max_height(520),
                                 row![
                                     text(a.name.as_str()).font(BOLD),
                                     muted(human_size(a.size)).size(12),

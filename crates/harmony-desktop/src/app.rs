@@ -397,7 +397,7 @@ impl App {
         Task::batch([
             self.run_effects(effects),
             self.fetch_previews(),
-            operation::snap_to_end(TIMELINE),
+            operation::snap_to(TIMELINE, scrollable::RelativeOffset::START),
         ])
     }
 
@@ -1087,7 +1087,10 @@ impl App {
         };
         self.composer = text_editor::Content::new();
         self.mention = None;
-        Task::batch([self.dispatch_send(out), operation::snap_to_end(TIMELINE)])
+        Task::batch([
+            self.dispatch_send(out),
+            operation::snap_to(TIMELINE, scrollable::RelativeOffset::START),
+        ])
     }
 
     fn dialog_submit(&mut self) -> Task<Msg> {

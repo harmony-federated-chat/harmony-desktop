@@ -546,7 +546,7 @@ impl Live {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn translate(&self, event: sdk::Event) -> Vec<Event> {
+    pub(super) async fn translate(&self, event: sdk::Event) -> Vec<Event> {
         use sdk::Event as E;
         let me = self.saved.fid.as_str();
         match event {
