@@ -526,10 +526,29 @@ impl Backend for RealBackend {
 
     fn security_info(&self) -> Fut<'_, SecurityInfo> {
         Box::pin(async move {
-            let status = sdk(self.live()?.client.vault_status().await)?;
+            let live = self.live()?;
+            let status = sdk(live.client.vault_status().await)?;
+            // Core §7.2: the account's own table, read from its home server. Not being able
+            // to read it does not hide the backup state.
+            let services = match live.saved.fid.parse() {
+                Ok(fid) => {
+                    harmony_client::services::discover(&live.http, &live.saved.server, &fid, None)
+                        .await
+                        .unwrap_or_default()
+                }
+                Err(_) => Vec::new(),
+            };
             Ok(SecurityInfo {
                 backup_exists: status.exists,
                 recovery_code: status.has_recovery_code,
+                services: services
+                    .into_iter()
+                    .map(|s| crate::backend::ServiceInfo {
+                        service: s.service.to_string(),
+                        url: s.url.to_string(),
+                        primary: s.primary,
+                    })
+                    .collect(),
             })
         })
     }
