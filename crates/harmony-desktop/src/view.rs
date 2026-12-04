@@ -1419,35 +1419,39 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .map(|e| text(e).size(13).color(theme::DANGER))
     };
     match d {
-        Dialog::Add => modal(
-            column![
-                text("Add a community").size(20).font(BOLD),
-                muted(
-                    "Communities are shared spaces with channels for your friends, team or club."
-                ),
-                button(center(text("Create my own").font(SEMI)))
-                    .width(Length::Fill)
-                    .height(42)
-                    .on_press(Msg::OpenDialog(Dialog::Create(Form::default())))
-                    .style(theme::primary(accent)),
-                text(
-                    app.account
-                        .home_creation
-                        .as_ref()
-                        .filter(|c| !c.allowed)
-                        .map_or_else(String::new, |c| c.note.clone()),
+        Dialog::Add => {
+            // On a server where only administrators create communities, say so up front: the
+            // person can still create one on another server, or join with an invite.
+            let closed = app
+                .account
+                .home_creation
+                .as_ref()
+                .filter(|c| !c.allowed)
+                .map(|c| muted(c.note.clone()));
+            modal(
+                column![
+                    text("Add a community").size(20).font(BOLD),
+                    muted(
+                        "Communities are shared spaces with channels for your friends, team or club."
+                    ),
+                    button(center(text("Create my own").font(SEMI)))
+                        .width(Length::Fill)
+                        .height(42)
+                        .on_press(Msg::OpenDialog(Dialog::Create(Form::default())))
+                        .style(theme::primary(accent)),
+                ]
+                .extend(closed.map(Element::from))
+                .push(
+                    button(center(text("Join with an invite").font(SEMI)))
+                        .width(Length::Fill)
+                        .height(42)
+                        .on_press(Msg::OpenDialog(Dialog::Join(Form::default())))
+                        .style(theme::secondary),
                 )
-                .size(13)
-                .color(theme::TEXT_MUTED),
-                button(center(text("Join with an invite").font(SEMI)))
-                    .width(Length::Fill)
-                    .height(42)
-                    .on_press(Msg::OpenDialog(Dialog::Join(Form::default())))
-                    .style(theme::secondary),
-            ]
-            .spacing(14)
-            .into(),
-        ),
+                .spacing(14)
+                .into(),
+            )
+        }
         Dialog::Create(f) => {
             let a = &app.account;
             let host = f.b.trim().to_lowercase();

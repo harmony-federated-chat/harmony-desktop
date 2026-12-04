@@ -49,7 +49,7 @@ fn user(id: &str, username: &str, name: &str, email: &str, seen: Option<Millis>)
 impl MockAdmin {
     pub fn new() -> Self {
         let now = now_ms();
-        let mut admin = user("u0", "ada", "Ada Lovelace", "ada@example.org", Some(now));
+        let mut admin = user("u0", "sam", "Sam Rivera", "sam@example.org", Some(now));
         admin.is_admin = true;
         let mut dora = user(
             "u4",
@@ -62,14 +62,15 @@ impl MockAdmin {
         let is_admin = !std::env::var("HARMONY_MOCK_ADMIN").is_ok_and(|v| v == "0");
         Self(Mutex::new(Inner {
             me: AccountInfo {
-                username: "ada".into(),
-                name: "Ada Lovelace".into(),
-                email: "ada@example.org".into(),
+                username: "sam".into(),
+                name: "Sam Rivera".into(),
+                email: "sam@example.org".into(),
                 is_admin,
                 passkeys: vec![pk("p1", "Laptop"), pk("p2", "Phone")],
             },
             users: vec![
                 admin,
+                user("u5", "ada", "Ada Lovelace", "ada@example.org", Some(now - 5 * 60_000)),
                 user(
                     "u1",
                     "ben",
@@ -314,9 +315,9 @@ mod tests {
     #[test]
     fn search_matches_name_username_and_email() {
         let m = MockAdmin::new();
-        assert_eq!(m.users("").len(), 5);
+        assert_eq!(m.users("").len(), 6);
         assert_eq!(m.users("CHEN")[0].username, "chen");
-        assert_eq!(m.users("example.org").len(), 5);
+        assert_eq!(m.users("example.org").len(), 6);
         assert!(m.users("nobody").is_empty());
     }
 

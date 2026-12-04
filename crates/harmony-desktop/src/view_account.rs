@@ -196,7 +196,7 @@ fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
         row![
             avatar(&u.name, &u.id, 32.0, None),
             column![
-                text(u.name.as_str()).font(SEMI),
+                text(u.name.as_str()).font(SEMI).color(theme::TEXT),
                 muted(format!("{} - {}", u.username, u.email)),
             ]
             .width(Length::Fill),
