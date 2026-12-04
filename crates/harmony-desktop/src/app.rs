@@ -247,6 +247,7 @@ pub struct MentionPopup {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Login {
     pub server: String,
     pub show_server: bool,
@@ -264,6 +265,7 @@ pub struct Login {
     pub pending: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Boot,
     Login(Login),
@@ -661,7 +663,6 @@ impl App {
                 }
                 Joined::Dm(dm) => return self.update(Msg::DmOpened(Ok(dm))),
             },
-            Msg::InviteJoined(Err(e)) => self.toast(e.0),
             Msg::DmInvitesLoaded(result) => {
                 if let Some(Dialog::DmInvites(links, error)) = &mut self.dialog {
                     match result {
@@ -1286,7 +1287,7 @@ impl App {
                     return self.after_navigation(fx);
                 }
             }
-            Msg::DmOpened(Err(e)) => self.toast(e.0),
+            Msg::DmOpened(Err(e)) | Msg::InviteJoined(Err(e)) => self.toast(e.0),
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => {
@@ -1660,7 +1661,10 @@ mod invite_tests {
     use crate::mock::MockBackend;
 
     fn signed_out() -> App {
-        let (mut app, _) = App::boot(Arc::new(MockBackend::new()));
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
         let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
         app
     }
