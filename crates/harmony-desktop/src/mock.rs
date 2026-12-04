@@ -14,6 +14,7 @@ use std::time::Duration;
 use iced::futures::StreamExt;
 use iced::futures::stream::{self, BoxStream};
 
+use crate::backend::RailEntry;
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
@@ -69,6 +70,8 @@ struct State {
     recovery_code: bool,
     invites: HashMap<String, CommunityId>,
     scheduled: Vec<(Millis, Scheduled)>,
+    /// The arrangement of the rail, as the user left it.
+    rail: Vec<RailEntry>,
     next_ambient: Millis,
     next_id: u64,
     rng: Rng,
@@ -423,6 +426,27 @@ impl Backend for MockBackend {
         })
     }
 
+    fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().rail.clone())
+        })
+    }
+
+    fn save_rail(&self, entries: Vec<RailEntry>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().rail = entries;
+            Ok(())
+        })
+    }
+
+    fn load_image(&self, _community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(demo_picture(&id))
+        })
+    }
+
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {
         Box::pin(async move {
             self.latency().await;
@@ -723,6 +747,7 @@ impl Backend for MockBackend {
             let community = Community {
                 id: CommunityId::new(s.id("g")),
                 name,
+                icon: None,
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -884,6 +909,26 @@ const PAST: &[&str] = &[
     "Here is the link to the document I mentioned.",
 ];
 
+/// A made-up picture for demo avatars and icons: a colour per id with a lighter disc.
+fn demo_picture(id: &str) -> Vec<u8> {
+    let h = id.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let [_, r, g, b] = h.to_be_bytes();
+    let img = image::RgbaImage::from_fn(64, 64, |x, y| {
+        let (dx, dy) = (f64::from(x) - 32.0, f64::from(y) - 32.0);
+        if dx * dx + dy * dy < 13.0 * 13.0 {
+            image::Rgba([255, 255, 255, 255])
+        } else {
+            image::Rgba([r / 2 + 70, g / 2 + 50, b / 2 + 70, 255])
+        }
+    });
+    let mut out = std::io::Cursor::new(vec![]);
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("a PNG into memory");
+    out.into_inner()
+}
+
 fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User {
     User {
         id: UserId::new(format!("u-{id}")),
@@ -891,6 +936,8 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
         handle: format!("{id}@harmony.example"),
         presence,
         status: status.map(str::to_owned),
+        // A few people have a picture, the rest show letters.
+        avatar: matches!(id, "ada" | "carol" | "sam").then(|| format!("av-{id}")),
     }
 }
 
@@ -1054,6 +1101,7 @@ fn seed(now: Millis) -> State {
         users: users.clone(),
         communities: vec![],
         joinable: HashMap::new(),
+        rail: vec![],
         dms: vec![],
         messages: HashMap::new(),
         backup: false,
@@ -1127,6 +1175,7 @@ fn seed(now: Millis) -> State {
             community: Community {
                 id: CommunityId::new(spec.id),
                 name: spec.name.to_owned(),
+                icon: (spec.id == "g-hq").then(|| "icon-hq".to_owned()),
             },
             categories,
             roles: roles(spec.id),

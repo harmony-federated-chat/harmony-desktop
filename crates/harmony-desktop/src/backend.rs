@@ -38,7 +38,8 @@ id_type!(
     ChannelId,
     MessageId,
     RoleId,
-    SessionId
+    SessionId,
+    FolderId
 );
 
 /// Milliseconds since the Unix epoch.
@@ -77,12 +78,33 @@ pub struct User {
     pub handle: String,
     pub presence: Presence,
     pub status: Option<String>,
+    /// The id of the profile picture, if there is one (see [`Backend::load_image`]).
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Community {
     pub id: CommunityId,
     pub name: String,
+    /// The id of the icon, if there is one (see [`Backend::load_image`]).
+    pub icon: Option<String>,
+}
+
+/// A folder in the server rail: a name and colour (both optional) around some communities.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folder {
+    pub id: FolderId,
+    pub name: Option<String>,
+    /// Colour as RGB.
+    pub color: Option<[u8; 3]>,
+    pub communities: Vec<CommunityId>,
+}
+
+/// One place in the server rail, in the order the user arranged them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RailEntry {
+    Community(CommunityId),
+    Folder(Folder),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,6 +351,13 @@ pub enum Event {
     /// The connection came back, or a new one is up: messages may have been missed, so the
     /// channels in view should be listed again.
     Resync,
+    /// The user's arrangement of the server rail changed, on another device.
+    RailChanged(Vec<RailEntry>),
+    /// The profile picture of a user changed (`None`: removed).
+    AvatarChanged {
+        user: UserId,
+        avatar: Option<String>,
+    },
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
     /// Something to tell the user, for example a refused command or a lost connection.
@@ -406,6 +435,22 @@ pub trait Backend: Send + Sync + 'static {
     /// Deletes the key backup. A sensitive action: the user confirms in the browser.
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+
+    // Server rail and pictures
+    /// How the user arranged the rail: communities and folders in order. Communities the
+    /// backend does not list are shown after these.
+    fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    /// Remembers the arrangement of the rail, for the user's other devices.
+    fn save_rail(&self, _entries: Vec<RailEntry>) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// The bytes of a picture (avatar or icon) by id. `community` names the server that
+    /// keeps it, for community icons.
+    fn load_image(&self, _community: Option<CommunityId>, _id: String) -> Fut<'_, Vec<u8>> {
+        Box::pin(async { Err(BackendError("No pictures here.".into())) })
     }
 
     // Navigation data
