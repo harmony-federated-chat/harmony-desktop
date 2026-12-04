@@ -256,6 +256,15 @@ pub struct SessionInfo {
     pub current: bool,
 }
 
+/// The state of the key backup, for the Security page of the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecurityInfo {
+    /// The server keeps an encrypted backup of the message keys.
+    pub backup_exists: bool,
+    /// A recovery code was made.
+    pub recovery_code: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginStatus {
     SignedOut,
@@ -349,6 +358,42 @@ pub trait Backend: Send + Sync + 'static {
     fn logout(&self) -> Fut<'_, ()>;
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
+
+    // Account (defaults: not available, for backends without a server)
+    /// Signs out every other device. A sensitive action: the user confirms in the browser.
+    fn revoke_other_sessions(&self) -> Fut<'_, usize> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as the account's avatar.
+    fn set_avatar(&self, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as the community's icon.
+    fn set_community_icon(&self, _community: CommunityId, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Reports a message to the community's moderators. `reason` is one of `spam`, `harassment`,
+    /// `illegal`, `self_harm`, `other`.
+    fn report_message(
+        &self,
+        _channel: ChannelId,
+        _id: MessageId,
+        _reason: String,
+        _comment: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn security_info(&self) -> Fut<'_, SecurityInfo> {
+        Box::pin(async { Ok(SecurityInfo::default()) })
+    }
+    /// Makes a recovery code for the key backup (opt-in). Returns the code, shown once.
+    fn create_recovery_code(&self) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes the key backup. A sensitive action: the user confirms in the browser.
+    fn delete_key_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
 
     // Navigation data
     fn list_communities(&self) -> Fut<'_, Vec<Community>>;

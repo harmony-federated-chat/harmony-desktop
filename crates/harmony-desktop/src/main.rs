@@ -56,7 +56,9 @@ const HELP: &str = "harmony-desktop [--profile NAME] [--server URL] [--mock]
                    profile (key, ID-Cert) and exit. For scripts that did the browser step
   --mock           use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)
 
-Sessions are kept in $XDG_DATA_HOME/harmony-desktop/<profile>/. To trust a private certificate
+Sessions are kept in $XDG_DATA_HOME/harmony-desktop/<profile>/, encrypted with a key from the
+system keychain (Secret Service: KWallet, GNOME Keyring). Without one they are stored as files
+readable by you only, with a warning; HARMONY_KEYCHAIN=off skips the keychain on purpose. To trust a private certificate
 authority (make fed-up), set HARMONY_EXTRA_CA_FILE to its PEM file.";
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -101,7 +103,7 @@ fn enrol(args: &Args) -> i32 {
     };
     let root = real::data_home().join("harmony-desktop");
     let backend = real::RealBackend::new(
-        real::Profile::new(&root, &args.profile),
+        real::open_profile(&root, &args.profile),
         args.server.as_deref().unwrap_or("http://localhost:8080"),
     );
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -148,7 +150,7 @@ fn main() -> iced::Result {
     } else {
         let root = real::data_home().join("harmony-desktop");
         Arc::new(real::RealBackend::new(
-            real::Profile::new(&root, &args.profile),
+            real::open_profile(&root, &args.profile),
             args.server.as_deref().unwrap_or("http://localhost:8080"),
         ))
     };

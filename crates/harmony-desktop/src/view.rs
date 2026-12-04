@@ -470,11 +470,19 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
             .size(15)
             .font(BOLD)
             .width(Length::Fill),
+        button(text("Settings").size(12))
+            .padding([3, 8])
+            .on_press(Msg::OpenDialog(Dialog::CommunitySettings(
+                g.clone(),
+                Form::default()
+            )))
+            .style(theme::flat(false, 6.0)),
         button(text("Invite").size(12))
             .padding([3, 8])
             .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
             .style(theme::secondary),
     ]
+    .spacing(4)
     .align_y(Alignment::Center);
     let mut col = Column::new().spacing(1).padding([0, 8]);
     for cat in &detail.categories {
@@ -1091,6 +1099,18 @@ fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
                 .on_press(Msg::Delete(m.id.clone()))
                 .style(theme::flat(false, 6.0)),
         );
+    } else if m.delivery == Delivery::Sent {
+        r = r.push(
+            button(text("Report").size(12))
+                .padding([3, 8])
+                .on_press(Msg::OpenDialog(Dialog::Report {
+                    channel: m.channel.clone(),
+                    id: m.id.clone(),
+                    reason: 0,
+                    form: Form::default(),
+                }))
+                .style(theme::flat(false, 6.0)),
+        );
     }
     container(r)
         .padding(2)
@@ -1486,6 +1506,117 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::Avatar(f) => modal(
+            column![
+                text("Change your avatar").size(20).font(BOLD),
+                muted("Drop an image on the window, or type where it is. PNG, JPEG or WebP, up to 2 MB."),
+                input("/path/to/picture.png", &f.a, 0, true)
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Use this picture", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::CommunitySettings(g, f) => {
+            let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
+            modal(
+                column![
+                    text("Community settings").size(20).font(BOLD),
+                    muted(format!("{name}. Only people who manage the community can change this.")),
+                    text("Icon").font(BOLD),
+                    input("/path/to/icon.png", &f.a, 0, true),
+                    muted("PNG, JPEG or WebP, up to 2 MB."),
+                ]
+                .extend(err(f).map(Element::from))
+                .push(buttons("Set icon", f.busy))
+                .spacing(12)
+                .into(),
+            )
+        }
+        Dialog::Report { reason, form, .. } => {
+            let mut choices = Column::new().spacing(4);
+            for (i, (_, label)) in crate::app::REPORT_REASONS.iter().enumerate() {
+                choices = choices.push(
+                    button(
+                        row![
+                            text(if i == *reason { "●" } else { "○" }).color(accent),
+                            text(*label)
+                        ]
+                        .spacing(8),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .on_press(Msg::ReportReason(i))
+                    .style(theme::flat(i == *reason, 6.0)),
+                );
+            }
+            modal(
+                column![
+                    text("Report this message").size(20).font(BOLD),
+                    muted("The moderators of this community get the message, with proof of who wrote it."),
+                    choices,
+                    input("Add a comment (optional)", &form.b, 1, false),
+                ]
+                .extend(err(form).map(Element::from))
+                .push(buttons("Send report", form.busy))
+                .spacing(12)
+                .into(),
+            )
+        }
+        Dialog::Confirm(what, f) => {
+            let (title, body, label) = match what {
+                crate::app::Confirm::SignOutOthers => (
+                    "Sign out all other devices?",
+                    "Every other device loses access to your account. To make sure it is you, your browser opens and asks you to sign in again.",
+                    "Continue in browser",
+                ),
+                crate::app::Confirm::DeleteBackup => (
+                    "Delete the key backup?",
+                    "Devices you add later will not get your old messages, and a recovery code stops working. Your browser opens and asks you to sign in again.",
+                    "Continue in browser",
+                ),
+            };
+            modal(
+                column![text(title).size(20).font(BOLD), muted(body)]
+                    .extend(
+                        f.busy
+                            .then(|| muted("Waiting for you in the browser...").into()),
+                    )
+                    .extend(err(f).map(Element::from))
+                    .push(buttons(label, f.busy))
+                    .spacing(14)
+                    .into(),
+            )
+        }
+        Dialog::Recovery(code, f) => modal(
+            column![
+                text("Your recovery code").size(20).font(BOLD),
+                muted("Keep it somewhere safe, like a password manager. It is shown only now. With it you can get your messages back on a new device if you lose all others."),
+                container(
+                    text(code.as_deref().unwrap_or("Making it..."))
+                        .size(22)
+                        .font(BOLD)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::chip),
+                row![
+                    space::horizontal(),
+                    button(text("Copy"))
+                        .padding([8, 18])
+                        .on_press_maybe(code.clone().map(Msg::CopyText))
+                        .style(theme::secondary),
+                    button(text("I saved it"))
+                        .padding([8, 18])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::primary(accent))
+                ]
+                .spacing(8),
+            ]
+            .extend(err(f).map(Element::from))
+            .spacing(14)
+            .into(),
+        ),
         Dialog::Image(a) => {
             let picture: El<'a> = match app.files.preview(&a.id) {
                 Some(Preview::Ready(h)) => image(h.clone())
@@ -1623,6 +1754,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .color(theme::TEXT_FAINT),
         tab("Account", SettingsTab::Account),
         tab("Sessions", SettingsTab::Sessions),
+        tab("Security", SettingsTab::Security),
         tab("Appearance", SettingsTab::Appearance),
         space::vertical().height(Length::Fill),
         button(text("Sign out").color(theme::DANGER))
@@ -1679,6 +1811,10 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .padding(16)
                 .width(Length::Fill)
                 .style(theme::chip),
+                button(text("Change avatar").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
+                    .style(theme::secondary),
                 text("Status").font(BOLD),
                 presence.wrap(),
             ]
@@ -1693,6 +1829,15 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 ),
             ]
             .spacing(10);
+            col = col.push(
+                button(text("Sign out all other devices").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::OpenDialog(Dialog::Confirm(
+                        crate::app::Confirm::SignOutOthers,
+                        Form::default(),
+                    )))
+                    .style(theme::danger),
+            );
             match &s.sessions {
                 None => col = col.push(muted("Loading...")),
                 Some(list) => {
@@ -1728,6 +1873,65 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                 .padding(14)
                                 .width(Length::Fill)
                                 .style(theme::chip),
+                        );
+                    }
+                }
+            }
+            col.into()
+        }
+        SettingsTab::Security => {
+            let mut col = column![
+                text("Security").size(22).font(BOLD),
+                text("Key backup").font(BOLD),
+                muted(
+                    "Your messages are end-to-end encrypted. Your devices share the keys with each other, so a new device reads your history without any step from you."
+                ),
+            ]
+            .spacing(10);
+            match &s.security {
+                None => col = col.push(muted("Loading...")),
+                Some(info) => {
+                    col = col.push(
+                        container(
+                            column![
+                                text(if info.recovery_code {
+                                    "A recovery code exists."
+                                } else if info.backup_exists {
+                                    "A key backup exists on the server."
+                                } else {
+                                    "No backup on the server. Your other devices are your backup."
+                                })
+                                .font(SEMI),
+                                muted("A recovery code lets you get your messages back if you lose every device. It is optional."),
+                            ]
+                            .spacing(4),
+                        )
+                        .padding(14)
+                        .width(Length::Fill)
+                        .style(theme::chip),
+                    );
+                    col = col.push(
+                        button(
+                            text(if info.recovery_code {
+                                "Make a new recovery code"
+                            } else {
+                                "Create a recovery code"
+                            })
+                            .size(13),
+                        )
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
+                        .style(theme::secondary),
+                    );
+                    if info.backup_exists {
+                        col = col.push(
+                            button(text("Delete the key backup").size(13))
+                                .padding([6, 12])
+                                .on_press(Msg::OpenDialog(Dialog::Confirm(
+                                    crate::app::Confirm::DeleteBackup,
+                                    Form::default(),
+                                )))
+                                .style(theme::danger),
                         );
                     }
                 }
