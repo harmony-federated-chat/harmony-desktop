@@ -269,6 +269,40 @@ pub struct Invite {
     pub community: CommunityId,
 }
 
+/// What an invite link is for, as shown before anyone has signed in or joined.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InviteInfo {
+    /// A personal link that opens a DM, not a community.
+    pub dm: bool,
+    /// The community's name, or the inviter's.
+    pub title: String,
+    /// One line below it: members, or who invites.
+    pub detail: String,
+    /// Whether the server lets a person without an account create one from this invite.
+    pub signup_available: bool,
+    /// The server the invite is on (where to sign in).
+    pub server: String,
+    /// The invite's page in the browser, which starts the signup.
+    pub page_url: String,
+}
+
+/// What joining with an invite led to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Joined {
+    Community(Community),
+    Dm(DmChannel),
+}
+
+/// A personal invite link of the signed-in user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmInvite {
+    pub code: String,
+    pub link: String,
+    pub expires_at: Option<Millis>,
+    pub uses: u64,
+    pub max_uses: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionInfo {
     pub id: SessionId,
@@ -507,6 +541,27 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Fut<'_, Channel>;
     fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite>;
     fn accept_invite(&self, code: String) -> Fut<'_, Community>;
+    /// Looks at an invite link or code without being signed in. `server` is where a bare code
+    /// is looked up (a link names its own server).
+    fn preview_invite(&self, _input: String, _server: Option<String>) -> Fut<'_, InviteInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Joins with a community invite or opens the DM of a personal one.
+    fn join_invite(&self, code: String) -> Fut<'_, Joined> {
+        Box::pin(async move { self.accept_invite(code).await.map(Joined::Community) })
+    }
+    /// A new personal invite link: whoever opens it can start a DM with the user.
+    fn create_dm_invite(&self) -> Fut<'_, DmInvite> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn list_dm_invites(&self) -> Fut<'_, Vec<DmInvite>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn revoke_dm_invite(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Opens an address in the system browser.
+    fn open_url(&self, _url: String) {}
 
     /// Live events. Called once; the stream lives as long as the app.
     fn events(&self) -> BoxStream<'static, Event>;

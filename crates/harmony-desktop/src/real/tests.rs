@@ -949,3 +949,110 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     let bytes = desk.backend.load_image(None, avatar).await.unwrap();
     assert!(crate::images::decode(&bytes).is_ok());
 }
+
+/// A personal invite link, signed out and signed in: the preview needs no session, joining opens
+/// the DM with the inviter, the list shows the link until it is revoked.
+#[tokio::test]
+async fn a_personal_invite_link_opens_a_dm_and_can_be_previewed_signed_out() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    let (stranger, _) = world.desktop("stranger").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+
+    let invite = alice.backend.create_dm_invite().await.unwrap();
+    assert!(
+        invite.link.starts_with(&world.url) && invite.link.contains("/invite/"),
+        "{}",
+        invite.link
+    );
+    assert_eq!(
+        alice.backend.list_dm_invites().await.unwrap(),
+        vec![invite.clone()]
+    );
+
+    // Nobody is signed in on `stranger`: the preview still works, and offers signup.
+    let info = stranger
+        .backend
+        .preview_invite(invite.link.clone(), None)
+        .await
+        .unwrap();
+    assert!(info.dm && info.signup_available, "{info:?}");
+    assert!(info.title.starts_with("alice"), "{info:?}");
+    assert_eq!(info.page_url, invite.link);
+    assert_eq!(info.server, world.url);
+    // A bare code is looked up on the given server.
+    let bare = stranger
+        .backend
+        .preview_invite(invite.code.clone(), Some(world.url.clone()))
+        .await
+        .unwrap();
+    assert_eq!(bare, info);
+    assert!(
+        stranger
+            .backend
+            .preview_invite("nonexistentcode".into(), Some(world.url.clone()))
+            .await
+            .is_err()
+    );
+
+    match bob.backend.join_invite(invite.link.clone()).await.unwrap() {
+        Joined::Dm(dm) => {
+            assert_eq!(dm.participants.len(), 1);
+            assert_eq!(dm.participants[0].id.0, alice_fid);
+            assert_eq!(bob.backend.list_dms().await.unwrap().len(), 1);
+        }
+        other @ Joined::Community(_) => panic!("expected a DM, got {other:?}"),
+    }
+    // Alice sees the DM with Bob in her list.
+    let alice_dms = alice.backend.list_dms().await.unwrap();
+    assert_eq!(alice_dms.len(), 1);
+    assert_eq!(alice_dms[0].participants[0].id.0, bob_fid);
+
+    alice
+        .backend
+        .revoke_dm_invite(invite.code.clone())
+        .await
+        .unwrap();
+    assert!(alice.backend.list_dm_invites().await.unwrap().is_empty());
+    assert!(
+        stranger
+            .backend
+            .preview_invite(invite.link, None)
+            .await
+            .is_err()
+    );
+}
+
+/// A community invite still joins a community through `join_invite`.
+#[tokio::test]
+async fn join_invite_still_joins_community_invites() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    let info = bob
+        .backend
+        .preview_invite(link.clone(), None)
+        .await
+        .unwrap();
+    assert!(!info.dm);
+    assert_eq!(info.title, "Club");
+    match bob.backend.join_invite(link).await.unwrap() {
+        Joined::Community(c) => assert_eq!(c.id, club.id),
+        other @ Joined::Dm(_) => panic!("expected a community, got {other:?}"),
+    }
+}
