@@ -489,6 +489,18 @@ impl Live {
                 }
                 self.closed(&reason).await
             }
+            E::Ready(ready) if ready.session_id != self.saved.session_id => {
+                // The state of another server this device is connected to (as a foreign
+                // actor): its communities join the list, the account's own state stays.
+                let mut out = Vec::new();
+                for view in ready.communities.iter().cloned() {
+                    out.push(Event::CommunityChanged(CommunityId::new(
+                        &view.community.id,
+                    )));
+                    self.remember_view(view);
+                }
+                out
+            }
             E::Ready(ready) => {
                 let first = self.apply_ready(&ready);
                 self.learn_names(vec![me.to_owned()]).await;

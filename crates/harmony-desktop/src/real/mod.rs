@@ -5,6 +5,8 @@
 //! operation over the SDK's [`ChatClient`]. Encryption never shows: the SDK encrypts, signs and
 //! decrypts, and this module only maps its types to the UI's.
 
+#[cfg(test)]
+mod fedstack;
 mod invite;
 mod live;
 mod map;
@@ -221,6 +223,14 @@ impl RealBackend {
             old.shutdown();
         }
         Ok(me)
+    }
+
+    /// Stops the running client but keeps the profile, like closing the app.
+    #[cfg(test)]
+    pub fn logout_keep_profile(&self) {
+        if let Some(live) = lock(&self.live).take() {
+            live.shutdown();
+        }
     }
 
     fn sessions_client(live: &Live) -> Result<SessionsClient> {
