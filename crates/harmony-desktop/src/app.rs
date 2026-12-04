@@ -17,7 +17,7 @@ use iced::{Subscription, Task, event, window};
 use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
     DmChannel, Event, Invite, LoginStatus, Message as ChatMessage, MessageId, MessagePage, Millis,
-    Presence, SessionId, SessionInfo, User, UserId, now_ms,
+    Presence, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
 };
 use crate::files::{self, Files};
 use crate::richtext::{self, Mentionable};
@@ -41,6 +41,10 @@ pub enum DialogOk {
     Community(Community),
     Channel(CommunityId),
     Invite(Invite),
+    /// Finished; the text is shown as a notice.
+    Note(String),
+    /// A recovery code, to be shown once.
+    Code(String),
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +129,9 @@ pub enum Msg {
     CloseSettings,
     SettingsTab(SettingsTab),
     SessionsLoaded(Res<Vec<SessionInfo>>),
+    SecurityLoaded(Res<SecurityInfo>),
+    /// The reason chosen in the report dialog.
+    ReportReason(usize),
     Revoke(SessionId),
     Revoked(SessionId, Res<()>),
     SetPresence(Presence),
@@ -141,6 +148,7 @@ pub enum Msg {
 pub enum SettingsTab {
     Account,
     Sessions,
+    Security,
     Appearance,
 }
 
@@ -165,7 +173,38 @@ pub enum Dialog {
     },
     /// An image at full size.
     Image(Attachment),
+    /// Choose the account's avatar (`a` is the image's path).
+    Avatar(Form),
+    /// Community settings: the icon (`a` is the image's path).
+    CommunitySettings(CommunityId, Form),
+    /// Report a message: the reason (index into [`REPORT_REASONS`]) and a comment (`b`).
+    Report {
+        channel: ChannelId,
+        id: MessageId,
+        reason: usize,
+        form: Form,
+    },
+    /// Asks before a sensitive action; the browser confirms it afterwards.
+    Confirm(Confirm, Form),
+    /// The recovery code, shown once (`None` while it is being made).
+    Recovery(Option<String>, Form),
 }
+
+/// What a [`Dialog::Confirm`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    SignOutOthers,
+    DeleteBackup,
+}
+
+/// The reasons of a report, as the server names them, with the words shown.
+pub const REPORT_REASONS: [(&str, &str); 5] = [
+    ("spam", "Spam"),
+    ("harassment", "Harassment"),
+    ("illegal", "Illegal content"),
+    ("self_harm", "Self harm"),
+    ("other", "Something else"),
+];
 
 /// The suggestions shown above the composer while the user types `@name`.
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +231,7 @@ pub enum Screen {
 pub struct Settings {
     pub tab: SettingsTab,
     pub sessions: Option<Vec<SessionInfo>>,
+    pub security: Option<SecurityInfo>,
 }
 
 pub struct App {
@@ -833,6 +873,12 @@ impl App {
                 }
             }
             Msg::FileDropped(path) => {
+                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
+                {
+                    // A picture dropped on the avatar or icon dialog is the choice.
+                    f.a = path.display().to_string();
+                    return Task::none();
+                }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
                     if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
                         self.toast(e);
@@ -874,7 +920,10 @@ impl App {
                         | Dialog::Create(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
+                        | Dialog::Avatar(_)
+                        | Dialog::CommunitySettings(..)
                 );
+                let recovery = matches!(d, Dialog::Recovery(None, _));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
                 } else {
@@ -885,6 +934,12 @@ impl App {
                 if focus {
                     tasks.push(operation::focus("dialog-input"));
                 }
+                if recovery {
+                    tasks.push(self.call(
+                        move |b| Box::pin(async move { b.create_recovery_code().await }),
+                        |r| Msg::DialogDone(r.map(DialogOk::Code)),
+                    ));
+                }
                 if let Some(g) = invite {
                     tasks.push(self.call(
                         move |b| Box::pin(async move { b.create_invite(g).await }),
@@ -894,8 +949,19 @@ impl App {
                 return Task::batch(tasks);
             }
             Msg::DialogInput(field, value) => match &mut self.dialog {
-                Some(Dialog::Create(f) | Dialog::Join(f) | Dialog::NewChannel(_, f)) => {
-                    if field == 0 { f.a = value } else { f.b = value }
+                Some(
+                    Dialog::Create(f)
+                    | Dialog::Join(f)
+                    | Dialog::NewChannel(_, f)
+                    | Dialog::Avatar(f)
+                    | Dialog::CommunitySettings(_, f)
+                    | Dialog::Report { form: f, .. },
+                ) => {
+                    if field == 0 {
+                        f.a = value;
+                    } else {
+                        f.b = value;
+                    }
                 }
                 _ => {}
             },
@@ -958,6 +1024,7 @@ impl App {
                 self.settings = Some(Settings {
                     tab: SettingsTab::Account,
                     sessions: None,
+                    security: None,
                 });
                 self.dialog = None;
             }
@@ -965,12 +1032,28 @@ impl App {
             Msg::SettingsTab(tab) => {
                 if let Some(s) = &mut self.settings {
                     s.tab = tab;
+                    if tab == SettingsTab::Security {
+                        return self.call(
+                            move |b| Box::pin(async move { b.security_info().await }),
+                            Msg::SecurityLoaded,
+                        );
+                    }
                     if tab == SettingsTab::Sessions && s.sessions.is_none() {
                         return self.call(
                             move |b| Box::pin(async move { b.list_sessions().await }),
                             Msg::SessionsLoaded,
                         );
                     }
+                }
+            }
+            Msg::SecurityLoaded(r) => match (r, &mut self.settings) {
+                (Ok(info), Some(s)) => s.security = Some(info),
+                (Err(e), _) => self.toast(format!("Could not load the key backup state: {e}")),
+                _ => {}
+            },
+            Msg::ReportReason(i) => {
+                if let Some(Dialog::Report { reason, .. }) = &mut self.dialog {
+                    *reason = i.min(REPORT_REASONS.len() - 1);
                 }
             }
             Msg::SessionsLoaded(r) => match (r, &mut self.settings) {
@@ -1123,6 +1206,69 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
             }
+            Some(Dialog::Avatar(f)) if !f.busy => {
+                f.busy = true;
+                let path = PathBuf::from(f.a.trim());
+                self.call(
+                    move |b| Box::pin(async move { b.set_avatar(path).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Avatar changed.".into()))),
+                )
+            }
+            Some(Dialog::CommunitySettings(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, path) = (g.clone(), PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_icon(g, path).await }),
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Community icon changed.".into())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::Report {
+                channel,
+                id,
+                reason,
+                form,
+            }) if !form.busy => {
+                form.busy = true;
+                let (channel, id, comment) = (channel.clone(), id.clone(), form.b.clone());
+                let reason = REPORT_REASONS[*reason].0.to_owned();
+                self.call(
+                    move |b| {
+                        Box::pin(
+                            async move { b.report_message(channel, id, reason, comment).await },
+                        )
+                    },
+                    |r| {
+                        Msg::DialogDone(r.map(|()| {
+                            DialogOk::Note("Reported. The moderators will look at it.".into())
+                        }))
+                    },
+                )
+            }
+            Some(Dialog::Confirm(what, form)) if !form.busy => {
+                form.busy = true;
+                match what {
+                    Confirm::SignOutOthers => self.call(
+                        move |b| Box::pin(async move { b.revoke_other_sessions().await }),
+                        |r| {
+                            Msg::DialogDone(r.map(|n| {
+                                DialogOk::Note(format!("Signed out {n} other device(s)."))
+                            }))
+                        },
+                    ),
+                    Confirm::DeleteBackup => self.call(
+                        move |b| Box::pin(async move { b.delete_key_backup().await }),
+                        |r| {
+                            Msg::DialogDone(
+                                r.map(|()| DialogOk::Note("Key backup deleted.".into())),
+                            )
+                        },
+                    ),
+                }
+            }
             Some(Dialog::Switcher { query, selected }) => {
                 let hits = chat.switcher_results(query);
                 let target = hits.get(*selected).map(|h| h.target.clone());
@@ -1153,6 +1299,32 @@ impl App {
                 self.dialog = None;
                 self.run_effects(vec![Effect::LoadCommunity(g)])
             }
+            Ok(DialogOk::Note(text)) => {
+                let was_settings_item = matches!(
+                    self.dialog,
+                    Some(Dialog::Confirm(..) | Dialog::Avatar(_) | Dialog::CommunitySettings(..))
+                );
+                self.dialog = None;
+                self.toast(text);
+                if was_settings_item && self.settings.is_some() {
+                    // The lists shown in the settings may have changed.
+                    if let Some(s) = &mut self.settings {
+                        s.sessions = None;
+                        s.security = None;
+                    }
+                    let tab = self.settings.as_ref().map(|s| s.tab);
+                    if let Some(tab) = tab {
+                        return self.update(Msg::SettingsTab(tab));
+                    }
+                }
+                Task::none()
+            }
+            Ok(DialogOk::Code(code)) => {
+                if let Some(Dialog::Recovery(shown, _)) = &mut self.dialog {
+                    *shown = Some(code);
+                }
+                Task::none()
+            }
             Ok(DialogOk::Invite(inv)) => {
                 if let Some(Dialog::Invite(_, code)) = &mut self.dialog {
                     *code = Some(inv.code);
@@ -1161,7 +1333,16 @@ impl App {
             }
             Err(e) => {
                 match &mut self.dialog {
-                    Some(Dialog::Create(f) | Dialog::Join(f) | Dialog::NewChannel(_, f)) => {
+                    Some(
+                        Dialog::Create(f)
+                        | Dialog::Join(f)
+                        | Dialog::NewChannel(_, f)
+                        | Dialog::Avatar(f)
+                        | Dialog::CommunitySettings(_, f)
+                        | Dialog::Report { form: f, .. }
+                        | Dialog::Confirm(_, f)
+                        | Dialog::Recovery(_, f),
+                    ) => {
                         f.busy = false;
                         f.error = Some(e.0);
                     }

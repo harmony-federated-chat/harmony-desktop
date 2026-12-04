@@ -173,6 +173,11 @@ impl Live {
         me
     }
 
+    /// Shows `text` to the user as a notice.
+    pub fn notice(&self, text: &str) {
+        self.emit(Event::Notice(text.to_owned()));
+    }
+
     fn emit(&self, e: Event) {
         let _ = self.ui.send(e);
     }

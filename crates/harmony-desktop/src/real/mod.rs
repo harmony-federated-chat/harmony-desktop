@@ -13,6 +13,7 @@ mod invite;
 mod keychain;
 mod live;
 mod map;
+mod nudge;
 mod profile;
 #[cfg(test)]
 mod stack;
@@ -27,7 +28,7 @@ use harmony_client::chat::{
     ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions, MessageDraft,
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
-use harmony_client::login::{LoopbackLogin, SessionsClient, enroll};
+use harmony_client::login::{LoopbackLogin, SessionsClient, StepUpPrompt, enroll};
 use harmony_e2ee::CertResolver;
 use iced::futures::StreamExt as _;
 use iced::futures::stream::{self, BoxStream};
@@ -36,7 +37,7 @@ use tokio::sync::mpsc;
 use crate::backend::{
     Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, Result, SessionId, SessionInfo, User, UserId,
+    OutgoingMessage, Presence, Result, SecurityInfo, SessionId, SessionInfo, User, UserId,
 };
 use invite::parse_invite;
 pub use keychain::open_profile;
@@ -232,6 +233,16 @@ impl RealBackend {
             }
         }
         let me = live.me();
+        {
+            let live = Arc::clone(&live);
+            let profile = self.profile.clone();
+            tokio::spawn(async move {
+                // Later than the sign-in, so the first screen is not crowded.
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                let backend = RealBackend::new(profile, "http://localhost");
+                backend.maybe_nudge(&live).await;
+            });
+        }
         *lock(&self.events) = Some(ui_rx);
         if let Some(old) = lock(&self.live).replace(live) {
             old.shutdown();
@@ -254,6 +265,55 @@ impl RealBackend {
             harmony_client::login::Hsat::new(live.saved.hsat.clone()),
         )
         .map_err(|e| BackendError(e.to_string()))
+    }
+
+    /// How the user confirms a sensitive action: the system browser, at the identity provider.
+    fn step_up() -> StepUpPrompt {
+        StepUpPrompt::new(open_in_browser, LOGIN_WAIT)
+    }
+
+    /// Reads an avatar or icon the user chose.
+    async fn read_image(path: &std::path::Path) -> Result<(Vec<u8>, &'static str)> {
+        let name = path.display().to_string();
+        let mime = mime_of(&name);
+        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+            return fail("Choose a PNG, JPEG or WebP image.");
+        }
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|e| BackendError(format!("{name}: {e}")))?;
+        if bytes.len() > 2 * 1024 * 1024 {
+            return fail("The image is larger than 2 MB. Choose a smaller one.");
+        }
+        Ok((bytes, mime))
+    }
+
+    /// The reminder to make a recovery code, once, after a week (see [`nudge`]).
+    async fn maybe_nudge(&self, live: &Live) {
+        let dir = self.profile.dir();
+        let now = u64::try_from(crate::backend::now_ms()).unwrap_or(0);
+        let first = nudge::first_used(dir, now);
+        if nudge::was_shown(dir) || now.saturating_sub(first) < 7 * 24 * 3600 * 1000 {
+            return;
+        }
+        let devices = match Self::sessions_client(live) {
+            Ok(c) => c
+                .list()
+                .await
+                .map_or(2, |l| l.iter().filter(|r| r.session_id.is_some()).count()),
+            Err(_) => 2,
+        };
+        let backed_up = live
+            .client
+            .vault_status()
+            .await
+            .is_ok_and(|v| v.has_recovery_code || v.has_passkey);
+        if nudge::due(first, now, devices, backed_up, false) {
+            nudge::mark_shown(dir);
+            live.notice(
+                "You use Harmony on one device only. Create a recovery code under Settings, Security, so you can get your messages back if you lose it.",
+            );
+        }
     }
 
     fn take_upload(&self, a: &Attachment) -> Option<Upload> {
@@ -412,6 +472,80 @@ impl Backend for RealBackend {
                 .await
                 .map_err(|e| BackendError(e.to_string()))
         })
+    }
+
+    fn revoke_other_sessions(&self) -> Fut<'_, usize> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Self::sessions_client(&live)?
+                .revoke_others(&Self::step_up())
+                .await
+                .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn set_avatar(&self, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live.client.set_avatar(Some(&id)).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_community_icon(&self, community: CommunityId, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live
+                .client
+                .set_community_icon(&community.0, Some(&id))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn report_message(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        reason: String,
+        comment: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .report_message(&channel.0, &id.0, &reason, Some(&comment))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn security_info(&self) -> Fut<'_, SecurityInfo> {
+        Box::pin(async move {
+            let status = sdk(self.live()?.client.vault_status().await)?;
+            Ok(SecurityInfo {
+                backup_exists: status.exists,
+                recovery_code: status.has_recovery_code,
+            })
+        })
+    }
+
+    fn create_recovery_code(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let code = sdk(live.client.vault_create_recovery_code().await)?;
+            // Put this device's keys into the backup right away.
+            let _ = live.client.vault_upload().await;
+            Ok(code)
+        })
+    }
+
+    fn delete_key_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.delete_vault(&Self::step_up()).await) })
     }
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {

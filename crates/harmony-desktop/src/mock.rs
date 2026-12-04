@@ -18,7 +18,7 @@ use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
     Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef, Role,
-    RoleId, SessionId, SessionInfo, User, UserId, now_ms,
+    RoleId, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -65,6 +65,8 @@ struct State {
     dms: Vec<DmChannel>,
     messages: HashMap<ChannelId, Vec<Message>>,
     sessions: Vec<SessionInfo>,
+    backup: bool,
+    recovery_code: bool,
     invites: HashMap<String, CommunityId>,
     scheduled: Vec<(Millis, Scheduled)>,
     next_ambient: Millis,
@@ -287,6 +289,18 @@ fn err<T>(msg: &str) -> Result<T, BackendError> {
     Err(BackendError(msg.to_owned()))
 }
 
+fn check_image(path: &std::path::Path) -> Result<(), BackendError> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png" | "jpg" | "jpeg" | "webp") => Ok(()),
+        _ => err("Choose a PNG, JPEG or WebP image."),
+    }
+}
+
 impl Backend for MockBackend {
     fn login_status(&self) -> Fut<'_, LoginStatus> {
         Box::pin(async move {
@@ -333,6 +347,73 @@ impl Backend for MockBackend {
                 return err("You cannot revoke the session you are using.");
             }
             s.sessions.retain(|x| x.id != id);
+            Ok(())
+        })
+    }
+
+    fn revoke_other_sessions(&self) -> Fut<'_, usize> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let before = s.sessions.len();
+            s.sessions.retain(|x| x.current);
+            Ok(before - s.sessions.len())
+        })
+    }
+
+    fn set_avatar(&self, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            check_image(&path)
+        })
+    }
+
+    fn set_community_icon(&self, _community: CommunityId, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            check_image(&path)
+        })
+    }
+
+    fn report_message(
+        &self,
+        _channel: ChannelId,
+        _id: MessageId,
+        _reason: String,
+        _comment: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(())
+        })
+    }
+
+    fn security_info(&self) -> Fut<'_, SecurityInfo> {
+        Box::pin(async move {
+            let s = self.lock();
+            Ok(SecurityInfo {
+                backup_exists: s.backup,
+                recovery_code: s.recovery_code,
+            })
+        })
+    }
+
+    fn create_recovery_code(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            s.backup = true;
+            s.recovery_code = true;
+            Ok("7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned())
+        })
+    }
+
+    fn delete_key_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            s.backup = false;
+            s.recovery_code = false;
             Ok(())
         })
     }
@@ -970,6 +1051,8 @@ fn seed(now: Millis) -> State {
         joinable: HashMap::new(),
         dms: vec![],
         messages: HashMap::new(),
+        backup: false,
+        recovery_code: false,
         sessions: vec![
             SessionInfo {
                 id: SessionId::new("s1"),
