@@ -3,7 +3,7 @@
 
 //! The check against two federated stacks (`scripts/desktop-fed-smoke.sh`): alice on server A
 //! invites bob, who is on server B, by link; they chat both ways; bob's app restarts and the
-//! community is back. Ignored unless asked for, because it needs the stacks.
+//! community is back. Alice also starts a DM with bob across the servers (spec §3.3). Ignored unless asked for, because it needs the stacks.
 
 use std::time::Duration;
 
@@ -87,6 +87,35 @@ async fn bob_on_b_joins_alices_community_on_a() {
     let got = expect_text(&alice, &channel, "Hello from server B").await;
     assert_eq!(got.author.0, b_me.handle);
 
+    // A DM across the servers: bob finds it through his inbox and both read each other.
+    let dm = alice
+        .open_dm(vec![UserId::new(&b_me.handle)])
+        .await
+        .unwrap();
+    alice
+        .send_message(out(&dm.id, "f3", "A direct message to server B"))
+        .await
+        .unwrap();
+    let mut listed = false;
+    for _ in 0..100 {
+        if bob.list_dms().await.unwrap().iter().any(|d| d.id == dm.id) {
+            listed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(listed, "bob never got the DM through his inbox");
+    expect_text(&bob, &dm.id, "A direct message to server B").await;
+    bob.send_message(out(&dm.id, "f4", "Answer from server B"))
+        .await
+        .unwrap();
+    expect_text(&alice, &dm.id, "Answer from server B").await;
+    let again = bob.open_dm(vec![UserId::new(&a_me.handle)]).await.unwrap();
+    assert_eq!(
+        again.id, dm.id,
+        "bob reuses the DM instead of making a second one"
+    );
+
     // Bob's app is closed and started again: the community is found again on its own.
     bob.logout_keep_profile();
     let (bob, _) = desktop(&root, "bob", &server_b).await;
@@ -107,6 +136,10 @@ async fn bob_on_b_joins_alices_community_on_a() {
     assert!(
         back,
         "the foreign community did not come back after the restart"
+    );
+    assert!(
+        bob.list_dms().await.unwrap().iter().any(|d| d.id == dm.id),
+        "the foreign DM did not come back after the restart"
     );
     let page = bob.load_messages(channel.clone(), None, 50).await.unwrap();
     let texts: Vec<_> = page.messages.iter().map(|m| m.content.as_str()).collect();

@@ -373,7 +373,7 @@ impl Live {
     }
 
     pub async fn dms(&self) -> Result<Vec<DmChannel>> {
-        let list = call(self.client.list_dms(None).await)?;
+        let list = call(self.client.all_dms().await)?;
         self.learn_names(
             list.iter()
                 .flat_map(|d| d.recipients.clone().unwrap_or_default())
@@ -628,6 +628,9 @@ impl Live {
                         &view.community.id,
                     )));
                     self.remember_view(view);
+                }
+                if !ready.dms.is_empty() {
+                    out.push(Event::DmsChanged);
                 }
                 out
             }

@@ -564,7 +564,11 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
-            let channel = sdk(live.client.create_dm(&recipients, None).await)?;
+            // One person: the DM may live on their server, or need an inbox item (spec §3.3).
+            let channel = match recipients.as_slice() {
+                [peer] => sdk(live.client.start_dm(peer).await)?,
+                _ => sdk(live.client.create_dm(&recipients, None).await)?,
+            };
             live.dm_from(&channel).await
         })
     }
