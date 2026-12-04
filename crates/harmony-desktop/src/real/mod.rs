@@ -10,6 +10,8 @@ mod live;
 mod map;
 mod profile;
 #[cfg(test)]
+mod stack;
+#[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
@@ -250,20 +252,51 @@ impl RealBackend {
         let Some(fid) = outcome.session.fid.clone() else {
             return fail("This server does not tell clients the account name; it is too old.");
         };
-        let enrolled = enroll(&http, server, &outcome.hsat, &fid)
+        self.enrol(server, &outcome.hsat, &fid).await
+    }
+
+    /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
+    /// profile.
+    async fn enrol(
+        &self,
+        server: &str,
+        hsat: &harmony_client::login::Hsat,
+        fid: &str,
+    ) -> Result<SavedSession> {
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let enrolled = enroll(&http, server, hsat, fid)
             .await
             .map_err(|e| BackendError(e.to_string()))?;
         let saved = SavedSession::new(
             server,
-            &fid,
+            fid,
             enrolled.session_id.as_str(),
-            &outcome.hsat,
+            hsat,
             &enrolled.key,
             &enrolled.cert,
         )
         .map_err(BackendError)?;
         self.profile.save(&saved).map_err(BackendError)?;
         Ok(saved)
+    }
+
+    /// Finishes a sign-in whose browser step happened elsewhere: `hsat` came out of the login
+    /// of a script or test. Does what the app does after the browser returns. Without a
+    /// window, so it can run in scripts (`harmony-desktop --enrol`).
+    pub async fn enrol_with_hsat(&self, server: &str, hsat: &str) -> Result<User> {
+        let server = normalize_server(server);
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let hsat = harmony_client::login::Hsat::new(hsat);
+        let records = SessionsClient::new(http, &server, hsat.clone())
+            .map_err(|e| BackendError(e.to_string()))?
+            .list()
+            .await
+            .map_err(|e| BackendError(e.to_string()))?;
+        let Some(fid) = records.into_iter().find(|r| r.current).and_then(|r| r.fid) else {
+            return fail("The server did not name the account of this token.");
+        };
+        let saved = self.enrol(&server, &hsat, &fid).await?;
+        self.sign_in_with(saved).await
     }
 }
 

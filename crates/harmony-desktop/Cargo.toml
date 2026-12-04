@@ -16,7 +16,7 @@ iced = { version = "0.14", default-features = false, features = [
     "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
 ] }
 # Async sleeps for the mock backend (iced's tokio feature already brings the runtime in).
-tokio = { version = "1", features = ["time", "sync", "rt", "fs"] }
+tokio = { version = "1", features = ["time", "sync", "rt", "rt-multi-thread", "fs"] }
 harmony-client = { path = "../harmony-client" }
 harmony-core = { path = "../harmony-core" }
 harmony-e2ee = { path = "../harmony-e2ee" }
