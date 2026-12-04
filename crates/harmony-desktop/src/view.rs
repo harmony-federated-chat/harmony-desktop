@@ -1923,6 +1923,33 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
                         .style(theme::secondary),
                     );
+                    col = col.push(text("Services").font(BOLD));
+                    col = col.push(muted(
+                        "Where your account is offered for each service. Others look this up to reach you.",
+                    ));
+                    if info.services.is_empty() {
+                        col = col.push(muted("None registered."));
+                    }
+                    for service in &info.services {
+                        col = col.push(
+                            container(
+                                row![
+                                    column![
+                                        text(service.service.as_str()).font(SEMI),
+                                        muted(service.url.as_str()),
+                                    ]
+                                    .width(Length::Fill),
+                                    text(if service.primary { "Primary" } else { "" })
+                                        .size(12)
+                                        .color(theme::SUCCESS),
+                                ]
+                                .align_y(Alignment::Center),
+                            )
+                            .padding(14)
+                            .width(Length::Fill)
+                            .style(theme::chip),
+                        );
+                    }
                     if info.backup_exists {
                         col = col.push(
                             button(text("Delete the key backup").size(13))
