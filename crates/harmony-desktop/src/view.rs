@@ -359,7 +359,7 @@ fn rail_button<'a>(
             .height(marker_h)
             .style(theme::round(Color::WHITE, 2.0)),
     )
-    .width(8)
+    .width(12)
     .height(48)
     .align_y(Alignment::Center);
     let mut stacked = stack![row![marker, icon].align_y(Alignment::Center)];
@@ -369,7 +369,7 @@ fn rail_button<'a>(
                 .width(72)
                 .height(48)
                 .padding(Padding {
-                    right: 6.0,
+                    right: 4.0,
                     ..Padding::ZERO
                 })
                 .align_x(Alignment::End)
