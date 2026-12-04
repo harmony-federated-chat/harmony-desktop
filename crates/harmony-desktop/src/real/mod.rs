@@ -5,7 +5,6 @@
 //! operation over the SDK's [`ChatClient`]. Encryption never shows: the SDK encrypts, signs and
 //! decrypts, and this module only maps its types to the UI's.
 
-#[cfg(test)]
 mod account;
 #[cfg(test)]
 mod fedstack;
