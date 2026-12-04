@@ -847,7 +847,11 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     let me = phone.sign_in().await;
     bob.sign_in().await;
     let club = phone.backend.create_community("Club".into()).await.unwrap();
-    let other = phone.backend.create_community("Other".into()).await.unwrap();
+    let other = phone
+        .backend
+        .create_community("Other".into())
+        .await
+        .unwrap();
     let link = phone
         .backend
         .create_invite(club.id.clone())
@@ -892,7 +896,10 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     let dir = tempfile::tempdir().unwrap();
     phone
         .backend
-        .set_community_icon(club.id.clone(), picture(dir.path(), "icon.png", [200, 20, 20]))
+        .set_community_icon(
+            club.id.clone(),
+            picture(dir.path(), "icon.png", [200, 20, 20]),
+        )
         .await
         .unwrap();
     bob.expect("the icon changing", |e| {
@@ -910,7 +917,10 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     // Changing it again gives another id.
     phone
         .backend
-        .set_community_icon(club.id.clone(), picture(dir.path(), "icon2.png", [20, 20, 200]))
+        .set_community_icon(
+            club.id.clone(),
+            picture(dir.path(), "icon2.png", [20, 20, 200]),
+        )
         .await
         .unwrap();
     let again = bob.backend.community_detail(club.id.clone()).await.unwrap();

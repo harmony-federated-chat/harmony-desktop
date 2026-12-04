@@ -130,7 +130,10 @@ mod tests {
         let mut c = ImageCache::default();
         assert!(c.request("old"));
         c.loaded("old", ok());
-        assert!(c.request("new"), "the icon changed: the new picture is fetched");
+        assert!(
+            c.request("new"),
+            "the icon changed: the new picture is fetched"
+        );
         c.loaded("new", ok());
         assert!(c.get("new").is_some());
     }

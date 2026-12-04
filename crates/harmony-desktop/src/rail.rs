@@ -186,7 +186,8 @@ impl Rail {
 
     /// Makes a folder of `first` and `second` where `first` is. Returns its id.
     pub fn group(&mut self, first: &CommunityId, second: &CommunityId) -> Option<FolderId> {
-        let known = |r: &Self, c: &CommunityId| r.position(&RailItem::Community(c.clone())).is_some();
+        let known =
+            |r: &Self, c: &CommunityId| r.position(&RailItem::Community(c.clone())).is_some();
         if first == second
             || self.folder_count() >= MAX_FOLDERS
             || !known(self, first)
@@ -207,7 +208,8 @@ impl Rail {
         if matches!(self.entries[at], RailEntry::Community(_)) {
             self.entries[at] = RailEntry::Folder(folder);
         } else {
-            let alone = matches!(&self.entries[at], RailEntry::Folder(f) if f.communities.len() == 1);
+            let alone =
+                matches!(&self.entries[at], RailEntry::Folder(f) if f.communities.len() == 1);
             self.detach(first);
             let at = if alone { at } else { at + 1 };
             self.entries
@@ -244,12 +246,14 @@ impl Rail {
         folder: &FolderId,
         before: Option<&CommunityId>,
     ) -> bool {
-        if self.folder(folder).is_none()
-            || self.position(&RailItem::Community(c.clone())).is_none()
+        if self.folder(folder).is_none() || self.position(&RailItem::Community(c.clone())).is_none()
         {
             return false;
         }
-        if self.folder(folder).is_some_and(|f| f.communities.contains(c)) {
+        if self
+            .folder(folder)
+            .is_some_and(|f| f.communities.contains(c))
+        {
             // Already inside: only the place changes.
             let Some(f) = self.folder_mut(folder) else {
                 return false;
@@ -277,8 +281,12 @@ impl Rail {
         let Some(folder) = self.folder_of(c).map(|f| f.id.clone()) else {
             return false;
         };
-        let at = self.position(&RailItem::Folder(folder.clone())).unwrap_or(0);
-        let alone = self.folder(&folder).is_some_and(|f| f.communities.len() == 1);
+        let at = self
+            .position(&RailItem::Folder(folder.clone()))
+            .unwrap_or(0);
+        let alone = self
+            .folder(&folder)
+            .is_some_and(|f| f.communities.len() == 1);
         self.detach(c);
         let at = if alone { at } else { at + 1 };
         self.entries

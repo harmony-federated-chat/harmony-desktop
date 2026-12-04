@@ -38,7 +38,8 @@ use tokio::sync::mpsc;
 use crate::backend::{
     Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId, SessionInfo, User, UserId,
+    OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId, SessionInfo, User,
+    UserId,
 };
 use invite::parse_invite;
 pub use keychain::open_profile;

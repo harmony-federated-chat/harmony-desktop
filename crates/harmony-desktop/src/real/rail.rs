@@ -14,14 +14,11 @@ pub fn hex(color: [u8; 3]) -> String {
 }
 
 /// The colour of a `#rrggbb` string.
-pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
-    let s = s.strip_prefix('#')?;
-    if s.len() != 6 {
-        return None;
-    }
-    let n = u32::from_str_radix(s, 16).ok()?;
-    let [_, r, g, b] = n.to_be_bytes();
-    Some([r, g, b])
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let n = u32::from_str_radix(digits, 16).ok()?;
+    let [_, red, green, blue] = n.to_be_bytes();
+    Some([red, green, blue])
 }
 
 /// The arrangement a space list describes. Communities that have no space are not in it.
