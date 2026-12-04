@@ -1727,7 +1727,18 @@ dependencies = [
 name = "harmony-desktop"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "harmony-client",
+ "harmony-core",
+ "harmony-e2ee",
+ "harmony-server",
  "iced",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
  "tokio",
 ]
 

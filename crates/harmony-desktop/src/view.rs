@@ -1188,7 +1188,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         Dialog::Join(f) => modal(
             column![
                 text("Join a community").size(20).font(BOLD),
-                muted("Paste an invite code. Try cafe-2026 in this demo."),
+                muted("Paste an invite link or code."),
                 input("Invite code", &f.a, 0, true)
             ]
             .extend(err(f).map(Element::from))
@@ -1214,10 +1214,14 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         Dialog::Invite(_, code) => modal(
             column![
                 text("Invite people").size(20).font(BOLD),
-                muted("Share this code. Whoever has it can join."),
+                muted("Share this link. Whoever has it can join."),
                 container(
                     text(code.as_deref().unwrap_or("Creating..."))
-                        .size(22)
+                        .size(if code.as_deref().is_some_and(|c| c.len() > 24) {
+                            15
+                        } else {
+                            22
+                        })
                         .font(BOLD)
                 )
                 .padding(14)
@@ -1225,11 +1229,16 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 .style(theme::chip),
                 row![
                     space::horizontal(),
+                    button(text("Copy"))
+                        .padding([8, 18])
+                        .on_press_maybe(code.clone().map(Msg::CopyText))
+                        .style(theme::secondary),
                     button(text("Done"))
                         .padding([8, 18])
                         .on_press(Msg::CloseDialog)
                         .style(theme::primary(accent))
-                ],
+                ]
+                .spacing(8),
             ]
             .spacing(14)
             .into(),

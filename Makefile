@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke check desktop fed-up fed-down fed-smoke
+.PHONY: dev-image fmt lint test test-db build image smoke desktop-smoke check desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -58,7 +58,8 @@ test-db:
 			--test chat_communities --test chat_messages --test chat_mls --test chat_misc \
 			--test sessions_repo --test oidc_login --test federation --test federation_client \
 			--test chat_federation -- --nocapture; \
-			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e -- --nocapture'
+			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e -- --nocapture; \
+			cargo test -p harmony-desktop real::tests -- --nocapture'
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
 image:
@@ -67,6 +68,10 @@ image:
 # End-to-end test of the compose stack.
 smoke:
 	PODMAN="$(PODMAN)" scripts/smoke.sh
+
+# The desktop client against the compose stack, two users chatting through the real backend.
+desktop-smoke:
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" scripts/desktop-smoke.sh
 
 # Two full stacks (a.localhost, b.localhost) with a private test CA, to try and test
 # federation; see docs/federation-testing.md. Needs port 443 unless FED_HTTPS_PORT is set.

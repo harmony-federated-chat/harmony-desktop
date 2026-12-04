@@ -1,0 +1,253 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Where a profile keeps its session on disk: `$XDG_DATA_HOME/harmony-desktop/<profile>/`.
+//! Two profiles run side by side as two users. The files hold secrets (the access token and
+//! the identity key), so they are written readable by the owner only. Encrypting them with an
+//! OS keychain is not done yet.
+
+use std::path::{Path, PathBuf};
+
+use harmony_client::login::Hsat;
+use harmony_core::certs::IdCert;
+use harmony_core::keys::SigningKey;
+use serde::{Deserialize, Serialize};
+
+const SESSION_FILE: &str = "session.json";
+const KEYS_DIR: &str = "keys";
+
+/// What survives a restart: which server, who, and the session's credentials.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedSession {
+    pub server: String,
+    pub fid: String,
+    pub session_id: String,
+    pub hsat: String,
+    pub key_pem: String,
+    pub cert_pem: String,
+}
+
+impl std::fmt::Debug for SavedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedSession")
+            .field("server", &self.server)
+            .field("fid", &self.fid)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The credentials of a saved session, parsed.
+pub struct Credentials {
+    pub hsat: Hsat,
+    pub key: SigningKey,
+    pub cert: IdCert,
+}
+
+impl SavedSession {
+    /// Parses the key and certificate.
+    pub fn credentials(&self) -> Result<Credentials, String> {
+        Ok(Credentials {
+            hsat: Hsat::new(self.hsat.clone()),
+            key: SigningKey::from_pkcs8_pem(&self.key_pem).map_err(|e| format!("key: {e}"))?,
+            cert: IdCert::from_pem(&self.cert_pem).map_err(|e| format!("certificate: {e}"))?,
+        })
+    }
+
+    pub fn new(
+        server: &str,
+        fid: &str,
+        session_id: &str,
+        hsat: &Hsat,
+        key: &SigningKey,
+        cert: &IdCert,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            server: server.to_owned(),
+            fid: fid.to_owned(),
+            session_id: session_id.to_owned(),
+            hsat: hsat.expose().to_owned(),
+            key_pem: key
+                .to_pkcs8_pem()
+                .map_err(|e| format!("key: {e}"))?
+                .to_string(),
+            cert_pem: cert.to_pem(),
+        })
+    }
+}
+
+/// One profile's directory.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    dir: PathBuf,
+}
+
+/// Keeps a profile name usable as a directory name.
+pub fn sanitize(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim_start_matches('.');
+    if clean.is_empty() {
+        "default".to_owned()
+    } else {
+        clean.to_owned()
+    }
+}
+
+/// `$XDG_DATA_HOME`, or `~/.local/share`.
+pub fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Profile {
+    /// The profile `name` below `root` (normally [`data_home`]`/harmony-desktop`).
+    pub fn new(root: &Path, name: &str) -> Self {
+        Self {
+            dir: root.join(sanitize(name)),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where the encryption state of the device is kept.
+    pub fn keys_dir(&self) -> PathBuf {
+        self.dir.join(KEYS_DIR)
+    }
+
+    /// The saved session, if there is one.
+    pub fn load(&self) -> Result<Option<SavedSession>, String> {
+        match std::fs::read(self.dir.join(SESSION_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", self.dir.join(SESSION_FILE).display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", self.dir.join(SESSION_FILE).display())),
+        }
+    }
+
+    /// Writes the session, readable by the owner only.
+    pub fn save(&self, session: &SavedSession) -> Result<(), String> {
+        use std::io::Write as _;
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
+            .map_err(io)?;
+        let tmp = self.dir.join(format!("{SESSION_FILE}.tmp"));
+        let bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(io)?;
+        file.write_all(&bytes).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        std::fs::rename(&tmp, self.dir.join(SESSION_FILE)).map_err(io)
+    }
+
+    /// Forgets the session and the encryption state of the device.
+    pub fn delete(&self) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        for result in [
+            std::fs::remove_file(self.dir.join(SESSION_FILE)),
+            std::fs::remove_dir_all(self.keys_dir()),
+        ] {
+            match result {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io(e)),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn sample() -> SavedSession {
+        SavedSession {
+            server: "http://localhost:8080".into(),
+            fid: "ada@localhost".into(),
+            session_id: "d1".into(),
+            hsat: "hsat_secret".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        }
+    }
+
+    #[test]
+    fn names_become_safe_directory_names() {
+        assert_eq!(sanitize("alice"), "alice");
+        assert_eq!(sanitize("../etc/passwd"), "_etc_passwd");
+        assert_eq!(sanitize(".."), "default");
+        assert_eq!(sanitize(""), "default");
+    }
+
+    #[test]
+    fn a_session_survives_a_round_trip_and_files_are_private() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::new(root.path(), "alice");
+        assert!(p.load().unwrap().is_none());
+        p.save(&sample()).unwrap();
+        let back = p.load().unwrap().unwrap();
+        assert_eq!(back.fid, "ada@localhost");
+        assert_eq!(back.hsat, "hsat_secret");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&p.dir().join("session.json")), 0o600);
+        assert_eq!(mode(p.dir()), 0o700);
+    }
+
+    #[test]
+    fn saving_again_replaces_and_deleting_forgets_everything() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::new(root.path(), "alice");
+        p.save(&sample()).unwrap();
+        let mut second = sample();
+        second.hsat = "hsat_new".into();
+        p.save(&second).unwrap();
+        assert_eq!(p.load().unwrap().unwrap().hsat, "hsat_new");
+        std::fs::create_dir_all(p.keys_dir()).unwrap();
+        std::fs::write(p.keys_dir().join("x.json"), "{}").unwrap();
+        p.delete().unwrap();
+        assert!(p.load().unwrap().is_none());
+        assert!(!p.keys_dir().exists());
+        p.delete().unwrap();
+    }
+
+    #[test]
+    fn profiles_are_separate_and_debug_hides_secrets() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            Profile::new(root.path(), "alice"),
+            Profile::new(root.path(), "bob"),
+        );
+        a.save(&sample()).unwrap();
+        assert!(b.load().unwrap().is_none());
+        assert!(!format!("{:?}", sample()).contains("hsat_secret"));
+    }
+}

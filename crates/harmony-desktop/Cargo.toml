@@ -16,7 +16,22 @@ iced = { version = "0.14", default-features = false, features = [
     "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
 ] }
 # Async sleeps for the mock backend (iced's tokio feature already brings the runtime in).
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync", "rt", "rt-multi-thread", "fs"] }
+harmony-client = { path = "../harmony-client" }
+harmony-core = { path = "../harmony-core" }
+harmony-e2ee = { path = "../harmony-e2ee" }
+reqwest = { version = "0.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+harmony-core = { path = "../harmony-core", features = ["test-utils"] }
+harmony-server = { path = "../harmony-server" }
+axum = "0.8"
+tempfile = "3"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+rand = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 
 [lints]
 workspace = true

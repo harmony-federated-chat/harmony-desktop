@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# End-to-end check of the desktop client against the compose stack: brings the stack up on spare
+# ports, signs two users in the way a script can (Pocket ID one-time access token instead of a
+# passkey, then the app's own `--enrol`), and lets them chat through the app's real backend.
+#
+# SMOKE_KEEP=1 leaves the stack and the two profiles (in $DESKTOP_SMOKE_DIR) for a look.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+PODMAN=${PODMAN:-podman}
+COMPOSE=${COMPOSE:-$PODMAN compose}
+HARMONY_PORT=${SMOKE_HARMONY_PORT:-20000}
+POCKET_ID_PORT=${SMOKE_POCKET_ID_PORT:-20001}
+PROJECT=${SMOKE_PROJECT:-harmony-desktop-smoke}
+IMAGE=${IMAGE:-localhost/harmony-dev}
+TARGET_VOL=${CARGO_TARGET_VOL:-harmony-cargo-target}
+TIMEOUT=${SMOKE_TIMEOUT:-300}
+work=${DESKTOP_SMOKE_DIR:-$(mktemp -d)}
+mkdir -p "$work"
+envfile=$work/env
+cat > "$envfile" <<EOT
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+POCKET_ID_ENCRYPTION_KEY=$(openssl rand -base64 32)
+POCKET_ID_API_KEY=$(openssl rand -hex 32)
+ADMIN_EMAIL=admin@example.org
+HARMONY_PORT=$HARMONY_PORT
+POCKET_ID_PORT=$POCKET_ID_PORT
+POCKET_ID_APP_URL=http://localhost:$POCKET_ID_PORT
+EOT
+# Own image name, so the stack does not replace the image of other work.
+cat > "$work/override.yaml" <<EOT
+services:
+  harmony:
+    image: localhost/harmony-server:desktop-smoke
+EOT
+compose() { $COMPOSE -p "$PROJECT" -f compose.yaml -f "$work/override.yaml" --env-file "$envfile" "$@"; }
+
+cleanup() {
+    status=$?
+    [ "$status" -ne 0 ] && { echo "desktop smoke failed; logs follow" >&2; compose logs --tail 40 >&2 || true; }
+    if [ -z "${SMOKE_KEEP:-}" ]; then
+        compose down -v --remove-orphans >/dev/null 2>&1 || true
+        rm -rf "$work"
+    else
+        echo "SMOKE_KEEP set: stack $PROJECT left running; profiles in $work/data" >&2
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+
+base=http://localhost:$HARMONY_PORT
+api_key=$(sed -n 's/^POCKET_ID_API_KEY=//p' "$envfile")
+fetch() { curl -fsS --max-time 5 "$1"; }
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+pid_post() { curl -fsS --max-time 10 -X "$1" -H "Content-Type: application/json" -H "X-API-KEY: $api_key" -d "$3" "http://localhost:$POCKET_ID_PORT/api/$2"; }
+pid_api() { curl -fsS --max-time 5 -H "X-API-KEY: $api_key" "http://localhost:$POCKET_ID_PORT/api/$1"; }
+
+compose up -d --build
+deadline=$((SECONDS + TIMEOUT))
+until [ "$(fetch "$base/readyz" 2>/dev/null || true)" = ready ]; do
+    [ "$SECONDS" -ge "$deadline" ] && { echo "harmony did not become ready" >&2; exit 1; }; sleep 2
+done
+until fetch "http://localhost:$POCKET_ID_PORT/.well-known/openid-configuration" >/dev/null 2>&1; do
+    [ "$SECONDS" -ge "$deadline" ] && { echo "pocket-id did not start" >&2; exit 1; }; sleep 2
+done
+until compose logs harmony 2>&1 | grep -q "identity provider setup done"; do
+    [ "$SECONDS" -ge "$deadline" ] && { echo "harmony did not set Pocket ID up" >&2; exit 1; }; sleep 2
+done
+echo "ok: the stack is up"
+
+provider=$(pid_api oidc/clients/harmony/scim-service-provider | json "d['id']")
+sync() { curl -fsS --max-time 60 -X POST -H "X-API-KEY: $api_key" "http://localhost:$POCKET_ID_PORT/api/scim/service-provider/$provider/sync" >/dev/null; }
+
+# A Pocket ID user, synced to Harmony, logged in through the authorize flow like a browser would.
+# Prints the HSAT.
+login_user() { # username
+    local name=$1 id jar otp verifier challenge redirect idp cb back code
+    id=$(pid_post POST users "{\"username\":\"$name\",\"email\":\"$name@example.org\",\"emailVerified\":true,\"firstName\":\"${name^}\",\"lastName\":\"Test\",\"displayName\":\"${name^} Test\",\"isAdmin\":false}" | json "d['id']")
+    sync
+    local wait=$((SECONDS + 60))
+    until compose exec -T postgres psql -U harmony -d harmony -tA -c "SELECT count(*) FROM actors WHERE external_id = '$id' AND active" | grep -q '^1$'; do
+        [ "$SECONDS" -ge "$wait" ] && { echo "no actor for $name" >&2; return 1; }; sleep 2
+    done
+    jar=$work/$name.cookies
+    otp=$(pid_post POST "users/$id/one-time-access-token" '{"ttl":"5m"}' | json "d['token']")
+    curl -fsS --max-time 10 -c "$jar" -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$otp" >/dev/null
+    verifier=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+    challenge=$(python3 -c "import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).rstrip(b'=').decode())" "$verifier")
+    redirect=http://127.0.0.1:59871/callback
+    location() { curl -s --max-time 10 -o /dev/null -w '%{redirect_url}' "$@"; }
+    idp=$(location "$base/.p2/core/v1/auth/authorize?response_type=code&redirect_uri=$redirect&state=s&code_challenge=$challenge&code_challenge_method=S256&client_hint=Harmony+desktop")
+    cb=$(location -b "$jar" "$idp")
+    back=$(location "$cb")
+    code=$(python3 -c "import sys,urllib.parse; print(urllib.parse.parse_qs(urllib.parse.urlsplit(sys.argv[1]).query)['code'][0])" "$back")
+    curl -fsS --max-time 10 -X POST "$base/.p2/core/v1/auth/token" \
+        --data-urlencode grant_type=authorization_code --data-urlencode "code=$code" \
+        --data-urlencode "redirect_uri=$redirect" --data-urlencode "code_verifier=$verifier" | json "d['access_token']"
+}
+
+mkdir -p "$work/data"
+in_dev() { # extra podman args are in $EXTRA; command is the remaining arguments
+    $PODMAN run --rm --network host --security-opt label=disable \
+        -v "$PWD":/src -v harmony-cargo-registry:/usr/local/cargo/registry \
+        -v "$TARGET_VOL":/cache/target -v "$work/data":/data -e CARGO_TARGET_DIR=/cache/target \
+        -e XDG_DATA_HOME=/data "$@"
+}
+in_dev -w /src "$IMAGE" cargo build -p harmony-desktop
+for user in alice bob; do
+    hsat=$(login_user "$user")
+    in_dev -w /src -e HARMONY_HSAT="$hsat" "$IMAGE" \
+        /cache/target/debug/harmony-desktop --enrol --profile "$user" --server "$base"
+done
+echo "ok: alice and bob signed in with the app's own enrolment"
+in_dev -w /src -e HARMONY_STACK_SERVER="$base" -e HARMONY_STACK_ROOT=/data/harmony-desktop "$IMAGE" \
+    cargo test -p harmony-desktop real::stack -- --ignored --nocapture
+echo "desktop smoke test passed"

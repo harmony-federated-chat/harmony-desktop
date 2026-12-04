@@ -1,0 +1,639 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The real [`Backend`]: sign-in through the browser, the session's ID-Cert, and every chat
+//! operation over the SDK's [`ChatClient`]. Encryption never shows: the SDK encrypts, signs and
+//! decrypts, and this module only maps its types to the UI's.
+
+mod invite;
+mod live;
+mod map;
+mod profile;
+#[cfg(test)]
+mod stack;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use harmony_client::chat::{
+    ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft, MessageQuery,
+    NewChannel, NewInvite, StaticTokenSource,
+};
+use harmony_client::login::{LoopbackLogin, SessionsClient, enroll};
+use harmony_e2ee::CertResolver;
+use iced::futures::StreamExt as _;
+use iced::futures::stream::{self, BoxStream};
+use tokio::sync::mpsc;
+
+use crate::backend::{
+    Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
+    CommunityId, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
+    OutgoingMessage, Presence, Result, SessionId, SessionInfo, User, UserId,
+};
+use invite::parse_invite;
+use live::Live;
+pub use profile::{Profile, SavedSession, data_home};
+
+/// How long the browser has to complete a sign-in.
+const LOGIN_WAIT: Duration = Duration::from_secs(300);
+/// Largest file the desktop client attaches.
+const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
+
+type Client = ChatClient<FileStore>;
+
+fn fail<T>(text: impl Into<String>) -> Result<T> {
+    Err(BackendError(text.into()))
+}
+
+/// The user-facing text of an SDK error.
+fn describe(err: &ChatError) -> BackendError {
+    BackendError(match err {
+        ChatError::Api {
+            code: ChatErrorCode::MissingPermission,
+            ..
+        } => "You do not have permission to do that.".to_owned(),
+        ChatError::Api {
+            code: ChatErrorCode::InviteInvalid,
+            ..
+        } => "That invite is not valid any more.".to_owned(),
+        ChatError::Api {
+            code: ChatErrorCode::NotFound,
+            ..
+        } => "That does not exist, or you cannot see it.".to_owned(),
+        ChatError::Api { message, .. } if !message.is_empty() => message.clone(),
+        other => other.to_string(),
+    })
+}
+
+fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
+    r.map_err(|e| describe(&e))
+}
+
+struct Upload {
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+}
+
+/// The backend of a real session. One per process and profile.
+pub struct RealBackend {
+    profile: Profile,
+    default_server: String,
+    /// Replaces the HTTP certificate resolver (tests use an in-memory directory).
+    resolver: Option<Arc<dyn CertResolver + Send + Sync>>,
+    live: Mutex<Option<Arc<Live>>>,
+    events: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
+    uploads: Mutex<Vec<Upload>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `localhost:8080` becomes `http://localhost:8080`, `chat.example.org` `https://...`.
+pub fn normalize_server(input: &str) -> String {
+    let s = input.trim().trim_end_matches('/');
+    if s.contains("://") {
+        return s.to_owned();
+    }
+    let host = s.split(':').next().unwrap_or(s);
+    let local = host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1";
+    format!("{}://{s}", if local { "http" } else { "https" })
+}
+
+fn open_in_browser(url: &str) {
+    eprintln!("harmony-desktop: sign in at {url}");
+    if let Err(err) = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        eprintln!("harmony-desktop: cannot start xdg-open ({err}); open the address by hand");
+    }
+}
+
+fn mime_of(name: &str) -> &'static str {
+    match name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("txt" | "md" | "log") => "text/plain",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+impl RealBackend {
+    /// A backend for `profile`; `default_server` is what the sign-in screen starts with.
+    pub fn new(profile: Profile, default_server: &str) -> Self {
+        Self {
+            profile,
+            default_server: normalize_server(default_server),
+            resolver: None,
+            live: Mutex::new(None),
+            events: Mutex::new(None),
+            uploads: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn live(&self) -> Result<Arc<Live>> {
+        lock(&self.live)
+            .clone()
+            .map_or_else(|| fail("You are not signed in."), Ok)
+    }
+
+    /// Starts the chat client with a session's credentials and waits until the server has sent
+    /// the account's state.
+    pub async fn sign_in_with(&self, saved: SavedSession) -> Result<User> {
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let creds = saved.credentials().map_err(BackendError)?;
+        let url = reqwest::Url::parse(&saved.server)
+            .map_err(|e| BackendError(format!("server address: {e}")))?;
+        let domain = saved
+            .fid
+            .split_once('@')
+            .map_or_else(|| url.host_str().unwrap_or_default(), |(_, d)| d)
+            .to_owned();
+        let mut config = sdk(ChatClientConfig::new(&saved.server))?;
+        config.host.clone_from(&domain);
+        let http_resolver = self.resolver.is_none().then(|| {
+            harmony_client::certs::HttpCertResolver::new(http.clone())
+                .with_server(&domain, &saved.server)
+                .blocking()
+        });
+        let resolver: Arc<dyn CertResolver + Send + Sync> = match (&self.resolver, &http_resolver) {
+            (Some(r), _) => Arc::clone(r),
+            (None, Some(r)) => Arc::new(r.clone()),
+            (None, None) => unreachable!("one of the resolvers exists"),
+        };
+        std::fs::create_dir_all(self.profile.keys_dir())
+            .map_err(|e| BackendError(format!("{}: {e}", self.profile.keys_dir().display())))?;
+        let store = FileStore::open_device(&self.profile.keys_dir(), &saved.fid, &saved.session_id)
+            .map_err(|e| BackendError(format!("the key storage: {e}")))?;
+        let tokens = Arc::new(StaticTokenSource::from_hsat(
+            &creds.hsat,
+            creds.key,
+            creds.cert,
+        ));
+        let (client, events) = sdk(ChatClient::start(config, tokens, store, resolver).await)?;
+        let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let live = Live::start(
+            client,
+            saved.clone(),
+            domain,
+            http,
+            http_resolver,
+            ui_tx,
+            events,
+            first_tx,
+            self.profile.clone(),
+        );
+        let ready = tokio::time::timeout(Duration::from_secs(30), first_rx).await;
+        match ready {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(why))) => {
+                live.shutdown();
+                return fail(why);
+            }
+            _ => {
+                live.shutdown();
+                return fail("The server did not answer in time.");
+            }
+        }
+        let me = live.me();
+        *lock(&self.events) = Some(ui_rx);
+        if let Some(old) = lock(&self.live).replace(live) {
+            old.shutdown();
+        }
+        Ok(me)
+    }
+
+    fn sessions_client(live: &Live) -> Result<SessionsClient> {
+        SessionsClient::new(
+            live.http.clone(),
+            &live.saved.server,
+            harmony_client::login::Hsat::new(live.saved.hsat.clone()),
+        )
+        .map_err(|e| BackendError(e.to_string()))
+    }
+
+    fn take_upload(&self, a: &Attachment) -> Option<Upload> {
+        let mut uploads = lock(&self.uploads);
+        let pos = uploads
+            .iter()
+            .position(|u| u.name == a.name && u.bytes.len() as u64 == a.size)?;
+        Some(uploads.remove(pos))
+    }
+
+    async fn browser_login(&self, server: &str) -> Result<SavedSession> {
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let login = LoopbackLogin::start(server, Some("Harmony desktop"))
+            .await
+            .map_err(|e| BackendError(e.to_string()))?;
+        open_in_browser(login.authorize_url());
+        let outcome = login
+            .complete(&http, LOGIN_WAIT)
+            .await
+            .map_err(|e| BackendError(e.to_string()))?;
+        let Some(fid) = outcome.session.fid.clone() else {
+            return fail("This server does not tell clients the account name; it is too old.");
+        };
+        self.enrol(server, &outcome.hsat, &fid).await
+    }
+
+    /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
+    /// profile.
+    async fn enrol(
+        &self,
+        server: &str,
+        hsat: &harmony_client::login::Hsat,
+        fid: &str,
+    ) -> Result<SavedSession> {
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let enrolled = enroll(&http, server, hsat, fid)
+            .await
+            .map_err(|e| BackendError(e.to_string()))?;
+        let saved = SavedSession::new(
+            server,
+            fid,
+            enrolled.session_id.as_str(),
+            hsat,
+            &enrolled.key,
+            &enrolled.cert,
+        )
+        .map_err(BackendError)?;
+        self.profile.save(&saved).map_err(BackendError)?;
+        Ok(saved)
+    }
+
+    /// Finishes a sign-in whose browser step happened elsewhere: `hsat` came out of the login
+    /// of a script or test. Does what the app does after the browser returns. Without a
+    /// window, so it can run in scripts (`harmony-desktop --enrol`).
+    pub async fn enrol_with_hsat(&self, server: &str, hsat: &str) -> Result<User> {
+        let server = normalize_server(server);
+        let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let hsat = harmony_client::login::Hsat::new(hsat);
+        let records = SessionsClient::new(http, &server, hsat.clone())
+            .map_err(|e| BackendError(e.to_string()))?
+            .list()
+            .await
+            .map_err(|e| BackendError(e.to_string()))?;
+        let Some(fid) = records.into_iter().find(|r| r.current).and_then(|r| r.fid) else {
+            return fail("The server did not name the account of this token.");
+        };
+        let saved = self.enrol(&server, &hsat, &fid).await?;
+        self.sign_in_with(saved).await
+    }
+}
+
+impl Backend for RealBackend {
+    fn default_server(&self) -> Option<String> {
+        Some(self.default_server.clone())
+    }
+
+    fn profile_name(&self) -> Option<String> {
+        self.profile
+            .dir()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| n != "default")
+    }
+
+    fn login_status(&self) -> Fut<'_, LoginStatus> {
+        Box::pin(async move {
+            if let Ok(live) = self.live() {
+                return Ok(LoginStatus::SignedIn(live.me()));
+            }
+            let Some(saved) = self.profile.load().map_err(BackendError)? else {
+                return Ok(LoginStatus::SignedOut);
+            };
+            match self.sign_in_with(saved).await {
+                Ok(me) => Ok(LoginStatus::SignedIn(me)),
+                Err(e) => fail(format!(
+                    "Could not resume your session ({e}). Sign in again to continue."
+                )),
+            }
+        })
+    }
+
+    fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
+        Box::pin(async move {
+            let server = server
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+            if let Ok(Some(saved)) = self.profile.load()
+                && saved.server == server
+                && let Ok(me) = self.sign_in_with(saved).await
+            {
+                return Ok(me);
+            }
+            let saved = self.browser_login(&server).await?;
+            self.sign_in_with(saved).await
+        })
+    }
+
+    fn logout(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = lock(&self.live).take();
+            if let Some(live) = live {
+                if let Ok(client) = Self::sessions_client(&live) {
+                    let _ = client.logout().await;
+                }
+                live.shutdown();
+            }
+            self.profile.delete().map_err(BackendError)
+        })
+    }
+
+    fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let records = Self::sessions_client(&live)?
+                .list()
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            Ok(records
+                .into_iter()
+                .map(|r| SessionInfo {
+                    id: SessionId::new(r.id),
+                    device: r.client_hint.unwrap_or_else(|| "Unknown device".to_owned()),
+                    location: r.session_id.unwrap_or_else(|| "not activated".to_owned()),
+                    last_active: map::millis(r.last_seen_at.saturating_mul(1000)),
+                    current: r.current,
+                })
+                .collect())
+        })
+    }
+
+    fn revoke_session(&self, id: SessionId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Self::sessions_client(&live)?
+                .revoke(&id.0)
+                .await
+                .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn list_communities(&self) -> Fut<'_, Vec<Community>> {
+        Box::pin(async move { Ok(self.live()?.communities()) })
+    }
+
+    fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail> {
+        Box::pin(async move { self.live()?.community_detail(&id.0).await })
+    }
+
+    fn list_dms(&self) -> Fut<'_, Vec<DmChannel>> {
+        Box::pin(async move { self.live()?.dms().await })
+    }
+
+    fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
+            let channel = sdk(live.client.create_dm(&recipients, None).await)?;
+            live.dm_from(&channel).await
+        })
+    }
+
+    fn load_messages(
+        &self,
+        channel: ChannelId,
+        before: Option<MessageId>,
+        limit: usize,
+    ) -> Fut<'_, MessagePage> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let query = MessageQuery {
+                before: before.map(|b| b.0),
+                limit: Some(u32::try_from(limit.clamp(1, 100)).unwrap_or(50)),
+                ..MessageQuery::default()
+            };
+            let page = sdk(live.client.list_messages(&channel.0, &query).await)?;
+            let mut messages = Vec::with_capacity(page.items.len());
+            for m in &page.items {
+                messages.push(live.ui_message(m).await);
+            }
+            Ok(MessagePage {
+                messages,
+                has_more: page.has_more_before,
+            })
+        })
+    }
+
+    fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let mut attachments = Vec::new();
+            for a in &msg.attachments {
+                let Some(up) = self.take_upload(a) else {
+                    return fail(format!(
+                        "{} is no longer available; attach it again.",
+                        a.name
+                    ));
+                };
+                attachments.push(sdk(live
+                    .client
+                    .upload_attachment(&msg.channel.0, &up.name, &up.mime, &up.bytes)
+                    .await)?);
+            }
+            let draft = MessageDraft {
+                text: msg.content,
+                reply_to: msg.reply_to.map(|m| m.0),
+                attachments,
+                ..MessageDraft::default()
+            };
+            let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
+            Ok(live.ui_message(&sent).await)
+        })
+    }
+
+    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .edit_message(&channel.0, &id.0, &content)
+                .await)
+        })
+    }
+
+    fn delete_message(&self, channel: ChannelId, id: MessageId) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.delete_message(&channel.0, &id.0).await) })
+    }
+
+    fn set_reaction(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        added: bool,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(if added {
+                live.client.add_reaction(&channel.0, &id.0, &emoji).await
+            } else {
+                live.client.remove_reaction(&channel.0, &id.0, &emoji).await
+            })
+        })
+    }
+
+    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment> {
+        Box::pin(async move {
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let meta = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| BackendError(format!("{name}: {e}")))?;
+            if !meta.is_file() {
+                return fail("Folders cannot be attached yet. Drop a file.");
+            }
+            if meta.len() > MAX_UPLOAD {
+                return fail(format!(
+                    "{name} is larger than 25 MB, the most this app sends."
+                ));
+            }
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| BackendError(format!("{name}: {e}")))?;
+            let attachment = Attachment {
+                name: name.clone(),
+                size: bytes.len() as u64,
+                mime: mime_of(&name).to_owned(),
+            };
+            lock(&self.uploads).push(Upload {
+                mime: attachment.mime.clone(),
+                name,
+                bytes,
+            });
+            Ok(attachment)
+        })
+    }
+
+    fn focus(&self, community: Option<CommunityId>) {
+        if let Ok(live) = self.live() {
+            live.client.focus(community.as_ref().map(|c| c.0.as_str()));
+        }
+    }
+
+    fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.typing(&channel.0).await) })
+    }
+
+    fn set_presence(&self, presence: Presence) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .client
+                .set_presence(map::presence_to_status(presence));
+            Ok(())
+        })
+    }
+
+    fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.mark_read(&channel.0, &up_to.0).await)?;
+            live.cleared(&channel.0);
+            Ok(())
+        })
+    }
+
+    fn create_community(&self, name: String) -> Fut<'_, Community> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let view = sdk(live.client.create_community(name.trim()).await)?;
+            let c = map::community(&view.community);
+            live.remember_view(view);
+            Ok(c)
+        })
+    }
+
+    fn create_channel(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+    ) -> Fut<'_, Channel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let parent = match category {
+                Some(c) if c.0 != "-" => Some(c.0),
+                _ => live.default_category(&community.0).await,
+            };
+            let new = NewChannel {
+                kind: "text".to_owned(),
+                name: name.trim().to_lowercase().replace(' ', "-"),
+                topic: Some(topic.trim().to_owned()).filter(|t| !t.is_empty()),
+                parent_id: parent,
+            };
+            let created = sdk(live.client.create_channel(&community.0, &new).await)?;
+            Ok(Channel {
+                id: ChannelId::new(&created.id),
+                name: created.name.unwrap_or_default(),
+                topic: created.topic.unwrap_or_default(),
+                unread: 0,
+                mentions: 0,
+            })
+        })
+    }
+
+    fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let invite = sdk(live
+                .client
+                .create_invite(&community.0, &NewInvite::default())
+                .await)?;
+            Ok(Invite {
+                code: live.invite_link(&community.0, &invite.code),
+                community,
+            })
+        })
+    }
+
+    fn accept_invite(&self, code: String) -> Fut<'_, Community> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let hosts = [live.domain.as_str(), live.server_host.as_str()];
+            let target = parse_invite(&code, &hosts).map_err(BackendError)?;
+            live.accept(target).await
+        })
+    }
+
+    fn events(&self) -> BoxStream<'static, Event> {
+        match lock(&self.events).take() {
+            Some(rx) => {
+                stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) }).boxed()
+            }
+            None => stream::pending().boxed(),
+        }
+    }
+}
+
+impl RealBackend {
+    /// A backend whose certificate lookups go to `resolver`, for tests.
+    #[cfg(test)]
+    pub fn with_resolver(profile: Profile, resolver: Arc<dyn CertResolver + Send + Sync>) -> Self {
+        let mut b = Self::new(profile, "http://localhost");
+        b.resolver = Some(resolver);
+        b
+    }
+}

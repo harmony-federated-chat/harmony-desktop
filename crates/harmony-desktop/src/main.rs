@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Harmony desktop client. Today it runs on mock data only (`--mock` or
-//! `HARMONY_DESKTOP_MOCK=1`); the real protocol backend plugs in behind [`backend::Backend`].
+//! Harmony desktop client. The UI talks to a [`backend::Backend`]: the real one
+//! ([`real::RealBackend`], sign-in through the browser and end-to-end encrypted chat) or the
+//! demo data of `--mock`.
 
 // UI code is long and literal-heavy by nature (colours, layouts); these pedantic lints add noise only.
 #![allow(
@@ -22,6 +23,7 @@
 mod app;
 mod backend;
 mod mock;
+mod real;
 mod state;
 mod theme;
 mod view;
@@ -33,25 +35,120 @@ use iced::{Size, window};
 use crate::app::App;
 use crate::backend::Backend;
 
-fn mock_requested() -> bool {
-    std::env::args().skip(1).any(|a| a == "--mock")
-        || std::env::var("HARMONY_DESKTOP_MOCK").is_ok_and(|v| !v.is_empty() && v != "0")
+#[derive(Debug)]
+struct Args {
+    mock: bool,
+    enrol: bool,
+    profile: String,
+    server: Option<String>,
+}
+
+const HELP: &str = "harmony-desktop [--profile NAME] [--server URL] [--mock]
+
+  --profile NAME   keep this session apart from others (or set HARMONY_PROFILE); two profiles
+                   run side by side as two users. Default: \"default\"
+  --server URL     the server the sign-in screen starts with (or set HARMONY_SERVER).
+                   Default: http://localhost:8080, where `podman compose up` serves it
+  --enrol          no window: turn the access token in HARMONY_HSAT into a session of this
+                   profile (key, ID-Cert) and exit. For scripts that did the browser step
+  --mock           use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)
+
+Sessions are kept in $XDG_DATA_HOME/harmony-desktop/<profile>/. To trust a private certificate
+authority (make fed-up), set HARMONY_EXTRA_CA_FILE to its PEM file.";
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut out = Args {
+        mock: env_nonempty("HARMONY_DESKTOP_MOCK").is_some_and(|v| v != "0"),
+        enrol: false,
+        profile: env_nonempty("HARMONY_PROFILE").unwrap_or_else(|| "default".to_owned()),
+        server: env_nonempty("HARMONY_SERVER"),
+    };
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(v.to_owned())),
+            _ => (arg, None),
+        };
+        let mut value = |name: &str| {
+            inline
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match flag.as_str() {
+            "--mock" => out.mock = true,
+            "--enrol" => out.enrol = true,
+            "--profile" => out.profile = value("--profile")?,
+            "--server" => out.server = Some(value("--server")?),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(out)
+}
+
+/// `--enrol`: the browser step of a sign-in is done, this finishes it.
+fn enrol(args: &Args) -> i32 {
+    let Some(hsat) = env_nonempty("HARMONY_HSAT") else {
+        eprintln!("harmony-desktop: --enrol needs the access token in HARMONY_HSAT");
+        return 2;
+    };
+    let root = real::data_home().join("harmony-desktop");
+    let backend = real::RealBackend::new(
+        real::Profile::new(&root, &args.profile),
+        args.server.as_deref().unwrap_or("http://localhost:8080"),
+    );
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("harmony-desktop: {e}");
+            return 1;
+        }
+    };
+    let server = backend.default_server().unwrap_or_default();
+    match runtime.block_on(backend.enrol_with_hsat(&server, &hsat)) {
+        Ok(me) => {
+            println!("signed in as {} in profile {}", me.handle, args.profile);
+            0
+        }
+        Err(e) => {
+            eprintln!("harmony-desktop: {e}");
+            1
+        }
+    }
 }
 
 fn main() -> iced::Result {
-    if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
-        println!(
-            "harmony-desktop [--mock]\n\n  --mock   use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)"
-        );
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if given.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{HELP}");
         return Ok(());
     }
-    if !mock_requested() {
-        eprintln!(
-            "harmony-desktop: no real backend yet. Run with --mock or HARMONY_DESKTOP_MOCK=1."
-        );
-        std::process::exit(2);
+    let args = match parse_args(given) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("harmony-desktop: {e}\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+    if args.enrol {
+        std::process::exit(enrol(&args));
     }
-    let backend: Arc<dyn Backend> = Arc::new(mock::MockBackend::new());
+    let backend: Arc<dyn Backend> = if args.mock {
+        Arc::new(mock::MockBackend::new())
+    } else {
+        let root = real::data_home().join("harmony-desktop");
+        Arc::new(real::RealBackend::new(
+            real::Profile::new(&root, &args.profile),
+            args.server.as_deref().unwrap_or("http://localhost:8080"),
+        ))
+    };
     iced::application(
         move || App::boot(Arc::clone(&backend)),
         App::update,
@@ -71,4 +168,27 @@ fn main() -> iced::Result {
     })
     .antialiasing(true)
     .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        parse_args(args.iter().map(|a| (*a).to_owned()))
+    }
+
+    #[test]
+    fn flags_set_profile_server_and_mock() {
+        let a = parse(&["--profile", "alice", "--server=http://x:1", "--mock"]).unwrap();
+        assert_eq!(a.profile, "alice");
+        assert_eq!(a.server.as_deref(), Some("http://x:1"));
+        assert!(a.mock);
+    }
+
+    #[test]
+    fn missing_values_and_unknown_flags_are_errors() {
+        assert!(parse(&["--profile"]).is_err());
+        assert!(parse(&["--nope"]).unwrap_err().contains("--nope"));
+    }
 }

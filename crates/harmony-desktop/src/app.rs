@@ -64,6 +64,7 @@ pub enum Msg {
         result: Res<MessagePage>,
     },
     DetailLoaded(Res<CommunityDetail>, bool),
+    DmsLoaded(Res<Vec<DmChannel>>),
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
@@ -91,6 +92,7 @@ pub enum Msg {
     DialogSubmit,
     DialogDone(Res<DialogOk>),
     CloseDialog,
+    CopyText(String),
     SwitcherQuery(String),
     SwitcherMove(i32),
     Jump(Nav),
@@ -230,7 +232,10 @@ impl App {
     }
 
     pub fn title(&self) -> String {
-        "Harmony".to_owned()
+        match self.backend.profile_name() {
+            Some(p) => format!("Harmony ({p})"),
+            None => "Harmony".to_owned(),
+        }
     }
 
     pub fn theme(&self) -> iced::Theme {
@@ -270,6 +275,17 @@ impl App {
         Subscription::batch(subs)
     }
 
+    /// The sign-in screen. A backend with a default server starts with it filled in and shown.
+    fn new_login(&self, error: Option<String>) -> Login {
+        let server = self.backend.default_server();
+        Login {
+            show_server: server.is_some(),
+            server: server.unwrap_or_default(),
+            error,
+            ..Login::default()
+        }
+    }
+
     fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), self.now));
     }
@@ -303,6 +319,10 @@ impl App {
                 move |b| Box::pin(async move { b.community_detail(id).await }),
                 |r| Msg::DetailLoaded(r, false),
             ),
+            Effect::LoadDms => self.call(
+                |b| Box::pin(async move { b.list_dms().await }),
+                Msg::DmsLoaded,
+            ),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -311,6 +331,11 @@ impl App {
     }
 
     fn after_navigation(&mut self, effects: Vec<Effect>) -> Task<Msg> {
+        self.backend.focus(
+            self.chat
+                .as_ref()
+                .and_then(|c| c.current_community().cloned()),
+        );
         self.reply_to = None;
         self.editing = None;
         self.hovered = None;
@@ -351,13 +376,10 @@ impl App {
                 return self.start_main(me);
             }
             Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
-                self.screen = Screen::Login(Login::default());
+                self.screen = Screen::Login(self.new_login(None));
             }
             Msg::LoginChecked(Err(e)) => {
-                self.screen = Screen::Login(Login {
-                    error: Some(e.0),
-                    ..Login::default()
-                });
+                self.screen = Screen::Login(self.new_login(Some(e.0)));
             }
             Msg::ServerInput(s) => {
                 if let Screen::Login(l) = &mut self.screen {
@@ -470,6 +492,12 @@ impl App {
                 }
             }
             Msg::DetailLoaded(Err(e), _) => self.toast(format!("Could not load community: {e}")),
+            Msg::DmsLoaded(Ok(dms)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_dms(dms);
+                }
+            }
+            Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {
@@ -479,6 +507,13 @@ impl App {
                         }
                     }
                 }
+            }
+            Msg::Event(Event::Notice(text)) => self.toast(text),
+            Msg::Event(Event::SessionEnded(why)) => {
+                self.chat = None;
+                self.settings = None;
+                self.dialog = None;
+                self.screen = Screen::Login(self.new_login(Some(why)));
             }
             Msg::Event(ev) => {
                 let now = now_ms();
@@ -700,6 +735,7 @@ impl App {
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => self.dialog = None,
+            Msg::CopyText(text) => return iced::clipboard::write(text),
 
             Msg::OpenSettings => {
                 self.settings = Some(Settings {
@@ -767,7 +803,7 @@ impl App {
                 self.chat = None;
                 self.settings = None;
                 self.dialog = None;
-                self.screen = Screen::Login(Login::default());
+                self.screen = Screen::Login(self.new_login(None));
             }
 
             Msg::Escape => {

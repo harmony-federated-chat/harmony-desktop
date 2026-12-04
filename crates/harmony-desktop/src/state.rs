@@ -213,6 +213,13 @@ impl Timeline {
         }
     }
 
+    /// Swaps a shown message for a newer copy of it.
+    pub fn replace(&mut self, msg: Message) {
+        if let Some(m) = self.messages.iter_mut().find(|m| m.id == msg.id) {
+            *m = msg;
+        }
+    }
+
     pub fn edit(&mut self, id: &MessageId, content: String) {
         if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
             m.content = content;
@@ -308,6 +315,7 @@ pub enum Effect {
         before: Option<MessageId>,
     },
     LoadCommunity(CommunityId),
+    LoadDms,
     MarkRead {
         channel: ChannelId,
         up_to: MessageId,
@@ -763,6 +771,12 @@ impl Chat {
     pub fn on_event(&mut self, event: Event, now: Millis) -> Vec<Effect> {
         match event {
             Event::MessageNew(m) => self.incoming(m),
+            Event::MessageReplaced(m) => {
+                if let Some(t) = self.timelines.get_mut(&m.channel) {
+                    t.replace(m);
+                }
+                vec![]
+            }
             Event::MessageEdited {
                 channel,
                 id,
@@ -811,6 +825,9 @@ impl Chat {
                 vec![]
             }
             Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
+            Event::DmsChanged => vec![Effect::LoadDms],
+            // Handled by the shell: they are not chat state.
+            Event::Notice(_) | Event::SessionEnded(_) => vec![],
         }
     }
 
