@@ -183,7 +183,16 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     // removes it; a device that joins meanwhile must still be able to read.
     let (alice2, _) = desktop(&root, "alice2", &server).await;
     read_all(&alice2, &channel, 2).await;
+    let before = group_epoch(&alice, &club.id, &channel).await;
     alice2.logout().await.unwrap();
+    // Signing out makes the host have a member device remove the leaf within moments.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while group_epoch(&alice, &club.id, &channel).await <= before {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("no commit removed the signed-out device");
     let (alice3, _) = desktop(&root, "alice3", &server).await;
     let mut new_device_events = alice3.events();
 
@@ -294,4 +303,33 @@ async fn read_all(backend: &RealBackend, channel: &ChannelId, count: usize) {
     })
     .await
     .expect("the second device never read the messages");
+}
+
+/// The epoch of the channel's MLS group, as the server has it.
+async fn group_epoch(backend: &RealBackend, community: &CommunityId, channel: &ChannelId) -> u64 {
+    let live = backend.live().unwrap();
+    let view = live.client.get_community(&community.0).await.unwrap();
+    let group = view
+        .channels
+        .iter()
+        .find(|c| c.id == channel.0)
+        .and_then(|c| c.group_id.clone())
+        .expect("the channel has a group");
+    let url = format!(
+        "{}/.p2/harmony-chat/v0/mls/groups/{group}",
+        live.saved.server.trim_end_matches('/')
+    );
+    let body: serde_json::Value = live
+        .http
+        .get(url)
+        .bearer_auth(&live.saved.hsat)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    body["epoch"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no epoch in {body}"))
 }
