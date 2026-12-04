@@ -20,6 +20,7 @@ use crate::backend::{
     Presence, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
 };
 use crate::files::{self, Files};
+use crate::picker::{self, ChosenImage, FilePicker, PickError, Picked};
 use crate::richtext::{self, Mentionable};
 use crate::state::{Chat, Effect, Nav};
 
@@ -100,6 +101,8 @@ pub enum Msg {
     PreviewLoaded(String, Res<Vec<u8>>),
     ViewImage(Attachment),
     SaveFile(Attachment),
+    /// Where the save dialog put the file (`Ok(None)`: cancelled).
+    SavePathChosen(Attachment, Result<Option<PathBuf>, PickError>),
     Saved(String, Res<std::path::PathBuf>),
     OpenFile(std::path::PathBuf),
     // mentions
@@ -109,6 +112,13 @@ pub enum Msg {
     Delete(MessageId),
     React(MessageId, String),
     FileDropped(PathBuf),
+    /// The paperclip: ask for files to attach.
+    AttachPick,
+    AttachPicked(Result<Picked, PickError>),
+    /// The "Choose a picture" button of the avatar and icon dialogs.
+    PickImage,
+    /// A picture chosen or dropped for the avatar or icon (`Ok(None)`: cancelled).
+    ImagePicked(Result<Option<ChosenImage>, PickError>),
     Uploaded(Res<Attachment>),
     RemoveAttachment(usize),
     CancelCompose,
@@ -156,6 +166,10 @@ pub enum SettingsTab {
 pub struct Form {
     pub a: String,
     pub b: String,
+    /// The picture chosen in the avatar and icon dialogs, shown before it is uploaded.
+    pub preview: Option<iced::widget::image::Handle>,
+    /// No file dialog could be shown, so the dialog asks for a typed path.
+    pub typed_path: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -173,7 +187,7 @@ pub enum Dialog {
     },
     /// An image at full size.
     Image(Attachment),
-    /// Choose the account's avatar (`a` is the image's path).
+    /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
     Avatar(Form),
     /// Community settings: the icon (`a` is the image's path).
     CommunitySettings(CommunityId, Form),
@@ -236,6 +250,7 @@ pub struct Settings {
 
 pub struct App {
     pub backend: Arc<dyn Backend>,
+    picker: Arc<dyn FilePicker>,
     pub screen: Screen,
     pub chat: Option<Chat>,
     pub now: Millis,
@@ -284,9 +299,10 @@ fn local_offset_minutes() -> i32 {
 }
 
 impl App {
-    pub fn boot(backend: Arc<dyn Backend>) -> (Self, Task<Msg>) {
+    pub fn boot(backend: Arc<dyn Backend>, picker: Arc<dyn FilePicker>) -> (Self, Task<Msg>) {
         let app = Self {
             backend: Arc::clone(&backend),
+            picker,
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -380,6 +396,24 @@ impl App {
         map: impl Fn(Res<T>) -> Msg + Send + 'static,
     ) -> Task<Msg> {
         Task::perform(f(Arc::clone(&self.backend)), map)
+    }
+
+    /// Uploads files for the message being written; the limits were checked by the caller for
+    /// picked files, and here for dropped ones.
+    fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            self.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                Msg::Uploaded,
+            ));
+        }
+        Task::batch(tasks)
     }
 
     /// Turns state-machine effects into backend calls.
@@ -720,20 +754,55 @@ impl App {
             }
             Msg::SaveFile(a) => {
                 if self.files.begin_save(&a.id) {
-                    let id = a.id.clone();
+                    let picker = Arc::clone(&self.picker);
                     let name = a.name.clone();
-                    return self.call(
-                        move |b| {
-                            Box::pin(async move {
-                                let bytes = b.download_attachment(a).await?;
-                                files::write_new(&files::downloads_dir(), &name, &bytes)
-                                    .await
-                                    .map_err(BackendError)
-                            })
+                    return Task::perform(
+                        async move {
+                            picker::choose_save_path(&*picker, files::downloads_dir(), &name).await
                         },
-                        move |r| Msg::Saved(id.clone(), r),
+                        move |r| Msg::SavePathChosen(a.clone(), r),
                     );
                 }
+            }
+            Msg::SavePathChosen(a, chosen) => {
+                let id = a.id.clone();
+                let target = match chosen {
+                    Ok(Some(path)) => Some(path),
+                    Ok(None) => {
+                        // Cancelled: back to the Save button.
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                    // No portal: save into Downloads as before, and say why nothing opened.
+                    Err(PickError::Unavailable(why)) => {
+                        self.toast(format!("{why} Saving to the Downloads folder."));
+                        None
+                    }
+                    Err(e) => {
+                        self.toast(format!("Could not save the file: {e}"));
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                };
+                let name = a.name.clone();
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            let bytes = b.download_attachment(a).await?;
+                            match target {
+                                Some(path) => tokio::fs::write(&path, &bytes)
+                                    .await
+                                    .map(|()| path)
+                                    .map_err(|e| format!("Cannot save the file: {e}")),
+                                None => {
+                                    files::write_new(&files::downloads_dir(), &name, &bytes).await
+                                }
+                            }
+                            .map_err(BackendError)
+                        })
+                    },
+                    move |r| Msg::Saved(id.clone(), r),
+                );
             }
             Msg::Saved(id, result) => {
                 match &result {
@@ -876,19 +945,63 @@ impl App {
                 if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
                 {
                     // A picture dropped on the avatar or icon dialog is the choice.
-                    f.a = path.display().to_string();
-                    return Task::none();
+                    f.error = None;
+                    return Task::perform(
+                        async move { picker::load_image(path).await.map(Some) },
+                        Msg::ImagePicked,
+                    );
                 }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
-                    if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
-                        self.toast(e);
-                        return Task::none();
-                    }
-                    self.uploading += 1;
-                    return self.call(
-                        move |b| Box::pin(async move { b.upload_attachment(path).await }),
-                        Msg::Uploaded,
+                    return self.attach_paths(vec![path]);
+                }
+            }
+            Msg::AttachPick => {
+                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    let picker = Arc::clone(&self.picker);
+                    let (attached, uploading) = (self.attachments.len(), self.uploading);
+                    return Task::perform(
+                        async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                        Msg::AttachPicked,
                     );
+                }
+            }
+            Msg::AttachPicked(result) => match result {
+                Ok(picked) => {
+                    for problem in picked.problems {
+                        self.toast(problem);
+                    }
+                    return self.attach_paths(picked.accepted);
+                }
+                Err(e) => self.toast(e.to_string()),
+            },
+            Msg::PickImage => {
+                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
+                {
+                    f.error = None;
+                    let picker = Arc::clone(&self.picker);
+                    return Task::perform(
+                        async move { picker::choose_image(&*picker).await },
+                        Msg::ImagePicked,
+                    );
+                }
+            }
+            Msg::ImagePicked(result) => {
+                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
+                {
+                    match result {
+                        Ok(Some(img)) => {
+                            f.a = img.path.display().to_string();
+                            f.preview = Some(iced::widget::image::Handle::from_bytes(img.bytes));
+                            f.typed_path = false;
+                            f.error = None;
+                        }
+                        Ok(None) => {}
+                        Err(PickError::Unavailable(why)) => {
+                            f.typed_path = true;
+                            f.error = Some(format!("{why} Type where the picture is instead."));
+                        }
+                        Err(e) => f.error = Some(e.to_string()),
+                    }
                 }
             }
             Msg::Uploaded(r) => {
@@ -1212,6 +1325,12 @@ impl App {
                     move |b| Box::pin(async move { b.create_channel(g, None, name, topic).await }),
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
+            }
+            Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f))
+                if !f.busy && f.a.trim().is_empty() =>
+            {
+                f.error = Some("Choose a picture first.".into());
+                Task::none()
             }
             Some(Dialog::Avatar(f)) if !f.busy => {
                 f.busy = true;

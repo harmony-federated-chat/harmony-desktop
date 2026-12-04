@@ -25,6 +25,7 @@ mod backend;
 mod files;
 mod fonts;
 mod mock;
+mod picker;
 mod real;
 mod richtext;
 mod state;
@@ -37,6 +38,7 @@ use iced::{Size, window};
 
 use crate::app::App;
 use crate::backend::Backend;
+use crate::picker::FilePicker;
 
 #[derive(Debug)]
 struct Args {
@@ -154,8 +156,13 @@ fn main() -> iced::Result {
             args.server.as_deref().unwrap_or("http://localhost:8080"),
         ))
     };
+    let picker: Arc<dyn FilePicker> = match env_nonempty("HARMONY_DESKTOP_FAKE_PICK") {
+        // A test hook: every file dialog "picks" this file (screenshots in a virtual display).
+        Some(path) => Arc::new(picker::FixedPicker::always(path.into())),
+        None => Arc::new(picker::PortalPicker),
+    };
     iced::application(
-        move || App::boot(Arc::clone(&backend)),
+        move || App::boot(Arc::clone(&backend), Arc::clone(&picker)),
         App::update,
         view::view,
     )
