@@ -707,7 +707,12 @@ fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
         .on_press(Msg::CloseRailMenu)
         .on_right_press(Msg::CloseRailMenu),
         container(container(col).padding(6).style(theme::card)).padding(Padding {
-            left: 78.0,
+            // Next to the rail, and next to the folder column when that is open.
+            left: if chat.rail.open_folder().is_some() {
+                154.0
+            } else {
+                78.0
+            },
             top: y.max(8.0),
             ..Padding::ZERO
         }),
