@@ -264,12 +264,93 @@ fn login(l: &Login, accent: Color) -> El<'_> {
             "Finish signing in with your browser, then come back here.",
         ));
     }
+    form = form.push(login_invite(l, accent));
     center(
         container(form.spacing(12).width(340))
             .padding(32)
             .style(theme::card),
     )
     .into()
+}
+
+/// "Join with an invite" below the sign-in button: paste a link, see what it is for, then
+/// sign in (and join), or create an account first where the server allows it.
+fn login_invite(l: &Login, accent: Color) -> El<'_> {
+    let toggle = button(
+        text(if l.invite_open {
+            "Hide the invite"
+        } else {
+            "Join with an invite"
+        })
+        .size(13),
+    )
+    .on_press(Msg::LoginInviteToggle)
+    .style(theme::flat(l.invite_open, 6.0));
+    let mut col = column![toggle].spacing(10).align_x(Alignment::Center);
+    if !l.invite_open {
+        return col.into();
+    }
+    col = col.push(muted("Paste an invite link or code."));
+    col = col.push(
+        text_input("https://chat.example.org/invite/...", &l.invite_input)
+            .on_input(Msg::LoginInviteInput)
+            .on_submit(Msg::LoginInviteCheck)
+            .padding(10)
+            .style(theme::input(accent)),
+    );
+    let Some(info) = &l.invite else {
+        let mut check = button(center(
+            text(if l.invite_busy { "Looking..." } else { "Look at the invite" }).font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::secondary);
+        if !l.invite_busy && !l.invite_input.trim().is_empty() {
+            check = check.on_press(Msg::LoginInviteCheck);
+        }
+        return col.push(check).into();
+    };
+    col = col.push(
+        container(
+            column![
+                text(if info.dm { "Chat with" } else { "Join" })
+                    .size(12)
+                    .color(theme::TEXT_MUTED),
+                text(info.title.as_str()).size(18).font(BOLD),
+                muted(info.detail.as_str()),
+            ]
+            .spacing(2),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::chip),
+    );
+    if info.signup_available {
+        col = col
+            .push(
+                button(center(text("Create an account").font(SEMI)))
+                    .width(Length::Fill)
+                    .height(38)
+                    .on_press(Msg::LoginInviteSignup)
+                    .style(theme::secondary),
+            )
+            .push(muted(
+                "No account on this server yet? Create one in your browser first.",
+            ));
+    }
+    if let Some(note) = &l.note {
+        col = col.push(text(note.as_str()).size(13));
+    }
+    if !l.busy {
+        col = col.push(
+            button(center(text("Sign in and join").font(SEMI)))
+                .width(Length::Fill)
+                .height(42)
+                .on_press(Msg::SignIn)
+                .style(theme::primary(accent)),
+        );
+    }
+    col.into()
 }
 
 // ---- main layout ----
@@ -1451,7 +1532,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         Dialog::Join(f) => modal(
             column![
                 text("Join a community").size(20).font(BOLD),
-                muted("Paste an invite link or code."),
+                muted("Paste an invite link or code, from a community or a person."),
                 input("Invite code", &f.a, 0, true)
             ]
             .extend(err(f).map(Element::from))
@@ -1506,6 +1587,71 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::DmInvites(links, error) => {
+            let mut col = column![
+                text("Invite to DM").size(20).font(BOLD),
+                muted("Share a personal link. Whoever opens it can start a chat with you."),
+            ]
+            .spacing(10);
+            match links {
+                None => col = col.push(muted("Loading...")),
+                Some(list) if list.is_empty() => {
+                    col = col.push(muted("You have no links yet."));
+                }
+                Some(list) => {
+                    for x in list {
+                        let used = x.max_uses.map_or_else(
+                            || format!("{} used", x.uses),
+                            |m| format!("{} of {m} used", x.uses),
+                        );
+                        col = col.push(
+                            container(
+                                column![
+                                    text(x.link.as_str()).size(13).font(SEMI),
+                                    muted(used),
+                                    row![
+                                        space::horizontal(),
+                                        button(text("Copy").size(13))
+                                            .padding([4, 12])
+                                            .on_press(Msg::CopyText(x.link.clone()))
+                                            .style(theme::secondary),
+                                        button(text("Revoke").size(13))
+                                            .padding([4, 12])
+                                            .on_press(Msg::DmInviteRevoke(x.code.clone()))
+                                            .style(theme::danger),
+                                    ]
+                                    .spacing(8),
+                                ]
+                                .spacing(4),
+                            )
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(theme::chip),
+                        );
+                    }
+                }
+            }
+            if let Some(e) = error {
+                col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+            }
+            modal(
+                col.push(
+                    row![
+                        space::horizontal(),
+                        button(text("New link"))
+                            .padding([8, 18])
+                            .on_press(Msg::DmInviteNew)
+                            .style(theme::secondary),
+                        button(text("Done"))
+                            .padding([8, 18])
+                            .on_press(Msg::CloseDialog)
+                            .style(theme::primary(accent)),
+                    ]
+                    .spacing(8),
+                )
+                .into(),
+            )
+        }
         Dialog::Avatar(f) => modal(
             column![
                 text("Change your avatar").size(20).font(BOLD),
@@ -1811,10 +1957,17 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .padding(16)
                 .width(Length::Fill)
                 .style(theme::chip),
-                button(text("Change avatar").size(13))
-                    .padding([6, 12])
-                    .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
-                    .style(theme::secondary),
+                row![
+                    button(text("Change avatar").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
+                        .style(theme::secondary),
+                    button(text("Invite to DM").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
+                        .style(theme::secondary),
+                ]
+                .spacing(8),
                 text("Status").font(BOLD),
                 presence.wrap(),
             ]
