@@ -75,6 +75,8 @@ pub enum Msg {
     RailEnter(RailItem),
     /// The mouse went up over a rail item: ends a click or a drag.
     RailRelease(RailItem),
+    /// The mouse went up over the empty space of the rail: drops the dragged item last.
+    RailReleaseEnd,
     /// The mouse went up somewhere else.
     RailCancelDrag,
     /// Right click on a rail item; the number is where the menu goes (pixels from the top).
@@ -805,6 +807,19 @@ impl App {
                     .chat
                     .as_mut()
                     .is_some_and(|chat| chat.rail.drop_on(&from, &item));
+                if dropped {
+                    return self.save_rail();
+                }
+            }
+            Msg::RailReleaseEnd => {
+                self.drag_over = None;
+                let Some(from) = self.drag.take() else {
+                    return Task::none();
+                };
+                let dropped = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|chat| chat.rail.drop_at_end(&from));
                 if dropped {
                     return self.save_rail();
                 }
