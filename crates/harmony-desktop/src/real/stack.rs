@@ -369,11 +369,13 @@ async fn group_epoch(backend: &RealBackend, community: &CommunityId, channel: &C
         .unwrap_or_else(|| panic!("no epoch in {body}"))
 }
 
+/// (Runs last: the DM it makes has no encryption group until bob's client is up, which would
+/// confuse the chat test, whose pair is the same.)
 /// A personal invite link on the real stack: previewed without a session (what the sign-in
 /// screen does), then used by another user, which opens the DM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs a running stack: scripts/desktop-smoke.sh"]
-async fn a_personal_invite_link_opens_a_dm_on_the_real_stack() {
+async fn zz_personal_invite_link_opens_a_dm_on_the_real_stack() {
     let server = var("HARMONY_STACK_SERVER");
     let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
     let (alice, a_me) = desktop(&root, "alice", &server).await;
