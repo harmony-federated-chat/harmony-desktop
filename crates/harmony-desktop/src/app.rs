@@ -17,9 +17,9 @@ use iced::{Subscription, Task, event, window};
 use crate::account::AccountMsg;
 use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
-    DmChannel, Event, FolderId, Invite, LoginStatus, Message as ChatMessage, MessageId,
-    MessagePage, Millis, Presence, RailEntry, SecurityInfo, SessionId, SessionInfo, User, UserId,
-    now_ms,
+    DmChannel, DmInvite, Event, FolderId, Invite, InviteInfo, Joined, LoginStatus,
+    Message as ChatMessage, MessageId, MessagePage, Millis, Presence, RailEntry, SecurityInfo,
+    SessionId, SessionInfo, User, UserId, now_ms,
 };
 use crate::files::{self, Files};
 use crate::images::{self, Decoded, ImageCache};
@@ -45,6 +45,8 @@ pub struct Initial {
 #[derive(Debug, Clone)]
 pub enum DialogOk {
     Community(Community),
+    /// Joined with an invite: a community, or the DM of a personal link.
+    Joined(Joined),
     Channel(CommunityId),
     Invite(Invite),
     /// Finished; the text is shown as a notice.
@@ -61,6 +63,19 @@ pub enum Msg {
     ToggleServerField,
     SignIn,
     LoggedIn(Res<User>),
+    // "Join with an invite" on the sign-in screen
+    LoginInviteToggle,
+    LoginInviteInput(String),
+    LoginInviteCheck,
+    LoginInviteChecked(Res<InviteInfo>),
+    /// Opens the invite's page in the browser, where the account is created.
+    LoginInviteSignup,
+    /// The invite pending since sign-in was joined (or not).
+    InviteJoined(Res<Joined>),
+    // personal invite links (DM)
+    DmInvitesLoaded(Res<Vec<DmInvite>>),
+    DmInviteNew,
+    DmInviteRevoke(String),
     Initial(Res<Initial>),
     // navigation
     GoHome,
@@ -76,6 +91,8 @@ pub enum Msg {
     RailEnter(RailItem),
     /// The mouse went up over a rail item: ends a click or a drag.
     RailRelease(RailItem),
+    /// The mouse went up over the empty space of the rail: drops the dragged item last.
+    RailReleaseEnd,
     /// The mouse went up somewhere else.
     RailCancelDrag,
     /// Right click on a rail item; the number is where the menu goes (pixels from the top).
@@ -231,6 +248,8 @@ pub enum Dialog {
     Join(Form),
     NewChannel(CommunityId, Form),
     Invite(CommunityId, Option<String>),
+    /// The user's personal invite links (`None` while loading) and the last error.
+    DmInvites(Option<Vec<DmInvite>>, Option<String>),
     Switcher {
         query: String,
         selected: usize,
@@ -281,13 +300,25 @@ pub struct MentionPopup {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Login {
     pub server: String,
     pub show_server: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// The "Join with an invite" box is open.
+    pub invite_open: bool,
+    pub invite_input: String,
+    pub invite_busy: bool,
+    /// What the pasted invite is for.
+    pub invite: Option<InviteInfo>,
+    /// A line of guidance, for example after the browser was opened for the signup.
+    pub note: Option<String>,
+    /// The invite to join right after signing in.
+    pub pending: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Boot,
     Login(Login),
@@ -323,6 +354,8 @@ pub struct App {
     pub show_members: bool,
     pub accent: usize,
     pub toast: Option<(String, Millis)>,
+    /// An invite pasted on the sign-in screen, joined once the lists are loaded.
+    pending_join: Option<String>,
     /// Pictures of avatars and icons by id.
     pub images: ImageCache,
     /// The rail item being dragged.
@@ -385,6 +418,7 @@ impl App {
             show_members: true,
             accent: 0,
             toast: None,
+            pending_join: None,
             images: ImageCache::default(),
             drag: None,
             drag_over: None,
@@ -696,6 +730,9 @@ impl App {
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
+                if let Screen::Login(l) = &mut self.screen {
+                    self.pending_join = l.pending.take();
+                }
                 return self.start_main(me);
             }
             Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
@@ -714,10 +751,118 @@ impl App {
                     l.show_server = !l.show_server;
                 }
             }
+            Msg::LoginInviteToggle => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.invite_open = !l.invite_open;
+                }
+            }
+            Msg::LoginInviteInput(text) => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.invite_input = text;
+                    l.invite = None;
+                    l.note = None;
+                }
+            }
+            Msg::LoginInviteCheck => {
+                if let Screen::Login(l) = &mut self.screen
+                    && !l.invite_busy
+                {
+                    l.invite_busy = true;
+                    l.error = None;
+                    l.note = None;
+                    let (input, server) = (
+                        l.invite_input.clone(),
+                        Some(l.server.trim().to_owned()).filter(|s| !s.is_empty()),
+                    );
+                    return self.call(
+                        move |b| Box::pin(async move { b.preview_invite(input, server).await }),
+                        Msg::LoginInviteChecked,
+                    );
+                }
+            }
+            Msg::LoginInviteChecked(result) => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.invite_busy = false;
+                    match result {
+                        Ok(info) => {
+                            // The account is made on the invite's server: sign in there.
+                            l.server.clone_from(&info.server);
+                            l.show_server = true;
+                            l.invite = Some(info);
+                        }
+                        Err(e) => {
+                            l.invite = None;
+                            l.error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::LoginInviteSignup => {
+                if let Screen::Login(l) = &mut self.screen
+                    && let Some(info) = &l.invite
+                {
+                    self.backend.open_url(info.page_url.clone());
+                    l.note = Some(
+                        "Finish creating your account in the browser, then press \"Sign in and join\" here."
+                            .to_owned(),
+                    );
+                }
+            }
+            Msg::InviteJoined(Ok(joined)) => match joined {
+                Joined::Community(c) => {
+                    let id = c.id;
+                    return self.call(
+                        move |b| Box::pin(async move { b.community_detail(id).await }),
+                        |r| Msg::DetailLoaded(r, true),
+                    );
+                }
+                Joined::Dm(dm) => return self.update(Msg::DmOpened(Ok(dm))),
+            },
+            Msg::DmInvitesLoaded(result) => {
+                if let Some(Dialog::DmInvites(links, error)) = &mut self.dialog {
+                    match result {
+                        Ok(list) => {
+                            *links = Some(list);
+                            *error = None;
+                        }
+                        Err(e) => {
+                            links.get_or_insert_with(Vec::new);
+                            *error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::DmInviteNew => {
+                return self.call(
+                    |b| {
+                        Box::pin(async move {
+                            b.create_dm_invite().await?;
+                            b.list_dm_invites().await
+                        })
+                    },
+                    Msg::DmInvitesLoaded,
+                );
+            }
+            Msg::DmInviteRevoke(code) => {
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            b.revoke_dm_invite(code).await?;
+                            b.list_dm_invites().await
+                        })
+                    },
+                    Msg::DmInvitesLoaded,
+                );
+            }
             Msg::SignIn => {
                 if let Screen::Login(l) = &mut self.screen {
                     l.busy = true;
                     l.error = None;
+                    l.pending = l
+                        .invite
+                        .as_ref()
+                        .map(|_| l.invite_input.trim().to_owned())
+                        .filter(|c| !c.is_empty());
                     let server = Some(l.server.trim().to_owned()).filter(|s| !s.is_empty());
                     return self.call(
                         move |b| Box::pin(async move { b.start_login(server).await }),
@@ -743,7 +888,16 @@ impl App {
                 chat.set_rail_layout(init.rail);
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
-                return self.after_navigation(fx);
+                let navigation = self.after_navigation(fx);
+                // The invite that was pasted before signing in is joined once the lists are in.
+                if let Some(code) = self.pending_join.take() {
+                    let join = self.call(
+                        move |b| Box::pin(async move { b.join_invite(code).await }),
+                        Msg::InviteJoined,
+                    );
+                    return Task::batch([navigation, join]);
+                }
+                return navigation;
             }
             Msg::Initial(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
 
@@ -814,6 +968,19 @@ impl App {
                     .chat
                     .as_mut()
                     .is_some_and(|chat| chat.rail.drop_on(&from, &item));
+                if dropped {
+                    return self.save_rail();
+                }
+            }
+            Msg::RailReleaseEnd => {
+                self.drag_over = None;
+                let Some(from) = self.drag.take() else {
+                    return Task::none();
+                };
+                let dropped = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|chat| chat.rail.drop_at_end(&from));
                 if dropped {
                     return self.save_rail();
                 }
@@ -1272,6 +1439,7 @@ impl App {
                 );
                 let recovery = matches!(d, Dialog::Recovery(None, _));
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
+                let dm_invites = matches!(d, Dialog::DmInvites(None, _));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
                 } else {
@@ -1287,6 +1455,12 @@ impl App {
                     tasks.push(self.call(
                         |b| Box::pin(async move { b.creation_check(None).await }),
                         |r| AccountMsg::HomeCreation(r).into(),
+                    ));
+                }
+                if dm_invites {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.list_dm_invites().await }),
+                        Msg::DmInvitesLoaded,
                     ));
                 }
                 if recovery {
@@ -1370,7 +1544,7 @@ impl App {
                     return self.after_navigation(fx);
                 }
             }
-            Msg::DmOpened(Err(e)) => self.toast(e.0),
+            Msg::DmOpened(Err(e)) | Msg::InviteJoined(Err(e)) => self.toast(e.0),
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => {
@@ -1579,8 +1753,8 @@ impl App {
                 f.busy = true;
                 let code = f.a.clone();
                 self.call(
-                    move |b| Box::pin(async move { b.accept_invite(code).await }),
-                    |r| Msg::DialogDone(r.map(DialogOk::Community)),
+                    move |b| Box::pin(async move { b.join_invite(code).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Joined)),
                 )
             }
             Some(Dialog::NewChannel(g, f)) if !f.busy => {
@@ -1687,6 +1861,10 @@ impl App {
                     |r| Msg::DetailLoaded(r, true),
                 )
             }
+            Ok(DialogOk::Joined(joined)) => {
+                self.dialog = None;
+                self.update(Msg::InviteJoined(Ok(joined)))
+            }
             Ok(DialogOk::Channel(g)) => {
                 self.dialog = None;
                 self.run_effects(vec![Effect::LoadCommunity(g)])
@@ -1755,6 +1933,112 @@ pub fn initials(name: &str) -> String {
         .chain(second)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+#[cfg(test)]
+mod invite_tests {
+    use super::*;
+    use crate::mock::MockBackend;
+
+    fn signed_out() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        app
+    }
+
+    fn info(signup: bool) -> InviteInfo {
+        InviteInfo {
+            dm: true,
+            title: "Alice".into(),
+            detail: "Alice invites you to chat.".into(),
+            signup_available: signup,
+            server: "https://chat.example.org".into(),
+            page_url: "https://chat.example.org/invite/abc".into(),
+        }
+    }
+
+    fn login(app: &App) -> &Login {
+        match &app.screen {
+            Screen::Login(l) => l,
+            _ => panic!("not on the sign-in screen"),
+        }
+    }
+
+    #[test]
+    fn a_previewed_invite_sets_the_server_and_waits_for_sign_in() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginInviteToggle);
+        let _ = app.update(Msg::LoginInviteInput(
+            "https://chat.example.org/invite/abc".into(),
+        ));
+        let _ = app.update(Msg::LoginInviteChecked(Ok(info(true))));
+        let l = login(&app);
+        assert!(l.invite_open && l.invite.is_some());
+        assert_eq!(l.server, "https://chat.example.org");
+        assert!(l.pending.is_none(), "nothing is joined before signing in");
+        // Typing again forgets the preview.
+        let _ = app.update(Msg::LoginInviteInput("other".into()));
+        assert!(login(&app).invite.is_none());
+    }
+
+    #[test]
+    fn signing_in_with_an_invite_remembers_it_until_the_lists_are_loaded() {
+        let mut app = signed_out();
+        let link = "https://chat.example.org/invite/abc";
+        let _ = app.update(Msg::LoginInviteInput(link.into()));
+        let _ = app.update(Msg::LoginInviteChecked(Ok(info(false))));
+        let _ = app.update(Msg::SignIn);
+        assert_eq!(login(&app).pending.as_deref(), Some(link));
+        let me = User {
+            id: crate::backend::UserId::new("me@chat.example.org"),
+            name: "Me".into(),
+            handle: "me@chat.example.org".into(),
+            presence: Presence::Online,
+            status: None,
+            avatar: None,
+        };
+        let _ = app.update(Msg::LoggedIn(Ok(me)));
+        assert_eq!(app.pending_join.as_deref(), Some(link));
+        assert!(matches!(app.screen, Screen::Main));
+    }
+
+    #[test]
+    fn signing_in_without_an_invite_joins_nothing() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::SignIn);
+        assert!(login(&app).pending.is_none());
+    }
+
+    #[test]
+    fn the_signup_button_opens_the_browser_and_guides_the_user_back() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginInviteChecked(Ok(info(true))));
+        let _ = app.update(Msg::LoginInviteSignup);
+        assert!(
+            login(&app)
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("browser"))
+        );
+    }
+
+    #[test]
+    fn a_refused_preview_shows_the_error_and_keeps_the_box_open() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginInviteToggle);
+        let _ = app.update(Msg::LoginInviteChecked(Err(BackendError(
+            "That invite is not valid any more.".into(),
+        ))));
+        let l = login(&app);
+        assert!(l.invite.is_none() && l.invite_open);
+        assert_eq!(
+            l.error.as_deref(),
+            Some("That invite is not valid any more.")
+        );
+    }
 }
 
 /// Clears the hovered message only if it is still `left`.

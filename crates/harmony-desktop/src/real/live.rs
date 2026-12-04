@@ -480,6 +480,34 @@ impl Live {
         format!("{}/invite/{code}", base.trim_end_matches('/'))
     }
 
+    /// Remembers how to reach another server.
+    fn learn_server(&self, domain: &str, server_url: String) {
+        self.client.set_host_url(domain, &server_url);
+        if let Some(r) = &self.resolver {
+            r.set_server(domain, &server_url);
+        }
+        lock(&self.cache).urls.insert(domain.to_owned(), server_url);
+    }
+
+    /// Uses a personal invite: the host counts it, then the DM with the inviter is started.
+    pub async fn accept_dm(&self, target: InviteTarget) -> Result<DmChannel> {
+        let channel = match target {
+            InviteTarget::Home { code } => {
+                call(self.client.accept_dm_invite_on(&self.domain, &code).await)?
+            }
+            InviteTarget::Foreign {
+                domain,
+                server_url,
+                code,
+            } => {
+                self.learn_server(&domain, server_url);
+                call(self.client.accept_dm_invite_on(&domain, &code).await)?
+            }
+        };
+        self.resync_soon();
+        self.dm_from(&channel).await
+    }
+
     pub async fn accept(&self, target: InviteTarget) -> Result<Community> {
         let joined = match target {
             InviteTarget::Home { code } => {
@@ -494,11 +522,7 @@ impl Live {
                 server_url,
                 code,
             } => {
-                self.client.set_host_url(&domain, &server_url);
-                if let Some(r) = &self.resolver {
-                    r.set_server(&domain, &server_url);
-                }
-                lock(&self.cache).urls.insert(domain.clone(), server_url);
+                self.learn_server(&domain, server_url);
                 let joined = call(self.client.accept_invite_on(&domain, &code).await)?;
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);

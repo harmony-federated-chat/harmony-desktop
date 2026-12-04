@@ -368,3 +368,29 @@ async fn group_epoch(backend: &RealBackend, community: &CommunityId, channel: &C
         .as_u64()
         .unwrap_or_else(|| panic!("no epoch in {body}"))
 }
+
+/// (Runs last: the DM it makes has no encryption group until bob's client is up, which would
+/// confuse the chat test, whose pair is the same.)
+/// A personal invite link on the real stack: previewed without a session (what the sign-in
+/// screen does), then used by another user, which opens the DM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a running stack: scripts/desktop-smoke.sh"]
+async fn zz_personal_invite_link_opens_a_dm_on_the_real_stack() {
+    let server = var("HARMONY_STACK_SERVER");
+    let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
+    let (alice, a_me) = desktop(&root, "alice", &server).await;
+    let (bob, _) = desktop(&root, "bob", &server).await;
+    let invite = alice.create_dm_invite().await.unwrap();
+    let signed_out = RealBackend::new(Profile::new(&root, "nobody"), &server);
+    let info = signed_out
+        .preview_invite(invite.link.clone(), None)
+        .await
+        .unwrap();
+    assert!(info.dm && info.signup_available, "{info:?}");
+    match bob.join_invite(invite.link.clone()).await.unwrap() {
+        Joined::Dm(dm) => assert!(dm.participants.iter().any(|p| p.id == a_me.id), "{dm:?}"),
+        other @ Joined::Community(_) => panic!("expected a DM, got {other:?}"),
+    }
+    alice.revoke_dm_invite(invite.code).await.unwrap();
+    assert!(signed_out.preview_invite(invite.link, None).await.is_err());
+}

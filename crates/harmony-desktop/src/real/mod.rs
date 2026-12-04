@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions, MessageDraft,
-    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
+    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions,
+    MessageDraft, MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{LoopbackLogin, SessionsClient, StepUpPrompt, enroll};
 use harmony_e2ee::CertResolver;
@@ -39,11 +39,11 @@ use tokio::sync::mpsc;
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, Backend,
     BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    CreationCheck, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId, SessionInfo,
-    SignupLinkInfo, User, UserId,
+    CreationCheck, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined, LoginStatus,
+    Message, MessageId, MessagePage, OutgoingMessage, Presence, RailEntry, Result, SecurityInfo,
+    SessionId, SessionInfo, SignupLinkInfo, User, UserId,
 };
-use invite::parse_invite;
+use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
 pub use profile::{Profile, SavedSession, data_home};
@@ -116,7 +116,7 @@ pub fn normalize_server(input: &str) -> String {
 }
 
 fn open_in_browser(url: &str) {
-    eprintln!("harmony-desktop: sign in at {url}");
+    eprintln!("harmony-desktop: open {url} in the browser");
     if let Err(err) = std::process::Command::new("xdg-open")
         .arg(url)
         .stdin(std::process::Stdio::null())
@@ -125,6 +125,67 @@ fn open_in_browser(url: &str) {
         .spawn()
     {
         eprintln!("harmony-desktop: cannot start xdg-open ({err}); open the address by hand");
+    }
+}
+
+/// The preview of an invite, asked of `server_url` without any session.
+async fn fetch_preview(server_url: &str, code: &str) -> Result<sdk::InvitePreview> {
+    let http = harmony_client::tls::http_client().map_err(BackendError)?;
+    let url = format!(
+        "{}/.p2/harmony-chat/v0/invites/{code}",
+        server_url.trim_end_matches('/')
+    );
+    let response = http
+        .get(&url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|_| BackendError("Cannot reach that server.".to_owned()))?;
+    match response.status().as_u16() {
+        200 => response
+            .json()
+            .await
+            .map_err(|_| BackendError("That server sent an unexpected answer.".to_owned())),
+        404 | 410 => fail("That invite is not valid any more."),
+        _ => fail("That server did not accept the invite link."),
+    }
+}
+
+fn invite_info(preview: &sdk::InvitePreview, server_url: &str, code: &str) -> InviteInfo {
+    let who = preview.inviter["display_name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| preview.inviter_fid());
+    let (title, detail) = if preview.is_dm() {
+        (who.to_owned(), format!("{who} invites you to chat."))
+    } else {
+        let members = preview.community["member_count"].as_u64().unwrap_or(0);
+        (
+            preview.community["name"].as_str().unwrap_or("").to_owned(),
+            format!("{members} members, invited by {who}"),
+        )
+    };
+    InviteInfo {
+        dm: preview.is_dm(),
+        title,
+        detail,
+        signup_available: preview.signup_available,
+        server: server_url.to_owned(),
+        page_url: format!("{}/invite/{code}", server_url.trim_end_matches('/')),
+    }
+}
+
+fn dm_invite(live: &Live, invite: &sdk::Invite) -> DmInvite {
+    DmInvite {
+        code: invite.code.clone(),
+        link: format!(
+            "{}/invite/{}",
+            live.saved.server.trim_end_matches('/'),
+            invite.code
+        ),
+        expires_at: invite.expires_at.map(map::millis),
+        uses: invite.uses,
+        max_uses: invite.max_uses,
     }
 }
 
@@ -1123,6 +1184,61 @@ impl Backend for RealBackend {
         })
     }
 
+    fn preview_invite(&self, input: String, server: Option<String>) -> Fut<'_, InviteInfo> {
+        Box::pin(async move {
+            let (server_url, code) = self.invite_server(&input, server)?;
+            let preview = fetch_preview(&server_url, &code).await?;
+            Ok(invite_info(&preview, &server_url, &code))
+        })
+    }
+
+    fn join_invite(&self, code: String) -> Fut<'_, Joined> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let hosts = [live.domain.as_str(), live.server_host.as_str()];
+            let target = parse_invite(&code, &hosts).map_err(BackendError)?;
+            let (server_url, bare) = match &target {
+                InviteTarget::Home { code } => (live.saved.server.clone(), code.clone()),
+                InviteTarget::Foreign {
+                    server_url, code, ..
+                } => (server_url.clone(), code.clone()),
+            };
+            let preview = fetch_preview(&server_url, &bare).await?;
+            if preview.is_dm() {
+                live.accept_dm(target).await.map(Joined::Dm)
+            } else {
+                live.accept(target).await.map(Joined::Community)
+            }
+        })
+    }
+
+    fn create_dm_invite(&self) -> Fut<'_, DmInvite> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let invite = sdk(live.client.create_dm_invite(&NewInvite::default()).await)?;
+            Ok(dm_invite(&live, &invite))
+        })
+    }
+
+    fn list_dm_invites(&self) -> Fut<'_, Vec<DmInvite>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let list = sdk(live.client.list_dm_invites().await)?;
+            Ok(list.iter().map(|i| dm_invite(&live, i)).collect())
+        })
+    }
+
+    fn revoke_dm_invite(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.revoke_invite(&code).await)
+        })
+    }
+
+    fn open_url(&self, url: String) {
+        open_in_browser(&url);
+    }
+
     fn events(&self) -> BoxStream<'static, Event> {
         match lock(&self.events).take() {
             Some(rx) => {
@@ -1134,6 +1250,32 @@ impl Backend for RealBackend {
 }
 
 impl RealBackend {
+    /// Where an invite typed or pasted lives: a link names its server, a bare code is looked
+    /// up on `server`, the signed-in one or the default.
+    fn invite_server(&self, input: &str, server: Option<String>) -> Result<(String, String)> {
+        let live = lock(&self.live).clone();
+        let hosts: Vec<&str> = live
+            .as_ref()
+            .map(|l| vec![l.domain.as_str(), l.server_host.as_str()])
+            .unwrap_or_default();
+        match parse_invite(input, &hosts).map_err(BackendError)? {
+            InviteTarget::Foreign {
+                server_url, code, ..
+            } => Ok((server_url, code)),
+            InviteTarget::Home { code } => {
+                let server = live.map_or_else(
+                    || {
+                        server
+                            .filter(|s| !s.trim().is_empty())
+                            .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s))
+                    },
+                    |l| l.saved.server.clone(),
+                );
+                Ok((server, code))
+            }
+        }
+    }
+
     /// A backend whose certificate lookups go to `resolver`, for tests.
     #[cfg(test)]
     pub fn with_resolver(profile: Profile, resolver: Arc<dyn CertResolver + Send + Sync>) -> Self {

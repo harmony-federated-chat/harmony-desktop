@@ -21,9 +21,9 @@ use crate::backend::{
 };
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
-    CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
-    Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef, Role,
-    RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User, UserId, now_ms,
+    CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, InviteInfo, LoginStatus,
+    Member, Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef,
+    Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User, UserId, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -941,6 +941,29 @@ impl Backend for MockBackend {
             let code = format!("hm-{:06x}", s.rng.next() & 0xff_ffff);
             s.invites.insert(code.clone(), community.clone());
             Ok(Invite { code, community })
+        })
+    }
+
+    fn preview_invite(&self, input: String, _server: Option<String>) -> Fut<'_, InviteInfo> {
+        Box::pin(async move {
+            self.latency().await;
+            let input = input.trim().to_owned();
+            if input.is_empty() {
+                return Err(BackendError("Paste an invite code or link.".into()));
+            }
+            let dm = input.contains("dm");
+            Ok(InviteInfo {
+                dm,
+                title: if dm { "Ada Lovelace" } else { "Rust Friends" }.to_owned(),
+                detail: if dm {
+                    "Ada Lovelace invites you to chat.".to_owned()
+                } else {
+                    "42 members, invited by Ada Lovelace".to_owned()
+                },
+                signup_available: true,
+                server: "https://chat.example.org".to_owned(),
+                page_url: format!("https://chat.example.org/invite/{input}"),
+            })
         })
     }
 
