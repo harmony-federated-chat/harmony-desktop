@@ -15,6 +15,7 @@ mod live;
 mod map;
 mod nudge;
 mod profile;
+mod rail;
 #[cfg(test)]
 mod stack;
 #[cfg(test)]
@@ -37,7 +38,7 @@ use tokio::sync::mpsc;
 use crate::backend::{
     Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined, LoginStatus, Message,
-    MessageId, MessagePage, OutgoingMessage, Presence, Result, SecurityInfo, SessionId,
+    MessageId, MessagePage, OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId,
     SessionInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
@@ -627,6 +628,22 @@ impl Backend for RealBackend {
 
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async move { sdk(self.live()?.client.delete_vault(&Self::step_up()).await) })
+    }
+
+    fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {
+        Box::pin(async move { self.live()?.rail_layout().await })
+    }
+
+    fn save_rail(&self, entries: Vec<RailEntry>) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.save_rail(&entries).await })
+    }
+
+    fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move {
+            self.live()?
+                .image(community.as_ref().map(|c| c.0.as_str()), &id)
+                .await
+        })
     }
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {

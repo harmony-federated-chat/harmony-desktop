@@ -11,6 +11,7 @@ use crate::backend::{
     CommunityId, Delivery, DmChannel, Event, Message, MessageId, MessagePage, Millis,
     OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
 };
+use crate::rail::Rail;
 use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
@@ -390,6 +391,8 @@ pub struct Chat {
     pub me: User,
     users: HashMap<UserId, User>,
     pub communities: Vec<Community>,
+    /// How the rail is arranged: communities and folders, and the folder that is open.
+    pub rail: Rail,
     details: HashMap<CommunityId, CommunityDetail>,
     pub dms: Vec<DmChannel>,
     timelines: HashMap<ChannelId, Timeline>,
@@ -409,6 +412,7 @@ impl Chat {
             me,
             users,
             communities: vec![],
+            rail: Rail::default(),
             details: HashMap::new(),
             dms: vec![],
             timelines: HashMap::new(),
@@ -425,12 +429,76 @@ impl Chat {
 
     pub fn set_communities(&mut self, list: Vec<Community>) {
         self.communities = list;
+        self.sync_rail();
     }
 
     pub fn add_community(&mut self, c: Community) {
-        if !self.communities.iter().any(|x| x.id == c.id) {
+        if let Some(old) = self.communities.iter_mut().find(|x| x.id == c.id) {
+            // The name or the icon may have changed.
+            *old = c;
+        } else {
             self.communities.push(c);
+            self.sync_rail();
         }
+    }
+
+    fn sync_rail(&mut self) {
+        let ids: Vec<CommunityId> = self.communities.iter().map(|c| c.id.clone()).collect();
+        self.rail.sync(&ids);
+    }
+
+    /// Takes the arrangement of the rail the backend remembers.
+    pub fn set_rail_layout(&mut self, layout: Vec<crate::backend::RailEntry>) {
+        let ids: Vec<CommunityId> = self.communities.iter().map(|c| c.id.clone()).collect();
+        self.rail.set_layout(layout, &ids);
+    }
+
+    /// Sets or removes a user's profile picture.
+    pub fn set_avatar(&mut self, user: &UserId, avatar: Option<String>) {
+        if let Some(u) = self.users.get_mut(user) {
+            u.avatar.clone_from(&avatar);
+        }
+        if *user == self.me.id {
+            self.me.avatar = avatar;
+        }
+    }
+
+    /// The picture of a user, if there is one.
+    pub fn avatar_of(&self, user: &UserId) -> Option<&str> {
+        self.users.get(user).and_then(|u| u.avatar.as_deref())
+    }
+
+    /// The pictures to show right now: community icons (with the community that keeps them)
+    /// and avatars, without repeats.
+    pub fn wanted_images(&self) -> Vec<(Option<CommunityId>, String)> {
+        let mut out: Vec<(Option<CommunityId>, String)> = vec![];
+        let mut add = |scope: Option<CommunityId>, id: &str| {
+            if !out.iter().any(|(_, i)| i == id) {
+                out.push((scope, id.to_owned()));
+            }
+        };
+        for c in &self.communities {
+            if let Some(icon) = &c.icon {
+                add(Some(c.id.clone()), icon);
+            }
+        }
+        let mut people: Vec<&User> = self.users.values().collect();
+        people.sort_by(|a, b| a.id.cmp(&b.id));
+        for u in people {
+            if let Some(a) = &u.avatar {
+                add(None, a);
+            }
+        }
+        out
+    }
+
+    /// (unread, mentions) over all the communities of a folder.
+    pub fn folder_badge(&self, folder: &crate::backend::Folder) -> (u32, u32) {
+        folder
+            .communities
+            .iter()
+            .map(|c| self.community_badge(c))
+            .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
     }
 
     /// Forgets a community this account is no longer in. If it was open, moves on to the next
@@ -438,6 +506,7 @@ impl Chat {
     pub fn remove_community(&mut self, id: &CommunityId) -> Vec<Effect> {
         let was_open = self.current_community() == Some(id);
         self.communities.retain(|c| &c.id != id);
+        self.sync_rail();
         self.last_channel.remove(id);
         if let Some(d) = self.details.remove(id) {
             for ch in d.categories.iter().flat_map(|c| c.channels.iter()) {
@@ -480,6 +549,13 @@ impl Chat {
                     ch.mentions = prev.mentions;
                 }
             }
+        }
+        if let Some(c) = self
+            .communities
+            .iter_mut()
+            .find(|c| c.id == detail.community.id)
+        {
+            c.clone_from(&detail.community);
         }
         self.details.insert(detail.community.id.clone(), detail);
     }
@@ -995,6 +1071,14 @@ impl Chat {
             }
             Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
             Event::CommunityRemoved(id) => self.remove_community(&id),
+            Event::RailChanged(layout) => {
+                self.set_rail_layout(layout);
+                vec![]
+            }
+            Event::AvatarChanged { user, avatar } => {
+                self.set_avatar(&user, avatar);
+                vec![]
+            }
             Event::Resync => self.resync(),
             Event::DmsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.

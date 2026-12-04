@@ -20,7 +20,7 @@ use super::profile::{Profile, SavedSession};
 use super::{Client, sdk as call};
 use crate::backend::{
     ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, Message, MessageId,
-    Presence, ReplyRef, Result, User, UserId,
+    Presence, RailEntry, ReplyRef, Result, User, UserId,
 };
 
 #[derive(Default)]
@@ -63,6 +63,10 @@ pub struct Live {
     /// status, sent again after every reconnect.
     focus: Mutex<Option<String>>,
     status: Mutex<&'static str>,
+    /// Saves of the rail arrangement under way; events about the space list are not ours then.
+    saving: std::sync::atomic::AtomicUsize,
+    /// Counts the space-list updates seen, to show only the last of a burst.
+    rail_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -103,6 +107,8 @@ impl Live {
             tasks: Mutex::new(Vec::new()),
             focus: Mutex::new(None),
             status: Mutex::new("online"),
+            saving: std::sync::atomic::AtomicUsize::new(0),
+            rail_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         });
         let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
         let for_renewal = Arc::clone(&live);
@@ -269,6 +275,10 @@ impl Live {
         if let Some(name) = r.profile.as_ref().and_then(|p| p.display_name.clone()) {
             c.people.names.insert(r.fid.clone(), name);
         }
+        match r.profile.as_ref().and_then(|p| p.avatar.clone()) {
+            Some(a) => c.people.avatars.insert(r.fid.clone(), a),
+            None => c.people.avatars.remove(&r.fid),
+        };
         first
     }
 
@@ -306,6 +316,53 @@ impl Live {
             .collect()
     }
 
+    /// The rail arrangement the home server remembers.
+    pub async fn rail_layout(&self) -> Result<Vec<RailEntry>> {
+        Ok(super::rail::layout(&call(self.client.list_spaces().await)?))
+    }
+
+    /// Stores the rail arrangement in the space list: folders first, then communities, then
+    /// the folders that are gone (deleting a folder keeps its communities).
+    pub async fn save_rail(&self, entries: &[RailEntry]) -> Result<()> {
+        let host_of = |c: &CommunityId| {
+            self.view(&c.0)
+                .map(|v| v.community.host)
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| self.domain.clone())
+        };
+        let wanted = super::rail::spaces(entries, host_of);
+        let current = call(self.client.list_spaces().await)?;
+        // The echo of our own changes must not undo the next ones.
+        self.saving.fetch_add(1, Ordering::AcqRel);
+        let done = self.apply_spaces(&wanted, &current).await;
+        self.saving.fetch_sub(1, Ordering::AcqRel);
+        done
+    }
+
+    async fn apply_spaces(&self, wanted: &[sdk::Space], current: &[sdk::Space]) -> Result<()> {
+        let changed = |s: &&sdk::Space| !current.contains(s);
+        for kind in ["folder", "community"] {
+            for space in wanted.iter().filter(|s| s.kind == kind).filter(changed) {
+                call(self.client.put_space(space).await)?;
+            }
+        }
+        for gone in current
+            .iter()
+            .filter(|s| s.kind == "folder" && !wanted.iter().any(|w| w.key == s.key))
+        {
+            call(self.client.delete_space(&gone.key).await)?;
+        }
+        Ok(())
+    }
+
+    /// The bytes of a picture; community icons come from the server of the community.
+    pub async fn image(&self, community: Option<&str>, id: &str) -> Result<Vec<u8>> {
+        match community {
+            Some(c) => call(self.client.download_image_for(c, id).await),
+            None => call(self.client.download_image(id).await),
+        }
+    }
+
     /// Fetches the display names of people not seen before.
     async fn learn_names(&self, fids: Vec<String>) {
         let unknown: Vec<String> = {
@@ -319,19 +376,20 @@ impl Live {
             v
         };
         let found = join_all(unknown.iter().take(200).map(|f| async move {
-            let name = self
-                .client
-                .get_profile(f)
-                .await
-                .ok()
-                .and_then(|p| p.display_name)
+            let profile = self.client.get_profile(f).await.ok();
+            let name = profile
+                .as_ref()
+                .and_then(|p| p.display_name.clone())
                 .unwrap_or_default();
-            (f.clone(), name)
+            (f.clone(), name, profile.and_then(|p| p.avatar))
         }))
         .await;
         let mut c = lock(&self.cache);
-        for (fid, name) in found {
-            c.people.names.insert(fid, name);
+        for (fid, name, avatar) in found {
+            c.people.names.insert(fid.clone(), name);
+            if let Some(a) = avatar {
+                c.people.avatars.insert(fid, a);
+            }
         }
     }
 
@@ -482,7 +540,7 @@ impl Live {
                         host,
                         kind: "community".to_owned(),
                         id: joined.community.id.clone(),
-                        position: 0,
+                        ..sdk::Space::default()
                     })
                     .await;
                 joined
@@ -674,6 +732,38 @@ impl Live {
                     .collect();
                 out.push(Event::DmsChanged);
                 out
+            }
+            E::SpacesUpdated(items) => {
+                if self.saving.load(Ordering::Acquire) > 0 {
+                    return vec![];
+                }
+                // A change arrives as several updates in a row (the folder, then each community
+                // in it): show the arrangement once they stop.
+                let generation = self.rail_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                let (gen_now, ui) = (Arc::clone(&self.rail_gen), self.ui.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if gen_now.load(Ordering::Acquire) == generation {
+                        let _ = ui.send(Event::RailChanged(super::rail::layout(&items)));
+                    }
+                });
+                vec![]
+            }
+            E::ProfileUpdated(p) => {
+                {
+                    let mut c = lock(&self.cache);
+                    c.people
+                        .names
+                        .insert(p.fid.clone(), p.display_name.clone().unwrap_or_default());
+                    match &p.avatar {
+                        Some(a) => c.people.avatars.insert(p.fid.clone(), a.clone()),
+                        None => c.people.avatars.remove(&p.fid),
+                    };
+                }
+                vec![Event::AvatarChanged {
+                    user: UserId::new(p.fid),
+                    avatar: p.avatar,
+                }]
             }
             E::CommunityCreated(view) => {
                 let id = view.community.id.clone();
