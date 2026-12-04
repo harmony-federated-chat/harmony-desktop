@@ -3,12 +3,15 @@
 
 //! Where a profile keeps its session on disk: `$XDG_DATA_HOME/harmony-desktop/<profile>/`.
 //! Two profiles run side by side as two users. The files hold secrets (the access token and
-//! the identity key), so they are written readable by the owner only. Encrypting them with an
-//! OS keychain is not done yet.
+//! the identity key), so they are written readable by the owner only and, when the OS keychain
+//! is available, encrypted with a key that lives there (chat spec §4.6.2): [`Profile::protected`].
+//! Without a keychain the files stay plaintext with owner-only rights, and the app says so.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use harmony_client::login::Hsat;
+use harmony_client::seal::{self, KeyVault, SealKey};
 use harmony_core::certs::IdCert;
 use harmony_core::keys::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -75,10 +78,37 @@ impl SavedSession {
     }
 }
 
+/// How a profile's secrets are kept on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Protection {
+    /// Encrypted with a key held by the OS keychain.
+    Keychain,
+    /// Plaintext files with owner-only rights; the text says why there is no encryption.
+    Unprotected(String),
+}
+
+/// The key that encrypts the profile, and where it lives.
+#[derive(Clone)]
+struct Sealing {
+    key: SealKey,
+    vault: Arc<dyn KeyVault>,
+    account: String,
+}
+
 /// One profile's directory.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Profile {
     dir: PathBuf,
+    sealing: Option<Sealing>,
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("dir", &self.dir)
+            .field("encrypted", &self.sealing.is_some())
+            .finish()
+    }
 }
 
 /// Keeps a profile name usable as a directory name.
@@ -119,7 +149,33 @@ impl Profile {
     pub fn new(root: &Path, name: &str) -> Self {
         Self {
             dir: root.join(sanitize(name)),
+            sealing: None,
         }
+    }
+
+    /// Like [`Profile::new`], with the files encrypted by a key from `vault` (made there on the
+    /// first run). If the keychain is unavailable the profile stays plaintext, which the
+    /// returned [`Protection`] tells, so the caller can warn. A profile that was encrypted
+    /// before cannot be read then; the load error says so, nothing is overwritten.
+    pub fn protected(root: &Path, name: &str, vault: Arc<dyn KeyVault>) -> (Self, Protection) {
+        let mut profile = Self::new(root, name);
+        let account = profile.dir.display().to_string();
+        match seal::key_for(&*vault, &account) {
+            Ok(key) => {
+                profile.sealing = Some(Sealing {
+                    key,
+                    vault,
+                    account,
+                });
+                (profile, Protection::Keychain)
+            }
+            Err(e) => (profile, Protection::Unprotected(e.to_string())),
+        }
+    }
+
+    /// The key that encrypts this profile's engine state, if it is encrypted.
+    pub fn seal_key(&self) -> Option<&SealKey> {
+        self.sealing.as_ref().map(|s| &s.key)
     }
 
     pub fn dir(&self) -> &Path {
@@ -148,16 +204,33 @@ impl Profile {
 
     /// The saved session, if there is one.
     pub fn load(&self) -> Result<Option<SavedSession>, String> {
-        match std::fs::read(self.dir.join(SESSION_FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|e| format!("{}: {e}", self.dir.join(SESSION_FILE).display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", self.dir.join(SESSION_FILE).display())),
+        let path = self.dir.join(SESSION_FILE);
+        let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(err(&e)),
+        };
+        let sealed = seal::is_sealed(&bytes);
+        let plain = if sealed {
+            let Some(sealing) = &self.sealing else {
+                return Err(err(
+                    &"the session is encrypted and the keychain is not available; unlock it and start again",
+                ));
+            };
+            seal::open(&sealing.key, SESSION_FILE, &bytes).map_err(|e| err(&e))?
+        } else {
+            bytes
+        };
+        let session: SavedSession = serde_json::from_slice(&plain).map_err(|e| err(&e))?;
+        if !sealed && self.sealing.is_some() {
+            // A session saved before encryption existed: encrypt it now.
+            self.save(&session)?;
         }
+        Ok(Some(session))
     }
 
-    /// Writes the session, readable by the owner only.
+    /// Writes the session, readable by the owner only (and encrypted, if there is a key).
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
         use std::io::Write as _;
         use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -168,7 +241,10 @@ impl Profile {
             .create(&self.dir)
             .map_err(io)?;
         let tmp = self.dir.join(format!("{SESSION_FILE}.tmp"));
-        let bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
+        let mut bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
+        if let Some(sealing) = &self.sealing {
+            bytes = seal::seal(&sealing.key, SESSION_FILE, &bytes);
+        }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -193,6 +269,12 @@ impl Profile {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io(e)),
             }
+        }
+        if let Some(sealing) = &self.sealing {
+            sealing
+                .vault
+                .delete(&sealing.account)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -266,6 +348,93 @@ mod tests {
         assert!(p.load().unwrap().is_none());
         assert!(!p.keys_dir().exists());
         p.delete().unwrap();
+    }
+
+    use harmony_client::seal::{MemoryVault, SealError};
+
+    struct Locked;
+    impl KeyVault for Locked {
+        fn get(&self, _: &str) -> Result<Option<SealKey>, SealError> {
+            Err(SealError("no Secret Service on the session bus".into()))
+        }
+        fn set(&self, _: &str, _: &SealKey) -> Result<(), SealError> {
+            Err(SealError("no Secret Service on the session bus".into()))
+        }
+        fn delete(&self, _: &str) -> Result<(), SealError> {
+            Err(SealError("no Secret Service on the session bus".into()))
+        }
+    }
+
+    #[test]
+    fn a_protected_profile_keeps_nothing_readable_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let (p, protection) = Profile::protected(root.path(), "alice", vault.clone());
+        assert_eq!(protection, Protection::Keychain);
+        p.save(&sample()).unwrap();
+        let raw = std::fs::read(p.dir().join("session.json")).unwrap();
+        assert!(seal::is_sealed(&raw));
+        assert!(!String::from_utf8_lossy(&raw).contains("hsat_secret"));
+        assert_eq!(p.load().unwrap().unwrap().hsat, "hsat_secret");
+        // Another run finds the same key in the keychain.
+        let (again, _) = Profile::protected(root.path(), "alice", vault);
+        assert_eq!(again.load().unwrap().unwrap().fid, "ada@localhost");
+        assert!(again.seal_key().is_some());
+    }
+
+    #[test]
+    fn an_old_plaintext_session_is_encrypted_on_first_load() {
+        let root = tempfile::tempdir().unwrap();
+        Profile::new(root.path(), "alice").save(&sample()).unwrap();
+        let path = root.path().join("alice/session.json");
+        assert!(String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("hsat_secret"));
+        let (p, _) = Profile::protected(root.path(), "alice", Arc::new(MemoryVault::new()));
+        assert_eq!(p.load().unwrap().unwrap().hsat, "hsat_secret");
+        let raw = std::fs::read(&path).unwrap();
+        assert!(seal::is_sealed(&raw), "migrated by the load");
+        assert!(!String::from_utf8_lossy(&raw).contains("hsat_secret"));
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn without_a_keychain_the_profile_stays_plaintext_and_says_why() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, protection) = Profile::protected(root.path(), "alice", Arc::new(Locked));
+        assert!(
+            matches!(&protection, Protection::Unprotected(why) if why.contains("Secret Service"))
+        );
+        assert!(p.seal_key().is_none());
+        p.save(&sample()).unwrap();
+        assert_eq!(p.load().unwrap().unwrap().hsat, "hsat_secret");
+    }
+
+    #[test]
+    fn an_encrypted_session_is_never_overwritten_or_misread_without_its_key() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
+        p.save(&sample()).unwrap();
+        // The keychain is gone: the load fails with a reason instead of an empty profile.
+        let (locked, _) = Profile::protected(root.path(), "alice", Arc::new(Locked));
+        let err = locked.load().unwrap_err();
+        assert!(err.contains("encrypted"), "{err}");
+        // A keychain that lost the key cannot decrypt either.
+        let (fresh, _) = Profile::protected(root.path(), "alice", Arc::new(MemoryVault::new()));
+        assert!(fresh.load().unwrap_err().contains("cannot be decrypted"));
+    }
+
+    #[test]
+    fn deleting_a_protected_profile_forgets_its_key_too() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
+        p.save(&sample()).unwrap();
+        p.delete().unwrap();
+        assert!(vault.get(&p.dir().display().to_string()).unwrap().is_none());
     }
 
     #[test]

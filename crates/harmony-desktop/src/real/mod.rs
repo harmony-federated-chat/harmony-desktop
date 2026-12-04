@@ -10,6 +10,7 @@ mod fedstack;
 #[cfg(test)]
 mod follow;
 mod invite;
+mod keychain;
 mod live;
 mod map;
 mod profile;
@@ -38,6 +39,7 @@ use crate::backend::{
     OutgoingMessage, Presence, Result, SessionId, SessionInfo, User, UserId,
 };
 use invite::parse_invite;
+pub use keychain::open_profile;
 use live::Live;
 pub use profile::{Profile, SavedSession, data_home};
 
@@ -185,8 +187,13 @@ impl RealBackend {
             (None, None) => unreachable!("one of the resolvers exists"),
         };
         let keys_dir = self.profile.ensure_keys_dir().map_err(BackendError)?;
-        let store = FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id)
-            .map_err(|e| BackendError(format!("the key storage: {e}")))?;
+        let store = match self.profile.seal_key() {
+            Some(key) => {
+                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
+            }
+            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
+        }
+        .map_err(|e| BackendError(format!("the key storage: {e}")))?;
         let tokens = Arc::new(StaticTokenSource::from_hsat(
             &creds.hsat,
             creds.key,
