@@ -124,3 +124,115 @@ async fn two_profiles_chat_on_the_real_stack() {
     assert_eq!(reply.delivery, Delivery::Sent);
     println!("real stack chat ok: {} messages read back", texts.len() + 1);
 }
+
+/// Waits for an event of `events` that `pick` accepts; the events seen meanwhile go into the
+/// failure message.
+async fn wait_for<T>(
+    events: &mut (impl iced::futures::Stream<Item = Event> + Unpin),
+    what: &str,
+    secs: u64,
+    mut pick: impl FnMut(&Event) -> Option<T>,
+) -> T {
+    let mut seen = Vec::new();
+    let found = tokio::time::timeout(Duration::from_secs(secs), async {
+        while let Some(e) = events.next().await {
+            if let Some(v) = pick(&e) {
+                return Some(v);
+            }
+            seen.push(format!("{e:?}").chars().take(160).collect::<String>());
+        }
+        None
+    })
+    .await;
+    match found {
+        Ok(Some(v)) => v,
+        _ => panic!("no event for: {what}; events seen: {seen:#?}"),
+    }
+}
+
+/// What the live deployment got wrong (found by testing the desktop app by hand): presence
+/// never arrived, a joiner could not read what was said before, sending timed out. Everything
+/// here is judged by the event streams, not by listing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a running stack: scripts/desktop-smoke.sh"]
+async fn the_event_stream_carries_presence_live_messages_and_history() {
+    let server = var("HARMONY_STACK_SERVER");
+    let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
+    let (alice, a_me) = desktop(&root, "alice", &server).await;
+    let (bob, b_me) = desktop(&root, "bob", &server).await;
+    let mut alice_events = alice.events();
+    let mut bob_events = bob.events();
+
+    let club = alice.create_community("Events".into()).await.unwrap();
+    let detail = alice.community_detail(club.id.clone()).await.unwrap();
+    let channel = detail.categories[0].channels[0].id.clone();
+    alice.focus(Some(club.id.clone()));
+    // Sending completes, without a timeout, even right after the community was made.
+    for (i, text) in ["before one", "before two"].iter().enumerate() {
+        let sent = tokio::time::timeout(
+            Duration::from_secs(30),
+            alice.send_message(out(&channel, &format!("h{i}"), text)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("sending {text:?} did not complete"))
+        .unwrap_or_else(|e| panic!("sending {text:?} failed: {e}"));
+        assert_eq!(sent.delivery, Delivery::Sent);
+    }
+
+    let link = alice.create_invite(club.id.clone()).await.unwrap().code;
+    bob.accept_invite(link).await.unwrap();
+    bob.focus(Some(club.id.clone()));
+
+    // Each sees the other online, though they connected before the community existed.
+    let (a_id, b_id) = (UserId::new(&a_me.handle), UserId::new(&b_me.handle));
+    wait_for(&mut bob_events, "alice online for bob", 30, |e| {
+        matches!(e, Event::PresenceChanged { user, presence }
+            if *user == a_id && *presence != Presence::Offline)
+        .then_some(())
+    })
+    .await;
+    wait_for(&mut alice_events, "bob online for alice", 30, |e| {
+        matches!(e, Event::PresenceChanged { user, presence }
+            if *user == b_id && *presence != Presence::Offline)
+        .then_some(())
+    })
+    .await;
+
+    // The joiner asks for the history; alice's device answers; the messages become readable.
+    let page = bob.load_messages(channel.clone(), None, 50).await.unwrap();
+    assert_eq!(page.messages.len(), 2);
+    let mut unread: std::collections::HashSet<String> = page
+        .messages
+        .iter()
+        .filter(|m| m.content != "before one" && m.content != "before two")
+        .map(|m| m.id.0.clone())
+        .collect();
+    while !unread.is_empty() {
+        let id = wait_for(&mut bob_events, "history keys for the old messages", 60, |e| {
+            match e {
+                Event::MessageReplaced(m) if unread.contains(&m.id.0) => Some(m.id.0.clone()),
+                _ => None,
+            }
+        })
+        .await;
+        unread.remove(&id);
+    }
+
+    // A message sent now arrives as an event, and alice's own sending completes.
+    let sent = tokio::time::timeout(
+        Duration::from_secs(30),
+        alice.send_message(out(&channel, "live", "live message")),
+    )
+    .await
+    .expect("sending did not complete")
+    .unwrap();
+    assert_eq!(sent.delivery, Delivery::Sent);
+    let got = wait_for(&mut bob_events, "the live message", 30, |e| match e {
+        Event::MessageNew(m) | Event::MessageReplaced(m) if m.content == "live message" => {
+            Some(m.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(got.delivery, Delivery::Sent);
+}
