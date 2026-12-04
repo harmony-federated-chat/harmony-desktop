@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Pictures (avatars and community icons) by id: fetched once, decoded, kept in memory. A
+//! picture that is still loading or failed to load shows as letters, so the cache only ever
+//! answers "have it" or "not yet".
+
+use std::collections::HashMap;
+
+use iced::widget::image::Handle;
+
+/// Pictures are kept at most this many pixels on a side; they are drawn small.
+const MAX_SIDE: u32 = 128;
+
+/// A decoded picture, made off the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes PNG, JPEG, GIF or WebP bytes and shrinks them to at most 128 pixels.
+pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let img = if img.width().max(img.height()) > MAX_SIDE {
+        img.thumbnail(MAX_SIDE, MAX_SIDE)
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    Ok(Decoded {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
+enum Entry {
+    Loading,
+    Ready(Handle),
+    Failed,
+}
+
+#[derive(Default)]
+pub struct ImageCache {
+    entries: HashMap<String, Entry>,
+}
+
+impl ImageCache {
+    /// The picture, once it is loaded.
+    pub fn get(&self, id: &str) -> Option<&Handle> {
+        match self.entries.get(id) {
+            Some(Entry::Ready(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Whether the picture has to be fetched now. Only the first ask for an id says yes; a
+    /// picture that is loading, loaded or failed is not asked for again.
+    pub fn request(&mut self, id: &str) -> bool {
+        if self.entries.contains_key(id) {
+            return false;
+        }
+        self.entries.insert(id.to_owned(), Entry::Loading);
+        true
+    }
+
+    /// The result of a fetch.
+    pub fn loaded(&mut self, id: &str, result: Result<Decoded, String>) {
+        let entry = match result {
+            Ok(d) => Entry::Ready(Handle::from_rgba(d.width, d.height, d.rgba)),
+            Err(_) => Entry::Failed,
+        };
+        self.entries.insert(id.to_owned(), entry);
+    }
+
+    /// Lets pictures that failed be fetched again (after a reconnect, say).
+    pub fn retry_failed(&mut self) {
+        self.entries.retain(|_, e| !matches!(e, Entry::Failed));
+    }
+
+    #[cfg(test)]
+    fn failed(&self, id: &str) -> bool {
+        matches!(self.entries.get(id), Some(Entry::Failed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 30, 255]));
+        let mut out = std::io::Cursor::new(vec![]);
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn ok() -> Result<Decoded, String> {
+        decode(&png(4, 4))
+    }
+
+    #[test]
+    fn a_picture_is_fetched_once_and_then_kept() {
+        let mut c = ImageCache::default();
+        assert!(c.get("a").is_none());
+        assert!(c.request("a"), "first ask fetches");
+        assert!(!c.request("a"), "in flight: not fetched twice");
+        assert!(c.get("a").is_none(), "letters while loading");
+        c.loaded("a", ok());
+        assert!(c.get("a").is_some());
+        assert!(!c.request("a"), "a hit is not fetched again");
+    }
+
+    #[test]
+    fn a_failure_falls_back_to_letters_and_is_not_retried_in_a_loop() {
+        let mut c = ImageCache::default();
+        assert!(c.request("a"));
+        c.loaded("a", Err("404".into()));
+        assert!(c.get("a").is_none());
+        assert!(c.failed("a"));
+        assert!(!c.request("a"));
+        c.retry_failed();
+        assert!(c.request("a"), "after a reconnect it may try again");
+    }
+
+    #[test]
+    fn a_new_id_is_fetched_again() {
+        let mut c = ImageCache::default();
+        assert!(c.request("old"));
+        c.loaded("old", ok());
+        assert!(c.request("new"), "the icon changed: the new picture is fetched");
+        c.loaded("new", ok());
+        assert!(c.get("new").is_some());
+    }
+
+    #[test]
+    fn decoding_checks_and_shrinks() {
+        assert!(decode(b"not an image").is_err());
+        let d = decode(&png(512, 256)).unwrap();
+        assert_eq!((d.width, d.height), (128, 64));
+        assert_eq!(d.rgba.len(), 128 * 64 * 4);
+        let d = decode(&png(20, 10)).unwrap();
+        assert_eq!((d.width, d.height), (20, 10));
+    }
+}

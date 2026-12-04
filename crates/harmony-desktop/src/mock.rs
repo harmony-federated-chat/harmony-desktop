@@ -718,6 +718,7 @@ impl Backend for MockBackend {
             let community = Community {
                 id: CommunityId::new(s.id("g")),
                 name,
+                icon: None,
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -886,6 +887,7 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
         handle: format!("{id}@harmony.example"),
         presence,
         status: status.map(str::to_owned),
+        avatar: None,
     }
 }
 
@@ -1122,6 +1124,7 @@ fn seed(now: Millis) -> State {
             community: Community {
                 id: CommunityId::new(spec.id),
                 name: spec.name.to_owned(),
+                icon: None,
             },
             categories,
             roles: roles(spec.id),

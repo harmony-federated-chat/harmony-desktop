@@ -43,6 +43,7 @@ impl People {
             handle: fid.to_owned(),
             presence: self.presence.get(fid).copied().unwrap_or(Presence::Offline),
             status: None,
+            avatar: None,
         }
     }
 }
@@ -105,6 +106,7 @@ pub fn community(c: &sdk::Community) -> Community {
     Community {
         id: CommunityId::new(&c.id),
         name: c.name.clone(),
+        icon: c.icon.clone(),
     }
 }
 

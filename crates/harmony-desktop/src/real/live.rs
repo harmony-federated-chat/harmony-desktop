@@ -458,7 +458,7 @@ impl Live {
                         host,
                         kind: "community".to_owned(),
                         id: joined.community.id.clone(),
-                        position: 0,
+                        ..sdk::Space::default()
                     })
                     .await;
                 joined
