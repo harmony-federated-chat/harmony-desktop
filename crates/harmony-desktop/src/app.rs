@@ -18,8 +18,7 @@ use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
     DmChannel, DmInvite, Event, FolderId, Invite, InviteInfo, Joined, LoginStatus,
     Message as ChatMessage, MessageId, MessagePage, Millis, Presence, RailEntry, SecurityInfo,
-    SessionId, SessionInfo, User, UserId,
-    now_ms,
+    SessionId, SessionInfo, User, UserId, now_ms,
 };
 use crate::files::{self, Files};
 use crate::images::{self, Decoded, ImageCache};
