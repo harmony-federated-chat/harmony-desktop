@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke check desktop fed-up fed-down fed-smoke
+.PHONY: dev-image fmt lint test test-db build image smoke desktop-smoke check desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -68,6 +68,10 @@ image:
 # End-to-end test of the compose stack.
 smoke:
 	PODMAN="$(PODMAN)" scripts/smoke.sh
+
+# The desktop client against the compose stack, two users chatting through the real backend.
+desktop-smoke:
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" scripts/desktop-smoke.sh
 
 # Two full stacks (a.localhost, b.localhost) with a private test CA, to try and test
 # federation; see docs/federation-testing.md. Needs port 443 unless FED_HTTPS_PORT is set.
