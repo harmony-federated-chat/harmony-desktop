@@ -111,7 +111,7 @@ impl World {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let home_key = SigningKey::generate_ed25519(&mut rand::rngs::OsRng);
+        let home_key = SigningKey::generate(&mut rand::rngs::OsRng);
         let csr = IdCsr::home_server(DOMAIN, &home_key).unwrap();
         let home_cert = IdCert::self_sign(
             &csr,
@@ -139,7 +139,7 @@ impl World {
     fn desktop(&mut self, name: &str) -> (Desktop, String) {
         let fid = format!("{name}{}@{DOMAIN}", hex(6));
         let session = format!("s{}", hex(6));
-        let key = SigningKey::generate_ed25519(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate(&mut rand::rngs::OsRng);
         let csr = IdCsr::actor(
             &fid.parse::<Fid>().unwrap(),
             session.parse::<CoreSessionId>().unwrap(),
