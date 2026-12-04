@@ -1,0 +1,499 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The widgets of Settings → Account (self-service) and Settings → Administration.
+
+use iced::widget::{
+    Column, Row, button, column, container, image, row, space, text, text_input, toggler,
+};
+use iced::{Alignment, ContentFit, Length};
+
+use crate::account::{AccountMsg, ShownLink};
+use crate::app::{App, Msg};
+use crate::backend::{AdminUser, Millis};
+use crate::state::format_ago;
+use crate::theme;
+use crate::view::{BOLD, El, SEMI, avatar, muted};
+
+fn field<'a>(
+    label: &'a str,
+    value: &'a str,
+    on: impl Fn(String) -> AccountMsg + 'a,
+    accent: iced::Color,
+) -> El<'a> {
+    column![
+        muted(label),
+        text_input(label, value)
+            .on_input(move |s| on(s).into())
+            .padding(8)
+            .style(theme::input(accent)),
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn small<'a>(label: &'a str, msg: AccountMsg) -> iced::widget::Button<'a, Msg> {
+    button(text(label).size(13))
+        .padding([6, 12])
+        .on_press(msg.into())
+        .style(theme::secondary)
+}
+
+/// A destructive button that must be clicked twice.
+fn danger<'a>(
+    label: &'a str,
+    key: String,
+    armed: Option<&String>,
+    then: AccountMsg,
+) -> iced::widget::Button<'a, Msg> {
+    if armed == Some(&key) {
+        button(text(format!("Really? {label}")).size(13))
+            .padding([6, 12])
+            .on_press(then.into())
+            .style(theme::danger)
+    } else {
+        button(text(label).size(13))
+            .padding([6, 12])
+            .on_press(AccountMsg::Arm(key).into())
+            .style(theme::secondary)
+    }
+}
+
+fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
+    container(content)
+        .padding(14)
+        .width(Length::Fill)
+        .style(theme::chip)
+        .into()
+}
+
+fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
+    let mut col = Column::new().spacing(8).push(text(title).font(SEMI));
+    if let Some(who) = &shown.for_user {
+        col = col.push(muted(format!("For {who}. It works once.")));
+    } else {
+        col = col.push(muted(
+            "Scan this with the other device, or open the link there. It signs in once and then stops working.",
+        ));
+    }
+    if let Some(qr) = &shown.qr {
+        col = col.push(
+            container(
+                image(qr.clone())
+                    .content_fit(ContentFit::Contain)
+                    .width(210)
+                    .height(210),
+            )
+            .padding(4),
+        );
+    }
+    col = col.push(text(shown.link.url.as_str()).size(13));
+    if !shown.link.code.is_empty() {
+        col = col.push(muted(format!(
+            "Or enter the code {} at the sign-in page.",
+            shown.link.code
+        )));
+    }
+    col = col.push(
+        row![
+            small("Copy link", AccountMsg::HideLink)
+                .on_press(Msg::CopyText(shown.link.url.clone())),
+            small("Hide", AccountMsg::HideLink),
+        ]
+        .spacing(8),
+    );
+    card(col)
+}
+
+/// What Settings → Account shows below the profile card.
+pub fn account_extras(app: &App) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let a = &app.account;
+    let mut col = column![text("Sign-in").size(18).font(BOLD)].spacing(12);
+    let Some(info) = &a.info else {
+        return col.push(muted("Loading...")).into();
+    };
+    // Profile
+    col = col.push(card(
+        column![
+            text("Profile").font(SEMI),
+            field(
+                "Display name",
+                &a.profile.0,
+                |s| AccountMsg::Profile(0, s),
+                accent
+            ),
+            field("Email", &a.profile.1, |s| AccountMsg::Profile(1, s), accent),
+            muted(format!("Username: {} (it does not change)", info.username)),
+            row![
+                button(text(if a.busy { "Saving..." } else { "Save" }).size(13))
+                    .padding([6, 14])
+                    .on_press_maybe((!a.busy).then_some(AccountMsg::SaveProfile.into()))
+                    .style(theme::primary(accent)),
+            ],
+        ]
+        .spacing(8),
+    ));
+    // New device
+    col = col.push(card(
+        column![
+            text("Sign in on a new device").font(SEMI),
+            muted("Make a one-time link or QR code, valid for 15 minutes."),
+            small("Show a QR code and link", AccountMsg::NewDevice),
+        ]
+        .spacing(8),
+    ));
+    if let Some(shown) = &a.link {
+        col = col.push(link_card(shown, "New device link"));
+    }
+    // Passkeys
+    let mut keys = Column::new().spacing(8).push(text("Passkeys").font(SEMI));
+    for p in &info.passkeys {
+        let remove: El<'_> = if info.passkeys.len() > 1 {
+            danger(
+                "Remove",
+                format!("pk:{}", p.id),
+                a.armed.as_ref(),
+                AccountMsg::RemovePasskey(p.id.clone()),
+            )
+            .into()
+        } else {
+            muted("Your only passkey").into()
+        };
+        keys = keys.push(
+            row![
+                column![
+                    text(p.name.as_str()),
+                    muted(format!(
+                        "Added {}",
+                        p.created.get(..10).unwrap_or(&p.created)
+                    ))
+                ]
+                .width(Length::Fill),
+                remove
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    keys = keys.push(muted(
+        "Adding or renaming a passkey needs your browser: it opens your identity provider, signed in.",
+    ));
+    keys = keys.push(small("Add or rename passkeys", AccountMsg::ManagePasskeys));
+    col = col.push(card(keys));
+    if let Some(n) = &a.notice {
+        col = col.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
+    }
+    col.into()
+}
+
+fn when(now: Millis, at: Option<Millis>) -> String {
+    at.map_or_else(|| "never signed in".to_owned(), |t| format_ago(now, t))
+}
+
+fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
+    let status = if u.disabled { "disabled" } else { "active" };
+    button(
+        row![
+            avatar(&u.name, &u.id, 32.0, None),
+            column![
+                text(u.name.as_str()).font(SEMI),
+                muted(format!("{} - {}", u.username, u.email)),
+            ]
+            .width(Length::Fill),
+            column![
+                text(status).size(12).color(if u.disabled {
+                    theme::DANGER
+                } else {
+                    theme::SUCCESS
+                }),
+                muted(when(app.now, u.last_seen)),
+            ]
+            .align_x(Alignment::End),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 10])
+    .on_press(AccountMsg::Select(u.id.clone()).into())
+    .style(theme::flat(selected, 8.0))
+    .into()
+}
+
+/// Settings → Administration.
+pub fn admin_page(app: &App) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let ad = &app.account.admin;
+    let mut col = column![
+        text("Administration").size(22).font(BOLD),
+        muted("People, sign-in links and server settings. Only server administrators see this."),
+    ]
+    .spacing(12);
+    if let Some(n) = &ad.notice {
+        col = col.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
+    }
+
+    // Users
+    let mut list = Column::new().spacing(2);
+    match &ad.users {
+        None => list = list.push(muted("Loading...")),
+        Some(users) if users.is_empty() => list = list.push(muted("Nobody matches.")),
+        Some(users) => {
+            let sel = ad.selected.as_ref().map(|d| d.user.id.as_str());
+            for u in users {
+                list = list.push(user_row(app, u, sel == Some(u.id.as_str())));
+            }
+        }
+    }
+    col = col.push(text("Users").size(18).font(BOLD));
+    col = col.push(
+        text_input("Search by name, username or email", &ad.search)
+            .on_input(|s| AccountMsg::Search(s).into())
+            .padding(8)
+            .style(theme::input(accent)),
+    );
+    col = col.push(card(list));
+
+    // Selected user
+    if let Some(d) = &ad.selected {
+        let u = &d.user;
+        let mut det = Column::new().spacing(10);
+        det = det.push(
+            row![
+                avatar(&u.name, &u.id, 48.0, None),
+                column![
+                    text(u.name.as_str()).size(18).font(BOLD),
+                    muted(format!(
+                        "{} - {}{}",
+                        u.username,
+                        u.email,
+                        if u.is_admin { " - administrator" } else { "" }
+                    )),
+                ]
+                .spacing(2),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+        det = det.push(field(
+            "Display name",
+            &ad.edit.0,
+            |s| AccountMsg::Edit(0, s),
+            accent,
+        ));
+        det = det.push(field(
+            "Email",
+            &ad.edit.1,
+            |s| AccountMsg::Edit(1, s),
+            accent,
+        ));
+        let mut actions = Row::new()
+            .spacing(8)
+            .push(small("Save", AccountMsg::SaveUser));
+        actions = actions.push(small(
+            "Make a login link",
+            AccountMsg::UserLink(u.id.clone()),
+        ));
+        if u.disabled {
+            actions = actions.push(small(
+                "Enable",
+                AccountMsg::SetDisabled(u.id.clone(), false),
+            ));
+        } else {
+            actions = actions.push(danger(
+                "Disable",
+                format!("dis:{}", u.id),
+                ad.armed.as_ref(),
+                AccountMsg::SetDisabled(u.id.clone(), true),
+            ));
+        }
+        actions = actions.push(danger(
+            "Delete",
+            format!("del:{}", u.id),
+            ad.armed.as_ref(),
+            AccountMsg::DeleteUser(u.id.clone()),
+        ));
+        det = det.push(actions.wrap());
+        if let Some(shown) = &ad.link {
+            det = det.push(link_card(shown, "Login link"));
+        }
+        det = det.push(text("Passkeys").font(SEMI));
+        if d.passkeys.is_empty() {
+            det = det.push(muted("None yet. A login link lets them add one."));
+        }
+        for p in &d.passkeys {
+            det = det.push(
+                row![
+                    column![
+                        text(p.name.as_str()),
+                        muted(format!(
+                            "Added {}",
+                            p.created.get(..10).unwrap_or(&p.created)
+                        ))
+                    ]
+                    .width(Length::Fill),
+                    danger(
+                        "Remove",
+                        format!("pk:{}", p.id),
+                        ad.armed.as_ref(),
+                        AccountMsg::RemoveUserPasskey(u.id.clone(), p.id.clone())
+                    ),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        det = det.push(text("Sessions").font(SEMI));
+        if d.sessions.is_empty() {
+            det = det.push(muted("Not signed in anywhere."));
+        }
+        for (id, device, at) in &d.sessions {
+            det = det.push(
+                row![
+                    column![text(device.as_str()), muted(format_ago(app.now, *at))]
+                        .width(Length::Fill),
+                    danger(
+                        "Sign out",
+                        format!("ses:{id}"),
+                        ad.armed.as_ref(),
+                        AccountMsg::RevokeSessions(u.id.clone(), Some(id.clone()))
+                    ),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        col = col.push(card(det));
+    }
+
+    // New user
+    col = col.push(card(
+        column![
+            text("Create a user").font(SEMI),
+            field(
+                "Username",
+                &ad.new_user.0,
+                |s| AccountMsg::NewUser(0, s),
+                accent
+            ),
+            field(
+                "Email",
+                &ad.new_user.1,
+                |s| AccountMsg::NewUser(1, s),
+                accent
+            ),
+            field(
+                "Display name",
+                &ad.new_user.2,
+                |s| AccountMsg::NewUser(2, s),
+                accent
+            ),
+            button(text(if ad.busy { "Creating..." } else { "Create" }).size(13))
+                .padding([6, 14])
+                .on_press_maybe((!ad.busy).then_some(AccountMsg::CreateUser.into()))
+                .style(theme::primary(accent)),
+        ]
+        .spacing(8),
+    ));
+
+    // Signup links
+    let mut links = Column::new()
+        .spacing(8)
+        .push(text("Signup links").font(SEMI));
+    links = links.push(muted(
+        "Send one to a new person: they create their own account with a passkey.",
+    ));
+    match &ad.signup_links {
+        None => links = links.push(muted("Loading...")),
+        Some(list) if list.is_empty() => links = links.push(muted("No open links.")),
+        Some(list) => {
+            for l in list {
+                links = links.push(
+                    row![
+                        column![
+                            text(l.url.as_str()).size(13),
+                            muted(format!("{} use(s) left, until {}", l.uses_left, l.expires))
+                        ]
+                        .width(Length::Fill),
+                        small("Copy", AccountMsg::HideLink).on_press(Msg::CopyText(l.url.clone())),
+                        small("Delete", AccountMsg::DeleteSignupLink(l.id.clone())),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+    }
+    links = links.push(small("Make a signup link", AccountMsg::MakeSignupLink));
+    col = col.push(card(links));
+
+    // Server settings
+    let mut settings = Column::new()
+        .spacing(8)
+        .push(text("Server settings").font(SEMI));
+    match &ad.settings {
+        None => settings = settings.push(muted("Loading...")),
+        Some(s) => {
+            settings = settings
+                .push(
+                    toggler(s.signups)
+                        .label("Allow signups with a signup link")
+                        .on_toggle(|_| AccountMsg::ToggleSignups.into()),
+                )
+                .push(
+                    toggler(s.email_login_codes)
+                        .label("Offer \"email me a login code\" at sign-in")
+                        .on_toggle(|_| AccountMsg::ToggleLoginCodes.into()),
+                )
+                .push(text("Who may create communities").font(SEMI))
+                .push(
+                    row![
+                        muted("People of this server:"),
+                        small(
+                            if s.local_creation == "admins" {
+                                "Only administrators"
+                            } else {
+                                "Everyone"
+                            },
+                            AccountMsg::CycleLocal
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        muted("People of other servers:"),
+                        small(
+                            match s.foreign_creation.as_str() {
+                                "everyone" => "Everyone",
+                                "allowlist" => "Only listed servers",
+                                _ => "Nobody",
+                            },
+                            AccountMsg::CycleForeign
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .extend((s.foreign_creation == "allowlist").then(|| -> El<'_> {
+                    row![
+                        text_input("example.org, other.example", &ad.allow_draft)
+                            .on_input(|v| AccountMsg::ForeignAllow(v).into())
+                            .on_submit(AccountMsg::SaveForeignAllow.into())
+                            .padding(8)
+                            .style(theme::input(accent)),
+                        small("Save", AccountMsg::SaveForeignAllow),
+                    ]
+                    .spacing(8)
+                    .into()
+                }))
+                .push(muted(if s.smtp_configured {
+                    "Email is set up."
+                } else {
+                    "Email is not set up, so login codes cannot be sent yet."
+                }));
+        }
+    }
+    col = col.push(card(settings));
+    let _ = space::horizontal();
+    col.into()
+}

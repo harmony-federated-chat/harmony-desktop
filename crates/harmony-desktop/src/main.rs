@@ -20,16 +20,20 @@
     clippy::single_match
 )]
 
+mod account;
 mod app;
 mod backend;
 mod files;
 mod fonts;
 mod mock;
+mod mock_admin;
+mod qr;
 mod real;
 mod richtext;
 mod state;
 mod theme;
 mod view;
+mod view_account;
 
 use std::sync::Arc;
 

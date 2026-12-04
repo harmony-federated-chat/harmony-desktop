@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Demo data of the account self-service and the administration, for `--mock`.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::backend::{
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, Millis,
+    PasskeyInfo, SignupLinkInfo, now_ms,
+};
+
+type Res<T> = Result<T, BackendError>;
+
+const HOUR: Millis = 3_600_000;
+const DAY: Millis = 24 * HOUR;
+
+struct Inner {
+    me: AccountInfo,
+    users: Vec<AdminUser>,
+    passkeys: Vec<(String, Vec<PasskeyInfo>)>,
+    sessions: Vec<(String, Vec<(String, String, Millis)>)>,
+    links: Vec<SignupLinkInfo>,
+    settings: AdminSettings,
+}
+
+pub struct MockAdmin(Mutex<Inner>);
+
+fn pk(id: &str, name: &str) -> PasskeyInfo {
+    PasskeyInfo {
+        id: id.into(),
+        name: name.into(),
+        created: "2026-11-20T10:00:00Z".into(),
+    }
+}
+
+fn user(id: &str, username: &str, name: &str, email: &str, seen: Option<Millis>) -> AdminUser {
+    AdminUser {
+        id: id.into(),
+        username: username.into(),
+        name: name.into(),
+        email: email.into(),
+        is_admin: false,
+        disabled: false,
+        last_seen: seen,
+    }
+}
+
+impl MockAdmin {
+    pub fn new() -> Self {
+        let now = now_ms();
+        let mut admin = user("u0", "ada", "Ada Lovelace", "ada@example.org", Some(now));
+        admin.is_admin = true;
+        let mut dora = user(
+            "u4",
+            "dora",
+            "Dora Quinn",
+            "dora@example.org",
+            Some(now - 40 * DAY),
+        );
+        dora.disabled = true;
+        let is_admin = !std::env::var("HARMONY_MOCK_ADMIN").is_ok_and(|v| v == "0");
+        Self(Mutex::new(Inner {
+            me: AccountInfo {
+                username: "ada".into(),
+                name: "Ada Lovelace".into(),
+                email: "ada@example.org".into(),
+                is_admin,
+                passkeys: vec![pk("p1", "Laptop"), pk("p2", "Phone")],
+            },
+            users: vec![
+                admin,
+                user(
+                    "u1",
+                    "ben",
+                    "Ben Okafor",
+                    "ben@example.org",
+                    Some(now - 2 * HOUR),
+                ),
+                user(
+                    "u2",
+                    "carol",
+                    "Carol Diaz",
+                    "carol@example.org",
+                    Some(now - 3 * DAY),
+                ),
+                user("u3", "chen", "Chen Wei", "chen@example.org", None),
+                dora,
+            ],
+            passkeys: vec![
+                ("u1".into(), vec![pk("b1", "Pixel"), pk("b2", "YubiKey")]),
+                ("u2".into(), vec![pk("c1", "MacBook")]),
+            ],
+            sessions: vec![(
+                "u1".into(),
+                vec![
+                    (
+                        "s1".into(),
+                        "Harmony Desktop on Linux".into(),
+                        now - 2 * HOUR,
+                    ),
+                    ("s2".into(), "Firefox on Windows".into(), now - 30 * HOUR),
+                ],
+            )],
+            links: vec![SignupLinkInfo {
+                id: "l1".into(),
+                url: "http://localhost:1411/st/Xy7kQ2pLm9aB".into(),
+                expires: "2026-12-11T09:00:00Z".into(),
+                uses_left: 3,
+            }],
+            settings: AdminSettings {
+                signups: true,
+                email_login_codes: true,
+                smtp_configured: false,
+                local_creation: "everyone".into(),
+                foreign_creation: "nobody".into(),
+                foreign_allow: String::new(),
+            },
+        }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn account(&self) -> AccountInfo {
+        self.lock().me.clone()
+    }
+
+    pub fn update_profile(&self, name: String, email: String) -> Res<()> {
+        let mut s = self.lock();
+        if !email.contains('@') {
+            return Err(BackendError("That is not an email address.".into()));
+        }
+        s.me.name = name;
+        s.me.email = email;
+        Ok(())
+    }
+
+    pub fn link(&self, who: &str) -> AccessLink {
+        AccessLink {
+            url: format!("http://localhost:1411/lc/Q7x2Kd{who}"),
+            code: "Q7x2Kd".into(),
+            expires_at: now_ms() + 15 * 60_000,
+        }
+    }
+
+    pub fn remove_my_passkey(&self, id: &str) -> Res<()> {
+        let mut s = self.lock();
+        if s.me.passkeys.len() < 2 {
+            return Err(BackendError(
+                "This is your only passkey; add another one first.".into(),
+            ));
+        }
+        s.me.passkeys.retain(|p| p.id != id);
+        Ok(())
+    }
+
+    pub fn users(&self, search: &str) -> Vec<AdminUser> {
+        let q = search.to_lowercase();
+        self.lock()
+            .users
+            .iter()
+            .filter(|u| {
+                q.is_empty()
+                    || u.username.to_lowercase().contains(&q)
+                    || u.name.to_lowercase().contains(&q)
+                    || u.email.to_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn detail(&self, id: &str) -> Res<AdminUserDetail> {
+        let s = self.lock();
+        let user = s
+            .users
+            .iter()
+            .find(|u| u.id == id)
+            .cloned()
+            .ok_or_else(|| BackendError("No such user.".into()))?;
+        Ok(AdminUserDetail {
+            passkeys: s
+                .passkeys
+                .iter()
+                .find(|(u, _)| u == id)
+                .map(|(_, p)| p.clone())
+                .unwrap_or_default(),
+            sessions: s
+                .sessions
+                .iter()
+                .find(|(u, _)| u == id)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+            user,
+        })
+    }
+
+    pub fn create(&self, username: String, email: String, name: String) -> Res<AdminUser> {
+        let mut s = self.lock();
+        if s.users.iter().any(|u| u.username == username) {
+            return Err(BackendError("That username is already in use.".into()));
+        }
+        let u = user(
+            &format!("u{}", s.users.len() + 10),
+            &username,
+            &name,
+            &email,
+            None,
+        );
+        s.users.push(u.clone());
+        Ok(u)
+    }
+
+    pub fn update(&self, id: &str, name: String, email: String) -> Res<AdminUser> {
+        let mut s = self.lock();
+        let u = s
+            .users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .ok_or_else(|| BackendError("No such user.".into()))?;
+        u.name = name;
+        u.email = email;
+        Ok(u.clone())
+    }
+
+    pub fn set_disabled(&self, id: &str, disabled: bool) -> Res<AdminUser> {
+        let mut s = self.lock();
+        if id == "u0" {
+            return Err(BackendError(
+                "You cannot do this to your own account.".into(),
+            ));
+        }
+        let u = s
+            .users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .ok_or_else(|| BackendError("No such user.".into()))?;
+        u.disabled = disabled;
+        let u = u.clone();
+        if disabled {
+            s.sessions.retain(|(user, _)| user != id);
+        }
+        Ok(u)
+    }
+
+    pub fn delete(&self, id: &str) -> Res<()> {
+        let mut s = self.lock();
+        if id == "u0" {
+            return Err(BackendError(
+                "You cannot do this to your own account.".into(),
+            ));
+        }
+        s.users.retain(|u| u.id != id);
+        Ok(())
+    }
+
+    pub fn remove_passkey(&self, id: &str, passkey: &str) -> Res<()> {
+        let mut s = self.lock();
+        if let Some((_, list)) = s.passkeys.iter_mut().find(|(u, _)| u == id) {
+            list.retain(|p| p.id != passkey);
+        }
+        Ok(())
+    }
+
+    pub fn revoke(&self, id: &str, session: Option<&str>) {
+        let mut s = self.lock();
+        if let Some((_, list)) = s.sessions.iter_mut().find(|(u, _)| u == id) {
+            match session {
+                Some(session) => list.retain(|(s, ..)| s != session),
+                None => list.clear(),
+            }
+        }
+    }
+
+    pub fn signup_links(&self) -> Vec<SignupLinkInfo> {
+        self.lock().links.clone()
+    }
+
+    pub fn create_link(&self, hours: u64, uses: u64) -> SignupLinkInfo {
+        let mut s = self.lock();
+        let link = SignupLinkInfo {
+            id: format!("l{}", s.links.len() + 2),
+            url: format!("http://localhost:1411/st/New{}x", s.links.len() + 2),
+            expires: format!("in {hours} hours"),
+            uses_left: uses,
+        };
+        s.links.push(link.clone());
+        link
+    }
+
+    pub fn delete_link(&self, id: &str) {
+        self.lock().links.retain(|l| l.id != id);
+    }
+
+    pub fn settings(&self) -> AdminSettings {
+        self.lock().settings.clone()
+    }
+
+    pub fn set_settings(&self, settings: AdminSettings) -> AdminSettings {
+        let mut s = self.lock();
+        s.settings = AdminSettings {
+            smtp_configured: s.settings.smtp_configured,
+            ..settings
+        };
+        s.settings.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_matches_name_username_and_email() {
+        let m = MockAdmin::new();
+        assert_eq!(m.users("").len(), 5);
+        assert_eq!(m.users("CHEN")[0].username, "chen");
+        assert_eq!(m.users("example.org").len(), 5);
+        assert!(m.users("nobody").is_empty());
+    }
+
+    #[test]
+    fn disabling_ends_sessions_and_you_cannot_disable_yourself() {
+        let m = MockAdmin::new();
+        assert_eq!(m.detail("u1").unwrap().sessions.len(), 2);
+        assert!(m.set_disabled("u1", true).unwrap().disabled);
+        assert!(m.detail("u1").unwrap().sessions.is_empty());
+        assert!(m.set_disabled("u0", true).is_err());
+        assert!(m.delete("u0").is_err());
+    }
+
+    #[test]
+    fn the_last_own_passkey_stays() {
+        let m = MockAdmin::new();
+        m.remove_my_passkey("p1").unwrap();
+        assert!(m.remove_my_passkey("p2").is_err());
+        assert_eq!(m.account().passkeys.len(), 1);
+    }
+
+    #[test]
+    fn usernames_are_unique() {
+        let m = MockAdmin::new();
+        assert!(m.create("ben".into(), "x@y.z".into(), "B".into()).is_err());
+        assert!(m.create("eve".into(), "e@y.z".into(), "Eve".into()).is_ok());
+        assert_eq!(m.users("eve").len(), 1);
+    }
+}

@@ -3,6 +3,7 @@
 
 //! Rendering. Pure functions from [`App`] to widgets; no logic worth unit tests lives here.
 
+use crate::account::AccountMsg;
 use iced::advanced::text::Highlighter;
 use iced::widget::text::Span;
 use iced::widget::{
@@ -21,13 +22,13 @@ use crate::state::{
 };
 use crate::theme::{self, ACCENTS};
 
-type El<'a> = Element<'a, Msg>;
+pub(crate) type El<'a> = Element<'a, Msg>;
 
-const BOLD: Font = Font {
+pub(crate) const BOLD: Font = Font {
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
-const SEMI: Font = Font {
+pub(crate) const SEMI: Font = Font {
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
@@ -137,7 +138,7 @@ impl Highlighter for EmojiHighlighter {
 
 // ---- small pieces ----
 
-fn avatar<'a>(name: &str, seed: &str, size: f32, presence: Option<Presence>) -> El<'a> {
+pub(crate) fn avatar<'a>(name: &str, seed: &str, size: f32, presence: Option<Presence>) -> El<'a> {
     let face = container(
         text(initials(name))
             .size(size * 0.4)
@@ -178,7 +179,7 @@ fn avatar<'a>(name: &str, seed: &str, size: f32, presence: Option<Presence>) -> 
     .into()
 }
 
-fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+pub(crate) fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
     text(s).size(12).color(theme::TEXT_MUTED)
 }
 
@@ -1429,6 +1430,15 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     .height(42)
                     .on_press(Msg::OpenDialog(Dialog::Create(Form::default())))
                     .style(theme::primary(accent)),
+                text(
+                    app.account
+                        .home_creation
+                        .as_ref()
+                        .filter(|c| !c.allowed)
+                        .map_or_else(String::new, |c| c.note.clone()),
+                )
+                .size(13)
+                .color(theme::TEXT_MUTED),
                 button(center(text("Join with an invite").font(SEMI)))
                     .width(Length::Fill)
                     .height(42)
@@ -1438,16 +1448,97 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
-        Dialog::Create(f) => modal(
-            column![
+        Dialog::Create(f) => {
+            let a = &app.account;
+            let host = f.b.trim().to_lowercase();
+            // What the chosen place says about creating a community there.
+            let verdict: Option<(bool, String)> = if f.other {
+                a.create_check
+                    .as_ref()
+                    .filter(|(h, _)| *h == host)
+                    .map(|(_, c)| (c.allowed, c.note.clone()))
+            } else {
+                a.home_creation.as_ref().map(|c| (c.allowed, c.note.clone()))
+            };
+            let blocked = verdict.as_ref().is_some_and(|(ok, _)| !ok);
+            let home_closed = !f.other && blocked;
+            let choose = |label: &'a str, other: bool| {
+                button(text(label).size(13).font(if f.other == other { SEMI } else { Font::DEFAULT }))
+                    .padding([6, 12])
+                    .on_press(AccountMsg::CreateWhere(other).into())
+                    .style(move |t, st| {
+                        if f.other == other {
+                            theme::primary(accent)(t, st)
+                        } else {
+                            theme::secondary(t, st)
+                        }
+                    })
+            };
+            let mut col = column![
                 text("Create a community").size(20).font(BOLD),
-                input("Community name", &f.a, 0, true)
+                muted("Where should this community live?"),
+                row![
+                    choose("On my server", false),
+                    choose("Another server", true)
+                ]
+                .spacing(8),
             ]
-            .extend(err(f).map(Element::from))
-            .push(buttons("Create", f.busy))
-            .spacing(14)
-            .into(),
-        ),
+            .spacing(14);
+            if f.other {
+                col = col
+                    .push(
+                        row![
+                            text_input("Domain, for example example.org", &f.b)
+                                .on_input(|v| Msg::DialogInput(1, v))
+                                .on_submit(AccountMsg::CheckCreation.into())
+                                .padding(8)
+                                .style(theme::input(accent)),
+                            button(text("Check").size(13))
+                                .padding([8, 12])
+                                .on_press(AccountMsg::CheckCreation.into())
+                                .style(theme::secondary),
+                        ]
+                        .spacing(8),
+                    )
+                    .push(muted(
+                        "The server must agree to host communities for people of your server.",
+                    ));
+            }
+            match &verdict {
+                Some((false, note)) => {
+                    col = col.push(text(note.clone()).size(13).color(theme::DANGER));
+                    if home_closed {
+                        col = col.push(muted("You can still create it on another server."));
+                    }
+                }
+                Some((true, _)) if f.other => {
+                    col = col.push(text("This server accepts it.").size(13).color(theme::SUCCESS));
+                }
+                _ => {}
+            }
+            if !blocked && (!f.other || !host.is_empty()) {
+                col = col.push(input("Community name", &f.a, 0, true));
+            }
+            let can_submit = !blocked && !f.busy && (!f.other || !host.is_empty());
+            let mut ok = button(text(if f.busy { "Working..." } else { "Create" }).font(SEMI))
+                .padding([8, 18])
+                .style(theme::primary(accent));
+            if can_submit {
+                ok = ok.on_press(Msg::DialogSubmit);
+            }
+            col = col.extend(err(f).map(Element::from)).push(
+                row![
+                    space::horizontal(),
+                    button(text("Cancel"))
+                        .padding([8, 14])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::flat(false, 8.0)),
+                    ok
+                ]
+                .spacing(8),
+            );
+            modal(col.into())
+        }
         Dialog::Join(f) => modal(
             column![
                 text("Join a community").size(20).font(BOLD),
@@ -1756,13 +1847,20 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         tab("Sessions", SettingsTab::Sessions),
         tab("Security", SettingsTab::Security),
         tab("Appearance", SettingsTab::Appearance),
-        space::vertical().height(Length::Fill),
+    ]
+    .extend(
+        app.account
+            .is_admin()
+            .then(|| Element::from(tab("Administration", SettingsTab::Admin))),
+    )
+    .push(space::vertical().height(Length::Fill))
+    .push(
         button(text("Sign out").color(theme::DANGER))
             .width(Length::Fill)
             .padding([8, 12])
             .on_press(Msg::SignOut)
             .style(theme::flat(false, 6.0)),
-    ]
+    )
     .spacing(4)
     .width(200)
     .height(Length::Fill);
@@ -1817,6 +1915,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     .style(theme::secondary),
                 text("Status").font(BOLD),
                 presence.wrap(),
+                crate::view_account::account_extras(app),
             ]
             .spacing(14)
             .into()
@@ -1938,6 +2037,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             }
             col.into()
         }
+        SettingsTab::Admin => crate::view_account::admin_page(app),
         SettingsTab::Appearance => {
             let mut sw = Row::new().spacing(10);
             for (i, (name, color)) in ACCENTS.iter().enumerate() {

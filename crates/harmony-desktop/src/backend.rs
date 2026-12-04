@@ -332,6 +332,20 @@ pub struct AdminSettings {
     pub email_login_codes: bool,
     /// Whether the identity provider can send mail at all.
     pub smtp_configured: bool,
+    /// Who may create communities here: `everyone` or `admins` for this server's people.
+    pub local_creation: String,
+    /// `nobody`, `allowlist` or `everyone` for people of other servers.
+    pub foreign_creation: String,
+    /// The domains `allowlist` admits, comma separated.
+    pub foreign_allow: String,
+}
+
+/// Whether a community may be created on a server, and what to tell the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreationCheck {
+    pub allowed: bool,
+    /// Why not, or empty.
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -533,11 +547,7 @@ pub trait Backend: Send + Sync + 'static {
     fn admin_settings(&self) -> Fut<'_, AdminSettings> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    fn admin_set_settings(
-        &self,
-        _signups: bool,
-        _email_login_codes: bool,
-    ) -> Fut<'_, AdminSettings> {
+    fn admin_set_settings(&self, _settings: AdminSettings) -> Fut<'_, AdminSettings> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
 
@@ -586,6 +596,24 @@ pub trait Backend: Send + Sync + 'static {
 
     // Communities
     fn create_community(&self, name: String) -> Fut<'_, Community>;
+    /// Creates a community on `host` (a domain) instead of the home server; `None` is the home
+    /// server. The host's advertised policy is checked first.
+    fn create_community_on(&self, name: String, host: Option<String>) -> Fut<'_, Community> {
+        match host {
+            None => self.create_community(name),
+            Some(_) => Box::pin(async { Err(BackendError("Not available here.".into())) }),
+        }
+    }
+    /// Whether this user may create a community on `host` (`None`: the home server), asked of
+    /// the host before anything is typed in.
+    fn creation_check(&self, _host: Option<String>) -> Fut<'_, CreationCheck> {
+        Box::pin(async {
+            Ok(CreationCheck {
+                allowed: true,
+                note: String::new(),
+            })
+        })
+    }
     fn create_channel(
         &self,
         community: CommunityId,

@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Account self-service and administration of the real backend: the SDK's [`AccountClient`]
+//! mapped to the UI's types.
+
+use harmony_client::chat::CreationPolicy;
+use harmony_client::login::{
+    AccessLink as SdkLink, AccountClient, AccountUser, Hsat, Passkey, ServerSettings, SignupLink,
+};
+
+use super::{Live, RealBackend, map};
+use crate::backend::{
+    AccessLink, AdminSettings, AdminUser, BackendError, Millis, PasskeyInfo, SignupLinkInfo,
+};
+
+pub fn bad(err: impl std::fmt::Display) -> BackendError {
+    BackendError(err.to_string())
+}
+
+impl RealBackend {
+    pub(super) fn account(&self) -> crate::backend::Result<AccountClient> {
+        let live = self.live()?;
+        Self::account_client(&live)
+    }
+
+    pub(super) fn account_client(live: &Live) -> crate::backend::Result<AccountClient> {
+        AccountClient::new(
+            live.http.clone(),
+            &live.saved.server,
+            Hsat::new(live.saved.hsat.clone()),
+        )
+        .map_err(bad)
+    }
+}
+
+pub fn signup(l: SignupLink) -> SignupLinkInfo {
+    SignupLinkInfo {
+        id: l.id,
+        url: l.url,
+        expires: l.expires_at,
+        uses_left: l.usage_limit.saturating_sub(l.usage_count),
+    }
+}
+
+pub fn settings(s: ServerSettings) -> AdminSettings {
+    AdminSettings {
+        signups: s.allow_signups != "disabled",
+        email_login_codes: s.email_login_codes,
+        smtp_configured: s.smtp_configured,
+        local_creation: s.community_creation.local,
+        foreign_creation: s.community_creation.foreign,
+        foreign_allow: s.community_creation.foreign_allow.join(", "),
+    }
+}
+
+/// The policy the settings form describes; the allowlist is typed as comma separated domains.
+pub fn creation_policy(s: &AdminSettings) -> CreationPolicy {
+    CreationPolicy {
+        local: s.local_creation.clone(),
+        foreign: s.foreign_creation.clone(),
+        foreign_allow: s
+            .foreign_allow
+            .split([',', ' ', ';'])
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_lowercase)
+            .collect(),
+    }
+}
+
+pub fn passkey(p: Passkey) -> PasskeyInfo {
+    PasskeyInfo {
+        id: p.id,
+        name: p.name,
+        created: p.created_at,
+    }
+}
+
+pub fn user(u: AccountUser) -> AdminUser {
+    AdminUser {
+        id: u.id,
+        username: u.username,
+        name: u.display_name,
+        email: u.email.unwrap_or_default(),
+        is_admin: u.is_admin,
+        disabled: u.disabled,
+        last_seen: u.last_seen_at.map(|s| map::millis(s.saturating_mul(1000))),
+    }
+}
+
+pub fn link(l: SdkLink) -> AccessLink {
+    AccessLink {
+        url: l.url,
+        code: l.token,
+        expires_at: Millis::try_from(l.expires_at.saturating_mul(1000)).unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_allowlist_is_typed_as_domains_and_comes_back_joined() {
+        let s = AdminSettings {
+            local_creation: "admins".into(),
+            foreign_creation: "allowlist".into(),
+            foreign_allow: "B.test, c.test ;d.test".into(),
+            ..AdminSettings::default()
+        };
+        let p = creation_policy(&s);
+        assert_eq!(p.foreign_allow, ["b.test", "c.test", "d.test"]);
+        assert_eq!(p.local, "admins");
+    }
+
+    #[test]
+    fn users_map_times_to_milliseconds_and_missing_emails_to_empty() {
+        let u = user(AccountUser {
+            id: "u".into(),
+            username: "a".into(),
+            display_name: "A".into(),
+            email: None,
+            is_admin: true,
+            disabled: false,
+            last_seen_at: Some(1_700_000_000),
+        });
+        assert_eq!(u.email, "");
+        assert_eq!(u.last_seen, Some(1_700_000_000_000));
+        let l = link(SdkLink {
+            url: "http://x/lc/1".into(),
+            token: "1".into(),
+            expires_at: 10,
+        });
+        assert_eq!(l.expires_at, 10_000);
+        assert_eq!(l.code, "1");
+    }
+}

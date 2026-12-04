@@ -15,6 +15,10 @@ use iced::futures::StreamExt;
 use iced::futures::stream::{self, BoxStream};
 
 use crate::backend::{
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, CreationCheck,
+    SignupLinkInfo,
+};
+use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
     Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef, Role,
@@ -264,12 +268,14 @@ impl State {
 
 pub struct MockBackend {
     state: Arc<Mutex<State>>,
+    admin: crate::mock_admin::MockAdmin,
 }
 
 impl MockBackend {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(seed(now_ms()))),
+            admin: crate::mock_admin::MockAdmin::new(),
         }
     }
 
@@ -385,6 +391,119 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             Ok(())
+        })
+    }
+
+    fn account_info(&self) -> Fut<'_, AccountInfo> {
+        Box::pin(async move { Ok(self.admin.account()) })
+    }
+
+    fn update_profile(&self, name: String, email: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.admin.update_profile(name, email) })
+    }
+
+    fn new_device_link(&self) -> Fut<'_, AccessLink> {
+        Box::pin(async move { Ok(self.admin.link("me")) })
+    }
+
+    fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.admin.remove_my_passkey(&id) })
+    }
+
+    fn manage_passkeys(&self) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn admin_users(&self, search: String) -> Fut<'_, Vec<AdminUser>> {
+        Box::pin(async move { Ok(self.admin.users(&search)) })
+    }
+
+    fn admin_user(&self, id: String) -> Fut<'_, AdminUserDetail> {
+        Box::pin(async move { self.admin.detail(&id) })
+    }
+
+    fn admin_create_user(
+        &self,
+        username: String,
+        email: String,
+        name: String,
+    ) -> Fut<'_, AdminUser> {
+        Box::pin(async move { self.admin.create(username, email, name) })
+    }
+
+    fn admin_update_user(&self, id: String, name: String, email: String) -> Fut<'_, AdminUser> {
+        Box::pin(async move { self.admin.update(&id, name, email) })
+    }
+
+    fn admin_set_disabled(&self, id: String, disabled: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async move { self.admin.set_disabled(&id, disabled) })
+    }
+
+    fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.admin.delete(&id) })
+    }
+
+    fn admin_login_link(&self, id: String) -> Fut<'_, AccessLink> {
+        Box::pin(async move { Ok(self.admin.link(&id)) })
+    }
+
+    fn admin_remove_passkey(&self, id: String, passkey: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.admin.remove_passkey(&id, &passkey) })
+    }
+
+    fn admin_revoke_sessions(&self, id: String, session: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.admin.revoke(&id, session.as_deref());
+            Ok(())
+        })
+    }
+
+    fn admin_signup_links(&self) -> Fut<'_, Vec<SignupLinkInfo>> {
+        Box::pin(async move { Ok(self.admin.signup_links()) })
+    }
+
+    fn admin_create_signup_link(&self, hours: u64, uses: u64) -> Fut<'_, SignupLinkInfo> {
+        Box::pin(async move { Ok(self.admin.create_link(hours, uses)) })
+    }
+
+    fn admin_delete_signup_link(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.admin.delete_link(&id);
+            Ok(())
+        })
+    }
+
+    fn admin_settings(&self) -> Fut<'_, AdminSettings> {
+        Box::pin(async move { Ok(self.admin.settings()) })
+    }
+
+    fn admin_set_settings(&self, settings: AdminSettings) -> Fut<'_, AdminSettings> {
+        Box::pin(async move { Ok(self.admin.set_settings(settings)) })
+    }
+
+    fn create_community_on(&self, name: String, host: Option<String>) -> Fut<'_, Community> {
+        match host {
+            None => self.create_community(name),
+            Some(host) => Box::pin(async move {
+                err(&format!(
+                    "{host} does not host communities for other servers."
+                ))
+            }),
+        }
+    }
+
+    fn creation_check(&self, host: Option<String>) -> Fut<'_, CreationCheck> {
+        Box::pin(async move {
+            Ok(match host {
+                None => CreationCheck {
+                    allowed: true,
+                    note: String::new(),
+                },
+                Some(_) => CreationCheck {
+                    allowed: false,
+                    note: "This server doesn't host communities for other servers.".into(),
+                },
+            })
         })
     }
 

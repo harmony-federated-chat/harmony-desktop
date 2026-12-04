@@ -6,8 +6,9 @@
 //! decrypts, and this module only maps its types to the UI's.
 
 #[cfg(test)]
-mod fedstack;
+mod account;
 #[cfg(test)]
+mod fedstack;
 mod follow;
 mod invite;
 mod keychain;
@@ -35,9 +36,11 @@ use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
 use crate::backend::{
-    Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, Result, SecurityInfo, SessionId, SessionInfo, User, UserId,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, Backend,
+    BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
+    CreationCheck, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
+    OutgoingMessage, Presence, Result, SecurityInfo, SessionId, SessionInfo, SignupLinkInfo, User,
+    UserId,
 };
 use invite::parse_invite;
 pub use keychain::open_profile;
@@ -521,6 +524,293 @@ impl Backend for RealBackend {
                 .report_message(&channel.0, &id.0, &reason, Some(&comment))
                 .await)?;
             Ok(())
+        })
+    }
+
+    fn account_info(&self) -> Fut<'_, AccountInfo> {
+        Box::pin(async move {
+            let me = self.account()?.me().await.map_err(account::bad)?;
+            Ok(AccountInfo {
+                username: me.user.username,
+                name: me.user.display_name,
+                email: me.user.email.unwrap_or_default(),
+                is_admin: me.is_admin,
+                passkeys: me.passkeys.into_iter().map(account::passkey).collect(),
+            })
+        })
+    }
+
+    fn update_profile(&self, name: String, email: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .update_profile(Some(name.trim()), Some(email.trim()))
+                .await
+                .map(drop)
+                .map_err(account::bad)
+        })
+    }
+
+    fn new_device_link(&self) -> Fut<'_, AccessLink> {
+        Box::pin(async move {
+            let link = self
+                .account()?
+                .login_link(Some(15))
+                .await
+                .map_err(account::bad)?;
+            Ok(account::link(link))
+        })
+    }
+
+    fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .remove_passkey(&Self::step_up(), &id)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn manage_passkeys(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let link = self
+                .account()?
+                .login_link(Some(15))
+                .await
+                .map_err(account::bad)?;
+            open_in_browser(&link.url);
+            Ok(())
+        })
+    }
+
+    fn admin_users(&self, search: String) -> Fut<'_, Vec<AdminUser>> {
+        Box::pin(async move {
+            let list = self
+                .account()?
+                .users(search.trim(), 1)
+                .await
+                .map_err(account::bad)?;
+            Ok(list.users.into_iter().map(account::user).collect())
+        })
+    }
+
+    fn admin_user(&self, id: String) -> Fut<'_, AdminUserDetail> {
+        Box::pin(async move {
+            let d = self.account()?.user(&id).await.map_err(account::bad)?;
+            Ok(AdminUserDetail {
+                user: account::user(d.user),
+                passkeys: d.passkeys.into_iter().map(account::passkey).collect(),
+                sessions: d
+                    .sessions
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            r.id,
+                            r.client_hint.unwrap_or_else(|| "Unknown device".to_owned()),
+                            map::millis(r.last_seen_at.saturating_mul(1000)),
+                        )
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    fn admin_create_user(
+        &self,
+        username: String,
+        email: String,
+        name: String,
+    ) -> Fut<'_, AdminUser> {
+        Box::pin(async move {
+            let u = self
+                .account()?
+                .create_user(username.trim(), email.trim(), name.trim())
+                .await
+                .map_err(account::bad)?;
+            Ok(account::user(u))
+        })
+    }
+
+    fn admin_update_user(&self, id: String, name: String, email: String) -> Fut<'_, AdminUser> {
+        Box::pin(async move {
+            let u = self
+                .account()?
+                .update_user(&id, Some(name.trim()), Some(email.trim()))
+                .await
+                .map_err(account::bad)?;
+            Ok(account::user(u))
+        })
+    }
+
+    fn admin_set_disabled(&self, id: String, disabled: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async move {
+            let client = self.account()?;
+            let u = if disabled {
+                client.disable_user(&Self::step_up(), &id).await
+            } else {
+                client.enable_user(&id).await
+            };
+            u.map(account::user).map_err(account::bad)
+        })
+    }
+
+    fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .delete_user(&Self::step_up(), &id)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_login_link(&self, id: String) -> Fut<'_, AccessLink> {
+        Box::pin(async move {
+            let link = self
+                .account()?
+                .user_login_link(&id, Some(60))
+                .await
+                .map_err(account::bad)?;
+            Ok(account::link(link))
+        })
+    }
+
+    fn admin_remove_passkey(&self, id: String, passkey: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .remove_user_passkey(&Self::step_up(), &id, &passkey)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_revoke_sessions(&self, id: String, session: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let client = self.account()?;
+            let prompt = Self::step_up();
+            match session {
+                Some(session) => client.revoke_user_session(&prompt, &id, &session).await,
+                None => client.revoke_user_sessions(&prompt, &id).await.map(drop),
+            }
+            .map_err(account::bad)
+        })
+    }
+
+    fn admin_signup_links(&self) -> Fut<'_, Vec<SignupLinkInfo>> {
+        Box::pin(async move {
+            let links = self.account()?.signup_links().await.map_err(account::bad)?;
+            Ok(links.into_iter().map(account::signup).collect())
+        })
+    }
+
+    fn admin_create_signup_link(&self, hours: u64, uses: u64) -> Fut<'_, SignupLinkInfo> {
+        Box::pin(async move {
+            let l = self
+                .account()?
+                .create_signup_link(hours, uses)
+                .await
+                .map_err(account::bad)?;
+            Ok(account::signup(l))
+        })
+    }
+
+    fn admin_delete_signup_link(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .delete_signup_link(&id)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_settings(&self) -> Fut<'_, AdminSettings> {
+        Box::pin(async move {
+            let s = self.account()?.settings().await.map_err(account::bad)?;
+            Ok(account::settings(s))
+        })
+    }
+
+    fn admin_set_settings(&self, settings: AdminSettings) -> Fut<'_, AdminSettings> {
+        Box::pin(async move {
+            let policy = account::creation_policy(&settings);
+            let signups = if settings.signups {
+                "withToken"
+            } else {
+                "disabled"
+            };
+            let s = self
+                .account()?
+                .set_settings(
+                    Some(signups),
+                    Some(settings.email_login_codes),
+                    Some(&policy),
+                )
+                .await
+                .map_err(account::bad)?;
+            Ok(account::settings(s))
+        })
+    }
+
+    fn create_community_on(&self, name: String, host: Option<String>) -> Fut<'_, Community> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let view = match host.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()) {
+                Some(h) if !h.eq_ignore_ascii_case(&live.domain) => {
+                    sdk(live.client.create_community_on(&h, name.trim()).await)?
+                }
+                _ => sdk(live.client.create_community(name.trim()).await)?,
+            };
+            let c = map::community(&view.community);
+            live.remember_view(view);
+            Ok(c)
+        })
+    }
+
+    fn creation_check(&self, host: Option<String>) -> Fut<'_, CreationCheck> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let allowed = || CreationCheck {
+                allowed: true,
+                note: String::new(),
+            };
+            let host = host.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
+            match host {
+                Some(h) if !h.eq_ignore_ascii_case(&live.domain) => {
+                    let info = match live.client.server_info_on(&h).await {
+                        Ok(info) => info,
+                        Err(e) => {
+                            return Ok(CreationCheck {
+                                allowed: false,
+                                note: format!("Could not reach {h}: {e}"),
+                            });
+                        }
+                    };
+                    Ok(info
+                        .community_creation
+                        .foreign_refusal(&live.domain)
+                        .map_or_else(allowed, |note| CreationCheck {
+                            allowed: false,
+                            note,
+                        }))
+                }
+                _ => {
+                    let info = sdk(live.client.server_info_on(&live.domain).await)?;
+                    if info.community_creation.local != "admins" {
+                        return Ok(allowed());
+                    }
+                    let admin = Self::account_client(&live)?
+                        .me()
+                        .await
+                        .is_ok_and(|m| m.is_admin);
+                    Ok(if admin {
+                        allowed()
+                    } else {
+                        CreationCheck {
+                            allowed: false,
+                            note: "Only administrators of this server can create communities here."
+                                .into(),
+                        }
+                    })
+                }
+            }
         })
     }
 
