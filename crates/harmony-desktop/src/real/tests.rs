@@ -528,3 +528,44 @@ fn files_are_typed_by_their_extension() {
     assert_eq!(mime_of("a.txt"), "text/plain");
     assert_eq!(mime_of("noext"), "application/octet-stream");
 }
+
+#[tokio::test]
+async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice");
+    let (mut bob, _) = world.desktop("bob");
+    alice.sign_in().await;
+    bob.sign_in().await;
+    // Bob's app is closed and started again: its keys come from the file.
+    let old = lock(&bob.backend.live).take().unwrap();
+    old.shutdown();
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let channel = general(&detail);
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    alice
+        .backend
+        .send_message(OutgoingMessage {
+            channel,
+            client_id: MessageId::new("l1"),
+            content: "after the restart".into(),
+            reply_to: None,
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    bob.expect_message("after the restart").await;
+}

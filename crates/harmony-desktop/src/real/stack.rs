@@ -34,7 +34,7 @@ fn out(channel: &ChannelId, id: &str, text: &str) -> OutgoingMessage {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs a running stack: scripts/desktop-smoke.sh"]
 async fn two_profiles_chat_on_the_real_stack() {
     let server = var("HARMONY_STACK_SERVER");
@@ -67,18 +67,20 @@ async fn two_profiles_chat_on_the_real_stack() {
         ))
         .await
         .unwrap();
+    let mut seen = Vec::new();
     let got = tokio::time::timeout(Duration::from_secs(40), async {
         while let Some(e) = bob_events.next().await {
-            if let Event::MessageNew(m) | Event::MessageReplaced(m) = e
+            if let Event::MessageNew(m) | Event::MessageReplaced(m) = &e
                 && m.content.starts_with("Hello Bob")
             {
-                return m;
+                return m.clone();
             }
+            seen.push(format!("{e:?}").chars().take(200).collect::<String>());
         }
         panic!("the event stream ended");
     })
     .await
-    .expect("bob never saw alice's message");
+    .unwrap_or_else(|_| panic!("bob never saw alice's message; events: {seen:#?}"));
     assert_eq!(got.delivery, Delivery::Sent);
     let reply = bob
         .send_message(OutgoingMessage {

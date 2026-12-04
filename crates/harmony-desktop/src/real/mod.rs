@@ -173,6 +173,7 @@ impl RealBackend {
         let http_resolver = self.resolver.is_none().then(|| {
             harmony_client::certs::HttpCertResolver::new(http.clone())
                 .with_server(&domain, &saved.server)
+                .blocking()
         });
         let resolver: Arc<dyn CertResolver + Send + Sync> = match (&self.resolver, &http_resolver) {
             (Some(r), _) => Arc::clone(r),
