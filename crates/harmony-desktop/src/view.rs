@@ -965,7 +965,7 @@ fn message<'a>(
     }
     mouse_area(layered)
         .on_enter(Msg::Hover(Some(m.id.clone())))
-        .on_exit(Msg::Hover(None))
+        .on_exit(Msg::Unhover(m.id.clone()))
         .into()
 }
 
