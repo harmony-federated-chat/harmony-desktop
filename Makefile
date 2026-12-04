@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
+.PHONY: dev-image fmt lint test test-db build check-windows image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -102,4 +102,9 @@ desktop:
 interop:
 	$(RUN) sh -ec 'cd interop/polyproto-rs && cargo test $(INTEROP_ARGS)'
 
-check: lint test test-db build
+# Portability: the clients must still compile for Windows (mingw, no Windows SDK needed).
+# macOS can't be checked here (no Apple SDK); see docs/portability.md.
+check-windows:
+	$(RUN) cargo check -p harmony-desktop -p harmony-client --target x86_64-pc-windows-gnu
+
+check: lint test test-db build check-windows

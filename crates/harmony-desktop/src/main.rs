@@ -64,8 +64,9 @@ const HELP: &str = "harmony-desktop [--profile NAME] [--server URL] [--mock]
                    profile (key, ID-Cert) and exit. For scripts that did the browser step
   --mock           use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)
 
-Sessions are kept in $XDG_DATA_HOME/harmony-desktop/<profile>/, encrypted with a key from the
-system keychain (Secret Service: KWallet, GNOME Keyring). Without one they are stored as files
+Sessions are kept in <data folder>/harmony-desktop/<profile>/ ($XDG_DATA_HOME on Linux), encrypted
+with a key from the system keychain (Secret Service: KWallet, GNOME Keyring; Keychain on macOS;
+Credential Manager on Windows). Without one they are stored as files
 readable by you only, with a warning; HARMONY_KEYCHAIN=off skips the keychain on purpose. To trust a private certificate
 authority (make fed-up), set HARMONY_EXTRA_CA_FILE to its PEM file.";
 
@@ -179,14 +180,25 @@ fn main() -> iced::Result {
     .window(window::Settings {
         size: Size::new(1280.0, 800.0),
         min_size: Some(Size::new(760.0, 480.0)),
-        platform_specific: window::settings::PlatformSpecific {
-            application_id: "harmony-desktop".to_owned(),
-            ..Default::default()
-        },
+        platform_specific: platform_window_settings(),
         ..window::Settings::default()
     })
     .antialiasing(true)
     .run()
+}
+
+/// The window class (the Wayland app id) that desktop entries match; other platforms have none.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_window_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific {
+        application_id: "harmony-desktop".to_owned(),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn platform_window_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific::default()
 }
 
 #[cfg(test)]

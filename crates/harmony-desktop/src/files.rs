@@ -182,27 +182,14 @@ pub fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Pa
 
 /// Where files are saved: the user's Downloads folder.
 pub fn downloads_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let from_xdg = std::process::Command::new("xdg-user-dir")
-        .arg("DOWNLOAD")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| PathBuf::from(s.trim()))
-        .filter(|p| p.is_absolute() && p != &home);
-    from_xdg.unwrap_or_else(|| home.join("Downloads"))
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Starts the system's opener for a saved file. Never waits for it.
 pub fn open_file(path: &Path) -> Result<(), String> {
-    std::process::Command::new("xdg-open")
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("Cannot open the file ({e}). Is xdg-open installed?"))
+    open::that_detached(path).map_err(|e| format!("Cannot open the file ({e})."))
 }
 
 /// Writes `bytes` to a new file in `dir` and returns its path.

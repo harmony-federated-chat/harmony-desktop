@@ -187,12 +187,16 @@ impl FilePicker for FixedPicker {
     }
 }
 
-/// The real dialogs, through the XDG desktop portal.
+/// The real dialogs: the XDG desktop portal on Linux, the native dialogs elsewhere.
 pub struct PortalPicker;
 
 /// Whether a session bus is there to reach the portal on. Without it the portal call would
 /// silently answer "cancelled", and the user would never learn why nothing opened.
 fn portal_reachable() -> bool {
+    // Windows and macOS have native dialogs and no portal.
+    if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
+        return true;
+    }
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty()) {
         return true;
     }
