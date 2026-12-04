@@ -185,7 +185,7 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     read_all(&alice2, &channel, 2).await;
     alice2.logout().await.unwrap();
     let (alice3, _) = desktop(&root, "alice3", &server).await;
-    let mut alice3_events = alice3.events();
+    let mut new_device_events = alice3.events();
 
     let link = alice.create_invite(club.id.clone()).await.unwrap().code;
     bob.accept_invite(link).await.unwrap();
@@ -216,18 +216,24 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
         .map(|m| m.id.0.clone())
         .collect();
     while !unread.is_empty() {
-        let id = wait_for(&mut bob_events, "history keys for the old messages", 60, |e| {
-            match e {
+        let id = wait_for(
+            &mut bob_events,
+            "history keys for the old messages",
+            60,
+            |e| match e {
                 Event::MessageReplaced(m) if unread.contains(&m.id.0) => Some(m.id.0.clone()),
                 _ => None,
-            }
-        })
+            },
+        )
         .await;
         unread.remove(&id);
     }
 
     // The new device of alice, who joined while the signed-out one was still a leaf, reads too.
-    let page = alice3.load_messages(channel.clone(), None, 50).await.unwrap();
+    let page = alice3
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
     let mut unread: std::collections::HashSet<String> = page
         .messages
         .iter()
@@ -235,12 +241,15 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
         .map(|m| m.id.0.clone())
         .collect();
     while !unread.is_empty() {
-        let id = wait_for(&mut alice3_events, "history keys for alice's new device", 60, |e| {
-            match e {
+        let id = wait_for(
+            &mut new_device_events,
+            "history keys for alice's new device",
+            60,
+            |e| match e {
                 Event::MessageReplaced(m) if unread.contains(&m.id.0) => Some(m.id.0.clone()),
                 _ => None,
-            }
-        })
+            },
+        )
         .await;
         unread.remove(&id);
     }
@@ -268,9 +277,15 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
 async fn read_all(backend: &RealBackend, channel: &ChannelId, count: usize) {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let page = backend.load_messages(channel.clone(), None, 50).await.unwrap();
+            let page = backend
+                .load_messages(channel.clone(), None, 50)
+                .await
+                .unwrap();
             if page.messages.len() == count
-                && page.messages.iter().all(|m| m.content.starts_with("before"))
+                && page
+                    .messages
+                    .iter()
+                    .all(|m| m.content.starts_with("before"))
             {
                 return;
             }
