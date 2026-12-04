@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, Message, MessageId, MessagePage, Millis,
-    OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId,
+    OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
 };
+use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
 pub const GROUP_WINDOW_MS: Millis = 7 * 60_000;
@@ -136,6 +137,22 @@ impl Timeline {
         self.loaded = true;
     }
 
+    /// Merges the newest page of a channel that was listed again (after a reconnect, say):
+    /// messages already shown are refreshed, missed ones are added in time order, and the
+    /// older history and messages still being sent stay as they were.
+    pub fn merge_recent(&mut self, page: MessagePage) {
+        let (pending, mut shown): (Vec<Message>, Vec<Message>) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .partition(|m| m.delivery == Delivery::Sending);
+        shown.retain(|m| !page.messages.iter().any(|p| p.id == m.id));
+        shown.extend(page.messages);
+        // A stable sort keeps the server's order for messages of the same millisecond.
+        shown.sort_by_key(|m| m.timestamp);
+        shown.extend(pending);
+        self.messages = shown;
+        self.loaded = true;
+    }
+
     /// Returns the id to page before, or `None` if nothing should be requested now.
     pub fn begin_load_older(&mut self) -> Option<MessageId> {
         if !self.loaded || !self.has_more || self.loading_older {
@@ -249,6 +266,10 @@ impl Timeline {
         let pos = m.reactions.iter().position(|r| r.emoji == emoji);
         match (pos, added) {
             (Some(i), true) if !m.reactions[i].users.contains(user) => {
+                // A reactor we could not name yet is now known: it was one of the unnamed.
+                if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
+                    m.reactions[i].users.remove(p);
+                }
                 m.reactions[i].users.push(user.clone());
                 true
             }
@@ -266,7 +287,32 @@ impl Timeline {
                 }
                 true
             }
+            // Somebody we never named took their reaction back.
+            (Some(i), false) if m.reactions[i].unresolved() => {
+                if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
+                    m.reactions[i].users.remove(p);
+                }
+                if m.reactions[i].users.is_empty() {
+                    m.reactions.remove(i);
+                }
+                true
+            }
             _ => false,
+        }
+    }
+
+    /// Replaces a reaction's users with the full list fetched from the host.
+    pub fn set_reactors(&mut self, id: &MessageId, emoji: &str, users: Vec<UserId>) {
+        if users.is_empty() {
+            return;
+        }
+        if let Some(r) = self
+            .messages
+            .iter_mut()
+            .find(|m| &m.id == id)
+            .and_then(|m| m.reactions.iter_mut().find(|r| r.emoji == emoji))
+        {
+            r.users = users;
         }
     }
 
@@ -316,6 +362,10 @@ pub enum Effect {
     },
     LoadCommunity(CommunityId),
     LoadDms,
+    /// List the newest messages of a channel again and merge them into what is shown.
+    CatchUp {
+        channel: ChannelId,
+    },
     MarkRead {
         channel: ChannelId,
         up_to: MessageId,
@@ -383,6 +433,30 @@ impl Chat {
         }
     }
 
+    /// Forgets a community this account is no longer in. If it was open, moves on to the next
+    /// community, or to the first conversation.
+    pub fn remove_community(&mut self, id: &CommunityId) -> Vec<Effect> {
+        let was_open = self.current_community() == Some(id);
+        self.communities.retain(|c| &c.id != id);
+        self.last_channel.remove(id);
+        if let Some(d) = self.details.remove(id) {
+            for ch in d.categories.iter().flat_map(|c| c.channels.iter()) {
+                self.timelines.remove(&ch.id);
+            }
+        }
+        if !was_open {
+            return vec![];
+        }
+        if let Some(next) = self.communities.first().map(|c| c.id.clone()) {
+            return self.select_community(&next);
+        }
+        self.go_home();
+        match self.dms.first().map(|d| d.id.clone()) {
+            Some(dm) => self.select_dm(&dm),
+            None => vec![],
+        }
+    }
+
     pub fn set_detail(&mut self, detail: CommunityDetail) {
         for u in &detail.users {
             self.users.insert(u.id.clone(), u.clone());
@@ -424,6 +498,95 @@ impl Chat {
         if !self.dms.iter().any(|d| d.id == dm.id) {
             self.dms.insert(0, dm);
         }
+    }
+
+    /// Names the users of a reaction after they were fetched, and keeps them for later.
+    pub fn set_reactors(
+        &mut self,
+        channel: &ChannelId,
+        id: &MessageId,
+        emoji: &str,
+        who: Vec<User>,
+    ) {
+        for u in &who {
+            self.users.insert(u.id.clone(), u.clone());
+        }
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.set_reactors(id, emoji, who.into_iter().map(|u| u.id).collect());
+        }
+    }
+
+    /// "You, Ada and 2 others": who reacted, for a tooltip.
+    pub fn reactor_names(&self, r: &Reaction) -> String {
+        let mut names: Vec<String> = vec![];
+        let mut unnamed = 0;
+        for u in &r.users {
+            if *u == self.me.id {
+                names.insert(0, "You".to_owned());
+            } else if is_placeholder(u) {
+                unnamed += 1;
+            } else {
+                names.push(self.user_name(u));
+            }
+        }
+        match (names.as_slice(), unnamed) {
+            ([], 0) => String::new(),
+            ([], n) => format!("{n} {}", if n == 1 { "person" } else { "people" }),
+            (all, 0) if all.len() == 1 => all[0].clone(),
+            (all, 0) => format!(
+                "{} and {}",
+                all[..all.len() - 1].join(", "),
+                all[all.len() - 1]
+            ),
+            (all, n) => format!(
+                "{} and {n} other{}",
+                all.join(", "),
+                if n == 1 { "" } else { "s" }
+            ),
+        }
+    }
+
+    /// People who can be mentioned where the user is: the members of the open community, or
+    /// the other people of the open conversation. Names starting with `query` come first.
+    pub fn mention_candidates(&self, query: &str) -> Vec<Mentionable> {
+        let people: Vec<Mentionable> = self.mentionables();
+        richtext::suggestions(query, &people, 6)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn mentionables(&self) -> Vec<Mentionable> {
+        let users: Vec<&User> = match &self.nav {
+            Nav::Channel(g, _) => self
+                .details
+                .get(g)
+                .map(|d| d.users.iter().collect())
+                .unwrap_or_default(),
+            Nav::Dm(c) => self
+                .dm(c)
+                .map(|d| d.participants.iter().collect())
+                .unwrap_or_default(),
+            Nav::Home => vec![],
+        };
+        users
+            .into_iter()
+            .filter(|u| u.id != self.me.id)
+            .map(|u| Mentionable {
+                id: u.id.clone(),
+                name: u.name.clone(),
+            })
+            .collect()
+    }
+
+    /// Message text for editing: `<@fid>` shown as `@Name`.
+    pub fn mention_text(&self, content: &str) -> String {
+        richtext::to_display(content, |u| self.users.get(u).map(|x| x.name.clone()))
+    }
+
+    /// Turns what was typed into the text to send and who it mentions.
+    pub fn resolve_mentions(&self, text: &str) -> richtext::Resolved {
+        richtext::resolve(text, &self.mentionables())
     }
 
     // -- lookups --
@@ -635,7 +798,8 @@ impl Chat {
         now: Millis,
     ) -> Option<OutgoingMessage> {
         let channel = self.current_channel()?.clone();
-        let content = text.trim().to_owned();
+        let resolved = self.resolve_mentions(text.trim());
+        let content = resolved.text;
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
@@ -671,6 +835,8 @@ impl Chat {
             content,
             reply_to,
             attachments,
+            mentions: resolved.users,
+            everyone: resolved.everyone,
         })
     }
 
@@ -702,12 +868,15 @@ impl Chat {
         let tl = self.timelines.get_mut(channel)?;
         let m = tl.get(client_id)?.clone();
         tl.restart_send(client_id);
+        let (mentions, everyone) = richtext::mentions_in(&m.content);
         Some(OutgoingMessage {
             channel: channel.clone(),
             client_id: client_id.clone(),
             content: m.content,
             reply_to: m.reply_to.map(|r| r.id),
             attachments: m.attachments,
+            mentions,
+            everyone,
         })
     }
 
@@ -825,10 +994,52 @@ impl Chat {
                 vec![]
             }
             Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
+            Event::CommunityRemoved(id) => self.remove_community(&id),
+            Event::Resync => self.resync(),
             Event::DmsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_) | Event::SessionEnded(_) => vec![],
         }
+    }
+
+    /// After a reconnect: list the open channel and every channel already loaded again.
+    fn resync(&self) -> Vec<Effect> {
+        let mut channels: Vec<ChannelId> = self
+            .timelines
+            .iter()
+            .filter(|(_, t)| t.loaded)
+            .map(|(c, _)| c.clone())
+            .collect();
+        channels.sort();
+        if let Some(cur) = self.current_channel() {
+            channels.retain(|c| c != cur);
+            channels.insert(0, cur.clone());
+        }
+        channels.truncate(8);
+        channels
+            .into_iter()
+            .map(|channel| Effect::CatchUp { channel })
+            .collect()
+    }
+
+    /// The result of [`Effect::CatchUp`].
+    pub fn on_caught_up(&mut self, channel: &ChannelId, page: MessagePage) -> Vec<Effect> {
+        let tl = self.timelines.entry(channel.clone()).or_default();
+        tl.merge_recent(page);
+        if self.current_channel() == Some(channel) {
+            if let Some(last) = self.timelines[channel]
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.delivery != Delivery::Sending)
+            {
+                return vec![Effect::MarkRead {
+                    channel: channel.clone(),
+                    up_to: last.id.clone(),
+                }];
+            }
+        }
+        vec![]
     }
 
     fn incoming(&mut self, m: Message) -> Vec<Effect> {
@@ -838,7 +1049,9 @@ impl Chat {
         let channel = m.channel.clone();
         let mine = m.author == self.me.id;
         let viewing = self.current_channel() == Some(&channel);
-        let mention = !mine && m.content.contains(&format!("@{}", self.me.name));
+        let mention = !mine
+            && (richtext::mentions_user(&m.content, &self.me.id)
+                || m.content.contains(&format!("@{}", self.me.name)));
         let id = m.id.clone();
         if let Some(tl) = self.timelines.get_mut(&channel) {
             if !tl.push_incoming(m) {

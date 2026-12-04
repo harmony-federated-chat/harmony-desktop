@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build image smoke desktop-smoke desktop-fed-smoke check desktop fed-up fed-down fed-smoke
+.PHONY: dev-image fmt lint test test-db build image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -96,5 +96,10 @@ fed-smoke:
 desktop:
 	mkdir -p dist
 	$(RUN) sh -ec 'cargo build --release -p harmony-desktop && cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/'
+
+# Interop tests against the polyproto-rs reference SDK (crate outside the workspace, its own
+# lockfile; fetches crates from crates.io). Not part of `check`.
+interop:
+	$(RUN) sh -ec 'cd interop/polyproto-rs && cargo test $(INTEROP_ARGS)'
 
 check: lint test test-db build

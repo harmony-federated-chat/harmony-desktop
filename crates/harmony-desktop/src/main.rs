@@ -22,8 +22,11 @@
 
 mod app;
 mod backend;
+mod files;
+mod fonts;
 mod mock;
 mod real;
+mod richtext;
 mod state;
 mod theme;
 mod view;
@@ -154,6 +157,7 @@ fn main() -> iced::Result {
         App::update,
         view::view,
     )
+    .font(fonts::TWEMOJI_BYTES)
     .title(App::title)
     .theme(App::theme)
     .subscription(App::subscription)

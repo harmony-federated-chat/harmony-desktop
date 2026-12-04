@@ -4,6 +4,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Test-only crate with its own workspace and lockfile; see `make interop`.
+exclude = ["interop"]
 
 [workspace.package]
 version = "0.0.0"

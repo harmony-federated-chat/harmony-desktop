@@ -3,14 +3,19 @@
 
 //! Rendering. Pure functions from [`App`] to widgets; no logic worth unit tests lives here.
 
+use iced::advanced::text::Highlighter;
+use iced::widget::text::Span;
 use iced::widget::{
-    Column, Row, button, center, column, container, mouse_area, opaque, row, rule, scrollable,
-    space, stack, text, text_editor, text_input, toggler,
+    Column, Row, button, center, column, container, image, mouse_area, opaque, rich_text, row,
+    rule, scrollable, space, span, stack, text, text_editor, text_input, toggler, tooltip,
 };
-use iced::{Alignment, Color, Element, Font, Length, Padding, font};
+use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, font};
 
 use crate::app::{App, Dialog, Form, Login, Msg, Screen, SettingsTab, TIMELINE, initials};
-use crate::backend::{ChannelId, CommunityId, Delivery, Message, Presence, UserId};
+use crate::backend::{Attachment, ChannelId, CommunityId, Delivery, Message, Presence, UserId};
+use crate::files::{self, Preview, Save};
+use crate::fonts::EMOJI;
+use crate::richtext::{self, Token};
 use crate::state::{
     Chat, Item, Nav, format_ago, format_day, format_time, group_messages, typing_text,
 };
@@ -61,6 +66,73 @@ pub fn view(app: &App) -> El<'_> {
         );
     }
     stack(layers).into()
+}
+
+// ---- text with emoji and mentions ----
+
+/// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are
+/// highlighted (more strongly when they are of the viewer); text without either is plain.
+fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, accent: Color) -> El<'a> {
+    let tokens = richtext::tokenize(content);
+    if tokens.iter().all(|t| matches!(t, Token::Text(_))) {
+        return text(content.to_owned()).size(size).color(color).into();
+    }
+    let mention = |label: String, mine: bool| -> Span<'a, (), Font> {
+        span(label)
+            .color(if mine { theme::TEXT } else { accent })
+            .background(iced::Background::Color(theme::with_alpha(
+                accent,
+                if mine { 0.45 } else { 0.2 },
+            )))
+            .border(iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            })
+            .padding([0, 2])
+    };
+    let spans: Vec<Span<'a, (), Font>> = tokens
+        .into_iter()
+        .map(|t| match t {
+            Token::Text(t) => span(t).color(color),
+            Token::Emoji(e) => span(e).font(EMOJI),
+            Token::Mention(u) => {
+                let mine = u == chat.me.id;
+                mention(format!("@{}", chat.user_name(&u)), mine)
+            }
+            Token::Everyone => mention("@everyone".to_owned(), true),
+        })
+        .collect();
+    rich_text::<(), Msg, _, _>(spans).size(size).into()
+}
+
+/// Draws the emoji of the composer in the emoji font.
+struct EmojiHighlighter {
+    line: usize,
+}
+
+impl Highlighter for EmojiHighlighter {
+    type Settings = ();
+    type Highlight = ();
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, ())>;
+
+    fn new((): &()) -> Self {
+        Self { line: 0 }
+    }
+    fn update(&mut self, (): &()) {}
+    fn change_line(&mut self, line: usize) {
+        self.line = self.line.min(line);
+    }
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.line += 1;
+        richtext::emoji_ranges(line)
+            .into_iter()
+            .map(|r| (r, ()))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+    fn current_line(&self) -> usize {
+        self.line
+    }
 }
 
 // ---- small pieces ----
@@ -733,7 +805,7 @@ fn message<'a>(
             } else {
                 theme::TEXT
             };
-            let mut line = row![text(m.content.as_str()).size(14).color(color)];
+            let mut line = row![rich(chat, &m.content, 14.0, color, accent)];
             if m.edited && !header {
                 line = line.push(text(" (edited)").size(11).color(theme::TEXT_FAINT));
             }
@@ -757,52 +829,73 @@ fn message<'a>(
         );
     }
     if !m.attachments.is_empty() {
+        let mut items = Column::new().spacing(6);
         let mut chips = Row::new().spacing(6);
         for a in &m.attachments {
-            chips = chips.push(
-                container(
-                    row![
-                        text(a.name.as_str()).size(13),
-                        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT)
-                    ]
-                    .spacing(8),
-                )
-                .padding([6, 10])
-                .style(theme::chip),
-            );
+            if files::is_image(&a.mime) && !a.id.is_empty() {
+                items = items.push(image_attachment(app, a));
+            } else {
+                chips = chips.push(file_chip(app, a, accent));
+            }
         }
-        body = body.push(chips.wrap());
+        body = body.push(items).push(chips.wrap());
     }
     if !m.reactions.is_empty() {
         let mut rs = Row::new().spacing(6);
         for r in &m.reactions {
             let mine = r.users.contains(&chat.me.id);
-            rs = rs.push(
-                button(text(format!("{} {}", r.emoji, r.users.len())).size(12))
-                    .padding([2, 8])
-                    .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
-                    .style(move |_, status| {
-                        let hot = matches!(status, button::Status::Hovered);
-                        iced::widget::button::Style {
-                            background: Some(
-                                if mine {
-                                    theme::with_alpha(accent, 0.22)
-                                } else if hot {
-                                    theme::BG_SELECTED
-                                } else {
-                                    theme::BG_RAISED
-                                }
-                                .into(),
-                            ),
-                            text_color: theme::TEXT,
-                            border: iced::Border {
-                                color: if mine { accent } else { theme::BG_RAISED },
-                                width: 1.0,
-                                radius: 10.0.into(),
-                            },
-                            ..iced::widget::button::Style::default()
+            let chip = button(
+                rich_text::<(), Msg, _, _>([
+                    span(r.emoji.clone()).font(EMOJI),
+                    span(format!(" {}", r.users.len())),
+                ])
+                .size(13),
+            )
+            .padding([2, 8])
+            .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
+            .style(move |_, status| {
+                let hot = matches!(status, button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if mine {
+                            theme::with_alpha(accent, 0.22)
+                        } else if hot {
+                            theme::BG_SELECTED
+                        } else {
+                            theme::BG_RAISED
                         }
-                    }),
+                        .into(),
+                    ),
+                    text_color: theme::TEXT,
+                    border: iced::Border {
+                        color: if mine { accent } else { theme::BG_RAISED },
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..iced::widget::button::Style::default()
+                }
+            });
+            let who = chat.reactor_names(r);
+            let tip = container(if who.is_empty() {
+                text("Nobody").size(12).into()
+            } else {
+                rich(
+                    chat,
+                    &format!("{who} reacted with {}", r.emoji),
+                    12.0,
+                    theme::TEXT,
+                    accent,
+                )
+            })
+            .padding([4, 8])
+            .style(theme::card);
+            rs = rs.push(
+                tooltip(
+                    mouse_area(chip).on_enter(Msg::ReactionHover(m.id.clone(), r.emoji.clone())),
+                    tip,
+                    tooltip::Position::Top,
+                )
+                .gap(4),
             );
         }
         body = body.push(rs.wrap());
@@ -868,11 +961,112 @@ fn message<'a>(
         .into()
 }
 
+/// A picture in the timeline: a thumbnail that opens full size.
+fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
+    match app.files.preview(&a.id) {
+        Some(Preview::Ready(handle)) => button(
+            image(handle.clone())
+                .width(Length::Shrink)
+                .height(Length::Shrink)
+                .content_fit(ContentFit::ScaleDown)
+                .border_radius(8.0),
+        )
+        .padding(0)
+        .on_press(Msg::ViewImage(a.clone()))
+        .style(theme::flat(false, 8.0))
+        .into(),
+        Some(Preview::Failed(e)) => container(
+            column![
+                text(a.name.as_str()).size(13),
+                text(format!("Could not load the picture: {e}"))
+                    .size(12)
+                    .color(theme::DANGER),
+                button(text("Try again").size(12))
+                    .padding([2, 8])
+                    .on_press(Msg::ViewImage(a.clone()))
+                    .style(theme::secondary),
+            ]
+            .spacing(4),
+        )
+        .padding([6, 10])
+        .style(theme::chip)
+        .into(),
+        // Not asked for (too large, or not yet) or on its way.
+        other => {
+            let loading = matches!(other, Some(Preview::Loading));
+            container(
+                row![
+                    text(a.name.as_str()).size(13),
+                    text(human_size(a.size)).size(11).color(theme::TEXT_FAINT),
+                    if loading {
+                        muted("Loading...").size(12).into()
+                    } else {
+                        El::from(
+                            button(text("Show").size(12))
+                                .padding([2, 8])
+                                .on_press(Msg::ViewImage(a.clone()))
+                                .style(theme::secondary),
+                        )
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .style(theme::chip)
+            .into()
+        }
+    }
+}
+
+/// A file with Save (to the Downloads folder) and, once saved, Open.
+fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> El<'a> {
+    let mut r = row![
+        text(a.name.as_str()).size(13),
+        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let state = app.files.save(&a.id);
+    if !a.id.is_empty() {
+        let save = |label: &'static str| {
+            button(text(label).size(12))
+                .padding([2, 8])
+                .on_press(Msg::SaveFile(a.clone()))
+                .style(theme::secondary)
+        };
+        match state {
+            None => r = r.push(save("Save")),
+            Some(Save::Saving) => r = r.push(muted("Downloading...").size(12)),
+            Some(Save::Saved(path)) => {
+                r = r
+                    .push(
+                        button(text("Open").size(12))
+                            .padding([2, 8])
+                            .on_press(Msg::OpenFile(path.clone()))
+                            .style(theme::primary(accent)),
+                    )
+                    .push(
+                        text(format!("Saved to {}", path.display()))
+                            .size(11)
+                            .color(theme::TEXT_FAINT),
+                    );
+            }
+            Some(Save::Failed(e)) => {
+                r = r
+                    .push(text(format!("Failed: {e}")).size(11).color(theme::DANGER))
+                    .push(save("Try again"));
+            }
+        }
+    }
+    container(r).padding([6, 10]).style(theme::chip).into()
+}
+
 fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
     let mut r = Row::new().spacing(2);
-    for e in ["+1", "★", "✓", "☺"] {
+    for e in ["👍", "❤️", "😂", "🎉", "😮", "😢"] {
         r = r.push(
-            button(text(e).size(13))
+            button(text(e).size(13).font(EMOJI))
                 .padding([3, 6])
                 .on_press(Msg::React(m.id.clone(), e.to_owned()))
                 .style(theme::flat(false, 6.0)),
@@ -1008,6 +1202,36 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         ),
         Nav::Home => String::new(),
     };
+    // The suggestions float over the timeline (a stack layer, not a column child): changing the
+    // column's children made the editor lose its focus.
+    let suggestions: El<'a> = if let Some(pop) = &app.mention {
+        let mut list = Column::new().spacing(2);
+        for (i, c) in pop.candidates.iter().enumerate() {
+            list = list.push(
+                button(
+                    row![
+                        avatar(&c.name, &c.id.0, 22.0, None),
+                        text(c.name.as_str()).size(13),
+                        text(c.id.0.as_str()).size(11).color(theme::TEXT_FAINT),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press(Msg::MentionPick(i))
+                .style(theme::flat(i == pop.selected, 6.0)),
+            );
+        }
+        container(list)
+            .padding(4)
+            .width(320)
+            .style(theme::card)
+            .into()
+    } else {
+        space::vertical().height(0).into()
+    };
+    let popup_open = app.mention.as_ref().map(|p| p.selected);
     let editor = text_editor(&app.composer)
         .id("composer")
         .placeholder(placeholder)
@@ -1016,10 +1240,21 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         .min_height(44)
         .max_height(180)
         .padding(12)
-        .key_binding(|kp| {
+        .highlight_with::<EmojiHighlighter>((), |(), _| iced::advanced::text::highlighter::Format {
+            color: None,
+            font: Some(EMOJI),
+        })
+        .key_binding(move |kp| {
             use iced::keyboard::{Key, key::Named};
             use text_editor::Binding;
             match kp.key.as_ref() {
+                // With suggestions open, these pick or move through them.
+                Key::Named(Named::Enter | Named::Tab) if popup_open.is_some() => {
+                    Some(Binding::Custom(Msg::MentionPick(popup_open.unwrap_or(0))))
+                }
+                Key::Named(Named::ArrowUp | Named::ArrowDown) if popup_open.is_some() => {
+                    Some(Binding::Sequence(vec![]))
+                }
                 Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
                 Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
                 Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
@@ -1034,12 +1269,20 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         )
         .padding([2, 4]),
     );
-    container(col.width(Length::Fill))
+    let base = container(col.width(Length::Fill)).padding(Padding {
+        bottom: 8.0,
+        ..Padding::ZERO
+    });
+    let layer = container(suggestions)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
         .padding(Padding {
-            bottom: 8.0,
+            left: 16.0,
+            bottom: 112.0,
             ..Padding::ZERO
-        })
-        .into()
+        });
+    stack![base, layer].into()
 }
 
 // ---- members ----
@@ -1243,6 +1486,78 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::Image(a) => {
+            let picture: El<'a> = match app.files.preview(&a.id) {
+                Some(Preview::Ready(h)) => image(h.clone())
+                    .content_fit(ContentFit::ScaleDown)
+                    .width(Length::Shrink)
+                    .height(Length::Shrink)
+                    .into(),
+                Some(Preview::Failed(e)) => text(format!("Could not load the picture: {e}"))
+                    .color(theme::DANGER)
+                    .into(),
+                _ => muted("Loading...").into(),
+            };
+            let save: El<'a> = match app.files.save(&a.id) {
+                Some(Save::Saved(p)) => row![
+                    button(text("Open"))
+                        .padding([6, 14])
+                        .on_press(Msg::OpenFile(p.clone()))
+                        .style(theme::primary(accent)),
+                    muted(format!("Saved to {}", p.display())).size(12),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .into(),
+                Some(Save::Saving) => muted("Downloading...").into(),
+                other => {
+                    let mut r = row![
+                        button(text("Save"))
+                            .padding([6, 14])
+                            .on_press(Msg::SaveFile(a.clone()))
+                            .style(theme::secondary)
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+                    if let Some(Save::Failed(e)) = other {
+                        r = r.push(text(e.as_str()).size(12).color(theme::DANGER));
+                    }
+                    r.into()
+                }
+            };
+            opaque(
+                mouse_area(
+                    container(center(opaque(
+                        container(
+                            column![
+                                container(picture).center_x(Length::Fill).max_height(520),
+                                row![
+                                    text(a.name.as_str()).font(BOLD),
+                                    muted(human_size(a.size)).size(12),
+                                    space::horizontal(),
+                                    save,
+                                    button(text("Close"))
+                                        .padding([6, 14])
+                                        .on_press(Msg::CloseDialog)
+                                        .style(theme::flat(false, 8.0)),
+                                ]
+                                .spacing(12)
+                                .align_y(Alignment::Center),
+                            ]
+                            .spacing(12),
+                        )
+                        .padding(16)
+                        .max_width(900)
+                        .max_height(640)
+                        .style(theme::card),
+                    )))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::scrim),
+                )
+                .on_press(Msg::CloseDialog),
+            )
+        }
         Dialog::Switcher { query, selected } => {
             let hits = chat.switcher_results(query);
             let mut list = Column::new().spacing(2);

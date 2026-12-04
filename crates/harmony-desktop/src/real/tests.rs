@@ -22,8 +22,10 @@ use harmony_server::{AppState, Config};
 use iced::futures::StreamExt as _;
 use iced::futures::stream::BoxStream;
 
+use super::follow::follow;
 use super::*;
 use crate::backend::{Delivery, Event};
+use crate::state::{Chat, Nav};
 
 const DOMAIN: &str = "example.org";
 const WAIT: Duration = Duration::from_secs(40);
@@ -311,6 +313,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "hello bob".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -329,6 +333,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "hi alice".into(),
             reply_to: Some(got.id.clone()),
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -402,6 +408,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "see file".into(),
             reply_to: None,
             attachments: vec![file],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -460,6 +468,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "psst".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -480,6 +490,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "pssst".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -564,8 +576,212 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
             content: "after the restart".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
     bob.expect_message("after the restart").await;
+}
+
+/// The group of the member list that `user` is in.
+fn list_group(chat: &Chat, community: &CommunityId, user: &str) -> Option<String> {
+    chat.member_groups(community)
+        .into_iter()
+        .find(|g| g.members.iter().any(|m| m.0 == user))
+        .map(|g| g.title)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn members_files_reactions_and_mentions_reach_the_ui_state() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice");
+    let (mut bob, bob_fid) = world.desktop("bob");
+    let (mut carol, carol_fid) = world.desktop("carol");
+    let a_me = alice.sign_in().await;
+    let b_me = bob.sign_in().await;
+    carol.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let channel = general(&detail);
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link.clone()).await.unwrap();
+    alice
+        .expect("bob joining", |e| {
+            matches!(e, Event::CommunityChanged(_)).then_some(())
+        })
+        .await;
+    alice.backend.focus(Some(club.id.clone()));
+    bob.backend.focus(Some(club.id.clone()));
+
+    // Alice's member list follows Bob's status, live and without reloading.
+    let mut chat = Chat::new(a_me);
+    chat.set_communities(alice.backend.list_communities().await.unwrap());
+    chat.set_detail(
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let mut events = alice.events.take().unwrap();
+    let bob_group = |chat: &Chat| list_group(chat, &club.id, &bob_fid);
+    follow(&mut events, &alice.backend, &mut chat, "bob online", |c| {
+        c.presence_of(&UserId::new(&bob_fid)) == Presence::Online
+    })
+    .await;
+    assert_ne!(bob_group(&chat).as_deref(), Some("Offline"));
+    bob.backend.set_presence(Presence::Idle).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "bob idle", |c| {
+        c.presence_of(&UserId::new(&bob_fid)) == Presence::Idle
+    })
+    .await;
+    assert_ne!(bob_group(&chat).as_deref(), Some("Offline"));
+    bob.backend.set_presence(Presence::Offline).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "bob offline", |c| {
+        c.presence_of(&UserId::new(&bob_fid)) == Presence::Offline
+    })
+    .await;
+    assert_eq!(bob_group(&chat).as_deref(), Some("Offline"));
+    bob.backend.set_presence(Presence::Online).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "bob back", |c| {
+        c.presence_of(&UserId::new(&bob_fid)) == Presence::Online
+    })
+    .await;
+    assert_ne!(bob_group(&chat).as_deref(), Some("Offline"));
+
+    // A join shows up in the list, and so does a removal.
+    carol.backend.accept_invite(link).await.unwrap();
+    follow(
+        &mut events,
+        &alice.backend,
+        &mut chat,
+        "carol in the list",
+        |c| list_group(c, &club.id, &carol_fid).is_some(),
+    )
+    .await;
+    let mut carol_chat = Chat::new(carol.backend.live().unwrap().me());
+    carol_chat.set_communities(carol.backend.list_communities().await.unwrap());
+    carol_chat.set_detail(
+        carol
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    carol_chat.select_channel(&club.id, &channel);
+    let mut carol_events = carol.events.take().unwrap();
+    let live = alice.backend.live().unwrap();
+    live.client
+        .kick_member(&club.id.0, &carol_fid)
+        .await
+        .unwrap();
+    follow(
+        &mut events,
+        &alice.backend,
+        &mut chat,
+        "carol out of the list",
+        |c| list_group(c, &club.id, &carol_fid).is_none(),
+    )
+    .await;
+
+    // Carol was removed: her sidebar loses the community and the open channel is left.
+    follow(
+        &mut carol_events,
+        &carol.backend,
+        &mut carol_chat,
+        "carol losing the community",
+        |c| c.communities.is_empty(),
+    )
+    .await;
+    assert_eq!(carol_chat.nav, Nav::Home);
+
+    // A message with a mention and a file. The host gets the cleartext hint (so Bob's unread
+    // mention count rises), and Bob can download and decrypt the file.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, "some notes").unwrap();
+    let file = alice.backend.upload_attachment(path).await.unwrap();
+    alice
+        .backend
+        .send_message(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: MessageId::new("m1"),
+            content: format!("look <@{bob_fid}>"),
+            reply_to: None,
+            attachments: vec![file],
+            mentions: vec![UserId::new(&bob_fid)],
+            everyone: false,
+        })
+        .await
+        .unwrap();
+    let got = bob.expect_message(&format!("look <@{bob_fid}>")).await;
+    let states = bob
+        .backend
+        .live()
+        .unwrap()
+        .client
+        .list_read_states()
+        .await
+        .unwrap();
+    let state = states
+        .iter()
+        .find(|s| s.channel_id == channel.0)
+        .expect("a read state");
+    assert_eq!(state.mention_count, 1, "the host counted the mention hint");
+    let attachment = got.attachments[0].clone();
+    assert!(!attachment.id.is_empty());
+    let bytes = bob
+        .backend
+        .download_attachment(attachment.clone())
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"some notes");
+    let mut unknown = attachment;
+    unknown.id = "no-such-file".into();
+    assert!(bob.backend.download_attachment(unknown).await.is_err());
+
+    // Who reacted: both names come back.
+    for d in [&bob, &alice] {
+        d.backend
+            .set_reaction(channel.clone(), got.id.clone(), "👍".into(), true)
+            .await
+            .unwrap();
+    }
+    let who = alice
+        .backend
+        .reaction_users(channel.clone(), got.id.clone(), "👍".into())
+        .await
+        .unwrap();
+    let mut ids: Vec<String> = who.iter().map(|u| u.id.0.clone()).collect();
+    ids.sort();
+    let mut want = vec![alice_fid.clone(), bob_fid.clone()];
+    want.sort();
+    assert_eq!(ids, want);
+    assert!(
+        who.iter()
+            .all(|u| u.name.starts_with("alice") || u.name.starts_with("bob"))
+    );
+    let _ = b_me;
+
+    // After a reconnect the UI is told to list its channels again.
+    let again = alice
+        .backend
+        .live()
+        .unwrap()
+        .translate(harmony_client::chat::Event::Connected { resumed: false })
+        .await;
+    assert!(again.contains(&Event::Resync), "{again:?}");
 }

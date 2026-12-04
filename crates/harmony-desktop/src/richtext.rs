@@ -1,0 +1,459 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Splits message text into plain text, emoji and mentions, and turns what the user types
+//! (`@Name`) into what the chat spec stores (`<@fid>`, spec §2.9.2) and back.
+//!
+//! Emoji are found here because the text renderer cannot be trusted to pick a colour emoji
+//! font by itself: the view draws them in the bundled font, see `crate::fonts`.
+
+use crate::backend::UserId;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Token {
+    Text(String),
+    Emoji(String),
+    /// `<@fid>`.
+    Mention(UserId),
+    /// `@everyone`.
+    Everyone,
+}
+
+/// Code points that are drawn as emoji without a variation selector.
+fn emoji_presentation(c: char) -> bool {
+    let n = u32::from(c);
+    matches!(n,
+        0x231A | 0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD | 0x25FE | 0x2614 | 0x2615
+        | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA | 0x26AB | 0x26BD | 0x26BE
+        | 0x26C4 | 0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2 | 0x26F3 | 0x26F5 | 0x26FA
+        | 0x26FD | 0x2705 | 0x270A | 0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755
+        | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B | 0x2B1C | 0x2B50 | 0x2B55
+        | 0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A | 0x1F1E6..=0x1F1FF
+        | 0x1F201 | 0x1F21A | 0x1F22F | 0x1F232..=0x1F236 | 0x1F238..=0x1F23A
+        | 0x1F250 | 0x1F251 | 0x1F300..=0x1F320 | 0x1F32D..=0x1F335 | 0x1F337..=0x1F37C
+        | 0x1F37E..=0x1F393 | 0x1F3A0..=0x1F3CA | 0x1F3CF..=0x1F3D3 | 0x1F3E0..=0x1F3F0
+        | 0x1F3F4 | 0x1F3F8..=0x1F43E | 0x1F440 | 0x1F442..=0x1F4FC | 0x1F4FF..=0x1F53D
+        | 0x1F54B..=0x1F54E | 0x1F550..=0x1F567 | 0x1F57A | 0x1F595 | 0x1F596 | 0x1F5A4
+        | 0x1F5FB..=0x1F64F | 0x1F680..=0x1F6C5 | 0x1F6CC | 0x1F6D0..=0x1F6D2
+        | 0x1F6D5..=0x1F6D7 | 0x1F6DC..=0x1F6DF | 0x1F6EB | 0x1F6EC | 0x1F6F4..=0x1F6FC
+        | 0x1F7E0..=0x1F7EB | 0x1F7F0 | 0x1F90C..=0x1F93A | 0x1F93C..=0x1F945
+        | 0x1F947..=0x1F9FF | 0x1FA70..=0x1FAFF)
+}
+
+/// Symbols that are emoji only when followed by U+FE0F (hearts, hands, arrows ...).
+fn emoji_with_selector(c: char) -> bool {
+    let n = u32::from(c);
+    matches!(n, 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21AA
+        | 0x2328 | 0x23CF | 0x23ED..=0x23EF | 0x23F1 | 0x23F2 | 0x23F8..=0x23FA | 0x24C2
+        | 0x25AA | 0x25AB | 0x25B6 | 0x25C0 | 0x25FB..=0x25FE | 0x2600..=0x2604 | 0x260E
+        | 0x2611 | 0x2618 | 0x261D | 0x2620 | 0x2622 | 0x2623 | 0x2626 | 0x262A | 0x262E
+        | 0x262F | 0x2638..=0x263A | 0x2640 | 0x2642 | 0x265F | 0x2660 | 0x2663 | 0x2665
+        | 0x2666 | 0x2668 | 0x267B | 0x267E | 0x2692 | 0x2694..=0x2697 | 0x2699 | 0x269B
+        | 0x269C | 0x26A0 | 0x26A7 | 0x26B0 | 0x26B1 | 0x26C8 | 0x26CF | 0x26D1 | 0x26D3
+        | 0x26E9 | 0x26F0 | 0x26F1 | 0x26F4 | 0x26F7..=0x26F9 | 0x2702 | 0x2708 | 0x2709
+        | 0x270C | 0x270D | 0x270F | 0x2712 | 0x2714 | 0x2716 | 0x271D | 0x2721 | 0x2733
+        | 0x2734 | 0x2744 | 0x2747 | 0x2763 | 0x2764 | 0x27A1 | 0x2934 | 0x2935
+        | 0x2B05..=0x2B07 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F170 | 0x1F171
+        | 0x1F17E | 0x1F17F | 0x1F202 | 0x1F237 | 0x1F321 | 0x1F324..=0x1F32C | 0x1F336
+        | 0x1F37D | 0x1F396 | 0x1F397 | 0x1F399..=0x1F39B | 0x1F39E | 0x1F39F | 0x1F3CB..=0x1F3CE
+        | 0x1F3D4..=0x1F3DF | 0x1F3F3 | 0x1F3F5 | 0x1F3F7 | 0x1F43F | 0x1F441 | 0x1F4FD
+        | 0x1F4FE | 0x1F549 | 0x1F54A | 0x1F56F | 0x1F570 | 0x1F573..=0x1F579 | 0x1F587
+        | 0x1F58A..=0x1F58D | 0x1F590 | 0x1F5A5 | 0x1F5A8 | 0x1F5B1 | 0x1F5B2 | 0x1F5BC
+        | 0x1F5C2..=0x1F5C4 | 0x1F5D1..=0x1F5D3 | 0x1F5DC..=0x1F5DE | 0x1F5E1 | 0x1F5E3
+        | 0x1F5E8 | 0x1F5EF | 0x1F5F3 | 0x1F5FA | 0x1F6CB | 0x1F6CD..=0x1F6CF | 0x1F6E0..=0x1F6E5
+        | 0x1F6E9 | 0x1F6F0 | 0x1F6F3)
+}
+
+fn is_modifier(c: char) -> bool {
+    matches!(u32::from(c), 0x1F3FB..=0x1F3FF | 0xFE0F | 0x20E3 | 0xE0020..=0xE007F)
+}
+
+/// Length in chars of the emoji sequence at the start of `chars`, or 0 if there is none.
+fn emoji_len(chars: &[char]) -> usize {
+    let Some(&first) = chars.first() else {
+        return 0;
+    };
+    let mut i = 1;
+    let starts = if emoji_presentation(first) {
+        true
+    } else if emoji_with_selector(first) {
+        chars.get(1) == Some(&'\u{FE0F}')
+    } else if first.is_ascii_digit() || first == '#' || first == '*' {
+        // Keycaps: 1 followed by U+FE0F U+20E3.
+        let keycap = chars.get(1) == Some(&'\u{FE0F}') && chars.get(2) == Some(&'\u{20E3}');
+        if keycap {
+            return 3;
+        }
+        false
+    } else {
+        false
+    };
+    if !starts {
+        return 0;
+    }
+    // Regional indicators come in pairs (flags).
+    if matches!(u32::from(first), 0x1F1E6..=0x1F1FF)
+        && chars
+            .get(1)
+            .is_some_and(|c| matches!(u32::from(*c), 0x1F1E6..=0x1F1FF))
+    {
+        return 2;
+    }
+    loop {
+        while chars.get(i).is_some_and(|c| is_modifier(*c)) {
+            i += 1;
+        }
+        // A zero width joiner glues the next emoji on.
+        if chars.get(i) == Some(&'\u{200D}') {
+            let n = emoji_len(&chars[i + 1..]);
+            if n > 0 {
+                i += 1 + n;
+                continue;
+            }
+        }
+        return i;
+    }
+}
+
+/// `<@fid>` at the start of `s`: the fid and the length in chars.
+fn mention_at(chars: &[char]) -> Option<(String, usize)> {
+    if chars.get(..2)? != ['<', '@'] {
+        return None;
+    }
+    let end = chars.iter().position(|c| *c == '>')?;
+    let fid: String = chars[2..end].iter().collect();
+    (!fid.is_empty() && !fid.contains(char::is_whitespace) && !fid.starts_with('&'))
+        .then_some((fid, end + 1))
+}
+
+fn everyone_at(chars: &[char]) -> bool {
+    let word: Vec<char> = "@everyone".chars().collect();
+    chars.starts_with(&word)
+        && chars
+            .get(word.len())
+            .is_none_or(|c| !c.is_alphanumeric() && *c != '_')
+}
+
+/// Splits `text` into plain text, emoji and mentions, in order.
+pub fn tokenize(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = vec![];
+    let mut plain = String::new();
+    let flush = |plain: &mut String, out: &mut Vec<Token>| {
+        if !plain.is_empty() {
+            out.push(Token::Text(std::mem::take(plain)));
+        }
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let rest = &chars[i..];
+        let n = emoji_len(rest);
+        if n > 0 {
+            flush(&mut plain, &mut out);
+            out.push(Token::Emoji(rest[..n].iter().collect()));
+            i += n;
+        } else if let Some((fid, n)) = mention_at(rest) {
+            flush(&mut plain, &mut out);
+            out.push(Token::Mention(UserId::new(fid)));
+            i += n;
+        } else if everyone_at(rest) {
+            flush(&mut plain, &mut out);
+            out.push(Token::Everyone);
+            i += "@everyone".len();
+        } else {
+            plain.push(chars[i]);
+            i += 1;
+        }
+    }
+    flush(&mut plain, &mut out);
+    out
+}
+
+#[cfg(test)]
+pub fn has_emoji(text: &str) -> bool {
+    tokenize(text).iter().any(|t| matches!(t, Token::Emoji(_)))
+}
+
+/// Byte ranges of the emoji in `text`, for the composer.
+pub fn emoji_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut at = 0;
+    let mut out = vec![];
+    for t in tokenize(text) {
+        let len = match &t {
+            Token::Text(s) | Token::Emoji(s) => s.len(),
+            Token::Mention(u) => u.0.len() + 3,
+            Token::Everyone => "@everyone".len(),
+        };
+        if matches!(t, Token::Emoji(_)) {
+            out.push(at..at + len);
+        }
+        at += len;
+    }
+    out
+}
+
+// ---- mentions ----
+
+/// A member who can be mentioned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mentionable {
+    pub id: UserId,
+    pub name: String,
+}
+
+/// What the user is typing right now, if it is an `@` mention: the byte offset of the `@` in
+/// `line_before_cursor` and the text after it.
+pub fn mention_query(line_before_cursor: &str) -> Option<(usize, &str)> {
+    let at = line_before_cursor.rfind('@')?;
+    let before = &line_before_cursor[..at];
+    // An @ inside a word (an address) is not a mention.
+    if before
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        return None;
+    }
+    let query = &line_before_cursor[at + 1..];
+    (query.chars().count() <= 32 && !query.contains('@') && !query.ends_with(char::is_whitespace))
+        .then_some((at, query))
+}
+
+/// Members whose name starts with (then contains) `query`, best first, at most `limit`.
+pub fn suggestions<'a>(
+    query: &str,
+    members: &'a [Mentionable],
+    limit: usize,
+) -> Vec<&'a Mentionable> {
+    let q = query.to_lowercase();
+    let mut hits: Vec<(u8, &Mentionable)> = members
+        .iter()
+        .filter_map(|m| {
+            let name = m.name.to_lowercase();
+            if name.starts_with(&q) {
+                Some((0, m))
+            } else if name.split_whitespace().any(|w| w.starts_with(&q)) {
+                Some((1, m))
+            } else {
+                name.contains(&q).then_some((2, m))
+            }
+        })
+        .collect();
+    hits.sort_by_key(|(rank, m)| (*rank, m.name.to_lowercase()));
+    hits.into_iter().take(limit).map(|(_, m)| m).collect()
+}
+
+/// The result of reading a typed message for mentions.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Resolved {
+    /// The text with `@Name` replaced by `<@fid>`.
+    pub text: String,
+    pub users: Vec<UserId>,
+    pub everyone: bool,
+}
+
+/// Replaces `@Name` (a member's name, longest match first, not followed by a letter) by
+/// `<@fid>` and collects the mentioned users. `@everyone` is kept as it is.
+pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
+    let mut by_len: Vec<&Mentionable> = members.iter().filter(|m| !m.name.is_empty()).collect();
+    by_len.sort_by_key(|m| std::cmp::Reverse(m.name.chars().count()));
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Resolved::default();
+    let mut i = 0;
+    while i < chars.len() {
+        let at_word_start =
+            i == 0 || chars[i - 1].is_whitespace() || "([{\"'".contains(chars[i - 1]);
+        if chars[i] == '@' && at_word_start {
+            if everyone_at(&chars[i..]) {
+                out.everyone = true;
+                out.text.push_str("@everyone");
+                i += "@everyone".len();
+                continue;
+            }
+            let found = by_len.iter().find_map(|m| {
+                let name: Vec<char> = m.name.to_lowercase().chars().collect();
+                let end = i + 1 + name.len();
+                let cand: Vec<char> = chars
+                    .get(i + 1..end)?
+                    .iter()
+                    .flat_map(|c| c.to_lowercase())
+                    .collect();
+                (cand == name && chars.get(end).is_none_or(|c| !c.is_alphanumeric()))
+                    .then_some((*m, end))
+            });
+            if let Some((m, end)) = found {
+                out.text.push_str("<@");
+                out.text.push_str(&m.id.0);
+                out.text.push('>');
+                if !out.users.contains(&m.id) {
+                    out.users.push(m.id.clone());
+                }
+                i = end;
+                continue;
+            }
+        }
+        out.text.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The inverse of [`resolve`], for editing: `<@fid>` becomes `@Name` where the name is known.
+pub fn to_display(text: &str, name_of: impl Fn(&UserId) -> Option<String>) -> String {
+    tokenize(text)
+        .into_iter()
+        .map(|t| match t {
+            Token::Text(s) | Token::Emoji(s) => s,
+            Token::Mention(u) => name_of(&u).map_or_else(|| format!("<@{u}>"), |n| format!("@{n}")),
+            Token::Everyone => "@everyone".to_owned(),
+        })
+        .collect()
+}
+
+/// Whether `text` mentions `me` (by `<@fid>`, or `@everyone` when `everyone` counts).
+pub fn mentions_user(text: &str, me: &UserId) -> bool {
+    tokenize(text).iter().any(|t| match t {
+        Token::Mention(u) => u == me,
+        Token::Everyone => true,
+        _ => false,
+    })
+}
+
+/// The users and `@everyone` a text already mentions with `<@fid>`.
+pub fn mentions_in(text: &str) -> (Vec<UserId>, bool) {
+    let mut users = vec![];
+    let mut everyone = false;
+    for t in tokenize(text) {
+        match t {
+            Token::Mention(u) if !users.contains(&u) => users.push(u),
+            Token::Everyone => everyone = true,
+            _ => {}
+        }
+    }
+    (users, everyone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn people() -> Vec<Mentionable> {
+        vec![
+            Mentionable {
+                id: UserId::new("ada@x.org"),
+                name: "Ada".into(),
+            },
+            Mentionable {
+                id: UserId::new("adam@x.org"),
+                name: "Adam Smith".into(),
+            },
+            Mentionable {
+                id: UserId::new("bob@x.org"),
+                name: "Bob".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn emoji_are_split_out_of_text() {
+        assert_eq!(
+            tokenize("hi 👍 there"),
+            vec![
+                Token::Text("hi ".into()),
+                Token::Emoji("👍".into()),
+                Token::Text(" there".into())
+            ]
+        );
+        assert!(!has_emoji("plain ★ ✓ text"));
+    }
+
+    #[test]
+    fn emoji_sequences_stay_in_one_piece() {
+        for s in ["👍🏽", "❤️", "👨‍👩‍👧", "🇳🇴", "1️⃣", "🏳️‍🌈"]
+        {
+            assert_eq!(tokenize(s), vec![Token::Emoji(s.into())], "{s}");
+        }
+        // A bare heart without the selector is text, with it an emoji.
+        assert!(!has_emoji("\u{2764}"));
+    }
+
+    #[test]
+    fn emoji_ranges_are_byte_offsets() {
+        let s = "a👍b❤️";
+        let r = emoji_ranges(s);
+        assert_eq!(&s[r[0].clone()], "👍");
+        assert_eq!(&s[r[1].clone()], "❤️");
+    }
+
+    #[test]
+    fn mentions_tokenize_and_resolve() {
+        assert_eq!(
+            tokenize("hey <@ada@x.org>!"),
+            vec![
+                Token::Text("hey ".into()),
+                Token::Mention(UserId::new("ada@x.org")),
+                Token::Text("!".into())
+            ]
+        );
+        let r = resolve(
+            "hey @Ada and @bob, @Adam Smith @nobody a@b.c @everyone",
+            &people(),
+        );
+        assert_eq!(
+            r.text,
+            "hey <@ada@x.org> and <@bob@x.org>, <@adam@x.org> @nobody a@b.c @everyone"
+        );
+        assert_eq!(
+            r.users,
+            vec![
+                UserId::new("ada@x.org"),
+                UserId::new("bob@x.org"),
+                UserId::new("adam@x.org")
+            ]
+        );
+        assert!(r.everyone);
+    }
+
+    #[test]
+    fn a_longer_name_wins_and_a_name_prefix_is_not_a_mention() {
+        let r = resolve("@Adam Smith, @Adamant", &people());
+        assert_eq!(r.users, vec![UserId::new("adam@x.org")]);
+        assert_eq!(r.text, "<@adam@x.org>, @Adamant");
+    }
+
+    #[test]
+    fn display_form_round_trips() {
+        let names = |u: &UserId| people().iter().find(|m| &m.id == u).map(|m| m.name.clone());
+        let r = resolve("hi @Bob", &people());
+        assert_eq!(to_display(&r.text, names), "hi @Bob");
+        assert_eq!(to_display("<@who@x.org>", |_| None), "<@who@x.org>");
+    }
+
+    #[test]
+    fn the_query_is_the_word_after_an_at_sign() {
+        assert_eq!(mention_query("hello @Ad"), Some((6, "Ad")));
+        assert_eq!(mention_query("@"), Some((0, "")));
+        assert_eq!(mention_query("mail me@x"), None);
+        assert_eq!(mention_query("done @Ada "), None);
+    }
+
+    #[test]
+    fn suggestions_rank_prefix_first() {
+        let p = people();
+        let s: Vec<&str> = suggestions("ad", &p, 5)
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(s, ["Ada", "Adam Smith"]);
+        assert_eq!(suggestions("", &p, 2).len(), 2);
+        assert!(suggestions("zzz", &p, 5).is_empty());
+    }
+
+    #[test]
+    fn mentioning_me_includes_everyone() {
+        let me = UserId::new("ada@x.org");
+        assert!(mentions_user("hi <@ada@x.org>", &me));
+        assert!(mentions_user("@everyone look", &me));
+        assert!(!mentions_user("hi <@bob@x.org>", &me));
+    }
+}

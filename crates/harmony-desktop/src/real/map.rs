@@ -61,7 +61,7 @@ pub fn presence_to_status(p: Presence) -> &'static str {
         Presence::Online => "online",
         Presence::Idle => "idle",
         Presence::Dnd => "dnd",
-        Presence::Offline => "offline",
+        Presence::Offline => "invisible",
     }
 }
 
@@ -249,6 +249,7 @@ pub fn content(content: &sdk::MessageContent) -> (String, Delivery) {
 
 pub fn attachment(a: &harmony_e2ee::attachment::AttachmentRef) -> Attachment {
     Attachment {
+        id: a.id.clone(),
         name: a.name.clone(),
         size: a.size,
         mime: a.mime.clone(),
