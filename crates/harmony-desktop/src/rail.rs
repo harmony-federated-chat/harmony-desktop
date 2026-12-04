@@ -367,7 +367,44 @@ impl Rail {
         true
     }
 
+    /// Moves a community out of its folder (if any) to a place of its own in the rail, before
+    /// the rail entry `before` (a community outside folders), or at the end.
+    fn place_in_rail(&mut self, c: &CommunityId, before: Option<&CommunityId>) {
+        self.detach(c);
+        let at = before
+            .and_then(|b| self.position(&RailItem::Community(b.clone())))
+            .unwrap_or(self.entries.len());
+        self.entries.insert(at, RailEntry::Community(c.clone()));
+    }
+
+    /// What dropping `dragged` on the empty space of the rail does: a community leaves its
+    /// folder and goes last; a folder goes last. False when nothing changes.
+    pub fn drop_at_end(&mut self, dragged: &RailItem) -> bool {
+        let Some(at) = self.position(dragged) else {
+            return false;
+        };
+        match dragged {
+            RailItem::Community(c) => {
+                let loose_and_last = at + 1 == self.entries.len() && self.folder_of(c).is_none();
+                if loose_and_last {
+                    return false;
+                }
+                self.place_in_rail(c, None);
+            }
+            RailItem::Folder(_) => {
+                if at + 1 == self.entries.len() {
+                    return false;
+                }
+                let entry = self.entries.remove(at);
+                self.entries.push(entry);
+            }
+        }
+        true
+    }
+
     /// What dropping `dragged` onto `target` does:
+    /// - a community in a folder onto its own folder: nothing;
+    /// - a community in a folder onto a community outside folders: out of the folder, before it;
     /// - a community onto a community in a folder: into that folder, before it;
     /// - a community onto another community: a new folder of both;
     /// - a community onto a folder: into the folder, at the end;
@@ -378,13 +415,21 @@ impl Rail {
         }
         match (dragged, target) {
             (RailItem::Community(c), RailItem::Community(t)) => {
-                if let Some(f) = self.folder_of(t).map(|f| f.id.clone()) {
+                if self.folder_of(c).is_some() && self.folder_of(t).is_none() {
+                    self.place_in_rail(c, Some(t));
+                    true
+                } else if let Some(f) = self.folder_of(t).map(|f| f.id.clone()) {
                     self.add_to_folder(c, &f, Some(t))
                 } else {
                     self.group(t, c).is_some()
                 }
             }
-            (RailItem::Community(c), RailItem::Folder(f)) => self.add_to_folder(c, f, None),
+            (RailItem::Community(c), RailItem::Folder(f)) => {
+                if self.folder(f).is_some_and(|f| f.communities.contains(c)) {
+                    return false;
+                }
+                self.add_to_folder(c, f, None)
+            }
             (RailItem::Folder(_), t) => {
                 if let RailItem::Community(c) = t
                     && self.folder_of(c).is_some()
@@ -502,12 +547,12 @@ mod tests {
         assert_eq!(show(&r), "[a b c] d");
         assert!(r.drop_on(&RailItem::Community(c("d")), &RailItem::Community(c("b"))));
         assert_eq!(show(&r), "[a d b c]");
-        // The last community leaving a folder removes it.
+        // The last community leaving a folder removes it (a member dropped on the rail leaves).
         let mut r = rail(&["a", "b", "c"]);
         let f = r.new_folder(&c("a")).unwrap();
         assert_eq!(show(&r), "[a] b c");
         assert!(r.drop_on(&RailItem::Community(c("a")), &RailItem::Community(c("c"))));
-        assert_eq!(show(&r), "b [c a]");
+        assert_eq!(show(&r), "b a c");
         assert!(r.folder(&f).is_none());
     }
 
@@ -609,6 +654,59 @@ mod tests {
         r.group(&c("c"), &c("d")).unwrap();
         assert_eq!(show(&r), "[c d] [a b]");
         assert!(!r.drop_on(&RailItem::Folder(f), &RailItem::Community(c("d"))));
+    }
+
+    #[test]
+    fn dragging_a_member_onto_the_rail_takes_it_out_before_the_target() {
+        let mut r = rail(&["a", "b", "c", "d"]);
+        r.group(&c("b"), &c("c")).unwrap();
+        assert_eq!(show(&r), "a [b c] d");
+        assert!(r.drop_on(&RailItem::Community(c("c")), &RailItem::Community(c("a"))));
+        assert_eq!(show(&r), "c a [b] d");
+        assert!(r.drop_on(&RailItem::Community(c("b")), &RailItem::Community(c("d"))));
+        assert_eq!(show(&r), "c a b d", "the emptied folder is gone");
+        // Dropped on a folder in the rail: it moves into that folder.
+        let mut r = rail(&["a", "b", "c", "d"]);
+        let f = r.group(&c("c"), &c("d")).unwrap();
+        r.group(&c("a"), &c("b")).unwrap();
+        assert_eq!(show(&r), "[a b] [c d]");
+        assert!(r.drop_on(&RailItem::Community(c("b")), &RailItem::Folder(f)));
+        assert_eq!(show(&r), "[a] [c d b]");
+    }
+
+    #[test]
+    fn dragging_a_member_to_empty_rail_space_puts_it_last() {
+        let mut r = rail(&["a", "b", "c"]);
+        r.group(&c("a"), &c("b")).unwrap();
+        assert!(r.drop_at_end(&RailItem::Community(c("a"))));
+        assert_eq!(show(&r), "[b] c a");
+        assert!(r.drop_at_end(&RailItem::Community(c("b"))));
+        assert_eq!(show(&r), "c a b");
+        // Already last, and not in a folder: nothing to do.
+        assert!(!r.drop_at_end(&RailItem::Community(c("b"))));
+        assert!(!r.drop_at_end(&RailItem::Community(c("nope"))));
+    }
+
+    #[test]
+    fn dragging_a_member_between_folders() {
+        let mut r = rail(&["a", "b", "c", "d"]);
+        let f1 = r.group(&c("a"), &c("b")).unwrap();
+        let f2 = r.group(&c("c"), &c("d")).unwrap();
+        assert_eq!(show(&r), "[a b] [c d]");
+        assert!(r.drop_on(&RailItem::Community(c("a")), &RailItem::Folder(f2.clone())));
+        assert_eq!(show(&r), "[b] [c d a]");
+        assert!(r.drop_on(&RailItem::Community(c("d")), &RailItem::Community(c("b"))));
+        assert_eq!(show(&r), "[d b] [c a]");
+        assert!(r.folder(&f1).is_some());
+    }
+
+    #[test]
+    fn dropping_a_member_on_its_own_folder_or_place_changes_nothing() {
+        let mut r = rail(&["a", "b", "c"]);
+        let f = r.group(&c("a"), &c("b")).unwrap();
+        assert!(!r.drop_on(&RailItem::Community(c("b")), &RailItem::Folder(f)));
+        assert!(!r.drop_on(&RailItem::Community(c("b")), &RailItem::Community(c("b"))));
+        assert_eq!(show(&r), "[a b] c");
     }
 
     #[test]
