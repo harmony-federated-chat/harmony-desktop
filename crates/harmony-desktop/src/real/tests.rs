@@ -142,6 +142,11 @@ impl World {
     /// A user's desktop: its own profile directory and backend, with a session the server knows.
     async fn desktop(&mut self, name: &str) -> (Desktop, String) {
         let fid = format!("{name}{}@{DOMAIN}", hex(6));
+        // Core §7.2: the account offers chat at this server, which DMs look up.
+        harmony_server::repo::ServiceRepo::new(self.pool.clone())
+            .add(&fid, "harmony-chat", &self.url, true)
+            .await
+            .unwrap();
         let desktop = self.device(&fid, name);
         (desktop, fid)
     }
@@ -170,11 +175,6 @@ impl World {
             now_s(),
         )
         .unwrap();
-        // Core §7.2: the account offers chat at this server, which DMs look up.
-        harmony_server::repo::ServiceRepo::new(self.pool.clone())
-            .add(&fid, "harmony-chat", &self.url, true)
-            .await
-            .unwrap();
         let token = format!("tok-{}", hex(16));
         self.tokens.insert(&token, &fid, &session);
         self.certs.insert(
@@ -848,8 +848,8 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut phone, fid) = world.desktop("alice");
-    let (mut bob, _) = world.desktop("bob");
+    let (mut phone, fid) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
     let mut desk = world.device(&fid, "alice-desk");
     let me = phone.sign_in().await;
     bob.sign_in().await;
