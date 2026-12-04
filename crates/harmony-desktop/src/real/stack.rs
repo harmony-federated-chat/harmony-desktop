@@ -158,6 +158,11 @@ async fn wait_for<T>(
 async fn the_event_stream_carries_presence_live_messages_and_history() {
     let server = var("HARMONY_STACK_SERVER");
     let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
+    // Alice has used other devices before: they signed in, registered, and were abandoned.
+    for old in ["alice2", "alice3"] {
+        let (stale, _) = desktop(&root, old, &server).await;
+        stale.logout_keep_profile();
+    }
     let (alice, a_me) = desktop(&root, "alice", &server).await;
     let (bob, b_me) = desktop(&root, "bob", &server).await;
     let mut alice_events = alice.events();

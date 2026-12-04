@@ -77,14 +77,18 @@ sync() { curl -fsS --max-time 60 -X POST -H "X-API-KEY: $api_key" "http://localh
 
 # A Pocket ID user, synced to Harmony, logged in through the authorize flow like a browser would.
 # Prints the HSAT.
+# A second call for a name that already exists signs in as the same user again (another device).
 login_user() { # username
     local name=$1 id jar otp verifier challenge redirect idp cb back code
+    if [ -s "$work/$name.id" ]; then id=$(cat "$work/$name.id"); else
     id=$(pid_post POST users "{\"username\":\"$name\",\"email\":\"$name@example.org\",\"emailVerified\":true,\"firstName\":\"${name^}\",\"lastName\":\"Test\",\"displayName\":\"${name^} Test\",\"isAdmin\":false}" | json "d['id']")
+    echo "$id" > "$work/$name.id"
     sync
     local wait=$((SECONDS + 60))
     until compose exec -T postgres psql -U harmony -d harmony -tA -c "SELECT count(*) FROM actors WHERE external_id = '$id' AND active" | grep -q '^1$'; do
         [ "$SECONDS" -ge "$wait" ] && { echo "no actor for $name" >&2; return 1; }; sleep 2
     done
+    fi
     jar=$work/$name.cookies
     otp=$(pid_post POST "users/$id/one-time-access-token" '{"ttl":"5m"}' | json "d['token']")
     curl -fsS --max-time 10 -c "$jar" -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$otp" >/dev/null
@@ -109,12 +113,13 @@ in_dev() { # extra podman args are in $EXTRA; command is the remaining arguments
         -e XDG_DATA_HOME=/data "$@"
 }
 in_dev -w /src "$IMAGE" cargo build -p harmony-desktop
-for user in alice bob; do
-    hsat=$(login_user "$user")
+# Profiles ending in a digit are further devices of the user without it (alice2: alice again).
+for user in alice bob alice2 alice3; do
+    hsat=$(login_user "${user%[0-9]}")
     in_dev -w /src -e HARMONY_HSAT="$hsat" "$IMAGE" \
         /cache/target/debug/harmony-desktop --enrol --profile "$user" --server "$base"
 done
-echo "ok: alice and bob signed in with the app's own enrolment"
+echo "ok: alice (three devices) and bob signed in with the app's own enrolment"
 in_dev -w /src -e HARMONY_STACK_SERVER="$base" -e HARMONY_STACK_ROOT=/data/harmony-desktop "$IMAGE" \
     cargo test -p harmony-desktop real::stack -- --ignored --nocapture
 echo "desktop smoke test passed"
