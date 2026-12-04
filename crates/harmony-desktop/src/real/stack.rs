@@ -329,5 +329,7 @@ async fn group_epoch(backend: &RealBackend, community: &CommunityId, channel: &C
         .json()
         .await
         .unwrap();
-    body["epoch"].as_u64().unwrap_or_else(|| panic!("no epoch in {body}"))
+    body["epoch"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no epoch in {body}"))
 }
