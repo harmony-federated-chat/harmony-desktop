@@ -8,6 +8,7 @@
 mod account;
 #[cfg(test)]
 mod fedstack;
+#[cfg(test)]
 mod follow;
 mod invite;
 mod keychain;

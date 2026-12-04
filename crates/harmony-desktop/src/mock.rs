@@ -431,7 +431,7 @@ impl Backend for MockBackend {
         email: String,
         name: String,
     ) -> Fut<'_, AdminUser> {
-        Box::pin(async move { self.admin.create(username, email, name) })
+        Box::pin(async move { self.admin.create(&username, &email, &name) })
     }
 
     fn admin_update_user(&self, id: String, name: String, email: String) -> Fut<'_, AdminUser> {
@@ -451,7 +451,10 @@ impl Backend for MockBackend {
     }
 
     fn admin_remove_passkey(&self, id: String, passkey: String) -> Fut<'_, ()> {
-        Box::pin(async move { self.admin.remove_passkey(&id, &passkey) })
+        Box::pin(async move {
+            self.admin.remove_passkey(&id, &passkey);
+            Ok(())
+        })
     }
 
     fn admin_revoke_sessions(&self, id: String, session: Option<String>) -> Fut<'_, ()> {

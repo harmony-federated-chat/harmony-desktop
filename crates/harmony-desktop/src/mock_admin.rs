@@ -15,11 +15,14 @@ type Res<T> = Result<T, BackendError>;
 const HOUR: Millis = 3_600_000;
 const DAY: Millis = 24 * HOUR;
 
+/// (id, device, last active)
+type Session = (String, String, Millis);
+
 struct Inner {
     me: AccountInfo,
     users: Vec<AdminUser>,
     passkeys: Vec<(String, Vec<PasskeyInfo>)>,
-    sessions: Vec<(String, Vec<(String, String, Millis)>)>,
+    sessions: Vec<(String, Vec<Session>)>,
     links: Vec<SignupLinkInfo>,
     settings: AdminSettings,
 }
@@ -203,16 +206,16 @@ impl MockAdmin {
         })
     }
 
-    pub fn create(&self, username: String, email: String, name: String) -> Res<AdminUser> {
+    pub fn create(&self, username: &str, email: &str, name: &str) -> Res<AdminUser> {
         let mut s = self.lock();
         if s.users.iter().any(|u| u.username == username) {
             return Err(BackendError("That username is already in use.".into()));
         }
         let u = user(
             &format!("u{}", s.users.len() + 10),
-            &username,
-            &name,
-            &email,
+            username,
+            name,
+            email,
             None,
         );
         s.users.push(u.clone());
@@ -262,12 +265,11 @@ impl MockAdmin {
         Ok(())
     }
 
-    pub fn remove_passkey(&self, id: &str, passkey: &str) -> Res<()> {
+    pub fn remove_passkey(&self, id: &str, passkey: &str) {
         let mut s = self.lock();
         if let Some((_, list)) = s.passkeys.iter_mut().find(|(u, _)| u == id) {
             list.retain(|p| p.id != passkey);
         }
-        Ok(())
     }
 
     pub fn revoke(&self, id: &str, session: Option<&str>) {
@@ -348,8 +350,8 @@ mod tests {
     #[test]
     fn usernames_are_unique() {
         let m = MockAdmin::new();
-        assert!(m.create("ben".into(), "x@y.z".into(), "B".into()).is_err());
-        assert!(m.create("eve".into(), "e@y.z".into(), "Eve".into()).is_ok());
+        assert!(m.create("ben", "x@y.z", "B").is_err());
+        assert!(m.create("eve", "e@y.z", "Eve").is_ok());
         assert_eq!(m.users("eve").len(), 1);
     }
 }

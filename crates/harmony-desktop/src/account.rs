@@ -196,7 +196,7 @@ impl App {
                 self.account.info = Some(info);
             }
             M::InfoLoaded(Err(e)) => {
-                self.account.notice = Some(format!("Could not load your account: {e}"))
+                self.account.notice = Some(format!("Could not load your account: {e}"));
             }
             M::HomeCreation(Ok(check)) => self.account.home_creation = Some(check),
             M::HomeCreation(Err(_)) => {}
@@ -301,14 +301,17 @@ impl App {
 
             // ---- administration
             M::Search(q) => {
-                self.account.admin.search = q.clone();
+                self.account.admin.search.clone_from(&q);
                 return self.call(
                     move |b| Box::pin(async move { b.admin_users(q).await }),
                     |r| AccountMsg::UsersLoaded(r).into(),
                 );
             }
+            M::UsersLoaded(Err(e))
+            | M::DetailLoaded(Err(e))
+            | M::SignupLinksLoaded(Err(e))
+            | M::SettingsLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
             M::UsersLoaded(Ok(list)) => self.account.admin.users = Some(list),
-            M::UsersLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
             M::Select(id) => {
                 self.account.admin.armed = None;
                 self.account.admin.link = None;
@@ -318,7 +321,6 @@ impl App {
                 self.account.admin.edit = (detail.user.name.clone(), detail.user.email.clone());
                 self.account.admin.selected = Some(detail);
             }
-            M::DetailLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
             M::NewUser(field, value) => {
                 let n = &mut self.account.admin.new_user;
                 match field {
@@ -347,7 +349,7 @@ impl App {
                         return Task::batch([self.load_admin(), self.load_detail(id)]);
                     }
                     Err(e) => {
-                        self.account.admin.notice = Some(format!("Could not create the user: {e}"))
+                        self.account.admin.notice = Some(format!("Could not create the user: {e}"));
                     }
                 }
             }
@@ -462,7 +464,6 @@ impl App {
                 return Task::batch(tasks);
             }
             M::SignupLinksLoaded(Ok(list)) => self.account.admin.signup_links = Some(list),
-            M::SignupLinksLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
             M::MakeSignupLink => {
                 return self.call(
                     |b| Box::pin(async move { b.admin_create_signup_link(168, 1).await }),
@@ -482,7 +483,7 @@ impl App {
                         ));
                     }
                     Err(e) => {
-                        self.account.admin.notice = Some(format!("Could not make a link: {e}"))
+                        self.account.admin.notice = Some(format!("Could not make a link: {e}"));
                     }
                 }
                 return self.call(
@@ -502,10 +503,9 @@ impl App {
                 );
             }
             M::SettingsLoaded(Ok(s)) => {
-                self.account.admin.allow_draft = s.foreign_allow.clone();
+                self.account.admin.allow_draft.clone_from(&s.foreign_allow);
                 self.account.admin.settings = Some(s);
             }
-            M::SettingsLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
             M::ToggleSignups => return self.save_settings(|s| s.signups = !s.signups),
             M::ToggleLoginCodes => {
                 return self.save_settings(|s| s.email_login_codes = !s.email_login_codes);
