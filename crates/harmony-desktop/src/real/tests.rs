@@ -68,6 +68,7 @@ struct World {
     tokens: Arc<StaticTokens>,
     certs: Arc<StaticCerts>,
     directory: Directory,
+    pool: sqlx::PgPool,
     _attachments: tempfile::TempDir,
 }
 
@@ -100,7 +101,7 @@ impl World {
             tokens.clone(),
             Arc::new(StaticServices::new([harmony_server::chat::SERVICE])),
         );
-        let state = AppState::new(config, pool).with_gateway(gateway);
+        let state = AppState::new(config, pool.clone()).with_gateway(gateway);
         let mut settings = state.config.chat.clone();
         settings.storage_dir = attachments.path().to_path_buf();
         let services = ChatServices::new(&state)
@@ -133,13 +134,26 @@ impl World {
             tokens,
             certs,
             directory: Directory::default(),
+            pool,
             _attachments: attachments,
         })
     }
 
     /// A user's desktop: its own profile directory and backend, with a session the server knows.
-    fn desktop(&mut self, name: &str) -> (Desktop, String) {
+    async fn desktop(&mut self, name: &str) -> (Desktop, String) {
         let fid = format!("{name}{}@{DOMAIN}", hex(6));
+        // Core §7.2: the account offers chat at this server, which DMs look up.
+        harmony_server::repo::ServiceRepo::new(self.pool.clone())
+            .add(&fid, "harmony-chat", &self.url, true)
+            .await
+            .unwrap();
+        let desktop = self.device(&fid, name);
+        (desktop, fid)
+    }
+
+    /// Another device of the account `fid`: a session of its own.
+    fn device(&mut self, fid: &str, name: &str) -> Desktop {
+        let fid = fid.to_owned();
         let session = format!("s{}", hex(6));
         let key = SigningKey::generate(&mut rand::rngs::OsRng);
         let csr = IdCsr::actor(
@@ -188,15 +202,12 @@ impl World {
             Profile::new(root.path(), name),
             Arc::new(self.directory.clone()),
         );
-        (
-            Desktop {
-                backend,
-                saved,
-                events: None,
-                _root: root,
-            },
-            fid,
-        )
+        Desktop {
+            backend,
+            saved,
+            events: None,
+            _root: root,
+        }
     }
 }
 
@@ -261,8 +272,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, alice_fid) = world.desktop("alice");
-    let (mut bob, bob_fid) = world.desktop("bob");
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
     let a_me = alice.sign_in().await;
     let b_me = bob.sign_in().await;
     assert_eq!(a_me.id.0, alice_fid);
@@ -503,7 +514,7 @@ async fn a_backend_without_a_session_refuses_work_and_logout_forgets_the_profile
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, _) = world.desktop("alice");
+    let (mut alice, _) = world.desktop("alice").await;
     let err = alice.backend.list_communities().await.unwrap_err();
     assert!(err.0.contains("not signed in"), "{err}");
     assert_eq!(
@@ -546,8 +557,8 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, _) = world.desktop("alice");
-    let (mut bob, _) = world.desktop("bob");
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
     alice.sign_in().await;
     bob.sign_in().await;
     // Bob's app is closed and started again: its keys come from the file.
@@ -598,9 +609,9 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, alice_fid) = world.desktop("alice");
-    let (mut bob, bob_fid) = world.desktop("bob");
-    let (mut carol, carol_fid) = world.desktop("carol");
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    let (mut carol, carol_fid) = world.desktop("carol").await;
     let a_me = alice.sign_in().await;
     let b_me = bob.sign_in().await;
     carol.sign_in().await;
@@ -819,4 +830,122 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
         .translate(harmony_client::chat::Event::Connected { resumed: false })
         .await;
     assert!(again.contains(&Event::Resync), "{again:?}");
+}
+
+/// A PNG on disk, for icons and avatars.
+fn picture(dir: &std::path::Path, name: &str, rgb: [u8; 3]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+        .save(&path)
+        .unwrap();
+    path
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
+    use crate::backend::{Folder, FolderId, RailEntry};
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut phone, fid) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    let mut desk = world.device(&fid, "alice-desk");
+    let me = phone.sign_in().await;
+    bob.sign_in().await;
+    let club = phone.backend.create_community("Club".into()).await.unwrap();
+    let other = phone
+        .backend
+        .create_community("Other".into())
+        .await
+        .unwrap();
+    let link = phone
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    desk.sign_in().await;
+
+    // A folder made on one device shows up on the other, live and after a reload.
+    let folder = Folder {
+        id: FolderId::new(crate::rail::new_folder_id().0),
+        name: Some("Games".into()),
+        color: Some([0x5b, 0x8d, 0xef]),
+        communities: vec![club.id.clone(), other.id.clone()],
+    };
+    let layout = vec![RailEntry::Folder(folder.clone())];
+    phone.backend.save_rail(layout.clone()).await.unwrap();
+    let live = desk
+        .expect("the folder arriving", |e| match e {
+            Event::RailChanged(l)
+                if l.iter()
+                    .any(|e| matches!(e, RailEntry::Folder(f) if f.communities.len() == 2)) =>
+            {
+                Some(l.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(live, layout);
+    assert_eq!(desk.backend.load_rail().await.unwrap(), layout);
+    // Dissolving it (an empty arrangement) takes the folder away, and the communities stay.
+    let loose = vec![
+        RailEntry::Community(other.id.clone()),
+        RailEntry::Community(club.id.clone()),
+    ];
+    phone.backend.save_rail(loose.clone()).await.unwrap();
+    assert_eq!(desk.backend.load_rail().await.unwrap(), loose);
+    assert_eq!(desk.backend.list_communities().await.unwrap().len(), 2);
+
+    // A new community icon: the other member's state carries the new id, and the bytes load.
+    let dir = tempfile::tempdir().unwrap();
+    phone
+        .backend
+        .set_community_icon(
+            club.id.clone(),
+            picture(dir.path(), "icon.png", [200, 20, 20]),
+        )
+        .await
+        .unwrap();
+    bob.expect("the icon changing", |e| {
+        matches!(e, Event::CommunityChanged(c) if *c == club.id).then_some(())
+    })
+    .await;
+    let detail = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    let icon = detail.community.icon.expect("the icon id arrives");
+    let bytes = bob
+        .backend
+        .load_image(Some(club.id.clone()), icon.clone())
+        .await
+        .unwrap();
+    assert!(crate::images::decode(&bytes).is_ok());
+    // Changing it again gives another id.
+    phone
+        .backend
+        .set_community_icon(
+            club.id.clone(),
+            picture(dir.path(), "icon2.png", [20, 20, 200]),
+        )
+        .await
+        .unwrap();
+    let again = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert_ne!(again.community.icon, Some(icon));
+
+    // An avatar set on one device reaches the account's other device at once.
+    phone
+        .backend
+        .set_avatar(picture(dir.path(), "me.png", [20, 200, 20]))
+        .await
+        .unwrap();
+    let avatar = desk
+        .expect("the avatar changing", |e| match e {
+            Event::AvatarChanged { user, avatar } if *user == me.id => Some(avatar.clone()),
+            _ => None,
+        })
+        .await
+        .expect("an avatar id");
+    let bytes = desk.backend.load_image(None, avatar).await.unwrap();
+    assert!(crate::images::decode(&bytes).is_ok());
 }

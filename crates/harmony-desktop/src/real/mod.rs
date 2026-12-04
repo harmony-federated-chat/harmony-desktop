@@ -15,6 +15,7 @@ mod live;
 mod map;
 mod nudge;
 mod profile;
+mod rail;
 #[cfg(test)]
 mod stack;
 #[cfg(test)]
@@ -38,7 +39,8 @@ use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, Backend,
     BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
     CreationCheck, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, Result, SecurityInfo, SessionId, SessionInfo, SignupLinkInfo, User,
+    OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId, SessionInfo,
+    SignupLinkInfo, User,
     UserId,
 };
 use invite::parse_invite;
@@ -815,10 +817,29 @@ impl Backend for RealBackend {
 
     fn security_info(&self) -> Fut<'_, SecurityInfo> {
         Box::pin(async move {
-            let status = sdk(self.live()?.client.vault_status().await)?;
+            let live = self.live()?;
+            let status = sdk(live.client.vault_status().await)?;
+            // Core §7.2: the account's own table, read from its home server. Not being able
+            // to read it does not hide the backup state.
+            let services = match live.saved.fid.parse() {
+                Ok(fid) => {
+                    harmony_client::services::discover(&live.http, &live.saved.server, &fid, None)
+                        .await
+                        .unwrap_or_default()
+                }
+                Err(_) => Vec::new(),
+            };
             Ok(SecurityInfo {
                 backup_exists: status.exists,
                 recovery_code: status.has_recovery_code,
+                services: services
+                    .into_iter()
+                    .map(|s| crate::backend::ServiceInfo {
+                        service: s.service.to_string(),
+                        url: s.url.to_string(),
+                        primary: s.primary,
+                    })
+                    .collect(),
             })
         })
     }
@@ -835,6 +856,22 @@ impl Backend for RealBackend {
 
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async move { sdk(self.live()?.client.delete_vault(&Self::step_up()).await) })
+    }
+
+    fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {
+        Box::pin(async move { self.live()?.rail_layout().await })
+    }
+
+    fn save_rail(&self, entries: Vec<RailEntry>) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.save_rail(&entries).await })
+    }
+
+    fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move {
+            self.live()?
+                .image(community.as_ref().map(|c| c.0.as_str()), &id)
+                .await
+        })
     }
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {

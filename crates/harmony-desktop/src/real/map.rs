@@ -28,6 +28,8 @@ pub fn local_part(fid: &str) -> &str {
 pub struct People {
     pub names: HashMap<String, String>,
     pub presence: HashMap<String, Presence>,
+    /// The picture ids of people who have one.
+    pub avatars: HashMap<String, String>,
 }
 
 impl People {
@@ -43,6 +45,7 @@ impl People {
             handle: fid.to_owned(),
             presence: self.presence.get(fid).copied().unwrap_or(Presence::Offline),
             status: None,
+            avatar: self.avatars.get(fid).cloned(),
         }
     }
 }
@@ -105,6 +108,7 @@ pub fn community(c: &sdk::Community) -> Community {
     Community {
         id: CommunityId::new(&c.id),
         name: c.name.clone(),
+        icon: c.icon.clone(),
     }
 }
 
@@ -378,6 +382,7 @@ mod tests {
     fn members_get_their_highest_role_and_a_fallback_role() {
         let people = People {
             names: HashMap::from([("ada@x.org".to_owned(), "Ada L".to_owned())]),
+            avatars: HashMap::new(),
             presence: HashMap::from([("ada@x.org".to_owned(), Presence::Online)]),
         };
         let d = detail(

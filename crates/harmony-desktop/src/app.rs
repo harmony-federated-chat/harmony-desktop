@@ -17,10 +17,14 @@ use iced::{Subscription, Task, event, window};
 use crate::account::AccountMsg;
 use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
-    DmChannel, Event, Invite, LoginStatus, Message as ChatMessage, MessageId, MessagePage, Millis,
-    Presence, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
+    DmChannel, Event, FolderId, Invite, LoginStatus, Message as ChatMessage, MessageId,
+    MessagePage, Millis, Presence, RailEntry, SecurityInfo, SessionId, SessionInfo, User, UserId,
+    now_ms,
 };
 use crate::files::{self, Files};
+use crate::images::{self, Decoded, ImageCache};
+use crate::picker::{self, ChosenImage, FilePicker, PickError, Picked};
+use crate::rail::RailItem;
 use crate::richtext::{self, Mentionable};
 use crate::state::{Chat, Effect, Nav};
 
@@ -35,6 +39,7 @@ pub struct Initial {
     pub communities: Vec<Community>,
     pub details: Vec<CommunityDetail>,
     pub dms: Vec<DmChannel>,
+    pub rail: Vec<RailEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +69,22 @@ pub enum Msg {
     SelectDm(ChannelId),
     ToggleCategory(crate::backend::CategoryId),
     ToggleMembers,
+    // the server rail: folders, dragging, menus
+    /// The mouse went down on a rail item: a click, or the start of a drag.
+    RailPress(RailItem),
+    /// The pointer entered a rail item.
+    RailEnter(RailItem),
+    /// The mouse went up over a rail item: ends a click or a drag.
+    RailRelease(RailItem),
+    /// The mouse went up somewhere else.
+    RailCancelDrag,
+    /// Right click on a rail item; the number is where the menu goes (pixels from the top).
+    RailMenu(RailItem, f32),
+    CloseRailMenu,
+    RailAction(RailAction),
+    RailLoaded(Res<Vec<RailEntry>>),
+    RailSaved(Res<()>),
+    ImageLoaded(String, Result<Decoded, String>),
     // data coming back
     Page {
         channel: ChannelId,
@@ -85,6 +106,9 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// The pointer left this message. Ignored if another message is hovered by now: moving up,
+    /// the next message's enter arrives before this one's exit.
+    Unhover(MessageId),
     /// The pointer is over a reaction: fetch who reacted if that is not known yet.
     ReactionHover(MessageId, String),
     ReactorsLoaded {
@@ -101,6 +125,8 @@ pub enum Msg {
     PreviewLoaded(String, Res<Vec<u8>>),
     ViewImage(Attachment),
     SaveFile(Attachment),
+    /// Where the save dialog put the file (`Ok(None)`: cancelled).
+    SavePathChosen(Attachment, Result<Option<PathBuf>, PickError>),
     Saved(String, Res<std::path::PathBuf>),
     OpenFile(std::path::PathBuf),
     // mentions
@@ -110,6 +136,13 @@ pub enum Msg {
     Delete(MessageId),
     React(MessageId, String),
     FileDropped(PathBuf),
+    /// The paperclip: ask for files to attach.
+    AttachPick,
+    AttachPicked(Result<Picked, PickError>),
+    /// The "Choose a picture" button of the avatar and icon dialogs.
+    PickImage,
+    /// A picture chosen or dropped for the avatar or icon (`Ok(None)`: cancelled).
+    ImagePicked(Result<Option<ChosenImage>, PickError>),
     Uploaded(Res<Attachment>),
     RemoveAttachment(usize),
     CancelCompose,
@@ -147,6 +180,26 @@ pub enum Msg {
     Ignored(Res<()>),
 }
 
+/// What the context menu of the rail can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RailAction {
+    NewFolder(CommunityId),
+    AddTo(CommunityId, FolderId),
+    RemoveFromFolder(CommunityId),
+    Move(RailItem, i32),
+    Rename(FolderId),
+    Color(FolderId, Option<[u8; 3]>),
+    Dissolve(FolderId),
+}
+
+/// The open context menu of the rail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailMenuState {
+    pub item: RailItem,
+    /// Pixels from the top of the window.
+    pub y: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
@@ -161,6 +214,10 @@ pub enum SettingsTab {
 pub struct Form {
     pub a: String,
     pub b: String,
+    /// The picture chosen in the avatar and icon dialogs, shown before it is uploaded.
+    pub preview: Option<iced::widget::image::Handle>,
+    /// No file dialog could be shown, so the dialog asks for a typed path.
+    pub typed_path: bool,
     pub busy: bool,
     pub error: Option<String>,
     /// Create dialog: the community goes to another server (its domain is `b`).
@@ -180,7 +237,7 @@ pub enum Dialog {
     },
     /// An image at full size.
     Image(Attachment),
-    /// Choose the account's avatar (`a` is the image's path).
+    /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
     Avatar(Form),
     /// Community settings: the icon (`a` is the image's path).
     CommunitySettings(CommunityId, Form),
@@ -193,6 +250,8 @@ pub enum Dialog {
     },
     /// Asks before a sensitive action; the browser confirms it afterwards.
     Confirm(Confirm, Form),
+    /// Name a folder (`a` is the name).
+    FolderName(FolderId, Form),
     /// The recovery code, shown once (`None` while it is being made).
     Recovery(Option<String>, Form),
 }
@@ -243,6 +302,7 @@ pub struct Settings {
 
 pub struct App {
     pub backend: Arc<dyn Backend>,
+    picker: Arc<dyn FilePicker>,
     pub screen: Screen,
     pub chat: Option<Chat>,
     pub now: Millis,
@@ -263,6 +323,16 @@ pub struct App {
     pub show_members: bool,
     pub accent: usize,
     pub toast: Option<(String, Millis)>,
+    /// Pictures of avatars and icons by id.
+    pub images: ImageCache,
+    /// The rail item being dragged.
+    pub drag: Option<RailItem>,
+    /// The rail item the pointer is over while dragging.
+    pub drag_over: Option<RailItem>,
+    pub rail_menu: Option<RailMenuState>,
+    /// A save of the rail is under way; changes made meanwhile are saved after it.
+    rail_saving: bool,
+    rail_dirty: bool,
 }
 
 /// Identifies the event subscription; one per backend instance.
@@ -292,9 +362,10 @@ fn local_offset_minutes() -> i32 {
 }
 
 impl App {
-    pub fn boot(backend: Arc<dyn Backend>) -> (Self, Task<Msg>) {
+    pub fn boot(backend: Arc<dyn Backend>, picker: Arc<dyn FilePicker>) -> (Self, Task<Msg>) {
         let app = Self {
             backend: Arc::clone(&backend),
+            picker,
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -314,6 +385,12 @@ impl App {
             show_members: true,
             accent: 0,
             toast: None,
+            images: ImageCache::default(),
+            drag: None,
+            drag_over: None,
+            rail_menu: None,
+            rail_saving: false,
+            rail_dirty: false,
         };
         let task = Task::perform(
             async move { backend.login_status().await },
@@ -336,7 +413,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         let mut subs = vec![
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
-            event::listen_with(|event, _status, _id| match event {
+            event::listen_with(|event, status, _id| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     match key.as_ref() {
                         Key::Named(Named::Escape) => Some(Msg::Escape),
@@ -351,6 +428,10 @@ impl App {
                         _ => None,
                     }
                 }
+                // A release that no rail item took ends a drag.
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) if status == event::Status::Ignored => Some(Msg::RailCancelDrag),
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Msg::FileDropped(path))
                 }
@@ -389,6 +470,24 @@ impl App {
         map: impl Fn(Res<T>) -> Msg + Send + 'static,
     ) -> Task<Msg> {
         Task::perform(f(Arc::clone(&self.backend)), map)
+    }
+
+    /// Uploads files for the message being written; the limits were checked by the caller for
+    /// picked files, and here for dropped ones.
+    fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            self.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                Msg::Uploaded,
+            ));
+        }
+        Task::batch(tasks)
     }
 
     /// Turns state-machine effects into backend calls.
@@ -502,10 +601,13 @@ impl App {
                     .into_iter()
                     .collect::<Res<Vec<_>>>()?;
                     let dms = b.list_dms().await?;
+                    // The arrangement is a nicety: the rail works without it.
+                    let rail = b.load_rail().await.unwrap_or_default();
                     Ok(Initial {
                         communities,
                         details,
                         dms,
+                        rail,
                     })
                 })
             },
@@ -513,8 +615,85 @@ impl App {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.update_msg(msg);
+        Task::batch([task, self.fetch_images()])
+    }
+
+    /// Starts fetching the pictures in view that are not loaded yet.
+    fn fetch_images(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let wanted = chat.wanted_images();
+        let mut tasks = vec![];
+        for (scope, id) in wanted {
+            if !self.images.request(&id) {
+                continue;
+            }
+            let backend = Arc::clone(&self.backend);
+            let key = id.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let bytes = backend.load_image(scope, id).await.map_err(|e| e.0)?;
+                    tokio::task::spawn_blocking(move || images::decode(&bytes))
+                        .await
+                        .map_err(|e| e.to_string())?
+                },
+                move |r| Msg::ImageLoaded(key.clone(), r),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Saves the arrangement of the rail; one save at a time.
+    fn save_rail(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        if self.rail_saving {
+            self.rail_dirty = true;
+            return Task::none();
+        }
+        self.rail_saving = true;
+        let layout = chat.rail.layout();
+        self.call(
+            move |b| Box::pin(async move { b.save_rail(layout).await }),
+            Msg::RailSaved,
+        )
+    }
+
+    fn rail_action(&mut self, action: RailAction) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        let changed = match action {
+            RailAction::NewFolder(c) => chat.rail.new_folder(&c).is_some(),
+            RailAction::AddTo(c, f) => chat.rail.add_to_folder(&c, &f, None),
+            RailAction::RemoveFromFolder(c) => chat.rail.remove_from_folder(&c),
+            RailAction::Move(item, delta) => chat.rail.move_item(&item, delta),
+            RailAction::Color(f, color) => chat.rail.recolor(&f, color),
+            RailAction::Dissolve(f) => chat.rail.dissolve(&f),
+            RailAction::Rename(f) => {
+                let name = chat.rail.folder(&f).and_then(|f| f.name.clone());
+                self.dialog = Some(Dialog::FolderName(
+                    f,
+                    Form {
+                        a: name.unwrap_or_default(),
+                        ..Form::default()
+                    },
+                ));
+                return operation::focus("dialog-input");
+            }
+        };
+        if changed {
+            return self.save_rail();
+        }
+        Task::none()
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
                 return self.start_main(me);
@@ -561,6 +740,7 @@ impl App {
                     chat.set_detail(d);
                 }
                 chat.set_dms(init.dms);
+                chat.set_rail_layout(init.rail);
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 return self.after_navigation(fx);
@@ -603,6 +783,73 @@ impl App {
                 }
             }
             Msg::ToggleMembers => self.show_members = !self.show_members,
+            Msg::RailPress(item) => {
+                self.rail_menu = None;
+                self.drag_over = None;
+                self.drag = Some(item);
+            }
+            Msg::RailEnter(item) => {
+                if self.drag.is_some() {
+                    self.drag_over = Some(item);
+                }
+            }
+            Msg::RailRelease(item) => {
+                self.drag_over = None;
+                let Some(from) = self.drag.take() else {
+                    return Task::none();
+                };
+                if from == item {
+                    // No drag: a click.
+                    return match item {
+                        RailItem::Community(c) => self.update_msg(Msg::SelectCommunity(c)),
+                        RailItem::Folder(f) => {
+                            if let Some(chat) = &mut self.chat {
+                                chat.rail.toggle_open(&f);
+                            }
+                            Task::none()
+                        }
+                    };
+                }
+                let dropped = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|chat| chat.rail.drop_on(&from, &item));
+                if dropped {
+                    return self.save_rail();
+                }
+            }
+            Msg::RailCancelDrag => {
+                self.drag = None;
+                self.drag_over = None;
+            }
+            Msg::RailMenu(item, y) => {
+                self.drag = None;
+                self.drag_over = None;
+                self.rail_menu = Some(RailMenuState { item, y });
+            }
+            Msg::CloseRailMenu => self.rail_menu = None,
+            Msg::RailAction(action) => {
+                self.rail_menu = None;
+                return self.rail_action(action);
+            }
+            Msg::RailLoaded(Ok(layout)) => {
+                if let Some(chat) = &mut self.chat {
+                    if !self.rail_saving {
+                        chat.set_rail_layout(layout);
+                    }
+                }
+            }
+            Msg::RailLoaded(Err(_)) => {}
+            Msg::RailSaved(result) => {
+                self.rail_saving = false;
+                if let Err(e) = result {
+                    self.toast(format!("Could not save the folders: {e}"));
+                }
+                if std::mem::take(&mut self.rail_dirty) {
+                    return self.save_rail();
+                }
+            }
+            Msg::ImageLoaded(id, result) => self.images.loaded(&id, result),
 
             Msg::Page {
                 channel,
@@ -661,15 +908,25 @@ impl App {
             }
             Msg::Event(ev) => {
                 let now = now_ms();
+                let mut extra = Task::none();
+                if matches!(ev, Event::Resync) {
+                    // Back online: pictures that failed may load now, and other devices may
+                    // have rearranged the rail meanwhile.
+                    self.images.retry_failed();
+                    extra = self.call(
+                        |b| Box::pin(async move { b.load_rail().await }),
+                        Msg::RailLoaded,
+                    );
+                }
                 let removed = matches!(ev, Event::CommunityRemoved(_));
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.on_event(ev, now);
                     if removed {
                         // The open community may be gone: show where we ended up.
                         self.dialog = None;
-                        return self.after_navigation(fx);
+                        return Task::batch([self.after_navigation(fx), extra]);
                     }
-                    return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                    return Task::batch([self.run_effects(fx), self.fetch_previews(), extra]);
                 }
             }
             Msg::CaughtUp { channel, result } => {
@@ -729,20 +986,55 @@ impl App {
             }
             Msg::SaveFile(a) => {
                 if self.files.begin_save(&a.id) {
-                    let id = a.id.clone();
+                    let picker = Arc::clone(&self.picker);
                     let name = a.name.clone();
-                    return self.call(
-                        move |b| {
-                            Box::pin(async move {
-                                let bytes = b.download_attachment(a).await?;
-                                files::write_new(&files::downloads_dir(), &name, &bytes)
-                                    .await
-                                    .map_err(BackendError)
-                            })
+                    return Task::perform(
+                        async move {
+                            picker::choose_save_path(&*picker, files::downloads_dir(), &name).await
                         },
-                        move |r| Msg::Saved(id.clone(), r),
+                        move |r| Msg::SavePathChosen(a.clone(), r),
                     );
                 }
+            }
+            Msg::SavePathChosen(a, chosen) => {
+                let id = a.id.clone();
+                let target = match chosen {
+                    Ok(Some(path)) => Some(path),
+                    Ok(None) => {
+                        // Cancelled: back to the Save button.
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                    // No portal: save into Downloads as before, and say why nothing opened.
+                    Err(PickError::Unavailable(why)) => {
+                        self.toast(format!("{why} Saving to the Downloads folder."));
+                        None
+                    }
+                    Err(e) => {
+                        self.toast(format!("Could not save the file: {e}"));
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                };
+                let name = a.name.clone();
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            let bytes = b.download_attachment(a).await?;
+                            match target {
+                                Some(path) => tokio::fs::write(&path, &bytes)
+                                    .await
+                                    .map(|()| path)
+                                    .map_err(|e| format!("Cannot save the file: {e}")),
+                                None => {
+                                    files::write_new(&files::downloads_dir(), &name, &bytes).await
+                                }
+                            }
+                            .map_err(BackendError)
+                        })
+                    },
+                    move |r| Msg::Saved(id.clone(), r),
+                );
             }
             Msg::Saved(id, result) => {
                 match &result {
@@ -831,6 +1123,7 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::Unhover(id) => unhover(&mut self.hovered, &id),
             Msg::Reply(id) => {
                 self.reply_to = Some(id);
                 self.editing = None;
@@ -885,19 +1178,63 @@ impl App {
                 if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
                 {
                     // A picture dropped on the avatar or icon dialog is the choice.
-                    f.a = path.display().to_string();
-                    return Task::none();
+                    f.error = None;
+                    return Task::perform(
+                        async move { picker::load_image(path).await.map(Some) },
+                        Msg::ImagePicked,
+                    );
                 }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
-                    if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
-                        self.toast(e);
-                        return Task::none();
-                    }
-                    self.uploading += 1;
-                    return self.call(
-                        move |b| Box::pin(async move { b.upload_attachment(path).await }),
-                        Msg::Uploaded,
+                    return self.attach_paths(vec![path]);
+                }
+            }
+            Msg::AttachPick => {
+                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    let picker = Arc::clone(&self.picker);
+                    let (attached, uploading) = (self.attachments.len(), self.uploading);
+                    return Task::perform(
+                        async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                        Msg::AttachPicked,
                     );
+                }
+            }
+            Msg::AttachPicked(result) => match result {
+                Ok(picked) => {
+                    for problem in picked.problems {
+                        self.toast(problem);
+                    }
+                    return self.attach_paths(picked.accepted);
+                }
+                Err(e) => self.toast(e.to_string()),
+            },
+            Msg::PickImage => {
+                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
+                {
+                    f.error = None;
+                    let picker = Arc::clone(&self.picker);
+                    return Task::perform(
+                        async move { picker::choose_image(&*picker).await },
+                        Msg::ImagePicked,
+                    );
+                }
+            }
+            Msg::ImagePicked(result) => {
+                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
+                {
+                    match result {
+                        Ok(Some(img)) => {
+                            f.a = img.path.display().to_string();
+                            f.preview = Some(iced::widget::image::Handle::from_bytes(img.bytes));
+                            f.typed_path = false;
+                            f.error = None;
+                        }
+                        Ok(None) => {}
+                        Err(PickError::Unavailable(why)) => {
+                            f.typed_path = true;
+                            f.error = Some(format!("{why} Type where the picture is instead."));
+                        }
+                        Err(e) => f.error = Some(e.to_string()),
+                    }
                 }
             }
             Msg::Uploaded(r) => {
@@ -929,6 +1266,7 @@ impl App {
                         | Dialog::Create(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
+                        | Dialog::FolderName(..)
                         | Dialog::Avatar(_)
                         | Dialog::CommunitySettings(..)
                 );
@@ -970,6 +1308,7 @@ impl App {
                     Dialog::Create(f)
                     | Dialog::Join(f)
                     | Dialog::NewChannel(_, f)
+                    | Dialog::FolderName(_, f)
                     | Dialog::Avatar(f)
                     | Dialog::CommunitySettings(_, f)
                     | Dialog::Report { form: f, .. },
@@ -1141,10 +1480,12 @@ impl App {
             Msg::Escape => {
                 if self.mention.is_some() {
                     self.mention = None;
+                } else if self.rail_menu.take().is_some() {
                 } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.settings.is_some() {
                     self.settings = None;
+                } else if self.chat.as_mut().is_some_and(|c| c.rail.close()) {
                 } else {
                     return self.update(Msg::CancelCompose);
                 }
@@ -1222,6 +1563,18 @@ impl App {
                     |r| Msg::DialogDone(r.map(DialogOk::Community)),
                 )
             }
+            Some(Dialog::FolderName(folder, f)) => {
+                let (folder, name) = (folder.clone(), f.a.clone());
+                self.dialog = None;
+                let renamed = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|c| c.rail.rename(&folder, Some(&name)));
+                if renamed {
+                    return self.save_rail();
+                }
+                Task::none()
+            }
             Some(Dialog::Join(f)) if !f.busy => {
                 f.busy = true;
                 let code = f.a.clone();
@@ -1238,6 +1591,12 @@ impl App {
                     move |b| Box::pin(async move { b.create_channel(g, None, name, topic).await }),
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
+            }
+            Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f))
+                if !f.busy && f.a.trim().is_empty() =>
+            {
+                f.error = Some("Choose a picture first.".into());
+                Task::none()
             }
             Some(Dialog::Avatar(f)) if !f.busy => {
                 f.busy = true;
@@ -1396,4 +1755,28 @@ pub fn initials(name: &str) -> String {
         .chain(second)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// Clears the hovered message only if it is still `left`.
+fn unhover(hovered: &mut Option<MessageId>, left: &MessageId) {
+    if hovered.as_ref() == Some(left) {
+        *hovered = None;
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn a_late_exit_does_not_clear_the_newly_hovered_message() {
+        let a = MessageId("a".into());
+        let b = MessageId("b".into());
+        // Moving up: b (earlier in the tree) enters before a exits, so a's exit comes second.
+        let mut hovered = Some(b.clone());
+        unhover(&mut hovered, &a);
+        assert_eq!(hovered, Some(b.clone()));
+        unhover(&mut hovered, &b);
+        assert_eq!(hovered, None);
+    }
 }

@@ -57,8 +57,8 @@ test-db:
 		$(IMAGE) sh -ec 'cargo test -p harmony-server --test readyz --test repo --test idp_store --test scim --test idcert --test server_identity \
 			--test chat_communities --test chat_messages --test chat_mls --test chat_misc \
 			--test sessions_repo --test oidc_login --test federation --test federation_client \
-			--test chat_federation --test admin -- --nocapture; \
-			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e -- --nocapture; \
+			--test chat_federation --test admin --test services --test keymaterial -- --nocapture; \
+			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e --test services -- --nocapture; \
 			cargo test -p harmony-desktop real::tests -- --nocapture'
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).

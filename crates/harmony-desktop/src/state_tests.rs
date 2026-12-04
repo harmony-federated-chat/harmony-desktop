@@ -20,6 +20,7 @@ fn user(id: &str) -> User {
         handle: format!("{id}@example.org"),
         presence: Presence::Online,
         status: None,
+        avatar: None,
     }
 }
 
@@ -54,10 +55,12 @@ fn chat() -> Chat {
         Community {
             id: CommunityId::new("g1"),
             name: "One".into(),
+            icon: None,
         },
         Community {
             id: CommunityId::new("g2"),
             name: "Two".into(),
+            icon: None,
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -65,6 +68,7 @@ fn chat() -> Chat {
             community: Community {
                 id: CommunityId::new(g),
                 name: g.into(),
+                icon: None,
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -614,6 +618,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         community: Community {
             id: "g1".into(),
             name: "One".into(),
+            icon: None,
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -909,4 +914,79 @@ fn mention_suggestions_come_from_the_open_community_without_me() {
         .collect();
     assert_eq!(names, ["ada", "bob"]);
     assert_eq!(c.mention_candidates("bo")[0].id, uid("bob"));
+}
+
+// ---- rail folders and pictures ----
+
+fn folder_of_both(chat: &mut Chat) -> FolderId {
+    chat.rail
+        .group(&CommunityId::new("g1"), &CommunityId::new("g2"))
+        .unwrap()
+}
+
+#[test]
+fn a_folder_sums_the_badges_of_its_communities() {
+    let mut chat = chat();
+    open(&mut chat, "g1", "c1");
+    incoming(&mut chat, "c3", "ada", "hi", "m1");
+    incoming(&mut chat, "c4", "ada", "hi @me", "m2");
+    incoming(&mut chat, "c2", "ada", "x", "m3");
+    let f = folder_of_both(&mut chat);
+    let folder = chat.rail.folder(&f).unwrap().clone();
+    // c2 (g1) and c3, c4 (g2) are unread; one of them mentions.
+    assert_eq!(chat.folder_badge(&folder), (3, 1));
+    chat.select_channel(&CommunityId::new("g2"), &ChannelId::new("c3"));
+    assert_eq!(chat.folder_badge(&folder), (2, 1));
+}
+
+#[test]
+fn leaving_a_community_takes_it_out_of_its_folder() {
+    let mut chat = chat();
+    let f = folder_of_both(&mut chat);
+    chat.remove_community(&CommunityId::new("g2"));
+    assert_eq!(chat.rail.folder(&f).unwrap().communities.len(), 1);
+    chat.remove_community(&CommunityId::new("g1"));
+    assert!(chat.rail.folder(&f).is_none(), "an empty folder goes away");
+}
+
+#[test]
+fn a_rail_layout_from_another_device_replaces_ours() {
+    let mut chat = chat();
+    let layout = vec![RailEntry::Folder(Folder {
+        id: FolderId::new("f9"),
+        name: Some("Work".into()),
+        color: None,
+        communities: vec![CommunityId::new("g2"), CommunityId::new("g1")],
+    })];
+    chat.on_event(Event::RailChanged(layout), T0);
+    let f = chat.rail.folder(&FolderId::new("f9")).unwrap();
+    assert_eq!(f.name.as_deref(), Some("Work"));
+    assert_eq!(f.communities[0], CommunityId::new("g2"));
+}
+
+#[test]
+fn a_changed_icon_or_avatar_is_picked_up() {
+    let mut chat = chat();
+    assert!(chat.wanted_images().is_empty());
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.community.icon = Some("img-1".into());
+    chat.set_detail(detail.clone());
+    assert_eq!(
+        chat.wanted_images(),
+        vec![(Some(CommunityId::new("g1")), "img-1".to_owned())]
+    );
+    // The icon changes on another device: a new id is wanted.
+    detail.community.icon = Some("img-2".into());
+    chat.set_detail(detail);
+    assert_eq!(chat.communities[0].icon.as_deref(), Some("img-2"));
+    assert_eq!(chat.wanted_images()[0].1, "img-2");
+    chat.on_event(
+        Event::AvatarChanged {
+            user: UserId::new("ada"),
+            avatar: Some("av-1".into()),
+        },
+        T0,
+    );
+    assert_eq!(chat.avatar_of(&UserId::new("ada")), Some("av-1"));
+    assert!(chat.wanted_images().contains(&(None, "av-1".to_owned())));
 }

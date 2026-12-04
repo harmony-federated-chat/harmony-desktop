@@ -27,6 +27,9 @@ reqwest = { version = "0.12", default-features = false }
 # The OS keychain (Secret Service: KWallet, GNOME Keyring) holds the key that encrypts the profile.
 # Pure Rust over zbus, no libdbus.
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+# The system file dialog through the XDG desktop portal (KDE shows its own dialog). Async over
+# zbus, so no GTK; zbus is already here for the keychain.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The QR code of the new-device link. Pure Rust, no image codecs.

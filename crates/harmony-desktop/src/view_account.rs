@@ -194,7 +194,7 @@ fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
     let status = if u.disabled { "disabled" } else { "active" };
     button(
         row![
-            avatar(&u.name, &u.id, 32.0, None),
+            avatar(None, &u.name, &u.id, 32.0, None),
             column![
                 text(u.name.as_str()).font(SEMI).color(theme::TEXT),
                 muted(format!("{} - {}", u.username, u.email)),
@@ -260,7 +260,7 @@ pub fn admin_page(app: &App) -> El<'_> {
         let mut det = Column::new().spacing(10);
         det = det.push(
             row![
-                avatar(&u.name, &u.id, 48.0, None),
+                avatar(None, &u.name, &u.id, 48.0, None),
                 column![
                     text(u.name.as_str()).size(18).font(BOLD),
                     muted(format!(
