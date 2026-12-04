@@ -300,7 +300,12 @@ fn login_invite(l: &Login, accent: Color) -> El<'_> {
     );
     let Some(info) = &l.invite else {
         let mut check = button(center(
-            text(if l.invite_busy { "Looking..." } else { "Look at the invite" }).font(SEMI),
+            text(if l.invite_busy {
+                "Looking..."
+            } else {
+                "Look at the invite"
+            })
+            .font(SEMI),
         ))
         .width(Length::Fill)
         .height(38)

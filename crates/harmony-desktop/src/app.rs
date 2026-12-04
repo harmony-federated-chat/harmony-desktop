@@ -16,8 +16,9 @@ use iced::{Subscription, Task, event, window};
 
 use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
-    DmChannel, DmInvite, Event, Invite, InviteInfo, Joined, LoginStatus, Message as ChatMessage, MessageId, MessagePage, Millis,
-    Presence, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
+    DmChannel, DmInvite, Event, Invite, InviteInfo, Joined, LoginStatus, Message as ChatMessage,
+    MessageId, MessagePage, Millis, Presence, SecurityInfo, SessionId, SessionInfo, User, UserId,
+    now_ms,
 };
 use crate::files::{self, Files};
 use crate::picker::{self, ChosenImage, FilePicker, PickError, Picked};
@@ -1731,7 +1732,12 @@ mod invite_tests {
         let mut app = signed_out();
         let _ = app.update(Msg::LoginInviteChecked(Ok(info(true))));
         let _ = app.update(Msg::LoginInviteSignup);
-        assert!(login(&app).note.as_deref().is_some_and(|n| n.contains("browser")));
+        assert!(
+            login(&app)
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("browser"))
+        );
     }
 
     #[test]
@@ -1743,6 +1749,9 @@ mod invite_tests {
         ))));
         let l = login(&app);
         assert!(l.invite.is_none() && l.invite_open);
-        assert_eq!(l.error.as_deref(), Some("That invite is not valid any more."));
+        assert_eq!(
+            l.error.as_deref(),
+            Some("That invite is not valid any more.")
+        );
     }
 }

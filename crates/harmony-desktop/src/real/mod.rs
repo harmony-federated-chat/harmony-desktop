@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions, MessageDraft,
-    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
+    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions,
+    MessageDraft, MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{LoopbackLogin, SessionsClient, StepUpPrompt, enroll};
 use harmony_e2ee::CertResolver;
@@ -36,8 +36,9 @@ use tokio::sync::mpsc;
 
 use crate::backend::{
     Attachment, Backend, BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, Result, SecurityInfo, SessionId, SessionInfo, User, UserId,
+    CommunityId, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined, LoginStatus, Message,
+    MessageId, MessagePage, OutgoingMessage, Presence, Result, SecurityInfo, SessionId,
+    SessionInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
@@ -179,9 +180,7 @@ fn dm_invite(live: &Live, invite: &sdk::Invite) -> DmInvite {
             live.saved.server.trim_end_matches('/'),
             invite.code
         ),
-        expires_at: invite
-            .expires_at
-            .map(map::millis),
+        expires_at: invite.expires_at.map(map::millis),
         uses: invite.uses,
         max_uses: invite.max_uses,
     }

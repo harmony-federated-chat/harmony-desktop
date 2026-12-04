@@ -840,7 +840,10 @@ async fn a_personal_invite_link_opens_a_dm_and_can_be_previewed_signed_out() {
         "{}",
         invite.link
     );
-    assert_eq!(alice.backend.list_dm_invites().await.unwrap(), vec![invite.clone()]);
+    assert_eq!(
+        alice.backend.list_dm_invites().await.unwrap(),
+        vec![invite.clone()]
+    );
 
     // Nobody is signed in on `stranger`: the preview still works, and offers signup.
     let info = stranger
@@ -906,8 +909,17 @@ async fn join_invite_still_joins_community_invites() {
     alice.sign_in().await;
     bob.sign_in().await;
     let club = alice.backend.create_community("Club".into()).await.unwrap();
-    let link = alice.backend.create_invite(club.id.clone()).await.unwrap().code;
-    let info = bob.backend.preview_invite(link.clone(), None).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    let info = bob
+        .backend
+        .preview_invite(link.clone(), None)
+        .await
+        .unwrap();
     assert!(!info.dm);
     assert_eq!(info.title, "Club");
     match bob.backend.join_invite(link).await.unwrap() {
