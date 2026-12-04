@@ -119,7 +119,7 @@ fn open_in_browser(url: &str) {
     eprintln!("harmony-desktop: open {url} in the browser");
     if let Err(err) = open::that_detached(url) {
         eprintln!("harmony-desktop: cannot open the browser ({err}); open the address by hand");
-}
+    }
 }
 
 /// The preview of an invite, asked of `server_url` without any session.
