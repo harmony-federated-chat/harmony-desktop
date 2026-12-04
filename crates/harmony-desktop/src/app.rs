@@ -14,6 +14,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{operation, scrollable, text_editor};
 use iced::{Subscription, Task, event, window};
 
+use crate::account::AccountMsg;
 use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
     DmChannel, DmInvite, Event, FolderId, Invite, InviteInfo, Joined, LoginStatus,
@@ -178,6 +179,8 @@ pub enum Msg {
     OpenSettings,
     CloseSettings,
     SettingsTab(SettingsTab),
+    /// Account self-service and administration.
+    Account(crate::account::AccountMsg),
     SessionsLoaded(Res<Vec<SessionInfo>>),
     SecurityLoaded(Res<SecurityInfo>),
     /// The reason chosen in the report dialog.
@@ -220,6 +223,8 @@ pub enum SettingsTab {
     Sessions,
     Security,
     Appearance,
+    /// Server administrators only.
+    Admin,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -232,6 +237,8 @@ pub struct Form {
     pub typed_path: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Create dialog: the community goes to another server (its domain is `b`).
+    pub other: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -343,6 +350,7 @@ pub struct App {
     pub hovered: Option<MessageId>,
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
+    pub account: crate::account::AccountState,
     pub show_members: bool,
     pub accent: usize,
     pub toast: Option<(String, Millis)>,
@@ -406,6 +414,7 @@ impl App {
             hovered: None,
             dialog: None,
             settings: None,
+            account: crate::account::AccountState::default(),
             show_members: true,
             accent: 0,
             toast: None,
@@ -483,11 +492,11 @@ impl App {
         }
     }
 
-    fn toast(&mut self, text: impl Into<String>) {
+    pub(crate) fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), self.now));
     }
 
-    fn call<T: Send + 'static>(
+    pub(crate) fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(Arc<dyn Backend>) -> iced::futures::future::BoxFuture<'static, Res<T>>
         + Send
@@ -1429,6 +1438,7 @@ impl App {
                         | Dialog::CommunitySettings(..)
                 );
                 let recovery = matches!(d, Dialog::Recovery(None, _));
+                let creation = matches!(d, Dialog::Add | Dialog::Create(_));
                 let dm_invites = matches!(d, Dialog::DmInvites(None, _));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
@@ -1439,6 +1449,13 @@ impl App {
                 let mut tasks = vec![];
                 if focus {
                     tasks.push(operation::focus("dialog-input"));
+                }
+                if creation {
+                    self.account.create_check = None;
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.creation_check(None).await }),
+                        |r| AccountMsg::HomeCreation(r).into(),
+                    ));
                 }
                 if dm_invites {
                     tasks.push(self.call(
@@ -1547,11 +1564,19 @@ impl App {
                     security: None,
                 });
                 self.dialog = None;
+                return self.load_account();
             }
+            Msg::Account(m) => return self.update_account(m),
             Msg::CloseSettings => self.settings = None,
             Msg::SettingsTab(tab) => {
                 if let Some(s) = &mut self.settings {
                     s.tab = tab;
+                    if tab == SettingsTab::Admin {
+                        return self.load_admin();
+                    }
+                    if tab == SettingsTab::Account {
+                        return self.load_account();
+                    }
                     if tab == SettingsTab::Security {
                         return self.call(
                             move |b| Box::pin(async move { b.security_info().await }),
@@ -1706,8 +1731,9 @@ impl App {
             Some(Dialog::Create(f)) if !f.busy => {
                 f.busy = true;
                 let name = f.a.clone();
+                let host = f.other.then(|| f.b.clone());
                 self.call(
-                    move |b| Box::pin(async move { b.create_community(name).await }),
+                    move |b| Box::pin(async move { b.create_community_on(name, host).await }),
                     |r| Msg::DialogDone(r.map(DialogOk::Community)),
                 )
             }

@@ -334,6 +334,89 @@ pub struct ServiceInfo {
     pub primary: bool,
 }
 
+/// A passkey of an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyInfo {
+    pub id: String,
+    pub name: String,
+    /// When it was added, as the server writes it.
+    pub created: String,
+}
+
+/// The signed-in user's own account at the identity provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountInfo {
+    pub username: String,
+    pub name: String,
+    pub email: String,
+    /// Whether the administration is open to this user.
+    pub is_admin: bool,
+    pub passkeys: Vec<PasskeyInfo>,
+}
+
+/// A one-time login link (and the code inside it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessLink {
+    pub url: String,
+    pub code: String,
+    pub expires_at: Millis,
+}
+
+/// A user in the administration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminUser {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+    pub email: String,
+    pub is_admin: bool,
+    pub disabled: bool,
+    pub last_seen: Option<Millis>,
+}
+
+/// A user with their passkeys and Harmony sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminUserDetail {
+    pub user: AdminUser,
+    pub passkeys: Vec<PasskeyInfo>,
+    /// (session id, device, last active)
+    pub sessions: Vec<(String, String, Millis)>,
+}
+
+/// A signup link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignupLinkInfo {
+    pub id: String,
+    pub url: String,
+    pub expires: String,
+    pub uses_left: u64,
+}
+
+/// The server settings of the administration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminSettings {
+    /// Whether people may sign up with a signup link.
+    pub signups: bool,
+    /// Whether the sign-in page offers "email me a login code".
+    pub email_login_codes: bool,
+    /// Whether the identity provider can send mail at all.
+    pub smtp_configured: bool,
+    /// Who may create communities here: `everyone` or `admins` for this server's people.
+    pub local_creation: String,
+    /// `nobody`, `allowlist` or `everyone` for people of other servers.
+    pub foreign_creation: String,
+    /// The domains `allowlist` admits, comma separated.
+    pub foreign_allow: String,
+}
+
+/// Whether a community may be created on a server, and what to tell the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreationCheck {
+    pub allowed: bool,
+    /// Why not, or empty.
+    pub note: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginStatus {
     SignedOut,
@@ -471,6 +554,79 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
 
+    // Own account and administration (defaults: not available, for backends without a server)
+    /// The own account: name, email, passkeys, and whether the administration is open.
+    fn account_info(&self) -> Fut<'_, AccountInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn update_profile(&self, _name: String, _email: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// A one-time link that signs in a new device (also shown as a QR code).
+    fn new_device_link(&self) -> Fut<'_, AccessLink> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Removes an own passkey. A sensitive action: the user confirms in the browser.
+    fn remove_my_passkey(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Opens the identity provider's own page, signed in, to add or rename passkeys.
+    fn manage_passkeys(&self) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_users(&self, _search: String) -> Fut<'_, Vec<AdminUser>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_user(&self, _id: String) -> Fut<'_, AdminUserDetail> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_create_user(
+        &self,
+        _username: String,
+        _email: String,
+        _name: String,
+    ) -> Fut<'_, AdminUser> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_update_user(&self, _id: String, _name: String, _email: String) -> Fut<'_, AdminUser> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Disables (a sensitive action, ends their sessions) or enables a user.
+    fn admin_set_disabled(&self, _id: String, _disabled: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a user. A sensitive action.
+    fn admin_delete_user(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// A one-time login link for a user, for example after they lost their passkey.
+    fn admin_login_link(&self, _id: String) -> Fut<'_, AccessLink> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Removes a passkey of a user. A sensitive action.
+    fn admin_remove_passkey(&self, _id: String, _passkey: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Ends one session of a user (a sensitive action), or all of them with `None`.
+    fn admin_revoke_sessions(&self, _id: String, _session: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_signup_links(&self) -> Fut<'_, Vec<SignupLinkInfo>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_create_signup_link(&self, _hours: u64, _uses: u64) -> Fut<'_, SignupLinkInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_delete_signup_link(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_settings(&self) -> Fut<'_, AdminSettings> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_set_settings(&self, _settings: AdminSettings) -> Fut<'_, AdminSettings> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+
     // Server rail and pictures
     /// How the user arranged the rail: communities and folders in order. Communities the
     /// backend does not list are shown after these.
@@ -532,6 +688,24 @@ pub trait Backend: Send + Sync + 'static {
 
     // Communities
     fn create_community(&self, name: String) -> Fut<'_, Community>;
+    /// Creates a community on `host` (a domain) instead of the home server; `None` is the home
+    /// server. The host's advertised policy is checked first.
+    fn create_community_on(&self, name: String, host: Option<String>) -> Fut<'_, Community> {
+        match host {
+            None => self.create_community(name),
+            Some(_) => Box::pin(async { Err(BackendError("Not available here.".into())) }),
+        }
+    }
+    /// Whether this user may create a community on `host` (`None`: the home server), asked of
+    /// the host before anything is typed in.
+    fn creation_check(&self, _host: Option<String>) -> Fut<'_, CreationCheck> {
+        Box::pin(async {
+            Ok(CreationCheck {
+                allowed: true,
+                note: String::new(),
+            })
+        })
+    }
     fn create_channel(
         &self,
         community: CommunityId,
