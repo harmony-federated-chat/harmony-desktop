@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use harmony_client::chat::{
     ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions, MessageDraft,
-    MessageQuery, NewChannel, NewInvite, StaticTokenSource,
+    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{LoopbackLogin, SessionsClient, enroll};
 use harmony_e2ee::CertResolver;
@@ -194,11 +194,16 @@ impl RealBackend {
             None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
         }
         .map_err(|e| BackendError(format!("the key storage: {e}")))?;
-        let tokens = Arc::new(StaticTokenSource::from_hsat(
-            &creds.hsat,
+        // The certificate is renewed before it expires, so the session never needs the browser
+        // again while the app runs (and for as long as it is started within a certificate's life).
+        let renewing = Arc::new(RenewingTokenSource::new(
+            http.clone(),
+            &saved.server,
+            creds.hsat,
             creds.key,
             creds.cert,
         ));
+        let tokens: Arc<dyn TokenSource> = renewing.clone();
         let (client, events) = sdk(ChatClient::start(config, tokens, store, resolver).await)?;
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
@@ -212,6 +217,7 @@ impl RealBackend {
             events,
             first_tx,
             self.profile.clone(),
+            renewing,
         );
         let ready = tokio::time::timeout(Duration::from_secs(30), first_rx).await;
         match ready {

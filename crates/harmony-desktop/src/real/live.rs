@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harmony_client::certs::HttpCertResolver;
-use harmony_client::chat::{self as sdk, ChatEvents};
+use harmony_client::chat::{self as sdk, ChatEvents, RenewEvent, RenewingTokenSource};
 use iced::futures::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -53,6 +53,7 @@ pub struct Live {
     pub http: reqwest::Client,
     resolver: Option<HttpCertResolver>,
     profile: Profile,
+    renewing: Arc<RenewingTokenSource>,
     ui: mpsc::UnboundedSender<Event>,
     cache: Mutex<Cache>,
     first: Mutex<Option<oneshot::Sender<std::result::Result<(), String>>>>,
@@ -80,6 +81,7 @@ impl Live {
         events: ChatEvents,
         first: oneshot::Sender<std::result::Result<(), String>>,
         profile: Profile,
+        renewing: Arc<RenewingTokenSource>,
     ) -> Arc<Self> {
         let server_host = reqwest::Url::parse(&saved.server)
             .ok()
@@ -93,6 +95,7 @@ impl Live {
             http,
             resolver: resolver.clone(),
             profile,
+            renewing,
             ui,
             cache: Mutex::new(Cache::default()),
             first: Mutex::new(Some(first)),
@@ -102,6 +105,11 @@ impl Live {
             status: Mutex::new("online"),
         });
         let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
+        let for_renewal = Arc::clone(&live);
+        tasks.push(tokio::spawn(Arc::clone(&live.renewing).run(move |event| {
+            let live = Arc::clone(&for_renewal);
+            Box::pin(async move { live.on_renewal(event).await })
+        })));
         if let Some(resolver) = resolver {
             // A certificate that arrived may unlock messages that were waiting for it.
             let (client, updated) = (live.client.clone(), resolver.updated());
@@ -114,6 +122,40 @@ impl Live {
         }
         *lock(&live.tasks) = tasks;
         live
+    }
+
+    /// What the certificate renewal reports: a new certificate goes to the encryption engine and
+    /// the profile; a session the server dropped ends the app's session with a plain message.
+    async fn on_renewal(&self, event: RenewEvent) {
+        match event {
+            RenewEvent::Renewed(cert) => {
+                let cert = *cert;
+                if let Err(e) = self.client.refresh_identity(&*self.renewing).await {
+                    eprintln!("harmony-desktop: the renewed certificate was not applied: {e}");
+                }
+                match self.profile.load() {
+                    Ok(Some(mut saved)) => {
+                        saved.cert_pem = cert.to_pem();
+                        if let Err(e) = self.profile.save(&saved) {
+                            eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
+                    }
+                }
+            }
+            RenewEvent::Failed(why) => {
+                eprintln!("harmony-desktop: renewing the session failed, will retry: {why}");
+            }
+            RenewEvent::SessionEnded(_) => {
+                self.emit(Event::SessionEnded(
+                    "Your session is no longer valid on the server. Sign in again to continue."
+                        .to_owned(),
+                ));
+            }
+        }
     }
 
     pub fn shutdown(&self) {

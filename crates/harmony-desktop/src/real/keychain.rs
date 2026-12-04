@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The OS keychain as a [`KeyVault`]: the Secret Service on Linux (KWallet and GNOME Keyring
+//! The OS keychain as a [`KeyVault`]: the Secret Service on Linux (`KWallet` and GNOME Keyring
 //! both provide it), through the pure-Rust `keyring` crate. The key that encrypts a profile
 //! (chat spec §4.6.2) is the only thing stored there.
 
