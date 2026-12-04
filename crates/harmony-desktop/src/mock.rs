@@ -19,7 +19,7 @@ use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, LoginStatus, Member,
     Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef, Role,
-    RoleId, SecurityInfo, SessionId, SessionInfo, User, UserId, now_ms,
+    RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User, UserId, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -397,6 +397,11 @@ impl Backend for MockBackend {
             Ok(SecurityInfo {
                 backup_exists: s.backup,
                 recovery_code: s.recovery_code,
+                services: vec![ServiceInfo {
+                    service: "harmony-chat".into(),
+                    url: "https://example.org".into(),
+                    primary: true,
+                }],
             })
         })
     }
@@ -1494,4 +1499,21 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_security_info_lists_the_accounts_services() {
+        let info = MockBackend::new().security_info().await.unwrap();
+        let chat = info
+            .services
+            .iter()
+            .find(|s| s.service == "harmony-chat")
+            .expect("chat is offered");
+        assert!(chat.primary);
+        assert!(chat.url.starts_with("https://"));
+    }
 }

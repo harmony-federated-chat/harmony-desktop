@@ -285,6 +285,19 @@ pub struct SecurityInfo {
     pub backup_exists: bool,
     /// A recovery code was made.
     pub recovery_code: bool,
+    /// The services this account offers (core §7.2), read-only.
+    pub services: Vec<ServiceInfo>,
+}
+
+/// One entry of the account's service table (core §7.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceInfo {
+    /// The service, for example `harmony-chat`.
+    pub service: String,
+    /// The server that provides it.
+    pub url: String,
+    /// Whether this is the primary provider (core §7.3).
+    pub primary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
