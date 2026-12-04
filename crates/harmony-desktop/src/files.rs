@@ -134,6 +134,11 @@ impl Files {
         true
     }
 
+    /// The save dialog was closed: forget the pending save.
+    pub fn cancel_save(&mut self, id: &str) {
+        self.saves.remove(id);
+    }
+
     pub fn save_done(&mut self, id: &str, result: Result<PathBuf, String>) {
         let s = match result {
             Ok(p) => Save::Saved(p),
