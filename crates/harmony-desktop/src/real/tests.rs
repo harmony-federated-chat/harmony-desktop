@@ -662,6 +662,33 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
     .await;
     assert_ne!(bob_group(&chat).as_deref(), Some("Offline"));
 
+    // Alice's own entry is online (she had no community when she connected) and follows her
+    // own status changes in her own list.
+    let me_group = |chat: &Chat| list_group(chat, &club.id, &alice_fid);
+    follow(&mut events, &alice.backend, &mut chat, "alice online", |c| {
+        c.presence_of(&UserId::new(&alice_fid)) == Presence::Online
+    })
+    .await;
+    assert_ne!(me_group(&chat).as_deref(), Some("Offline"));
+    alice.backend.set_presence(Presence::Dnd).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "alice dnd", |c| {
+        c.presence_of(&UserId::new(&alice_fid)) == Presence::Dnd
+    })
+    .await;
+    assert_ne!(me_group(&chat).as_deref(), Some("Offline"));
+    alice.backend.set_presence(Presence::Offline).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "alice invisible", |c| {
+        c.presence_of(&UserId::new(&alice_fid)) == Presence::Offline
+    })
+    .await;
+    assert_eq!(me_group(&chat).as_deref(), Some("Offline"));
+    alice.backend.set_presence(Presence::Online).await.unwrap();
+    follow(&mut events, &alice.backend, &mut chat, "alice back", |c| {
+        c.presence_of(&UserId::new(&alice_fid)) == Presence::Online
+    })
+    .await;
+    assert_ne!(me_group(&chat).as_deref(), Some("Offline"));
+
     // A join shows up in the list, and so does a removal.
     carol.backend.accept_invite(link).await.unwrap();
     follow(
