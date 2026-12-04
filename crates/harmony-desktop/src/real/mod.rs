@@ -40,8 +40,7 @@ use crate::backend::{
     BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
     CreationCheck, DmChannel, Event, Fut, Invite, LoginStatus, Message, MessageId, MessagePage,
     OutgoingMessage, Presence, RailEntry, Result, SecurityInfo, SessionId, SessionInfo,
-    SignupLinkInfo, User,
-    UserId,
+    SignupLinkInfo, User, UserId,
 };
 use invite::parse_invite;
 pub use keychain::open_profile;

@@ -70,7 +70,13 @@ impl MockAdmin {
             },
             users: vec![
                 admin,
-                user("u5", "ada", "Ada Lovelace", "ada@example.org", Some(now - 5 * 60_000)),
+                user(
+                    "u5",
+                    "ada",
+                    "Ada Lovelace",
+                    "ada@example.org",
+                    Some(now - 5 * 60_000),
+                ),
                 user(
                     "u1",
                     "ben",
