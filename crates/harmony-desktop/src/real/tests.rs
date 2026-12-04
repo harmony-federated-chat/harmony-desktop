@@ -311,6 +311,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "hello bob".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -329,6 +331,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "hi alice".into(),
             reply_to: Some(got.id.clone()),
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -402,6 +406,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "see file".into(),
             reply_to: None,
             attachments: vec![file],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -460,6 +466,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "psst".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -480,6 +488,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             content: "pssst".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();
@@ -564,6 +574,8 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
             content: "after the restart".into(),
             reply_to: None,
             attachments: vec![],
+            mentions: vec![],
+            everyone: false,
         })
         .await
         .unwrap();

@@ -160,6 +160,8 @@ impl DmChannel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
+    /// The host's id of the stored file; empty for a file that is not sent yet.
+    pub id: String,
     pub name: String,
     pub size: u64,
     pub mime: String,
@@ -169,6 +171,21 @@ pub struct Attachment {
 pub struct Reaction {
     pub emoji: String,
     pub users: Vec<UserId>,
+}
+
+/// Prefix of the stand-in ids for reacting users the backend has not named yet. The list of
+/// reactions only says how many reacted, so the names are fetched when somebody asks.
+pub const PLACEHOLDER_USER: &str = "someone-";
+
+pub fn is_placeholder(user: &UserId) -> bool {
+    user.0.starts_with(PLACEHOLDER_USER)
+}
+
+impl Reaction {
+    /// Whether some of the users are placeholders that [`Backend::reaction_users`] can name.
+    pub fn unresolved(&self) -> bool {
+        self.users.iter().any(is_placeholder)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +235,10 @@ pub struct OutgoingMessage {
     pub content: String,
     pub reply_to: Option<MessageId>,
     pub attachments: Vec<Attachment>,
+    /// Users the text mentions with `<@fid>` (sent as cleartext hints too, spec §2.9.2).
+    pub mentions: Vec<UserId>,
+    /// Whether the text has `@everyone`.
+    pub everyone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -281,6 +302,11 @@ pub enum Event {
     /// A message already shown changed as a whole, for example because it was waiting for
     /// keys and can be read now.
     MessageReplaced(Message),
+    /// This account is no longer in the community (left, kicked, banned or deleted).
+    CommunityRemoved(CommunityId),
+    /// The connection came back, or a new one is up: messages may have been missed, so the
+    /// channels in view should be listed again.
+    Resync,
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
     /// Something to tell the user, for example a refused command or a lost connection.
@@ -349,6 +375,15 @@ pub trait Backend: Send + Sync + 'static {
         added: bool,
     ) -> Fut<'_, ()>;
     fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
+    /// Downloads and decrypts the file of a message's attachment.
+    fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>>;
+    /// Who reacted to a message with `emoji`.
+    fn reaction_users(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+    ) -> Fut<'_, Vec<User>>;
 
     // Ephemeral state
     /// The community the user is looking at, or `None` at home. Servers send typing and

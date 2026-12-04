@@ -19,6 +19,8 @@ use crate::backend::{
     DmChannel, Event, Invite, LoginStatus, Message as ChatMessage, MessageId, MessagePage, Millis,
     Presence, SessionId, SessionInfo, User, UserId, now_ms,
 };
+use crate::files::{self, Files};
+use crate::richtext::{self, Mentionable};
 use crate::state::{Chat, Effect, Nav};
 
 pub const TIMELINE: &str = "timeline";
@@ -78,6 +80,26 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// The pointer is over a reaction: fetch who reacted if that is not known yet.
+    ReactionHover(MessageId, String),
+    ReactorsLoaded {
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        result: Res<Vec<User>>,
+    },
+    CaughtUp {
+        channel: ChannelId,
+        result: Res<MessagePage>,
+    },
+    // attachments
+    PreviewLoaded(String, Res<Vec<u8>>),
+    ViewImage(Attachment),
+    SaveFile(Attachment),
+    Saved(String, Res<std::path::PathBuf>),
+    OpenFile(std::path::PathBuf),
+    // mentions
+    MentionPick(usize),
     Reply(MessageId),
     Edit(MessageId),
     Delete(MessageId),
@@ -137,7 +159,20 @@ pub enum Dialog {
     Join(Form),
     NewChannel(CommunityId, Form),
     Invite(CommunityId, Option<String>),
-    Switcher { query: String, selected: usize },
+    Switcher {
+        query: String,
+        selected: usize,
+    },
+    /// An image at full size.
+    Image(Attachment),
+}
+
+/// The suggestions shown above the composer while the user types `@name`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MentionPopup {
+    pub query: String,
+    pub candidates: Vec<Mentionable>,
+    pub selected: usize,
 }
 
 #[derive(Default)]
@@ -170,6 +205,10 @@ pub struct App {
     pub editing: Option<MessageId>,
     pub attachments: Vec<Attachment>,
     pub uploading: usize,
+    pub files: Files,
+    pub mention: Option<MentionPopup>,
+    /// Reactions whose users are being fetched.
+    asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
@@ -217,6 +256,9 @@ impl App {
             editing: None,
             attachments: vec![],
             uploading: 0,
+            files: Files::default(),
+            mention: None,
+            asking: std::collections::HashSet::new(),
             hovered: None,
             dialog: None,
             settings: None,
@@ -315,6 +357,16 @@ impl App {
                     },
                 )
             }
+            Effect::CatchUp { channel } => {
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.load_messages(ch, None, PAGE_SIZE).await }),
+                    move |result| Msg::CaughtUp {
+                        channel: channel.clone(),
+                        result,
+                    },
+                )
+            }
             Effect::LoadCommunity(id) => self.call(
                 move |b| Box::pin(async move { b.community_detail(id).await }),
                 |r| Msg::DetailLoaded(r, false),
@@ -341,7 +393,50 @@ impl App {
         self.hovered = None;
         self.attachments.clear();
         self.composer = text_editor::Content::new();
-        Task::batch([self.run_effects(effects), operation::snap_to_end(TIMELINE)])
+        self.mention = None;
+        Task::batch([
+            self.run_effects(effects),
+            self.fetch_previews(),
+            operation::snap_to_end(TIMELINE),
+        ])
+    }
+
+    /// Starts fetching the images in the open channel that have no preview yet.
+    fn fetch_previews(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let Some(tl) = chat.current_channel().and_then(|c| chat.timeline(c)) else {
+            return Task::none();
+        };
+        let wanted = self.files.start_previews(&tl.messages);
+        Task::batch(wanted.into_iter().map(|a| self.fetch_image(a)))
+    }
+
+    fn fetch_image(&self, a: Attachment) -> Task<Msg> {
+        let id = a.id.clone();
+        self.call(
+            move |b| Box::pin(async move { b.download_attachment(a).await }),
+            move |r| Msg::PreviewLoaded(id.clone(), r),
+        )
+    }
+
+    /// Recomputes the mention suggestions from the text before the cursor.
+    fn refresh_mention(&mut self) {
+        let popup = (|| {
+            let chat = self.chat.as_ref()?;
+            let pos = self.composer.cursor().position;
+            let line = self.composer.line(pos.line)?;
+            let before = line.text.get(..pos.column.min(line.text.len()))?;
+            let (_, query) = richtext::mention_query(before)?;
+            let candidates = chat.mention_candidates(query);
+            (!candidates.is_empty()).then(|| MentionPopup {
+                query: query.to_owned(),
+                candidates,
+                selected: 0,
+            })
+        })();
+        self.mention = popup;
     }
 
     fn start_main(&mut self, me: User) -> Task<Msg> {
@@ -471,7 +566,7 @@ impl App {
                 match result {
                     Ok(page) => {
                         let fx = chat.on_page(&channel, page, older);
-                        return self.run_effects(fx);
+                        return Task::batch([self.run_effects(fx), self.fetch_previews()]);
                     }
                     Err(e) => {
                         chat.older_failed(&channel);
@@ -517,10 +612,118 @@ impl App {
             }
             Msg::Event(ev) => {
                 let now = now_ms();
+                let removed = matches!(ev, Event::CommunityRemoved(_));
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.on_event(ev, now);
-                    return self.run_effects(fx);
+                    if removed {
+                        // The open community may be gone: show where we ended up.
+                        self.dialog = None;
+                        return self.after_navigation(fx);
+                    }
+                    return Task::batch([self.run_effects(fx), self.fetch_previews()]);
                 }
+            }
+            Msg::CaughtUp { channel, result } => {
+                if let (Some(chat), Ok(page)) = (&mut self.chat, result) {
+                    let fx = chat.on_caught_up(&channel, page);
+                    return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                }
+            }
+            Msg::ReactionHover(id, emoji) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                let unresolved = chat
+                    .timeline(&ch)
+                    .and_then(|t| t.get(&id))
+                    .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+                    .is_some_and(crate::backend::Reaction::unresolved);
+                if unresolved && self.asking.insert((id.clone(), emoji.clone())) {
+                    let (ch2, id2, emoji2) = (ch.clone(), id.clone(), emoji.clone());
+                    return self.call(
+                        move |b| Box::pin(async move { b.reaction_users(ch2, id2, emoji2).await }),
+                        move |result| Msg::ReactorsLoaded {
+                            channel: ch.clone(),
+                            id: id.clone(),
+                            emoji: emoji.clone(),
+                            result,
+                        },
+                    );
+                }
+            }
+            Msg::ReactorsLoaded {
+                channel,
+                id,
+                emoji,
+                result,
+            } => {
+                self.asking.remove(&(id.clone(), emoji.clone()));
+                if let (Some(chat), Ok(users)) = (&mut self.chat, result) {
+                    chat.set_reactors(&channel, &id, &emoji, users);
+                }
+            }
+            Msg::PreviewLoaded(id, result) => {
+                self.files.preview_done(&id, result.map_err(|e| e.0));
+            }
+            Msg::ViewImage(a) => {
+                let fetch = self.files.start_one(&a);
+                let task = if fetch {
+                    self.fetch_image(a.clone())
+                } else {
+                    Task::none()
+                };
+                self.dialog = Some(Dialog::Image(a));
+                return task;
+            }
+            Msg::SaveFile(a) => {
+                if self.files.begin_save(&a.id) {
+                    let id = a.id.clone();
+                    let name = a.name.clone();
+                    return self.call(
+                        move |b| {
+                            Box::pin(async move {
+                                let bytes = b.download_attachment(a).await?;
+                                files::write_new(&files::downloads_dir(), &name, &bytes)
+                                    .await
+                                    .map_err(BackendError)
+                            })
+                        },
+                        move |r| Msg::Saved(id.clone(), r),
+                    );
+                }
+            }
+            Msg::Saved(id, result) => {
+                match &result {
+                    Ok(path) => self.toast(format!("Saved to {}", path.display())),
+                    Err(e) => self.toast(format!("Could not save the file: {e}")),
+                }
+                self.files.save_done(&id, result.map_err(|e| e.0));
+            }
+            Msg::OpenFile(path) => {
+                if let Err(e) = files::open_file(&path) {
+                    self.toast(e);
+                }
+            }
+            Msg::MentionPick(i) => {
+                let Some(pop) = self.mention.take() else {
+                    return Task::none();
+                };
+                let Some(c) = pop.candidates.get(i) else {
+                    return Task::none();
+                };
+                // Select the typed "@query" and replace it with the full name.
+                for _ in 0..=pop.query.chars().count() {
+                    self.composer
+                        .perform(text_editor::Action::Select(text_editor::Motion::Left));
+                }
+                self.composer
+                    .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                        Arc::new(format!("@{} ", c.name)),
+                    )));
+                return operation::focus("composer");
             }
             Msg::Tick => {
                 self.now = now_ms();
@@ -539,6 +742,7 @@ impl App {
             Msg::Composer(action) => {
                 let is_edit = action.is_edit();
                 self.composer.perform(action);
+                self.refresh_mention();
                 if is_edit {
                     let now = now_ms();
                     if let Some(chat) = &mut self.chat {
@@ -591,7 +795,7 @@ impl App {
                     return Task::none();
                 };
                 if let Some(m) = chat.timeline(ch).and_then(|t| t.get(&id)) {
-                    self.composer = text_editor::Content::with_text(&m.content);
+                    self.composer = text_editor::Content::with_text(&chat.mention_text(&m.content));
                     self.composer
                         .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                     self.editing = Some(id);
@@ -630,6 +834,10 @@ impl App {
             }
             Msg::FileDropped(path) => {
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+                        self.toast(e);
+                        return Task::none();
+                    }
                     self.uploading += 1;
                     return self.call(
                         move |b| Box::pin(async move { b.upload_attachment(path).await }),
@@ -695,6 +903,15 @@ impl App {
                 if let Some(Dialog::Switcher { query, selected }) = &mut self.dialog {
                     *query = q;
                     *selected = 0;
+                }
+            }
+            Msg::SwitcherMove(delta) if self.dialog.is_none() && self.mention.is_some() => {
+                if let Some(p) = &mut self.mention {
+                    let n = i64::try_from(p.candidates.len()).unwrap_or(1).max(1);
+                    p.selected = usize::try_from(
+                        (i64::try_from(p.selected).unwrap_or(0) + i64::from(delta)).rem_euclid(n),
+                    )
+                    .unwrap_or(0);
                 }
             }
             Msg::SwitcherMove(delta) => {
@@ -807,7 +1024,9 @@ impl App {
             }
 
             Msg::Escape => {
-                if self.dialog.is_some() {
+                if self.mention.is_some() {
+                    self.mention = None;
+                } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.settings.is_some() {
                     self.settings = None;
@@ -843,7 +1062,7 @@ impl App {
             return Task::none();
         };
         if let Some(id) = self.editing.take() {
-            let content = text.trim().to_owned();
+            let content = chat.resolve_mentions(text.trim()).text;
             let Some(ch) = chat.current_channel().cloned() else {
                 return Task::none();
             };
@@ -867,6 +1086,7 @@ impl App {
             return Task::none();
         };
         self.composer = text_editor::Content::new();
+        self.mention = None;
         Task::batch([self.dispatch_send(out), operation::snap_to_end(TIMELINE)])
     }
 
