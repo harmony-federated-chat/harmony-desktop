@@ -29,6 +29,8 @@ fn out(channel: &ChannelId, id: &str, text: &str) -> OutgoingMessage {
         content: text.to_owned(),
         reply_to: None,
         attachments: vec![],
+        mentions: vec![],
+        everyone: false,
     }
 }
 

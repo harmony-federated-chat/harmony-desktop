@@ -7,6 +7,8 @@
 
 #[cfg(test)]
 mod fedstack;
+#[cfg(test)]
+mod follow;
 mod invite;
 mod live;
 mod map;
@@ -21,8 +23,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft, MessageQuery,
-    NewChannel, NewInvite, StaticTokenSource,
+    ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions, MessageDraft,
+    MessageQuery, NewChannel, NewInvite, StaticTokenSource,
 };
 use harmony_client::login::{LoopbackLogin, SessionsClient, enroll};
 use harmony_e2ee::CertResolver;
@@ -465,6 +467,11 @@ impl Backend for RealBackend {
                 text: msg.content,
                 reply_to: msg.reply_to.map(|m| m.0),
                 attachments,
+                mentions: Mentions {
+                    users: msg.mentions.iter().map(|u| u.0.clone()).collect(),
+                    roles: vec![],
+                    everyone: msg.everyone,
+                },
                 ..MessageDraft::default()
             };
             let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
@@ -523,6 +530,7 @@ impl Backend for RealBackend {
                 .await
                 .map_err(|e| BackendError(format!("{name}: {e}")))?;
             let attachment = Attachment {
+                id: String::new(),
                 name: name.clone(),
                 size: bytes.len() as u64,
                 mime: mime_of(&name).to_owned(),
@@ -536,9 +544,22 @@ impl Backend for RealBackend {
         })
     }
 
+    fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move { self.live()?.download(&attachment.id).await })
+    }
+
+    fn reaction_users(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+    ) -> Fut<'_, Vec<User>> {
+        Box::pin(async move { self.live()?.reactors(&channel.0, &id.0, &emoji).await })
+    }
+
     fn focus(&self, community: Option<CommunityId>) {
         if let Ok(live) = self.live() {
-            live.client.focus(community.as_ref().map(|c| c.0.as_str()));
+            live.set_focus(community.as_ref().map(|c| c.0.as_str()));
         }
     }
 
@@ -548,9 +569,7 @@ impl Backend for RealBackend {
 
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()> {
         Box::pin(async move {
-            self.live()?
-                .client
-                .set_presence(map::presence_to_status(presence));
+            self.live()?.set_status(map::presence_to_status(presence));
             Ok(())
         })
     }

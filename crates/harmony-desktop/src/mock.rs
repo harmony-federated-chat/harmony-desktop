@@ -196,7 +196,7 @@ impl State {
             if self.rng.below(2) == 0 {
                 let (_, channel) = chans[self.rng.below(chans.len())].clone();
                 let members = self.members_of(&channel);
-                let emoji = (*self.rng.pick(&["+1", "★", "✓", "☺"])).to_owned();
+                let emoji = (*self.rng.pick(&["👍", "❤️", "😂", "🎉"])).to_owned();
                 let user = self.rng.pick(&members).clone();
                 if let Some(m) = self.messages.get_mut(&channel).and_then(|v| v.last_mut()) {
                     if user != self.me.id
@@ -559,10 +559,46 @@ impl Backend for MockBackend {
                 _ => "application/octet-stream",
             };
             Ok(Attachment {
+                id: String::new(),
                 name,
                 size,
                 mime: mime.to_owned(),
             })
+        })
+    }
+
+    fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move {
+            self.latency().await;
+            if attachment.name.contains("broken") {
+                return err("The file could not be fetched.");
+            }
+            let seed = attachment
+                .id
+                .bytes()
+                .fold(7u32, |a, b| a.wrapping_mul(31) ^ u32::from(b));
+            Ok(if attachment.mime.starts_with("image/") {
+                demo_png(240, 150, seed)
+            } else {
+                format!("Demo content of {}\n", attachment.name).into_bytes()
+            })
+        })
+    }
+
+    fn reaction_users(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+    ) -> Fut<'_, Vec<User>> {
+        Box::pin(async move {
+            let s = self.lock();
+            Ok(s.messages
+                .get(&channel)
+                .and_then(|v| v.iter().find(|m| m.id == id))
+                .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+                .map(|r| r.users.iter().map(|u| s.user(&u.0)).collect())
+                .unwrap_or_default())
         })
     }
 
@@ -1125,7 +1161,134 @@ fn seed(now: Millis) -> State {
         }
         s.messages.insert(ch, v);
     }
+    showcase(&mut s, now);
     s
+}
+
+/// A small gradient as a PNG (stored deflate blocks, so no compressor is needed): the
+/// stand-in for a photo in the demo.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "image arithmetic of a demo picture"
+)]
+fn demo_png(w: u32, h: u32, seed: u32) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend(data);
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for y in 0..h {
+        raw.push(0);
+        for x in 0..w {
+            let r = (x * 255 / w) as u8;
+            let g = (y * 255 / h) as u8;
+            let b = (seed >> 8) as u8 ^ ((x + y) as u8 / 2);
+            raw.extend([r, g, b]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push(u8::from(i + 1 == blocks.len()));
+        z.extend((b.len() as u16).to_le_bytes());
+        z.extend((!(b.len() as u16)).to_le_bytes());
+        z.extend(*b);
+    }
+    let (mut a, mut s2) = (1u32, 0u32);
+    for b in &raw {
+        a = (a + u32::from(*b)) % 65_521;
+        s2 = (s2 + a) % 65_521;
+    }
+    z.extend(((s2 << 16) | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend(w.to_be_bytes());
+    ihdr.extend(h.to_be_bytes());
+    ihdr.extend([8, 2, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &z);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Messages that show what the app can render: emoji, a reaction with several people, a
+/// mention, an image and a file.
+fn showcase(s: &mut State, now: Millis) {
+    let Some(ch) = s
+        .communities
+        .first()
+        .and_then(|d| d.categories.first())
+        .and_then(|c| c.channels.first())
+        .map(|c| c.id.clone())
+    else {
+        return;
+    };
+    let me = s.me.id.clone();
+    let mk = |i: usize, author: &str, content: &str| Message {
+        id: MessageId::new(format!("{ch}-show{i}")),
+        channel: ch.clone(),
+        author: UserId::new(author),
+        content: content.to_owned(),
+        timestamp: now - 15 * MIN + i as Millis * 20_000,
+        edited: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+        delivery: Delivery::Sent,
+    };
+    let mut a = mk(
+        0,
+        "u-ada",
+        "Release is out 🎉🚀 thanks everyone, ❤️ you all 👍🏽",
+    );
+    a.reactions = vec![
+        Reaction {
+            emoji: "🎉".to_owned(),
+            users: vec![UserId::new("u-bob"), me.clone(), UserId::new("u-grace")],
+        },
+        Reaction {
+            emoji: "👍".to_owned(),
+            users: vec![UserId::new("u-bob")],
+        },
+    ];
+    let mut b = mk(
+        1,
+        "u-bob",
+        &format!("<@{me}> can you check the screenshot? @everyone is invited too"),
+    );
+    b.attachments = vec![Attachment {
+        id: format!("{ch}-img1"),
+        name: "screenshot.png".to_owned(),
+        size: 108_000,
+        mime: "image/png".to_owned(),
+    }];
+    let mut c = mk(2, "u-ada", "And the notes are here");
+    c.attachments = vec![Attachment {
+        id: format!("{ch}-file1"),
+        name: "notes.pdf".to_owned(),
+        size: 48_213,
+        mime: "application/pdf".to_owned(),
+    }];
+    s.messages.entry(ch).or_default().extend([a, b, c]);
 }
 
 /// Generates a few days of history for a channel, oldest first.
@@ -1167,7 +1330,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);
             m.reactions.push(Reaction {
-                emoji: (*rng.pick(&["+1", "★", "✓", "☺"])).to_owned(),
+                emoji: (*rng.pick(&["👍", "❤️", "😂", "🎉"])).to_owned(),
                 users: (0..n)
                     .map(|_| rng.pick(members).clone())
                     .collect::<std::collections::BTreeSet<_>>()
@@ -1177,6 +1340,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         }
         if rng.below(20) == 0 {
             m.attachments.push(Attachment {
+                id: format!("{}-att", m.id),
                 name: (*rng.pick(&["notes.pdf", "screenshot.png", "build-log.txt"])).to_owned(),
                 size: 10_000 + rng.below(900_000) as u64,
                 mime: "application/octet-stream".into(),

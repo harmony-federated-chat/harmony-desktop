@@ -344,7 +344,7 @@ fn incoming_in_other_channel_counts_unread_and_mentions() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     incoming(&mut c, "c3", "ada", "hello", "m1");
-    incoming(&mut c, "c3", "ada", "hey @me look", "m2");
+    incoming(&mut c, "c3", "ada", "hey <@me> look", "m2");
     let ch = c.channel(&ChannelId::new("c3")).unwrap();
     assert_eq!((ch.unread, ch.mentions), (2, 1));
     assert_eq!(c.community_badge(&CommunityId::new("g2")), (2, 1));
@@ -477,6 +477,7 @@ fn empty_send_without_attachments_is_ignored() {
     open(&mut c, "g1", "c1");
     assert!(c.send("   \n ", None, vec![], T0).is_none());
     let att = Attachment {
+        id: "att1".into(),
         name: "a.png".into(),
         size: 3,
         mime: "image/png".into(),
@@ -708,4 +709,204 @@ fn a_message_that_becomes_readable_replaces_its_placeholder_without_an_edit_mark
     assert_eq!(m.content, "the real text");
     assert_eq!(m.delivery, Delivery::Sent);
     assert!(!m.edited);
+}
+
+// ---- reactions: who reacted ----
+
+fn placeholders(n: usize) -> Vec<UserId> {
+    (0..n).map(|i| uid(&format!("someone-tag-{i}"))).collect()
+}
+
+#[test]
+fn a_named_reactor_replaces_a_placeholder_instead_of_adding_to_the_count() {
+    let mut t = Timeline::default();
+    let mut m = msg("1", "a", T0);
+    m.reactions = vec![Reaction {
+        emoji: "x".into(),
+        users: placeholders(2),
+    }];
+    t.push_incoming(m);
+    assert!(t.messages[0].reactions[0].unresolved());
+    t.apply_reaction(&"1".into(), "x", &uid("bob"), true);
+    assert_eq!(t.messages[0].reactions[0].users.len(), 2);
+    // Someone leaves whom we never named: the other placeholder goes.
+    t.apply_reaction(&"1".into(), "x", &uid("zed"), false);
+    assert_eq!(t.messages[0].reactions[0].users, vec![uid("bob")]);
+}
+
+#[test]
+fn fetched_reactors_replace_the_placeholders_and_are_named() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let mut m = msg("1", "ada", T0);
+    m.reactions = vec![Reaction {
+        emoji: "x".into(),
+        users: placeholders(2),
+    }];
+    c.on_page(
+        &"c1".into(),
+        MessagePage {
+            messages: vec![m],
+            has_more: false,
+        },
+        false,
+    );
+    let carol = user("carol");
+    c.set_reactors(
+        &"c1".into(),
+        &"1".into(),
+        "x",
+        vec![carol.clone(), user("bob")],
+    );
+    let r = &c.timeline(&"c1".into()).unwrap().messages[0].reactions[0];
+    assert_eq!(r.users, vec![uid("carol"), uid("bob")]);
+    assert!(!r.unresolved());
+    assert_eq!(c.user_name(&uid("carol")), "carol");
+}
+
+#[test]
+fn reaction_names_say_you_for_me() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let r = Reaction {
+        emoji: "x".into(),
+        users: vec![uid("me"), uid("bob"), uid("someone-t-0")],
+    };
+    assert_eq!(c.reactor_names(&r), "You, bob and 1 other");
+    let r = Reaction {
+        emoji: "x".into(),
+        users: vec![uid("bob")],
+    };
+    assert_eq!(c.reactor_names(&r), "bob");
+}
+
+// ---- leaving a community ----
+
+#[test]
+fn a_removed_community_leaves_the_sidebar_and_the_open_one_is_closed() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let fx = c.on_event(Event::CommunityRemoved("g1".into()), T0);
+    assert_eq!(c.communities.len(), 1);
+    assert!(c.detail(&"g1".into()).is_none());
+    // Moved on to the other community.
+    assert_eq!(c.current_community(), Some(&CommunityId::new("g2")));
+    assert!(fx.iter().any(|f| matches!(f, Effect::LoadMessages { .. })));
+    // Removing the last one goes home.
+    c.on_event(Event::CommunityRemoved("g2".into()), T0);
+    assert_eq!(c.nav, Nav::Dm(ChannelId::new("d1")));
+}
+
+#[test]
+fn removing_a_community_that_is_not_open_keeps_the_view() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(Event::CommunityRemoved("g2".into()), T0);
+    assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
+    assert_eq!(c.communities.len(), 1);
+    assert!(c.channel(&"c3".into()).is_none());
+}
+
+// ---- catching up ----
+
+fn page(ids: &[(&str, Millis)]) -> MessagePage {
+    MessagePage {
+        messages: ids.iter().map(|(i, t)| msg(i, "ada", *t)).collect(),
+        has_more: true,
+    }
+}
+
+#[test]
+fn a_catch_up_page_adds_missed_messages_in_order_without_duplicates() {
+    let mut t = Timeline::default();
+    t.apply_initial(page(&[("1", T0), ("2", T0 + MIN)]));
+    t.push_pending({
+        let mut m = msg("local-1", "me", T0 + 9 * MIN);
+        m.delivery = Delivery::Sending;
+        m
+    });
+    let mut edited = msg("2", "ada", T0 + MIN);
+    edited.content = "changed".into();
+    t.merge_recent(MessagePage {
+        messages: vec![
+            edited,
+            msg("3", "bob", T0 + 2 * MIN),
+            msg("4", "bob", T0 + 3 * MIN),
+        ],
+        has_more: false,
+    });
+    let ids: Vec<&str> = t.messages.iter().map(|m| m.id.0.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3", "4", "local-1"]);
+    assert_eq!(t.messages[1].content, "changed");
+    // What was known about older history stays.
+    assert!(t.has_more);
+}
+
+#[test]
+fn a_resync_lists_the_open_and_the_loaded_channels_again() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("1", T0)]), false);
+    c.on_page(&"c2".into(), page(&[("5", T0)]), false);
+    let mut fx = c.on_event(Event::Resync, T0);
+    fx.retain(|f| matches!(f, Effect::CatchUp { .. }));
+    assert_eq!(
+        fx,
+        vec![
+            Effect::CatchUp {
+                channel: "c1".into()
+            },
+            Effect::CatchUp {
+                channel: "c2".into()
+            }
+        ]
+    );
+    // The result merges and marks the open channel read.
+    let fx = c.on_caught_up(&"c1".into(), page(&[("1", T0), ("9", T0 + MIN)]));
+    assert_eq!(c.timeline(&"c1".into()).unwrap().messages.len(), 2);
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: "c1".into(),
+        up_to: "9".into()
+    }));
+}
+
+// ---- mentions ----
+
+#[test]
+fn a_mention_of_me_by_id_raises_the_badge() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "see <@me>", "m1");
+    incoming(&mut c, "c3", "ada", "see <@bob>", "m2");
+    incoming(&mut c, "c3", "ada", "@everyone meeting", "m3");
+    let ch = c.channel(&"c3".into()).unwrap();
+    assert_eq!((ch.unread, ch.mentions), (3, 2));
+}
+
+#[test]
+fn sending_turns_names_into_mentions_and_the_edit_view_turns_them_back() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let out = c.send("hi @ada and @bob", None, vec![], T0).unwrap();
+    assert_eq!(out.content, "hi <@ada> and <@bob>");
+    assert_eq!(out.mentions, vec![uid("ada"), uid("bob")]);
+    assert!(!out.everyone);
+    let shown = &c.timeline(&"c1".into()).unwrap().messages[0];
+    assert_eq!(shown.content, "hi <@ada> and <@bob>");
+    assert_eq!(c.mention_text("hi <@ada>"), "hi @ada");
+    let again = c.retry(&"c1".into(), &out.client_id).unwrap();
+    assert_eq!(again.mentions, vec![uid("ada"), uid("bob")]);
+}
+
+#[test]
+fn mention_suggestions_come_from_the_open_community_without_me() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let names: Vec<String> = c
+        .mention_candidates("")
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, ["ada", "bob"]);
+    assert_eq!(c.mention_candidates("bo")[0].id, uid("bob"));
 }

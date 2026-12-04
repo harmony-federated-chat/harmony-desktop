@@ -39,6 +39,8 @@ struct Cache {
     pending: Vec<(String, String)>,
     /// How to reach other servers, by domain.
     urls: HashMap<String, String>,
+    /// The files of messages seen, by attachment id: they carry the keys to read them.
+    attachments: HashMap<String, harmony_e2ee::attachment::AttachmentRef>,
 }
 
 pub struct Live {
@@ -56,6 +58,10 @@ pub struct Live {
     first: Mutex<Option<oneshot::Sender<std::result::Result<(), String>>>>,
     offline: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// What the gateway forgets when the connection is replaced: the community in view and the
+    /// status, sent again after every reconnect.
+    focus: Mutex<Option<String>>,
+    status: Mutex<&'static str>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -92,6 +98,8 @@ impl Live {
             first: Mutex::new(Some(first)),
             offline: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
+            focus: Mutex::new(None),
+            status: Mutex::new("online"),
         });
         let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
         if let Some(resolver) = resolver {
@@ -125,6 +133,71 @@ impl Live {
 
     fn emit(&self, e: Event) {
         let _ = self.ui.send(e);
+    }
+
+    /// Looks at `community` (typing and presence of its members are sent for it).
+    pub fn set_focus(&self, community: Option<&str>) {
+        *lock(&self.focus) = community.map(str::to_owned);
+        self.client.focus(community);
+    }
+
+    pub fn set_status(&self, status: &'static str) {
+        *lock(&self.status) = status;
+        self.client.set_presence(status);
+    }
+
+    /// A new connection starts with no focus and the status `online`: restore both, or the
+    /// member list would stop following presence after the first reconnect.
+    fn restore_connection_state(&self) {
+        let focus = lock(&self.focus).clone();
+        if focus.is_some() {
+            self.client.focus(focus.as_deref());
+        }
+        let status = *lock(&self.status);
+        if status != "online" {
+            self.client.set_presence(status);
+        }
+    }
+
+    /// Asks the UI to list its channels again, now and twice more: a message sent just before
+    /// a new connection was up is not pushed to it, and the keys for it may arrive late.
+    pub fn resync_soon(&self) {
+        self.emit(Event::Resync);
+        let ui = self.ui.clone();
+        tokio::spawn(async move {
+            for secs in [3, 8] {
+                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                let _ = ui.send(Event::Resync);
+            }
+        });
+    }
+
+    /// The file of an attachment, decrypted.
+    pub async fn download(&self, id: &str) -> Result<Vec<u8>> {
+        let found = lock(&self.cache).attachments.get(id).cloned();
+        let Some(file) = found else {
+            return Err(crate::backend::BackendError(
+                "This file is not available any more. Open the channel again.".to_owned(),
+            ));
+        };
+        call(self.client.download_attachment(&file).await)
+    }
+
+    /// The people who reacted to a message with `emoji`.
+    pub async fn reactors(&self, channel: &str, id: &str, emoji: &str) -> Result<Vec<User>> {
+        let message = call(self.client.get_message(channel, id).await)?;
+        let Some(tag) = message
+            .reactions
+            .iter()
+            .find(|r| r.emoji.as_deref() == Some(emoji))
+            .map(|r| r.tag.clone())
+        else {
+            return Ok(vec![]);
+        };
+        let fids = call(self.client.list_reactors(channel, id, &tag).await)?;
+        self.learn_names(fids.clone()).await;
+        let c = lock(&self.cache);
+        Ok(fids.iter().map(|f| c.people.user(f)).collect())
     }
 
     // ---- state from the server ----------------------------------------------------
@@ -344,6 +417,7 @@ impl Live {
                 joined
             }
         };
+        self.resync_soon();
         Ok(map::community(&joined.community))
     }
 
@@ -404,6 +478,11 @@ impl Live {
         for r in &m.reactions {
             if let Some(e) = &r.emoji {
                 c.emoji.insert((m.id.clone(), r.tag.clone()), e.clone());
+            }
+        }
+        if let sdk::MessageContent::Ready(b) = &m.content {
+            for a in &b.attachments {
+                c.attachments.insert(a.id.clone(), a.clone());
             }
         }
         let key = (m.channel_id.clone(), m.id.clone());
@@ -467,16 +546,20 @@ impl Live {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn translate(&self, event: sdk::Event) -> Vec<Event> {
+    pub(super) async fn translate(&self, event: sdk::Event) -> Vec<Event> {
         use sdk::Event as E;
         let me = self.saved.fid.as_str();
         match event {
-            E::Connected { .. } => {
-                if self.offline.swap(false, Ordering::AcqRel) {
-                    vec![Event::Notice("Back online.".to_owned())]
-                } else {
-                    vec![]
+            E::Connected { resumed } => {
+                if resumed {
+                    return vec![];
                 }
+                self.restore_connection_state();
+                let mut out = vec![Event::Resync];
+                if self.offline.swap(false, Ordering::AcqRel) {
+                    out.insert(0, Event::Notice("Back online.".to_owned()));
+                }
+                out
             }
             E::Disconnected { .. } => {
                 self.offline.store(true, Ordering::Release);
@@ -545,20 +628,29 @@ impl Live {
                 cache.home.retain(|v| v.community.id != community_id);
                 cache.foreign.retain(|v| v.community.id != community_id);
                 drop(cache);
-                vec![Event::Notice(format!(
-                    "You are no longer in {} ({reason}). Restart the app to refresh the list.",
-                    name.as_deref().unwrap_or("a community")
-                ))]
+                vec![
+                    Event::CommunityRemoved(CommunityId::new(&community_id)),
+                    Event::Notice(format!(
+                        "You are no longer in {} ({reason}).",
+                        name.as_deref().unwrap_or("a community")
+                    )),
+                ]
             }
             E::ChannelCreated(c) | E::ChannelUpdated(c) => {
                 self.community_of(c.community_id.as_deref())
+            }
+            E::MemberUpdated(sdk::Member {
+                community_id, fid, ..
+            }) => {
+                // The name may have changed: ask for it again when the list is loaded.
+                lock(&self.cache).people.names.remove(&fid);
+                self.community_of(Some(&community_id))
             }
             E::ChannelDeleted { community_id, .. }
             | E::RoleCreated(sdk::Role { community_id, .. })
             | E::RoleUpdated(sdk::Role { community_id, .. })
             | E::RoleDeleted { community_id, .. }
             | E::MemberJoined(sdk::Member { community_id, .. })
-            | E::MemberUpdated(sdk::Member { community_id, .. })
             | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
             E::MessageCreated(m) => vec![Event::MessageNew(self.ui_message(&m).await)],

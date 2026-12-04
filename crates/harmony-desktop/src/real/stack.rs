@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use iced::futures::StreamExt as _;
 
+use super::follow::follow;
 use super::*;
 use crate::backend::Delivery;
 
@@ -31,6 +32,8 @@ fn out(channel: &ChannelId, id: &str, text: &str) -> OutgoingMessage {
         content: text.to_owned(),
         reply_to: None,
         attachments: vec![],
+        mentions: vec![],
+        everyone: false,
     }
 }
 
@@ -280,6 +283,38 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     })
     .await;
     assert_eq!(got.delivery, Delivery::Sent);
+
+    // Alice's member list follows Bob's status live, moving him between the sections.
+    let mut chat = crate::state::Chat::new(a_me.clone());
+    chat.set_communities(alice.list_communities().await.unwrap());
+    chat.set_detail(alice.community_detail(club.id.clone()).await.unwrap());
+    let group_of = |chat: &crate::state::Chat| {
+        chat.member_groups(&club.id)
+            .into_iter()
+            .find(|g| g.members.contains(&b_id))
+            .map(|g| g.title)
+    };
+    assert_ne!(group_of(&chat).as_deref(), Some("Offline"));
+    bob.set_presence(Presence::Offline).await.unwrap();
+    follow(
+        &mut alice_events,
+        &alice,
+        &mut chat,
+        "bob going offline",
+        |c| c.presence_of(&b_id) == Presence::Offline,
+    )
+    .await;
+    assert_eq!(group_of(&chat).as_deref(), Some("Offline"));
+    bob.set_presence(Presence::Dnd).await.unwrap();
+    follow(
+        &mut alice_events,
+        &alice,
+        &mut chat,
+        "bob back, busy",
+        |c| c.presence_of(&b_id) == Presence::Dnd,
+    )
+    .await;
+    assert_ne!(group_of(&chat).as_deref(), Some("Offline"));
 }
 
 /// Polls until `backend` lists `count` readable messages (setup only; the checks use events).
