@@ -1017,7 +1017,14 @@ impl App {
             Msg::DmOpened(Err(e)) => self.toast(e.0),
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
-            Msg::CloseDialog => self.dialog = None,
+            Msg::CloseDialog => {
+                let made_code = matches!(self.dialog, Some(Dialog::Recovery(Some(_), _)));
+                self.dialog = None;
+                if made_code && self.settings.is_some() {
+                    // The Security page shows the new state.
+                    return self.update(Msg::SettingsTab(SettingsTab::Security));
+                }
+            }
             Msg::CopyText(text) => return iced::clipboard::write(text),
 
             Msg::OpenSettings => {
