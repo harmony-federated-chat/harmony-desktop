@@ -835,9 +835,9 @@ async fn a_personal_invite_link_opens_a_dm_and_can_be_previewed_signed_out() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, alice_fid) = world.desktop("alice");
-    let (mut bob, bob_fid) = world.desktop("bob");
-    let (stranger, _) = world.desktop("stranger");
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    let (stranger, _) = world.desktop("stranger").await;
     alice.sign_in().await;
     bob.sign_in().await;
 
@@ -911,8 +911,8 @@ async fn join_invite_still_joins_community_invites() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, _) = world.desktop("alice");
-    let (mut bob, _) = world.desktop("bob");
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
     alice.sign_in().await;
     bob.sign_in().await;
     let club = alice.backend.create_community("Club".into()).await.unwrap();
