@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Where a profile keeps its session on disk: `$XDG_DATA_HOME/harmony-desktop/<profile>/`.
+//! Where a profile keeps its session on disk: `<data folder>/harmony-desktop/<profile>/`
+//! (`$XDG_DATA_HOME` on Linux).
 //! Two profiles run side by side as two users. The files hold secrets (the access token and
 //! the identity key), so they are written readable by the owner only and, when the OS keychain
 //! is available, encrypted with a key that lives there (chat spec §4.6.2): [`Profile::protected`].
@@ -131,17 +132,40 @@ pub fn sanitize(name: &str) -> String {
     }
 }
 
-/// `$XDG_DATA_HOME`, or `~/.local/share`.
+/// The per-user data folder: `$XDG_DATA_HOME` or `~/.local/share` on Linux, `%APPDATA%` on
+/// Windows, `~/Library/Application Support` on macOS.
 pub fn data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".local/share"))
-        })
-        .unwrap_or_else(|| PathBuf::from("."))
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Creates `dir` (and its parents). Where the platform has Unix modes, the directory is readable
+/// by its owner only; elsewhere it lives in the per-user profile folder, which already is.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Opens `path` for writing, created readable by its owner only where the platform has modes.
+fn private_file_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
 }
 
 impl Profile {
@@ -190,15 +214,9 @@ impl Profile {
     /// Creates the encryption state directory, readable by the owner only; a directory made by
     /// an earlier version with wider rights is tightened.
     pub fn ensure_keys_dir(&self) -> Result<PathBuf, String> {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
         let dir = self.keys_dir();
         let io = |e: std::io::Error| format!("{}: {e}", dir.display());
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(io)?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        create_private_dir(&dir).map_err(io)?;
         Ok(dir)
     }
 
@@ -233,25 +251,14 @@ impl Profile {
     /// Writes the session, readable by the owner only (and encrypted, if there is a key).
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
         use std::io::Write as _;
-        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
         let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(io)?;
+        create_private_dir(&self.dir).map_err(io)?;
         let tmp = self.dir.join(format!("{SESSION_FILE}.tmp"));
         let mut bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
         if let Some(sealing) = &self.sealing {
             bytes = seal::seal(&sealing.key, SESSION_FILE, &bytes);
         }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(io)?;
+        let mut file = private_file_options().open(&tmp).map_err(io)?;
         file.write_all(&bytes).map_err(io)?;
         file.sync_all().map_err(io)?;
         std::fs::rename(&tmp, self.dir.join(SESSION_FILE)).map_err(io)
@@ -280,7 +287,8 @@ impl Profile {
     }
 }
 
-#[cfg(test)]
+// The tests check Unix modes.
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 

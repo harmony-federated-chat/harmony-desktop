@@ -117,15 +117,9 @@ pub fn normalize_server(input: &str) -> String {
 
 fn open_in_browser(url: &str) {
     eprintln!("harmony-desktop: open {url} in the browser");
-    if let Err(err) = std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        eprintln!("harmony-desktop: cannot start xdg-open ({err}); open the address by hand");
-    }
+    if let Err(err) = open::that_detached(url) {
+        eprintln!("harmony-desktop: cannot open the browser ({err}); open the address by hand");
+}
 }
 
 /// The preview of an invite, asked of `server_url` without any session.

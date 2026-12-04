@@ -24,9 +24,10 @@ harmony-client = { path = "../harmony-client" }
 harmony-core = { path = "../harmony-core" }
 harmony-e2ee = { path = "../harmony-e2ee" }
 reqwest = { version = "0.12", default-features = false }
-# The OS keychain (Secret Service: KWallet, GNOME Keyring) holds the key that encrypts the profile.
-# Pure Rust over zbus, no libdbus.
-keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+# Opens files and addresses with the system's handler (xdg-open, ShellExecute, `open`).
+open = "5"
+# The per-user data and Downloads folders of each platform.
+dirs = "6"
 # The system file dialog through the XDG desktop portal (KDE shows its own dialog). Async over
 # zbus, so no GTK; zbus is already here for the keychain.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
@@ -34,6 +35,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The QR code of the new-device link. Pure Rust, no image codecs.
 qrcode = { version = "0.14", default-features = false }
+
+# The OS keychain holds the key that encrypts the profile: the Secret Service (KWallet, GNOME
+# Keyring; pure Rust over zbus, no libdbus) on Linux, the native stores on macOS and Windows.
+[target.'cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 harmony-core = { path = "../harmony-core", features = ["test-utils"] }

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Harmony contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Development and CI toolchain: Rust, the WASM target, Node and reuse, plus the
-# system libraries the iced desktop client (crates/harmony-desktop) builds against.
+# Development and CI toolchain: Rust, the WASM and Windows (mingw, for the portability check)
+# targets, Node and reuse, plus the system libraries the iced desktop client
+# (crates/harmony-desktop) builds against.
 FROM docker.io/library/node:26-bookworm-slim AS node
 
 FROM docker.io/library/rust:1.100.1-bookworm
@@ -11,9 +12,10 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && rustup component add rustfmt clippy \
-    && rustup target add wasm32-unknown-unknown \
+    && rustup target add wasm32-unknown-unknown x86_64-pc-windows-gnu \
     && apt-get update \
     && apt-get install -y --no-install-recommends python3-venv pkg-config \
+        gcc-mingw-w64-x86-64 \
         libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
         libxrandr-dev libxi-dev libxcb1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
         libxcb-render0-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \

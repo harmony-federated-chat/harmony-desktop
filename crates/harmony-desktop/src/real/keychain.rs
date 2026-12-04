@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The OS keychain as a [`KeyVault`]: the Secret Service on Linux (`KWallet` and GNOME Keyring
-//! both provide it), through the pure-Rust `keyring` crate. The key that encrypts a profile
+//! both provide it), the Keychain on macOS and the Credential Manager on Windows, all through
+//! the `keyring` crate. The key that encrypts a profile
 //! (chat spec §4.6.2) is the only thing stored there.
 
 use std::path::Path;
