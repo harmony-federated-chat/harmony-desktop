@@ -794,8 +794,9 @@ impl App {
                                     .await
                                     .map(|()| path)
                                     .map_err(|e| format!("Cannot save the file: {e}")),
-                                None => files::write_new(&files::downloads_dir(), &name, &bytes)
-                                    .await,
+                                None => {
+                                    files::write_new(&files::downloads_dir(), &name, &bytes).await
+                                }
                             }
                             .map_err(BackendError)
                         })

@@ -127,14 +127,14 @@ pub async fn choose_save_path(
     dir: PathBuf,
     name: &str,
 ) -> Result<Option<PathBuf>, PickError> {
-    picker
-        .save_file(dir, files::safe_file_name(name))
-        .await
+    picker.save_file(dir, files::safe_file_name(name)).await
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| "That file".to_owned(), |n| n.to_string_lossy().into_owned())
+    path.file_name().map_or_else(
+        || "That file".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// A picker with fixed answers: the tests' stand-in for the dialog, and, through
@@ -294,7 +294,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = sized(tmp.path(), "big.png", MAX_IMAGE_BYTES + 1);
         let err = choose_image(&FixedPicker::always(p)).await.unwrap_err();
-        assert!(matches!(&err, PickError::Invalid(m) if m.contains("big.png") && m.contains("2 MB")));
+        assert!(
+            matches!(&err, PickError::Invalid(m) if m.contains("big.png") && m.contains("2 MB"))
+        );
         // The limit itself is fine as far as size goes (the content is not a picture, though).
         let p = sized(tmp.path(), "edge.png", MAX_IMAGE_BYTES);
         let err = choose_image(&FixedPicker::always(p)).await.unwrap_err();
@@ -397,9 +399,13 @@ mod tests {
             save: Some(PathBuf::from("/x/where.txt")),
             ..FixedPicker::default()
         };
-        let got = choose_save_path(&picker, PathBuf::from("/home/u/Downloads"), "../../etc/.passwd")
-            .await
-            .unwrap();
+        let got = choose_save_path(
+            &picker,
+            PathBuf::from("/home/u/Downloads"),
+            "../../etc/.passwd",
+        )
+        .await
+        .unwrap();
         assert_eq!(got, Some(PathBuf::from("/x/where.txt")));
         let asked = picker.save_asked.lock().unwrap();
         assert_eq!(asked[0].0, PathBuf::from("/home/u/Downloads"));

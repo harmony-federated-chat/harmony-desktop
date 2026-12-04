@@ -1293,11 +1293,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         tooltip::Position::Top,
     )
     .gap(4);
-    col = col.push(
-        row![editor, attach]
-            .spacing(8)
-            .align_y(Alignment::End),
-    );
+    col = col.push(row![editor, attach].spacing(8).align_y(Alignment::End));
     col = col.push(
         container(
             muted("Enter to send, Shift+Enter for a new line. Attach files with the paperclip or drop them here.").size(11),
