@@ -1957,6 +1957,7 @@ mod invite_tests {
             handle: "me@chat.example.org".into(),
             presence: Presence::Online,
             status: None,
+            avatar: None,
         };
         let _ = app.update(Msg::LoggedIn(Ok(me)));
         assert_eq!(app.pending_join.as_deref(), Some(link));
