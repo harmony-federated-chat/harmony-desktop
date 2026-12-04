@@ -68,6 +68,7 @@ struct World {
     tokens: Arc<StaticTokens>,
     certs: Arc<StaticCerts>,
     directory: Directory,
+    pool: sqlx::PgPool,
     _attachments: tempfile::TempDir,
 }
 
@@ -100,7 +101,7 @@ impl World {
             tokens.clone(),
             Arc::new(StaticServices::new([harmony_server::chat::SERVICE])),
         );
-        let state = AppState::new(config, pool).with_gateway(gateway);
+        let state = AppState::new(config, pool.clone()).with_gateway(gateway);
         let mut settings = state.config.chat.clone();
         settings.storage_dir = attachments.path().to_path_buf();
         let services = ChatServices::new(&state)
@@ -133,12 +134,13 @@ impl World {
             tokens,
             certs,
             directory: Directory::default(),
+            pool,
             _attachments: attachments,
         })
     }
 
     /// A user's desktop: its own profile directory and backend, with a session the server knows.
-    fn desktop(&mut self, name: &str) -> (Desktop, String) {
+    async fn desktop(&mut self, name: &str) -> (Desktop, String) {
         let fid = format!("{name}{}@{DOMAIN}", hex(6));
         let session = format!("s{}", hex(6));
         let key = SigningKey::generate(&mut rand::rngs::OsRng);
@@ -161,6 +163,11 @@ impl World {
             now_s(),
         )
         .unwrap();
+        // Core §7.2: the account offers chat at this server, which DMs look up.
+        harmony_server::repo::ServiceRepo::new(self.pool.clone())
+            .add(&fid, "harmony-chat", &self.url, true)
+            .await
+            .unwrap();
         let token = format!("tok-{}", hex(16));
         self.tokens.insert(&token, &fid, &session);
         self.certs.insert(
@@ -261,8 +268,8 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, alice_fid) = world.desktop("alice");
-    let (mut bob, bob_fid) = world.desktop("bob");
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
     let a_me = alice.sign_in().await;
     let b_me = bob.sign_in().await;
     assert_eq!(a_me.id.0, alice_fid);
@@ -503,7 +510,7 @@ async fn a_backend_without_a_session_refuses_work_and_logout_forgets_the_profile
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, _) = world.desktop("alice");
+    let (mut alice, _) = world.desktop("alice").await;
     let err = alice.backend.list_communities().await.unwrap_err();
     assert!(err.0.contains("not signed in"), "{err}");
     assert_eq!(
@@ -546,8 +553,8 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, _) = world.desktop("alice");
-    let (mut bob, _) = world.desktop("bob");
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
     alice.sign_in().await;
     bob.sign_in().await;
     // Bob's app is closed and started again: its keys come from the file.
@@ -598,9 +605,9 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
     let Some(mut world) = World::new().await else {
         return;
     };
-    let (mut alice, alice_fid) = world.desktop("alice");
-    let (mut bob, bob_fid) = world.desktop("bob");
-    let (mut carol, carol_fid) = world.desktop("carol");
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    let (mut carol, carol_fid) = world.desktop("carol").await;
     let a_me = alice.sign_in().await;
     let b_me = bob.sign_in().await;
     carol.sign_in().await;

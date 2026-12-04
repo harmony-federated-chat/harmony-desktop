@@ -101,6 +101,9 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// The pointer left this message. Ignored if another message is hovered by now: moving up,
+    /// the next message's enter arrives before this one's exit.
+    Unhover(MessageId),
     /// The pointer is over a reaction: fetch who reacted if that is not known yet.
     ReactionHover(MessageId, String),
     ReactorsLoaded {
@@ -1044,6 +1047,7 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::Unhover(id) => unhover(&mut self.hovered, &id),
             Msg::Reply(id) => {
                 self.reply_to = Some(id);
                 self.editing = None;
@@ -1757,5 +1761,29 @@ mod invite_tests {
             l.error.as_deref(),
             Some("That invite is not valid any more.")
         );
+    }
+}
+
+/// Clears the hovered message only if it is still `left`.
+fn unhover(hovered: &mut Option<MessageId>, left: &MessageId) {
+    if hovered.as_ref() == Some(left) {
+        *hovered = None;
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn a_late_exit_does_not_clear_the_newly_hovered_message() {
+        let a = MessageId("a".into());
+        let b = MessageId("b".into());
+        // Moving up: b (earlier in the tree) enters before a exits, so a's exit comes second.
+        let mut hovered = Some(b.clone());
+        unhover(&mut hovered, &a);
+        assert_eq!(hovered, Some(b.clone()));
+        unhover(&mut hovered, &b);
+        assert_eq!(hovered, None);
     }
 }
