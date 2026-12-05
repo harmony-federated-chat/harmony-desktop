@@ -454,6 +454,22 @@ impl Backend for MockBackend {
         })
     }
 
+    fn cancel_new_device_link(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open_signin_code(&self, _server: Option<String>, input: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            // Anything with "bad" in it stands for a code the identity provider refuses.
+            if input.contains("bad") {
+                return err(
+                    "This link is for another identity provider than the one of this server.",
+                );
+            }
+            Ok(())
+        })
+    }
+
     fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move { self.admin.remove_my_passkey(&id) })
     }

@@ -14,7 +14,7 @@ use iced::widget::{
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, border, font};
 
 use crate::app::{
-    App, Dialog, Form, Login, Msg, RailAction, Screen, SettingsTab, TIMELINE, initials,
+    App, CodeStep, Dialog, Form, Login, Msg, RailAction, Screen, SettingsTab, TIMELINE, initials,
 };
 use crate::backend::{
     Attachment, ChannelId, Community, CommunityId, Delivery, Folder, Message, Presence, UserId,
@@ -308,12 +308,82 @@ fn login(l: &Login, accent: Color) -> El<'_> {
     }
     form = form.push(crate::view_automation::other_device_button(l.busy));
     form = form.push(login_invite(l, accent));
+    form = form.push(login_code(l, accent));
     center(
         container(form.spacing(12).width(340))
             .padding(32)
             .style(theme::card),
     )
     .into()
+}
+
+/// "Sign in with a code from another device": the code or link made in Settings → Account of a
+/// signed-in device. The browser opens the link first, then the user continues here.
+fn login_code(l: &Login, accent: Color) -> El<'_> {
+    let open = l.code_step != CodeStep::Closed;
+    let toggle = button(
+        text(if open {
+            "Hide the code box"
+        } else {
+            "Sign in with a code from another device"
+        })
+        .size(13),
+    )
+    .on_press(Msg::LoginCodeToggle)
+    .style(theme::flat(open, 6.0));
+    let mut col = column![toggle].spacing(10).align_x(Alignment::Center);
+    if !open {
+        return col.into();
+    }
+    col = col.push(muted(
+        "On a device where you are signed in, open Settings, Account, Add another device, and show the code. Enter the code or paste the link here.",
+    ));
+    let mut field = text_input("Code or https://.../lc/...", &l.code_input)
+        .padding(10)
+        .style(theme::input(accent));
+    if l.code_step != CodeStep::Opening {
+        field = field
+            .on_input(Msg::LoginCodeInput)
+            .on_submit(Msg::LoginCodeOpen);
+    }
+    col = col.push(field);
+    if l.code_step == CodeStep::Opened {
+        col = col.push(muted(
+            "Your browser opened the link. When it shows you are signed in, press Continue.",
+        ));
+        let mut go = button(center(
+            text(if l.busy {
+                "Waiting for your browser..."
+            } else {
+                "Continue"
+            })
+            .font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::primary(accent));
+        if !l.busy {
+            go = go.on_press(Msg::LoginCodeContinue);
+        }
+        col = col.push(go);
+    } else {
+        let mut open_link = button(center(
+            text(if l.code_step == CodeStep::Opening {
+                "Opening..."
+            } else {
+                "Open the sign-in link"
+            })
+            .font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::secondary);
+        if l.code_step == CodeStep::Entering && !l.code_input.trim().is_empty() {
+            open_link = open_link.on_press(Msg::LoginCodeOpen);
+        }
+        col = col.push(open_link);
+    }
+    col.into()
 }
 
 /// "Join with an invite" below the sign-in button: paste a link, see what it is for, then
@@ -2309,6 +2379,28 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     .into(),
             )
         }
+        Dialog::PasskeyOffer => modal(
+            column![
+                text("Add a passkey on this device").size(20).font(BOLD),
+                muted(
+                    "You signed in with a code. Add a passkey, and next time you can sign in without one.",
+                ),
+                row![
+                    space::horizontal(),
+                    button(text("Not now"))
+                        .padding([8, 14])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::flat(false, 8.0)),
+                    button(text("Add a passkey").font(SEMI))
+                        .padding([8, 18])
+                        .on_press(Msg::PasskeyOfferAccept)
+                        .style(theme::primary(accent)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(14)
+            .into(),
+        ),
         Dialog::Recovery(code, f) => modal(
             column![
                 text("Your recovery code").size(20).font(BOLD),

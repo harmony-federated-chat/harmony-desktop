@@ -70,6 +70,16 @@ pub enum Msg {
     LoginInviteChecked(Res<InviteInfo>),
     /// Opens the invite's page in the browser, where the account is created.
     LoginInviteSignup,
+    // "Sign in with a code from another device"
+    LoginCodeToggle,
+    LoginCodeInput(String),
+    /// Opens the one-time link in the browser.
+    LoginCodeOpen,
+    LoginCodeOpened(Res<()>),
+    /// The browser shows the user is signed in: run the normal login.
+    LoginCodeContinue,
+    /// After signing in with a code: add a passkey on this device (or not).
+    PasskeyOfferAccept,
     /// The invite pending since sign-in was joined (or not).
     InviteJoined(Res<Joined>),
     // personal invite links (DM)
@@ -279,6 +289,8 @@ pub enum Dialog {
     FolderName(FolderId, Form),
     /// The recovery code, shown once (`None` while it is being made).
     Recovery(Option<String>, Form),
+    /// Offered once after signing in with a code: add a passkey on this device.
+    PasskeyOffer,
 }
 
 /// What a [`Dialog::Confirm`] is about.
@@ -322,6 +334,24 @@ pub struct Login {
     pub note: Option<String>,
     /// The invite to join right after signing in.
     pub pending: Option<String>,
+    /// "Sign in with a code from another device".
+    pub code_step: CodeStep,
+    pub code_input: String,
+    /// The login in progress follows a code, so a passkey is offered afterwards.
+    pub via_code: bool,
+}
+
+/// Where "Sign in with a code from another device" is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CodeStep {
+    #[default]
+    Closed,
+    /// The code or link is typed.
+    Entering,
+    /// The link is being opened.
+    Opening,
+    /// The browser has the link. The user presses Continue once it shows they are signed in.
+    Opened,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -738,10 +768,16 @@ impl App {
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
+                let mut offer = false;
                 if let Screen::Login(l) = &mut self.screen {
                     self.pending_join = l.pending.take();
+                    offer = l.via_code;
                 }
-                return self.start_main(me);
+                let task = self.start_main(me);
+                if offer {
+                    self.dialog = Some(Dialog::PasskeyOffer);
+                }
+                return task;
             }
             Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
                 self.screen = Screen::Login(self.new_login(None));
@@ -815,6 +851,78 @@ impl App {
                             .to_owned(),
                     );
                 }
+            }
+            Msg::LoginCodeToggle => {
+                if let Screen::Login(l) = &mut self.screen {
+                    l.code_step = if l.code_step == CodeStep::Closed {
+                        CodeStep::Entering
+                    } else {
+                        CodeStep::Closed
+                    };
+                    l.error = None;
+                }
+            }
+            Msg::LoginCodeInput(text) => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.code_step != CodeStep::Opening
+                {
+                    l.code_input = text;
+                    l.error = None;
+                    // A changed code needs its link opened again.
+                    l.code_step = CodeStep::Entering;
+                }
+            }
+            Msg::LoginCodeOpen => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.code_step == CodeStep::Entering
+                    && !l.code_input.trim().is_empty()
+                {
+                    l.code_step = CodeStep::Opening;
+                    l.error = None;
+                    let (input, server) = (
+                        l.code_input.clone(),
+                        Some(l.server.trim().to_owned()).filter(|s| !s.is_empty()),
+                    );
+                    return self.call(
+                        move |b| Box::pin(async move { b.open_signin_code(server, input).await }),
+                        Msg::LoginCodeOpened,
+                    );
+                }
+            }
+            Msg::LoginCodeOpened(result) => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.code_step == CodeStep::Opening
+                {
+                    match result {
+                        Ok(()) => l.code_step = CodeStep::Opened,
+                        Err(e) => {
+                            l.code_step = CodeStep::Entering;
+                            l.error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::LoginCodeContinue => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.code_step == CodeStep::Opened
+                    && !l.busy
+                {
+                    l.busy = true;
+                    l.via_code = true;
+                    l.error = None;
+                    let server = Some(l.server.trim().to_owned()).filter(|s| !s.is_empty());
+                    return self.call(
+                        move |b| Box::pin(async move { b.start_login(server).await }),
+                        Msg::LoggedIn,
+                    );
+                }
+            }
+            Msg::PasskeyOfferAccept => {
+                self.dialog = None;
+                return self.call(
+                    |b| Box::pin(async move { b.manage_passkeys().await }),
+                    Msg::Ignored,
+                );
             }
             Msg::InviteJoined(Ok(joined)) => match joined {
                 Joined::Community(c) => {
@@ -2050,6 +2158,129 @@ mod invite_tests {
             l.error.as_deref(),
             Some("That invite is not valid any more.")
         );
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+    use crate::mock::MockBackend;
+
+    fn signed_out() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        app
+    }
+
+    fn login(app: &App) -> &Login {
+        match &app.screen {
+            Screen::Login(l) => l,
+            _ => panic!("not on the sign-in screen"),
+        }
+    }
+
+    fn me() -> User {
+        User {
+            id: crate::backend::UserId::new("me@chat.example.org"),
+            name: "Me".into(),
+            handle: "me@chat.example.org".into(),
+            presence: Presence::Online,
+            status: None,
+            avatar: None,
+        }
+    }
+
+    #[test]
+    fn the_code_box_opens_and_closes() {
+        let mut app = signed_out();
+        assert_eq!(login(&app).code_step, CodeStep::Closed);
+        let _ = app.update(Msg::LoginCodeToggle);
+        assert_eq!(login(&app).code_step, CodeStep::Entering);
+        let _ = app.update(Msg::LoginCodeToggle);
+        assert_eq!(login(&app).code_step, CodeStep::Closed);
+    }
+
+    #[test]
+    fn nothing_is_opened_without_a_code() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginCodeToggle);
+        let _ = app.update(Msg::LoginCodeInput("   ".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        assert_eq!(login(&app).code_step, CodeStep::Entering);
+    }
+
+    #[test]
+    fn opening_the_link_waits_for_the_user_to_continue() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginCodeToggle);
+        let _ = app.update(Msg::LoginCodeInput("BBmjB5".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        assert_eq!(login(&app).code_step, CodeStep::Opening);
+        // The login does not start before the browser has the link.
+        let _ = app.update(Msg::LoginCodeContinue);
+        assert!(!login(&app).busy);
+        let _ = app.update(Msg::LoginCodeOpened(Ok(())));
+        assert_eq!(login(&app).code_step, CodeStep::Opened);
+        let _ = app.update(Msg::LoginCodeContinue);
+        let l = login(&app);
+        assert!(l.busy && l.via_code);
+    }
+
+    #[test]
+    fn a_refused_code_shows_the_error_and_lets_the_user_try_again() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginCodeToggle);
+        let _ = app.update(Msg::LoginCodeInput("bad".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        let _ = app.update(Msg::LoginCodeOpened(Err(BackendError("No.".into()))));
+        let l = login(&app);
+        assert_eq!(l.code_step, CodeStep::Entering);
+        assert_eq!(l.error.as_deref(), Some("No."));
+        let _ = app.update(Msg::LoginCodeInput("good".into()));
+        assert!(login(&app).error.is_none());
+    }
+
+    #[test]
+    fn a_changed_code_must_be_opened_again() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginCodeInput("one".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        let _ = app.update(Msg::LoginCodeOpened(Ok(())));
+        let _ = app.update(Msg::LoginCodeInput("two".into()));
+        assert_eq!(login(&app).code_step, CodeStep::Entering);
+    }
+
+    #[test]
+    fn a_passkey_is_offered_once_after_signing_in_with_a_code() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginCodeInput("BBmjB5".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        let _ = app.update(Msg::LoginCodeOpened(Ok(())));
+        let _ = app.update(Msg::LoginCodeContinue);
+        let _ = app.update(Msg::LoggedIn(Ok(me())));
+        assert!(matches!(app.dialog, Some(Dialog::PasskeyOffer)));
+        // "Not now" just closes it, and it does not come back.
+        let _ = app.update(Msg::CloseDialog);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn a_normal_sign_in_offers_no_passkey() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::SignIn);
+        let _ = app.update(Msg::LoggedIn(Ok(me())));
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn accepting_the_offer_closes_it() {
+        let mut app = signed_out();
+        app.dialog = Some(Dialog::PasskeyOffer);
+        let _ = app.update(Msg::PasskeyOfferAccept);
+        assert!(app.dialog.is_none());
     }
 }
 
