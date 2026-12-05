@@ -670,15 +670,12 @@ impl Backend for RealBackend {
                 .export(Some(&Self::step_up()))
                 .await
                 .map_err(account::bad)?;
-            // The name the spec gives exports: `export` and 20 digits, then the account.
-            let digits: String = {
-                use rand::Rng as _;
-                let mut rng = rand::thread_rng();
-                (0..20)
-                    .map(|_| char::from(b'0' + rng.gen_range(0..10u8)))
-                    .collect()
-            };
-            let name = format!("export{digits}-{}.tar.gz", live.saved.fid);
+            let fid = live
+                .saved
+                .fid
+                .parse()
+                .map_err(|_| BackendError("Your account name is not valid.".into()))?;
+            let name = harmony_client::migration::new_export_name(&fid);
             let path = crate::files::write_new(&crate::files::downloads_dir(), &name, &bytes)
                 .await
                 .map_err(BackendError)?;
