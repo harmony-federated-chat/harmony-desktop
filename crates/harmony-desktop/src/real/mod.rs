@@ -30,7 +30,9 @@ use harmony_client::chat::{
     self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions,
     MessageDraft, MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
-use harmony_client::login::{LoopbackLogin, SessionsClient, StepUpPrompt, enroll};
+use harmony_client::login::{
+    LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open, parse_one_time,
+};
 use harmony_e2ee::CertResolver;
 use iced::futures::StreamExt as _;
 use iced::futures::stream::{self, BoxStream};
@@ -614,6 +616,31 @@ impl Backend for RealBackend {
                 .await
                 .map_err(account::bad)?;
             Ok(account::link(link))
+        })
+    }
+
+    fn cancel_new_device_link(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .cancel_login_link(&code)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn open_signin_code(&self, server: Option<String>, input: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let server = server
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+            let input = parse_one_time(&input).map_err(|e| BackendError(e.to_string()))?;
+            let http = harmony_client::tls::http_client().map_err(BackendError)?;
+            let origin = idp_origin(&http, &server)
+                .await
+                .map_err(|_| BackendError("Cannot reach that server.".to_owned()))?;
+            let link = link_to_open(&input, &origin).map_err(|e| BackendError(e.to_string()))?;
+            open_in_browser(&link);
+            Ok(())
         })
     }
 
