@@ -18,7 +18,7 @@ use crate::backend::{
 };
 
 /// How long a new device waits for an approval; the server's codes last 10 minutes.
-const APPROVAL_WAIT: Duration = Duration::from_secs(11 * 60);
+const APPROVAL_WAIT: Duration = Duration::from_mins(11);
 
 fn key(k: BotKey) -> BotKeyInfo {
     BotKeyInfo {

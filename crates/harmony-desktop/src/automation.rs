@@ -246,7 +246,7 @@ impl App {
                     );
                     return Task::none();
                 };
-                a.code = code.clone();
+                a.code.clone_from(&code);
                 a.busy = true;
                 a.notice = None;
                 return self.call(
@@ -258,11 +258,6 @@ impl App {
                 let a = &mut self.automation.approve;
                 a.busy = false;
                 a.request = Some(request);
-            }
-            M::Looked(Err(e)) => {
-                let a = &mut self.automation.approve;
-                a.busy = false;
-                a.notice = Some(e.0);
             }
             M::Approve | M::Deny => {
                 let approve = matches!(msg, M::Approve);
@@ -299,7 +294,7 @@ impl App {
                     "Refused. The other device will not be signed in.".to_owned()
                 });
             }
-            M::Answered(_, Err(e)) => {
+            M::Looked(Err(e)) | M::Answered(_, Err(e)) => {
                 let a = &mut self.automation.approve;
                 a.busy = false;
                 a.notice = Some(e.0);

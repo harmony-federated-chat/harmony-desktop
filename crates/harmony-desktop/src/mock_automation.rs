@@ -87,7 +87,7 @@ impl MockAutomation {
             .find(|b| b.id == id)
             .ok_or_else(|| BackendError("No such bot.".into()))?;
         let mut added = key(bot.keys.len() + 1);
-        added.name = name.to_owned();
+        name.clone_into(&mut added.name);
         bot.keys.push(added.clone());
         Ok(KeyCreated {
             key: added,
