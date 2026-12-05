@@ -245,6 +245,30 @@ pub fn account_extras(app: &App) -> El<'_> {
     ));
     keys = keys.push(small("Add or rename passkeys", AccountMsg::ManagePasskeys));
     col = col.push(card(keys));
+    // Your data (core §12): export and deletion are sensitive; the browser asks for a login.
+    col = col.push(card(
+        column![
+            text("Your data").font(SEMI),
+            muted(
+                "Export a file with your messages, files and certificates, to keep or to move to another server. Deleting your account removes it from this server for good; export first."
+            ),
+            row![
+                button(text(if a.busy { "Working..." } else { "Export my data" }).size(13))
+                    .padding([6, 14])
+                    .on_press_maybe((!a.busy).then_some(AccountMsg::ExportData.into()))
+                    .style(theme::secondary),
+                danger(
+                    "Delete my account",
+                    "delete-account".to_owned(),
+                    a.armed.as_ref(),
+                    AccountMsg::DeleteAccount
+                ),
+            ]
+            .spacing(8),
+            muted("Moving to another server from the app is not offered yet; the SDK can do it."),
+        ]
+        .spacing(8),
+    ));
     if let Some(n) = &a.notice {
         col = col.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
     }
