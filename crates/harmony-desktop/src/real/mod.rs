@@ -914,7 +914,7 @@ impl Backend for RealBackend {
 
     fn create_persona(&self, pid: String, display_name: String) -> Fut<'_, String> {
         Box::pin(async move {
-            let client = Self::personas_client(&self.live()?)?;
+            let client = Self::personas_client(&*self.live()?)?;
             let name = (!display_name.is_empty()).then_some(display_name.as_str());
             let made = client
                 .create(&pid, name, None, None)
@@ -927,7 +927,7 @@ impl Backend for RealBackend {
 
     fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
         Box::pin(async move {
-            Self::personas_client(&self.live()?)?
+            Self::personas_client(&*self.live()?)?
                 .delete(&pid)
                 .await
                 .map_err(|e| BackendError(e.to_string()))
