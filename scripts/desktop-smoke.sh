@@ -120,6 +120,29 @@ for user in alice bob alice2 alice3; do
         /cache/target/debug/harmony-desktop --enrol --profile "$user" --server "$base"
 done
 echo "ok: alice (three devices) and bob signed in with the app's own enrolment"
+
+# "Add another device": a code made by a signed-in device is redeemed like a browser at
+# /lc/<code> would (the cookie jar stands in for the browser), then a normal Harmony login finds
+# the identity provider session and completes without a passkey. A cancelled code is used up.
+admin_api=$base/.p2/harmony-admin/v0
+hsat=$(login_user alice)
+mk_link() { curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $hsat" "$admin_api/me/login-link" | json "d['token']"; }
+cancelled=$(mk_link)
+status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X DELETE -H "Authorization: Bearer $hsat" "$admin_api/me/login-link/$cancelled")
+[ "$status" = 204 ] || { echo "cancelling a code answered $status" >&2; exit 1; }
+status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$cancelled")
+[ "$status" != 200 ] || { echo "a cancelled code still signed in" >&2; exit 1; }
+code=$(mk_link)
+rm -f "$work/device.cookies"
+curl -fsS --max-time 10 -c "$work/device.cookies" -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$code" >/dev/null
+verifier=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+challenge=$(python3 -c "import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).rstrip(b'=').decode())" "$verifier")
+redirect=http://127.0.0.1:59871/callback
+loc() { curl -s --max-time 10 -o /dev/null -w '%{redirect_url}' "$@"; }
+idp=$(loc "$base/.p2/core/v1/auth/authorize?response_type=code&redirect_uri=$redirect&state=s&code_challenge=$challenge&code_challenge_method=S256&client_hint=Harmony+desktop")
+back=$(loc "$(loc -b "$work/device.cookies" "$idp")")
+case "$back" in "$redirect"?code=*) ;; *) echo "login with a code did not reach the callback: $back" >&2; exit 1;; esac
+echo "ok: a new device signed in with a code and no passkey; a cancelled code is used up"
 in_dev -w /src -e HARMONY_STACK_SERVER="$base" -e HARMONY_STACK_ROOT=/data/harmony-desktop "$IMAGE" \
     cargo test -p harmony-desktop real::stack -- --ignored --nocapture --test-threads=1
 echo "desktop smoke test passed"
