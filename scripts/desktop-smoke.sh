@@ -125,16 +125,22 @@ echo "ok: alice (three devices) and bob signed in with the app's own enrolment"
 # /lc/<code> would (the cookie jar stands in for the browser), then a normal Harmony login finds
 # the identity provider session and completes without a passkey. A cancelled code is used up.
 admin_api=$base/.p2/harmony-admin/v0
+# Pocket ID rate limits redeeming codes per address, and the four sign-ins above used it up.
+retry() { local n; for n in $(seq 12); do "$@" && return 0; sleep 5; done; return 1; }
 hsat=$(login_user alice)
 mk_link() { curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $hsat" "$admin_api/me/login-link" | json "d['token']"; }
 cancelled=$(mk_link)
-status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X DELETE -H "Authorization: Bearer $hsat" "$admin_api/me/login-link/$cancelled")
-[ "$status" = 204 ] || { echo "cancelling a code answered $status" >&2; exit 1; }
-status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$cancelled")
-[ "$status" != 200 ] || { echo "a cancelled code still signed in" >&2; exit 1; }
+retry curl -fsS --max-time 10 -o /dev/null -X DELETE -H "Authorization: Bearer $hsat" "$admin_api/me/login-link/$cancelled" \
+    || { echo "cancelling a code failed" >&2; exit 1; }
+# 404 (used up); a 429 (rate limit) is waited out.
+for _ in $(seq 12); do
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$cancelled")
+    [ "$status" != 429 ] && break; sleep 5
+done
+[ "$status" != 200 ] && [ "$status" != 429 ] || { echo "a cancelled code still signed in ($status)" >&2; exit 1; }
 code=$(mk_link)
 rm -f "$work/device.cookies"
-curl -fsS --max-time 10 -c "$work/device.cookies" -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$code" >/dev/null
+retry curl -fsS --max-time 10 -c "$work/device.cookies" -X POST "http://localhost:$POCKET_ID_PORT/api/one-time-access-token/$code" >/dev/null
 verifier=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
 challenge=$(python3 -c "import base64,hashlib,sys; print(base64.urlsafe_b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).rstrip(b'=').decode())" "$verifier")
 redirect=http://127.0.0.1:59871/callback
