@@ -283,6 +283,10 @@ pub enum Dialog {
     FolderName(FolderId, Form),
     /// The recovery code, shown once (`None` while it is being made).
     Recovery(Option<String>, Form),
+    /// A new persona (`a` is its ID, `b` its display name); afterwards its secret, shown once.
+    NewPersona(Option<String>, Form),
+    /// Asks before a persona is deleted.
+    DeletePersona(String, Form),
     /// Offered once after signing in with a code: add a passkey on this device.
     PasskeyOffer,
 }
@@ -1542,6 +1546,7 @@ impl App {
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
                         | Dialog::FolderName(..)
+                        | Dialog::NewPersona(None, _)
                         | Dialog::Avatar(_)
                         | Dialog::CommunitySettings(..)
                 );
@@ -1591,6 +1596,7 @@ impl App {
                     | Dialog::Join(f)
                     | Dialog::NewChannel(_, f)
                     | Dialog::FolderName(_, f)
+                    | Dialog::NewPersona(None, f)
                     | Dialog::Avatar(f)
                     | Dialog::CommunitySettings(_, f)
                     | Dialog::Report { form: f, .. },
@@ -1656,7 +1662,10 @@ impl App {
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => {
-                let made_code = matches!(self.dialog, Some(Dialog::Recovery(Some(_), _)));
+                let made_code = matches!(
+                    self.dialog,
+                    Some(Dialog::Recovery(Some(_), _) | Dialog::NewPersona(Some(_), _))
+                );
                 self.dialog = None;
                 if made_code && self.settings.is_some() {
                     // The Security page shows the new state.
@@ -1845,6 +1854,32 @@ impl App {
                     |r| Msg::DialogDone(r.map(DialogOk::Community)),
                 )
             }
+            Some(Dialog::NewPersona(None, f)) if !f.busy => {
+                let (pid, name) = (f.a.trim().to_ascii_lowercase(), f.b.trim().to_owned());
+                if pid.is_empty() {
+                    f.error = Some("Give the persona an ID, like work.".into());
+                    return Task::none();
+                }
+                if pid.parse::<harmony_core::persona::PersonaId>().is_err() || pid == "root" {
+                    f.error = Some(
+                        "An ID has 1 to 20 letters, digits or . _ % + - and is not root.".into(),
+                    );
+                    return Task::none();
+                }
+                f.busy = true;
+                self.call(
+                    move |b| Box::pin(async move { b.create_persona(pid, name).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Code)),
+                )
+            }
+            Some(Dialog::DeletePersona(pid, f)) if !f.busy => {
+                f.busy = true;
+                let pid = pid.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.delete_persona(pid).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Persona deleted.".into()))),
+                )
+            }
             Some(Dialog::FolderName(folder, f)) => {
                 let (folder, name) = (folder.clone(), f.a.clone());
                 self.dialog = None;
@@ -1980,7 +2015,12 @@ impl App {
             Ok(DialogOk::Note(text)) => {
                 let was_settings_item = matches!(
                     self.dialog,
-                    Some(Dialog::Confirm(..) | Dialog::Avatar(_) | Dialog::CommunitySettings(..))
+                    Some(
+                        Dialog::Confirm(..)
+                            | Dialog::Avatar(_)
+                            | Dialog::CommunitySettings(..)
+                            | Dialog::DeletePersona(..)
+                    )
                 );
                 self.dialog = None;
                 self.toast(text);
@@ -1998,7 +2038,9 @@ impl App {
                 Task::none()
             }
             Ok(DialogOk::Code(code)) => {
-                if let Some(Dialog::Recovery(shown, _)) = &mut self.dialog {
+                if let Some(Dialog::Recovery(shown, _) | Dialog::NewPersona(shown, _)) =
+                    &mut self.dialog
+                {
                     *shown = Some(code);
                 }
                 Task::none()
@@ -2019,6 +2061,8 @@ impl App {
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
                         | Dialog::Confirm(_, f)
+                        | Dialog::NewPersona(_, f)
+                        | Dialog::DeletePersona(_, f)
                         | Dialog::Recovery(_, f),
                     ) => {
                         f.busy = false;
