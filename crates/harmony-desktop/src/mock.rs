@@ -16,8 +16,8 @@ use iced::futures::stream::{self, BoxStream};
 
 use crate::backend::RailEntry;
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, CreationCheck,
-    SignupLinkInfo,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
+    CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
 };
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
@@ -272,6 +272,7 @@ impl State {
 pub struct MockBackend {
     state: Arc<Mutex<State>>,
     admin: crate::mock_admin::MockAdmin,
+    automation: crate::mock_automation::MockAutomation,
 }
 
 impl MockBackend {
@@ -279,6 +280,7 @@ impl MockBackend {
         Self {
             state: Arc::new(Mutex::new(seed(now_ms()))),
             admin: crate::mock_admin::MockAdmin::new(),
+            automation: crate::mock_automation::MockAutomation::new(),
         }
     }
 
@@ -407,6 +409,49 @@ impl Backend for MockBackend {
 
     fn new_device_link(&self) -> Fut<'_, AccessLink> {
         Box::pin(async move { Ok(self.admin.link("me")) })
+    }
+
+    fn bots(&self) -> Fut<'_, Vec<BotInfo>> {
+        Box::pin(async move { Ok(self.automation.bots()) })
+    }
+
+    fn create_bot(&self, username: String, name: String) -> Fut<'_, BotCreated> {
+        Box::pin(async move { self.automation.create(&username, &name) })
+    }
+
+    fn delete_bot(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.automation.delete(&id) })
+    }
+
+    fn add_bot_key(&self, id: String, name: String) -> Fut<'_, KeyCreated> {
+        Box::pin(async move { self.automation.add_key(&id, &name) })
+    }
+
+    fn delete_bot_key(&self, id: String, key: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.automation.delete_key(&id, &key) })
+    }
+
+    fn preview_sign_in(&self, code: String) -> Fut<'_, SignInRequest> {
+        Box::pin(async move { crate::mock_automation::MockAutomation::preview(&code) })
+    }
+
+    fn approve_sign_in(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move { crate::mock_automation::MockAutomation::preview(&code).map(drop) })
+    }
+
+    fn deny_sign_in(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move { crate::mock_automation::MockAutomation::preview(&code).map(drop) })
+    }
+
+    fn start_device_sign_in(&self, _server: Option<String>) -> Fut<'_, SignInCode> {
+        Box::pin(async move { Ok(crate::mock_automation::MockAutomation::device_code()) })
+    }
+
+    fn finish_device_sign_in(&self) -> Fut<'_, User> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Ok(self.lock().user("me"))
+        })
     }
 
     fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
@@ -1072,6 +1117,12 @@ fn demo_picture(id: &str) -> Vec<u8> {
     img.write_to(&mut out, image::ImageFormat::Png)
         .expect("a PNG into memory");
     out.into_inner()
+}
+
+/// The signed-in person of the demo data, for tests.
+#[cfg(test)]
+pub fn seed_user() -> User {
+    user("me", "Sam Rivera", Presence::Online, None)
 }
 
 fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User {

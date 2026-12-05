@@ -417,6 +417,76 @@ pub struct CreationCheck {
     pub note: String,
 }
 
+/// An API key of a bot, without its secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotKeyInfo {
+    pub id: String,
+    pub name: String,
+    /// The last characters of the key, to tell keys apart.
+    pub hint: String,
+}
+
+/// An automated actor of the signed-in person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotInfo {
+    pub id: String,
+    pub username: String,
+    /// `username@server`, what people see in communities.
+    pub fid: String,
+    pub name: String,
+    pub keys: Vec<BotKeyInfo>,
+}
+
+/// A bot just made, with the secret of its first key. The secret is shown once.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BotCreated {
+    pub bot: BotInfo,
+    pub secret: String,
+}
+
+impl fmt::Debug for BotCreated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BotCreated")
+            .field("bot", &self.bot)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key just made. The secret is shown once.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyCreated {
+    pub key: BotKeyInfo,
+    pub secret: String,
+}
+
+impl fmt::Debug for KeyCreated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyCreated")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a new device shows so that a signed-in device can approve it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInCode {
+    /// The code to type, `XXXX-XXXX`.
+    pub code: String,
+    /// The link inside the QR code.
+    pub url: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+}
+
+/// What a typed code is for, shown before approving it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInRequest {
+    /// What the new device calls itself.
+    pub device: String,
+    /// Seconds left to approve.
+    pub expires_in: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginStatus {
     SignedOut,
@@ -626,6 +696,51 @@ pub trait Backend: Send + Sync + 'static {
     fn admin_set_settings(&self, _settings: AdminSettings) -> Fut<'_, AdminSettings> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+
+    // Automated actors (bots) and signing in other devices (defaults: not available)
+    /// The signed-in person's bots.
+    fn bots(&self) -> Fut<'_, Vec<BotInfo>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Makes a bot with its first key. A sensitive action: the user confirms in the browser.
+    fn create_bot(&self, _username: String, _name: String) -> Fut<'_, BotCreated> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a bot with its keys and sessions. A sensitive action.
+    fn delete_bot(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Adds a key to a bot. A sensitive action.
+    fn add_bot_key(&self, _id: String, _name: String) -> Fut<'_, KeyCreated> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Revokes a key of a bot. A sensitive action.
+    fn delete_bot_key(&self, _id: String, _key: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Looks up the code another device shows: what is being approved.
+    fn preview_sign_in(&self, _code: String) -> Fut<'_, SignInRequest> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Gives the device that shows the code a session of this account. A sensitive action.
+    fn approve_sign_in(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Refuses the sign-in of the device that shows the code.
+    fn deny_sign_in(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The sign-in screen's "Sign in with another device": asks the server for a code to show.
+    fn start_device_sign_in(&self, _server: Option<String>) -> Fut<'_, SignInCode> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Waits until another device approved the code from [`Self::start_device_sign_in`], then
+    /// signs in.
+    fn finish_device_sign_in(&self) -> Fut<'_, User> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Stops waiting for an approval.
+    fn cancel_device_sign_in(&self) {}
 
     // Server rail and pictures
     /// How the user arranged the rail: communities and folders in order. Communities the

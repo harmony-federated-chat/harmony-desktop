@@ -6,6 +6,7 @@
 //! decrypts, and this module only maps its types to the UI's.
 
 mod account;
+mod automation;
 #[cfg(test)]
 mod fedstack;
 #[cfg(test)]
@@ -38,10 +39,11 @@ use tokio::sync::mpsc;
 
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, Backend,
-    BackendError, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    CreationCheck, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined, LoginStatus,
-    Message, MessageId, MessagePage, OutgoingMessage, Presence, RailEntry, Result, SecurityInfo,
-    SessionId, SessionInfo, SignupLinkInfo, User, UserId,
+    BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community, CommunityDetail,
+    CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined,
+    KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage, Presence, RailEntry,
+    Result, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User,
+    UserId,
 };
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
@@ -98,6 +100,9 @@ pub struct RealBackend {
     live: Mutex<Option<Arc<Live>>>,
     events: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
     uploads: Mutex<Vec<Upload>>,
+    /// The sign-in with another device that waits for its approval, and which attempt it is.
+    device: Mutex<Option<automation::DeviceAttempt>>,
+    device_epoch: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -213,6 +218,8 @@ impl RealBackend {
             live: Mutex::new(None),
             events: Mutex::new(None),
             uploads: Mutex::new(Vec::new()),
+            device: Mutex::new(None),
+            device_epoch: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -615,6 +622,50 @@ impl Backend for RealBackend {
                 .map_err(account::bad)?;
             Ok(account::link(link))
         })
+    }
+
+    fn bots(&self) -> Fut<'_, Vec<BotInfo>> {
+        self.bots_impl()
+    }
+
+    fn create_bot(&self, username: String, name: String) -> Fut<'_, BotCreated> {
+        self.create_bot_impl(username, name)
+    }
+
+    fn delete_bot(&self, id: String) -> Fut<'_, ()> {
+        self.delete_bot_impl(id)
+    }
+
+    fn add_bot_key(&self, id: String, name: String) -> Fut<'_, KeyCreated> {
+        self.add_bot_key_impl(id, name)
+    }
+
+    fn delete_bot_key(&self, id: String, key: String) -> Fut<'_, ()> {
+        self.delete_bot_key_impl(id, key)
+    }
+
+    fn preview_sign_in(&self, code: String) -> Fut<'_, SignInRequest> {
+        self.preview_sign_in_impl(code)
+    }
+
+    fn approve_sign_in(&self, code: String) -> Fut<'_, ()> {
+        self.approve_sign_in_impl(code)
+    }
+
+    fn deny_sign_in(&self, code: String) -> Fut<'_, ()> {
+        self.deny_sign_in_impl(code)
+    }
+
+    fn start_device_sign_in(&self, server: Option<String>) -> Fut<'_, SignInCode> {
+        self.start_device_sign_in_impl(server)
+    }
+
+    fn finish_device_sign_in(&self) -> Fut<'_, User> {
+        self.finish_device_sign_in_impl()
+    }
+
+    fn cancel_device_sign_in(&self) {
+        self.cancel_device_sign_in_impl();
     }
 
     fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {

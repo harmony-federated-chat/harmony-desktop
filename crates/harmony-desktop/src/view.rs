@@ -43,7 +43,10 @@ pub fn view(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let body: El<'_> = match &app.screen {
         Screen::Boot => center(text("Starting Harmony...").color(theme::TEXT_MUTED)).into(),
-        Screen::Login(l) => login(l, accent),
+        Screen::Login(l) => match &app.automation.device {
+            Some(d) => crate::view_automation::device_sign_in(d, accent),
+            None => login(l, accent),
+        },
         Screen::Main => match &app.chat {
             Some(chat) if app.settings.is_some() => settings(app, chat),
             Some(chat) => main_view(app, chat),
@@ -303,6 +306,7 @@ fn login(l: &Login, accent: Color) -> El<'_> {
             "Finish signing in with your browser, then come back here.",
         ));
     }
+    form = form.push(crate::view_automation::other_device_button(l.busy));
     form = form.push(login_invite(l, accent));
     center(
         container(form.spacing(12).width(340))
@@ -2473,6 +2477,8 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         tab("Sessions", SettingsTab::Sessions),
         tab("Security", SettingsTab::Security),
         tab("Appearance", SettingsTab::Appearance),
+        tab("Bots", SettingsTab::Bots),
+        tab("Approve a sign-in", SettingsTab::Approve),
     ]
     .extend(
         app.account
@@ -2698,6 +2704,8 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             col.into()
         }
         SettingsTab::Admin => crate::view_account::admin_page(app),
+        SettingsTab::Bots => crate::view_automation::bots_page(app),
+        SettingsTab::Approve => crate::view_automation::approve_page(app),
         SettingsTab::Appearance => {
             let mut sw = Row::new().spacing(10);
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
