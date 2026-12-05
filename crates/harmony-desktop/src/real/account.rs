@@ -24,6 +24,17 @@ impl RealBackend {
         Self::account_client(&live)
     }
 
+    pub(super) fn personas_client(
+        live: &Live,
+    ) -> crate::backend::Result<harmony_client::personas::PersonasClient> {
+        harmony_client::personas::PersonasClient::new(
+            live.http.clone(),
+            &live.saved.server,
+            Hsat::new(live.saved.hsat.clone()),
+        )
+        .map_err(bad)
+    }
+
     pub(super) fn account_client(live: &Live) -> crate::backend::Result<AccountClient> {
         AccountClient::new(
             live.http.clone(),

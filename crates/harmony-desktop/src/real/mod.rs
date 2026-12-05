@@ -922,7 +922,42 @@ impl Backend for RealBackend {
                         primary: s.primary,
                     })
                     .collect(),
+                personas: match Self::personas_client(&live) {
+                    Ok(client) => client
+                        .list()
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|p| crate::backend::PersonaInfo {
+                            pid: p.pid,
+                            display_name: p.display_name,
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                },
             })
+        })
+    }
+
+    fn create_persona(&self, pid: String, display_name: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            let client = Self::personas_client(&*self.live()?)?;
+            let name = (!display_name.is_empty()).then_some(display_name.as_str());
+            let made = client
+                .create(&pid, name, None, None)
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            made.secret
+                .ok_or_else(|| BackendError("The server sent no secret.".into()))
+        })
+    }
+
+    fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            Self::personas_client(&*self.live()?)?
+                .delete(&pid)
+                .await
+                .map_err(|e| BackendError(e.to_string()))
         })
     }
 

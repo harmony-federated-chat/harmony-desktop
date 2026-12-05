@@ -22,8 +22,9 @@ use crate::backend::{
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, InviteInfo, LoginStatus,
-    Member, Message, MessageId, MessagePage, Millis, OutgoingMessage, Presence, Reaction, ReplyRef,
-    Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User, UserId, now_ms,
+    Member, Message, MessageId, MessagePage, Millis, OutgoingMessage, PersonaInfo, Presence,
+    Reaction, ReplyRef, Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User,
+    UserId, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -72,6 +73,7 @@ struct State {
     sessions: Vec<SessionInfo>,
     backup: bool,
     recovery_code: bool,
+    personas: Vec<PersonaInfo>,
     invites: HashMap<String, CommunityId>,
     scheduled: Vec<(Millis, Scheduled)>,
     /// The arrangement of the rail, as the user left it.
@@ -540,6 +542,7 @@ impl Backend for MockBackend {
                     url: "https://example.org".into(),
                     primary: true,
                 }],
+                personas: s.personas.clone(),
             })
         })
     }
@@ -551,6 +554,34 @@ impl Backend for MockBackend {
             s.backup = true;
             s.recovery_code = true;
             Ok("7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned())
+        })
+    }
+
+    fn create_persona(&self, pid: String, display_name: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            if s.personas.iter().any(|p| p.pid == pid) {
+                return Err(BackendError("That persona ID is in use.".into()));
+            }
+            s.personas.push(PersonaInfo {
+                pid,
+                display_name: (!display_name.is_empty()).then_some(display_name),
+            });
+            Ok("mock-persona-secret-0123456789abcdefghijklmnop".to_owned())
+        })
+    }
+
+    fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let before = s.personas.len();
+            s.personas.retain(|p| p.pid != pid);
+            if s.personas.len() == before {
+                return Err(BackendError("No such persona.".into()));
+            }
+            Ok(())
         })
     }
 
@@ -1267,6 +1298,7 @@ fn seed(now: Millis) -> State {
         messages: HashMap::new(),
         backup: false,
         recovery_code: false,
+        personas: vec![],
         sessions: vec![
             SessionInfo {
                 id: SessionId::new("s1"),
@@ -1676,5 +1708,27 @@ mod tests {
             .expect("chat is offered");
         assert!(chat.primary);
         assert!(chat.url.starts_with("https://"));
+    }
+
+    #[tokio::test]
+    async fn personas_are_created_listed_and_deleted() {
+        let backend = MockBackend::new();
+        let secret = backend
+            .create_persona("work".into(), "Work me".into())
+            .await
+            .unwrap();
+        assert!(!secret.is_empty());
+        assert!(
+            backend
+                .create_persona("work".into(), String::new())
+                .await
+                .is_err()
+        );
+        let info = backend.security_info().await.unwrap();
+        assert_eq!(info.personas.len(), 1);
+        assert_eq!(info.personas[0].display_name.as_deref(), Some("Work me"));
+        backend.delete_persona("work".into()).await.unwrap();
+        assert!(backend.security_info().await.unwrap().personas.is_empty());
+        assert!(backend.delete_persona("work".into()).await.is_err());
     }
 }
