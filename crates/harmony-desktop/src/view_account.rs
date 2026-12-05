@@ -67,13 +67,49 @@ fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
         .into()
 }
 
+/// A red box with an icon, for what must not be overlooked.
+fn warning<'a>(message: &'a str) -> El<'a> {
+    container(
+        row![
+            text("\u{26a0}").size(20).color(theme::DANGER),
+            text(message)
+                .size(13)
+                .color(theme::TEXT)
+                .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding(12)
+    .width(Length::Fill)
+    .style(|_| container::Style {
+        background: Some(
+            iced::Color {
+                a: 0.12,
+                ..theme::DANGER
+            }
+            .into(),
+        ),
+        border: iced::Border {
+            color: theme::DANGER,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+const SHARE_WARNING: &str = "Anyone with this code, link or QR code can sign in as you until it's used or expires in 15 minutes. Don't share it or show it on a screen others can see.";
+
 fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     let mut col = Column::new().spacing(8).push(text(title).font(SEMI));
     if let Some(who) = &shown.for_user {
         col = col.push(muted(format!("For {who}. It works once.")));
     } else {
+        col = col.push(warning(SHARE_WARNING));
         col = col.push(muted(
-            "Scan this with the other device, or open the link there. It signs in once and then stops working.",
+            "Add a passkey on your phone: scan this with your phone's camera. It opens your account page, signed in once, where you can add a passkey to your authenticator app.",
         ));
     }
     if let Some(qr) = &shown.qr {
@@ -89,16 +125,24 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     }
     col = col.push(text(shown.link.url.as_str()).size(13));
     if !shown.link.code.is_empty() {
-        col = col.push(muted(format!(
-            "Or enter the code {} at the sign-in page.",
-            shown.link.code
-        )));
+        col = col.push(text("Code").size(12).color(theme::TEXT_MUTED));
+        col = col.push(text(shown.link.code.as_str()).size(22).font(BOLD));
+        col = col.push(muted(
+            "On the new device, open Harmony, choose \"Sign in with a code from another device\" and enter this code (or paste the link below). It works once.",
+        ));
     }
     col = col.push(
         row![
             small("Copy link", AccountMsg::HideLink)
-                .on_press(Msg::CopyText(shown.link.url.clone())),
-            small("Hide", AccountMsg::HideLink),
+                .on_press(AccountMsg::CopyLink(shown.link.url.clone()).into()),
+            small(
+                if shown.for_user.is_some() {
+                    "Hide"
+                } else {
+                    "Cancel the code"
+                },
+                AccountMsg::HideLink,
+            ),
         ]
         .spacing(8),
     );
@@ -135,16 +179,37 @@ pub fn account_extras(app: &App) -> El<'_> {
         .spacing(8),
     ));
     // New device
-    col = col.push(card(
-        column![
-            text("Sign in on a new device").font(SEMI),
-            muted("Make a one-time link or QR code, valid for 15 minutes."),
-            small("Show a QR code and link", AccountMsg::NewDevice),
-        ]
-        .spacing(8),
-    ));
+    let mut device = column![
+        text("Add another device").font(SEMI),
+        muted("1. On the new device, open Harmony and choose \"Sign in with a code from another device\"."),
+        muted("2. Enter the code that is shown here. It works once and expires in 15 minutes."),
+        muted("The QR code opens the same link on a phone's browser, where you can sign in to your account and add a passkey."),
+    ]
+    .spacing(6);
+    if a.confirming_device {
+        device = device.push(warning(SHARE_WARNING)).push(
+            row![
+                button(
+                    text(if a.busy {
+                        "Working..."
+                    } else {
+                        "I understand, show the code"
+                    })
+                    .size(13)
+                )
+                .padding([6, 14])
+                .on_press_maybe((!a.busy).then_some(AccountMsg::NewDeviceConfirm.into()))
+                .style(theme::primary(accent)),
+                small("Cancel", AccountMsg::NewDeviceCancel),
+            ]
+            .spacing(8),
+        );
+    } else if a.link.is_none() {
+        device = device.push(small("Show code", AccountMsg::NewDevice));
+    }
+    col = col.push(card(device));
     if let Some(shown) = &a.link {
-        col = col.push(link_card(shown, "New device link"));
+        col = col.push(link_card(shown, "Code for the new device"));
     }
     // Passkeys
     let mut keys = Column::new().spacing(8).push(text("Passkeys").font(SEMI));
