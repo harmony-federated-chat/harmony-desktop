@@ -22,12 +22,14 @@
 
 mod account;
 mod app;
+mod automation;
 mod backend;
 mod files;
 mod fonts;
 mod images;
 mod mock;
 mod mock_admin;
+mod mock_automation;
 mod picker;
 mod qr;
 mod rail;
@@ -37,6 +39,7 @@ mod state;
 mod theme;
 mod view;
 mod view_account;
+mod view_automation;
 
 use std::sync::Arc;
 

@@ -191,6 +191,8 @@ pub enum Msg {
     SettingsTab(SettingsTab),
     /// Account self-service and administration.
     Account(crate::account::AccountMsg),
+    /// Bots, approving sign-ins and signing in with another device.
+    Automation(crate::automation::AutomationMsg),
     SessionsLoaded(Res<Vec<SessionInfo>>),
     SecurityLoaded(Res<SecurityInfo>),
     /// The reason chosen in the report dialog.
@@ -233,6 +235,10 @@ pub enum SettingsTab {
     Sessions,
     Security,
     Appearance,
+    /// The person's automated actors.
+    Bots,
+    /// Approve the sign-in of another device by its code.
+    Approve,
     /// Server administrators only.
     Admin,
 }
@@ -385,6 +391,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
+    pub automation: crate::automation::AutomationState,
     pub show_members: bool,
     pub accent: usize,
     pub toast: Option<(String, Millis)>,
@@ -449,6 +456,7 @@ impl App {
             dialog: None,
             settings: None,
             account: crate::account::AccountState::default(),
+            automation: crate::automation::AutomationState::default(),
             show_members: true,
             accent: 0,
             toast: None,
@@ -1684,6 +1692,7 @@ impl App {
                 return self.load_account();
             }
             Msg::Account(m) => return self.update_account(m),
+            Msg::Automation(m) => return self.update_automation(m),
             Msg::CloseSettings => self.settings = None,
             Msg::SettingsTab(tab) => {
                 if let Some(s) = &mut self.settings {
@@ -1693,6 +1702,9 @@ impl App {
                     }
                     if tab == SettingsTab::Account {
                         return self.load_account();
+                    }
+                    if tab == SettingsTab::Bots {
+                        return self.load_bots();
                     }
                     if tab == SettingsTab::Security {
                         return self.call(

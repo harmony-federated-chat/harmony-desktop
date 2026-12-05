@@ -2240,6 +2240,7 @@ dependencies = [
  "harmony-core",
  "harmony-e2ee",
  "harmony-server",
+ "jsonwebtoken",
  "rand 0.8.8",
  "rcgen",
  "reqwest",
