@@ -566,6 +566,16 @@ pub trait Backend: Send + Sync + 'static {
     fn new_device_link(&self) -> Fut<'_, AccessLink> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+    /// Cancels such a link, so that its code works no more.
+    fn cancel_new_device_link(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// First step of "Sign in with a code from another device": opens the one-time link of the
+    /// pasted code or link in the browser, which signs the browser in at the identity provider.
+    /// The normal [`Backend::start_login`] then finishes without a passkey.
+    fn open_signin_code(&self, _server: Option<String>, _input: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
     /// Removes an own passkey. A sensitive action: the user confirms in the browser.
     fn remove_my_passkey(&self, _id: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })

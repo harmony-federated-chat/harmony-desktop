@@ -70,6 +70,8 @@ pub struct AccountState {
     /// The fields of the profile form: display name, email.
     pub profile: (String, String),
     pub link: Option<ShownLink>,
+    /// The warning before a new-device code is made. No code exists while it is shown.
+    pub confirming_device: bool,
     pub busy: bool,
     pub notice: Option<String>,
     /// Whether the user may create a community on the home server.
@@ -92,9 +94,18 @@ pub enum AccountMsg {
     Profile(usize, String),
     SaveProfile,
     ProfileSaved(Res<()>),
+    /// Shows the warning. Nothing is made yet.
     NewDevice,
+    /// "I understand": makes the one-time code.
+    NewDeviceConfirm,
+    /// Closes the warning. Nothing was made, so nothing needs cancelling.
+    NewDeviceCancel,
     LinkMade(Res<AccessLink>),
+    /// Hides the shown code and cancels it at the server.
     HideLink,
+    /// Copies a link and reminds the user what it allows.
+    CopyLink(String),
+    OwnCancelled(Res<()>),
     Arm(String),
     RemovePasskey(String),
     ManagePasskeys,
@@ -254,6 +265,15 @@ impl App {
                 return self.load_account();
             }
             M::NewDevice => {
+                self.account.confirming_device = true;
+                self.account.notice = None;
+            }
+            M::NewDeviceCancel => self.account.confirming_device = false,
+            M::NewDeviceConfirm => {
+                if !self.account.confirming_device || self.account.busy {
+                    return Task::none();
+                }
+                self.account.confirming_device = false;
                 self.account.busy = true;
                 self.account.notice = None;
                 return self.call(
@@ -269,8 +289,29 @@ impl App {
                 }
             }
             M::HideLink => {
-                self.account.link = None;
+                let own = self.account.link.take();
                 self.account.admin.link = None;
+                // Hiding the own code also uses it up, so it cannot be used any more.
+                if let Some(shown) = own
+                    && !shown.link.code.is_empty()
+                {
+                    let code = shown.link.code;
+                    return self.call(
+                        move |b| Box::pin(async move { b.cancel_new_device_link(code).await }),
+                        |r| AccountMsg::OwnCancelled(r).into(),
+                    );
+                }
+            }
+            M::OwnCancelled(r) => {
+                if let Err(e) = r {
+                    self.account.notice = Some(format!(
+                        "The code could not be cancelled and works until it expires: {e}"
+                    ));
+                }
+            }
+            M::CopyLink(url) => {
+                self.toast("Copied. Anyone with this link can sign in as you until it is used or expires. Don't share it.");
+                return iced::clipboard::write(url);
             }
             M::Arm(what) => {
                 self.account.armed = Some(what.clone());
@@ -550,5 +591,83 @@ impl App {
             move |b| Box::pin(async move { b.admin_set_settings(s).await }),
             |r| AccountMsg::SettingsLoaded(r).into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod new_device_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        let (app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app
+    }
+
+    fn link() -> AccessLink {
+        AccessLink {
+            url: "http://id/lc/abc123".into(),
+            code: "abc123".into(),
+            expires_at: 0,
+        }
+    }
+
+    #[test]
+    fn the_warning_comes_first_and_makes_no_code() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::NewDevice);
+        assert!(app.account.confirming_device && app.account.link.is_none());
+        // Cancelling at the warning does nothing else.
+        let _ = app.update_account(AccountMsg::NewDeviceCancel);
+        assert!(!app.account.confirming_device && !app.account.busy);
+    }
+
+    #[test]
+    fn confirming_makes_the_code_and_only_then() {
+        let mut app = app();
+        // Without the warning, a stray confirm does nothing.
+        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
+        assert!(!app.account.busy);
+        let _ = app.update_account(AccountMsg::NewDevice);
+        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
+        assert!(app.account.busy && !app.account.confirming_device);
+        let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
+        assert!(app.account.link.is_some() && !app.account.busy);
+    }
+
+    #[test]
+    fn hiding_the_code_drops_it() {
+        let mut app = app();
+        app.account.link = Some(ShownLink::new(link(), None));
+        let _ = app.update_account(AccountMsg::HideLink);
+        assert!(app.account.link.is_none());
+    }
+
+    #[test]
+    fn a_failed_cancel_is_reported() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::OwnCancelled(Err(BackendError("down".into()))));
+        assert!(
+            app.account
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("expires"))
+        );
+    }
+
+    #[test]
+    fn copying_the_link_warns_in_a_toast() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::CopyLink("http://id/lc/x".into()));
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(t, _)| t.contains("Don't share"))
+        );
     }
 }
