@@ -328,6 +328,15 @@ impl RealBackend {
         .map_err(|e| BackendError(e.to_string()))
     }
 
+    fn migration_client(live: &Live) -> Result<harmony_client::migration::MigrationClient> {
+        harmony_client::migration::MigrationClient::new(
+            live.http.clone(),
+            &live.saved.server,
+            harmony_client::login::Hsat::new(live.saved.hsat.clone()),
+        )
+        .map_err(|e| BackendError(e.to_string()))
+    }
+
     /// How the user confirms a sensitive action: the system browser, at the identity provider.
     fn step_up() -> StepUpPrompt {
         StepUpPrompt::new(open_in_browser, LOGIN_WAIT)
@@ -648,6 +657,40 @@ impl Backend for RealBackend {
         Box::pin(async move {
             self.account()?
                 .remove_passkey(&Self::step_up(), &id)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn export_my_data(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let client = Self::migration_client(&live)?;
+            let bytes = client
+                .export(Some(&Self::step_up()))
+                .await
+                .map_err(account::bad)?;
+            // The name the spec gives exports: `export` and 20 digits, then the account.
+            let digits: String = {
+                use rand::Rng as _;
+                let mut rng = rand::thread_rng();
+                (0..20)
+                    .map(|_| char::from(b'0' + rng.gen_range(0..10u8)))
+                    .collect()
+            };
+            let name = format!("export{digits}-{}.tar.gz", live.saved.fid);
+            let path = crate::files::write_new(&crate::files::downloads_dir(), &name, &bytes)
+                .await
+                .map_err(BackendError)?;
+            Ok(path.display().to_string())
+        })
+    }
+
+    fn delete_my_account(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Self::migration_client(&live)?
+                .delete_account(Some(&Self::step_up()))
                 .await
                 .map_err(account::bad)
         })

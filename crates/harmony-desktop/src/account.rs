@@ -111,6 +111,12 @@ pub enum AccountMsg {
     ManagePasskeys,
     /// A change of the own account is done: reload it.
     OwnDone(Res<()>),
+    /// "Export my data": saves the archive of core §12.7 to the Downloads folder.
+    ExportData,
+    Exported(Res<String>),
+    /// "Delete my account", after the second click.
+    DeleteAccount,
+    AccountDeleted(Res<()>),
     // administration
     Search(String),
     UsersLoaded(Res<Vec<AdminUser>>),
@@ -331,6 +337,46 @@ impl App {
                     |b| Box::pin(async move { b.manage_passkeys().await }),
                     |r| AccountMsg::OwnDone(r).into(),
                 );
+            }
+            M::ExportData => {
+                if self.account.busy {
+                    return Task::none();
+                }
+                self.account.busy = true;
+                self.account.notice = Some("Confirm in your browser to export your data.".into());
+                return self.call(
+                    |b| Box::pin(async move { b.export_my_data().await }),
+                    |r| AccountMsg::Exported(r).into(),
+                );
+            }
+            M::Exported(r) => {
+                self.account.busy = false;
+                self.account.notice = Some(match r {
+                    Ok(path) => format!("Your data is saved as {path}."),
+                    Err(e) => format!("Could not export your data: {e}"),
+                });
+            }
+            M::DeleteAccount => {
+                if self.account.armed.as_deref() != Some("delete-account") || self.account.busy {
+                    return Task::none();
+                }
+                self.account.armed = None;
+                self.account.busy = true;
+                self.account.notice =
+                    Some("Confirm in your browser to delete your account.".into());
+                return self.call(
+                    |b| Box::pin(async move { b.delete_my_account().await }),
+                    |r| AccountMsg::AccountDeleted(r).into(),
+                );
+            }
+            M::AccountDeleted(r) => {
+                self.account.busy = false;
+                match r {
+                    Ok(()) => return Task::done(Msg::SignOut),
+                    Err(e) => {
+                        self.account.notice = Some(format!("Could not delete your account: {e}"));
+                    }
+                }
             }
             M::OwnDone(r) => {
                 self.account.notice = match r {
@@ -638,6 +684,38 @@ mod new_device_tests {
         assert!(app.account.busy && !app.account.confirming_device);
         let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
         assert!(app.account.link.is_some() && !app.account.busy);
+    }
+
+    #[test]
+    fn exporting_data_reports_where_it_was_saved() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::ExportData);
+        assert!(app.account.busy);
+        let _ = app.update_account(AccountMsg::Exported(Ok("/tmp/export1-a@b.test".into())));
+        assert!(!app.account.busy);
+        assert!(
+            app.account
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("/tmp/export1-a@b.test")
+        );
+        let _ = app.update_account(AccountMsg::ExportData);
+        let _ = app.update_account(AccountMsg::Exported(Err(BackendError("no".into()))));
+        assert!(app.account.notice.as_deref().unwrap().contains("no"));
+    }
+
+    #[test]
+    fn deleting_the_account_needs_the_second_click_and_then_signs_out() {
+        let mut app = app();
+        // Nothing happens without arming first.
+        let _ = app.update_account(AccountMsg::DeleteAccount);
+        assert!(!app.account.busy);
+        let _ = app.update_account(AccountMsg::Arm("delete-account".into()));
+        let _ = app.update_account(AccountMsg::DeleteAccount);
+        assert!(app.account.busy);
+        let _ = app.update_account(AccountMsg::AccountDeleted(Err(BackendError("no".into()))));
+        assert!(!app.account.busy && app.account.notice.is_some());
     }
 
     #[test]

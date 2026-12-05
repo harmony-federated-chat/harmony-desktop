@@ -580,6 +580,16 @@ pub trait Backend: Send + Sync + 'static {
     fn remove_my_passkey(&self, _id: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+    /// Saves the account's data export (core §12.7) in the Downloads folder and returns its
+    /// path. A sensitive action: the user confirms in the browser.
+    fn export_my_data(&self) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes the account on the home server (core §12.5). A sensitive action: the user
+    /// confirms in the browser.
+    fn delete_my_account(&self) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
     /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
