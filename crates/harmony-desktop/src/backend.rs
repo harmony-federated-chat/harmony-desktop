@@ -321,6 +321,17 @@ pub struct SecurityInfo {
     pub recovery_code: bool,
     /// The services this account offers (core §7.2), read-only.
     pub services: Vec<ServiceInfo>,
+    /// The account's personas (core §8), besides the root identity.
+    pub personas: Vec<PersonaInfo>,
+}
+
+/// One persona of the account (core §3.4, §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaInfo {
+    /// The persona ID.
+    pub pid: String,
+    /// Its display name.
+    pub display_name: Option<String>,
 }
 
 /// One entry of the account's service table (core §7.2).
@@ -551,6 +562,15 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Deletes the key backup. A sensitive action: the user confirms in the browser.
     fn delete_key_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Creates a persona (core §8). Returns its secret, which is shown once: whoever has it
+    /// can read the persona's data from the home server.
+    fn create_persona(&self, _pid: String, _display_name: String) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a persona; its ID can be used again.
+    fn delete_persona(&self, _pid: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
 

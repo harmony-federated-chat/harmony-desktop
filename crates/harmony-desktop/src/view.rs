@@ -2305,6 +2305,53 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     .into(),
             )
         }
+        Dialog::NewPersona(None, f) => modal(
+            column![
+                text("New persona").size(20).font(BOLD),
+                muted("A persona is another side of you with its own name. Others only see it where you choose to show it."),
+                input("ID, like work", &f.a, 0, true),
+                input("Display name (optional)", &f.b, 1, false),
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Create", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::NewPersona(Some(secret), f) => modal(
+            column![
+                text("Persona created").size(20).font(BOLD),
+                muted("This is the persona's secret. Give it to the people who may look the persona up. It is shown only now."),
+                container(text(secret.as_str()).size(15).font(BOLD))
+                    .padding(14)
+                    .width(Length::Fill)
+                    .style(theme::chip),
+                row![
+                    space::horizontal(),
+                    button(text("Copy"))
+                        .padding([8, 18])
+                        .on_press(Msg::CopyText(secret.clone()))
+                        .style(theme::secondary),
+                    button(text("I saved it"))
+                        .padding([8, 18])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::primary(accent))
+                ]
+                .spacing(8),
+            ]
+            .extend(err(f).map(Element::from))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::DeletePersona(pid, f) => modal(
+            column![
+                text("Delete this persona?").size(20).font(BOLD),
+                muted(format!("{pid} goes away. Its ID can be used again later.")),
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Delete", f.busy))
+            .spacing(14)
+            .into(),
+        ),
         Dialog::Recovery(code, f) => modal(
             column![
                 text("Your recovery code").size(20).font(BOLD),
@@ -2682,6 +2729,46 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             .style(theme::chip),
                         );
                     }
+                    col = col.push(text("Personas").font(BOLD));
+                    col = col.push(muted(
+                        "Other sides of you, each with its own name. You show one in a community; the others stay unseen. To pick one for a community, use the SDK for now.",
+                    ));
+                    if info.personas.is_empty() {
+                        col = col.push(muted("None yet."));
+                    }
+                    for persona in &info.personas {
+                        col = col.push(
+                            container(
+                                row![
+                                    column![
+                                        text(
+                                            persona.display_name.as_deref().unwrap_or(&persona.pid)
+                                        )
+                                        .font(SEMI),
+                                        muted(format!("@{}", persona.pid)),
+                                    ]
+                                    .width(Length::Fill),
+                                    button(text("Delete").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::DeletePersona(
+                                            persona.pid.clone(),
+                                            Form::default()
+                                        )))
+                                        .style(theme::danger),
+                                ]
+                                .align_y(Alignment::Center),
+                            )
+                            .padding(14)
+                            .width(Length::Fill)
+                            .style(theme::chip),
+                        );
+                    }
+                    col = col.push(
+                        button(text("New persona").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::NewPersona(None, Form::default())))
+                            .style(theme::secondary),
+                    );
                     if info.backup_exists {
                         col = col.push(
                             button(text("Delete the key backup").size(13))
