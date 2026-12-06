@@ -554,7 +554,16 @@ fn own_typing_is_throttled() {
     let mut c = chat();
     assert!(c.should_send_typing(T0));
     assert!(!c.should_send_typing(T0 + 1_000));
-    assert!(c.should_send_typing(T0 + 4_000));
+    // The host allows one typing notice per 5 s per channel (chat spec §7); stay clear of it.
+    assert!(!c.should_send_typing(T0 + 5_000));
+    assert!(c.should_send_typing(T0 + 5_500));
+}
+
+#[test]
+fn a_typing_notice_stays_visible_until_the_next_one_arrives() {
+    // Notices are valid 8 s (chat spec §2.10) and come every 5.5 s, so the indicator doesn't flicker.
+    const { assert!(TYPING_TTL_MS >= 8_000) };
+    const { assert!(TYPING_SEND_INTERVAL_MS + 2_000 <= TYPING_TTL_MS) };
 }
 
 #[test]

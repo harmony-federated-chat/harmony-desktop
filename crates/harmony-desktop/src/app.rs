@@ -217,6 +217,8 @@ pub enum Msg {
     Escape,
     DismissToast,
     Ignored(Res<()>),
+    /// A typing notice was sent. Typing is best effort, so a failure shows no error.
+    TypingSent(Res<()>),
 }
 
 /// What the context menu of the rail can do.
@@ -1404,7 +1406,7 @@ impl App {
                             {
                                 return self.call(
                                     move |b| Box::pin(async move { b.send_typing(ch).await }),
-                                    Msg::Ignored,
+                                    Msg::TypingSent,
                                 );
                             }
                         }
@@ -1844,6 +1846,11 @@ impl App {
                 }
             }
             Msg::DismissToast => self.toast = None,
+            Msg::TypingSent(r) => {
+                if let Err(e) = r {
+                    eprintln!("typing notice not sent: {}", e.0);
+                }
+            }
             Msg::Ignored(r) => {
                 if let Err(e) = r {
                     self.toast(e.0);
@@ -2431,6 +2438,15 @@ mod markdown_tests {
             Arc::new(crate::picker::FixedPicker::default()),
         )
         .0
+    }
+
+    #[test]
+    fn a_failed_typing_notice_shows_no_error() {
+        let mut app = app();
+        let _ = app.update(Msg::TypingSent(Err(crate::backend::BackendError(
+            "rate limited".into(),
+        ))));
+        assert!(app.toast.is_none());
     }
 
     #[test]

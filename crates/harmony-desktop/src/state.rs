@@ -16,10 +16,11 @@ use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
 pub const GROUP_WINDOW_MS: Millis = 7 * 60_000;
-/// How long a "typing" notice stays visible without a refresh.
-pub const TYPING_TTL_MS: Millis = 6_000;
-/// Minimum gap between our own typing notices.
-pub const TYPING_SEND_INTERVAL_MS: Millis = 3_000;
+/// How long a "typing" notice stays visible without a refresh (valid 8 s, chat spec §2.10).
+pub const TYPING_TTL_MS: Millis = 8_000;
+/// Minimum gap between our own typing notices. The host allows one per 5 s per channel (chat spec
+/// §7); the extra half second keeps network jitter from tripping that limit.
+pub const TYPING_SEND_INTERVAL_MS: Millis = 5_500;
 const DAY_MS: Millis = 86_400_000;
 
 // ---- dates ----
