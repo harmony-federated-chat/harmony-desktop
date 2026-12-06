@@ -51,7 +51,7 @@ test-db:
 	trap '$(PODMAN) rm -f $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
 	$(PODMAN) network create $$net >/dev/null; \
 	$(PODMAN) run -d --name $$pg --network $$net -e POSTGRES_PASSWORD=test \
-		docker.io/library/postgres:17 >/dev/null; \
+		docker.io/library/postgres:17 -c max_connections=300 >/dev/null; \
 	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
 		$(IMAGE) sh -ec 'cargo test -p harmony-server --test readyz --test repo --test idp_store --test scim --test idcert --test server_identity \
