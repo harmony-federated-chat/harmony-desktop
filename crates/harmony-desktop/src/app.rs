@@ -700,7 +700,7 @@ impl App {
     }
 
     /// Turns state-machine effects into backend calls.
-    fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
+    pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
         Task::batch(effects.into_iter().map(|fx| match fx {
             Effect::LoadMessages { channel, before } => {
                 let older = before.is_some();
@@ -1269,9 +1269,23 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
-                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention` or `settings`.
+                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`,
+                // `create-community`, `security` or `settings`.
+                let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    Ok("create-community") => {
+                        hook = self.update(Msg::OpenDialog(Dialog::Create(Form::default())));
+                    }
+                    Ok("security") => {
+                        // The mock has a key backup once a recovery code was made.
+                        hook = self
+                            .call(
+                                |b| Box::pin(async move { b.create_recovery_code().await }),
+                                |_| Msg::OpenSettings,
+                            )
+                            .chain(Task::done(Msg::SettingsTab(SettingsTab::Security)));
+                    }
                     Ok("mention") => {
                         self.composer = text_editor::Content::with_text("@");
                         self.composer
@@ -1293,9 +1307,9 @@ impl App {
                         move |b| Box::pin(async move { b.join_invite(code).await }),
                         Msg::InviteJoined,
                     );
-                    return Task::batch([navigation, join]);
+                    return Task::batch([navigation, join, hook]);
                 }
-                return Task::batch([navigation].into_iter().chain(shot));
+                return Task::batch([navigation, hook].into_iter().chain(shot));
             }
             Msg::Initial(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
 

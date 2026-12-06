@@ -828,6 +828,8 @@ pub struct CreationCheck {
     pub allowed: bool,
     /// Why not, or empty.
     pub note: String,
+    /// The server that would host the community (the home server's domain for `None`).
+    pub host: String,
 }
 
 /// An API key of a bot, without its secret.
@@ -1166,6 +1168,11 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn create_recovery_code(&self) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Opens the key backup with the recovery code and restores its keys on this device, so
+    /// messages it could not read before decrypt. Returns how many keys were restored.
+    fn restore_from_recovery_code(&self, _code: String) -> Fut<'_, usize> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Deletes the key backup. A sensitive action: the user confirms in the browser.
@@ -1529,6 +1536,7 @@ pub trait Backend: Send + Sync + 'static {
             Ok(CreationCheck {
                 allowed: true,
                 note: String::new(),
+                host: String::new(),
             })
         })
     }

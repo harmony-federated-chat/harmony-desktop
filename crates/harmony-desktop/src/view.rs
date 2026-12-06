@@ -2332,6 +2332,13 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 }
                 _ => {}
             }
+            // Always shown: who hosts the community controls who can join it (decision 19).
+            col = col.push(
+                container(text(crate::account::create_notice(a, f)).size(13))
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(theme::chip),
+            );
             if !blocked && (!f.other || !host.is_empty()) {
                 col = col.push(input("Community name", &f.a, 0, true));
             }
@@ -3293,6 +3300,9 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
                         .style(theme::secondary),
                     );
+                    if info.backup_exists {
+                        col = col.push(restore_section(&app.account.restore, accent));
+                    }
                     col = col.push(text("Services").font(BOLD));
                     col = col.push(muted(
                         "Where your account is offered for each service. Others look this up to reach you.",
@@ -3447,4 +3457,45 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     ])
     .style(theme::bg(theme::BG_MAIN))
     .into()
+}
+
+/// Settings, Security: get the message keys back from the backup with the recovery code.
+fn restore_section<'a>(r: &'a crate::account::RestoreState, accent: Color) -> Element<'a, Msg> {
+    let typed = !r.code.trim().is_empty();
+    let mut input = text_input("Recovery code", &r.code)
+        .padding(8)
+        .style(theme::input(accent));
+    let mut go = button(text(if r.busy { "Restoring..." } else { "Restore" }).size(13))
+        .padding([8, 12])
+        .style(theme::secondary);
+    if !r.busy {
+        input = input.on_input(|v| AccountMsg::RestoreInput(v).into());
+        if typed {
+            input = input.on_submit(AccountMsg::Restore.into());
+            go = go.on_press(AccountMsg::Restore.into());
+        }
+    }
+    let mut col = column![
+        text("Restore from recovery code").font(BOLD),
+        muted(
+            "Lost the keys on this device, or can't read old messages? Enter your recovery code to get them back from the backup."
+        ),
+        row![input, go].spacing(8),
+    ]
+    .spacing(10);
+    match &r.result {
+        Some(Ok(n)) => {
+            col = col.push(
+                text(format!(
+                    "Restored {n} {}.",
+                    if *n == 1 { "key" } else { "keys" }
+                ))
+                .size(13)
+                .color(theme::SUCCESS),
+            );
+        }
+        Some(Err(e)) => col = col.push(text(e.clone()).size(13).color(theme::DANGER)),
+        None => {}
+    }
+    col.into()
 }
