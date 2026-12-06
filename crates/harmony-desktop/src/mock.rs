@@ -1083,8 +1083,8 @@ impl Backend for MockBackend {
                 .collect();
             let mut out = Vec::new();
             for (i, user) in members.into_iter().take(9).enumerate() {
-                // Everyone is within the last few messages; the later ones are further ahead.
-                let back = [0, 1, 1, 2, 2, 2, 3, 4, 5][i];
+                // Most stopped at the second to last message, a few are further ahead or behind.
+                let back = [1, 1, 1, 1, 1, 1, 1, 0, 2][i];
                 if let Some(m) = all.len().checked_sub(back + 1).and_then(|k| all.get(k)) {
                     out.push(crate::backend::ReadReceipt {
                         user,

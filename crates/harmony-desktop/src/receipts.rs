@@ -111,10 +111,13 @@ impl Receipts {
                 continue;
             }
             // Messages still being sent have no host id yet and are not read by anyone.
+            let shown = |m: &&Message| m.delivery != crate::backend::Delivery::Sending;
+            // The message itself if it is loaded, else the latest older one (ids sort by time).
             let spot = messages
                 .iter()
-                .rev()
-                .find(|m| m.delivery != crate::backend::Delivery::Sending && m.id <= *up_to);
+                .filter(shown)
+                .find(|m| m.id == *up_to)
+                .or_else(|| messages.iter().rev().filter(shown).find(|m| m.id < *up_to));
             let Some(m) = spot else { continue };
             if m.author == *user {
                 continue;

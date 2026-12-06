@@ -1447,7 +1447,18 @@ impl App {
                 self.now = now_ms();
                 if let Some((_, ticks)) = &mut self.shot {
                     *ticks += 1;
-                    if *ticks == 5 {
+                    let ticks = *ticks;
+                    if ticks == 2 && std::env::var_os("HARMONY_DESKTOP_SCREENSHOT_DM").is_some() {
+                        let dm = self
+                            .chat
+                            .as_ref()
+                            .and_then(|c| c.dms.first())
+                            .map(|d| d.id.clone());
+                        if let Some(dm) = dm {
+                            return self.update(Msg::Jump(Nav::Dm(dm)));
+                        }
+                    }
+                    if ticks == 5 {
                         return window::latest().and_then(window::screenshot).map(Msg::Shot);
                     }
                 }
