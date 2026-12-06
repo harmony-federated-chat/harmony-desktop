@@ -147,7 +147,7 @@ pub struct Role {
     pub rank: u32,
     /// Whether members with this role get their own group in the member list.
     pub hoisted: bool,
-    /// Whether anyone may mention the role (spec §2.3); otherwise it takes MENTION_EVERYONE.
+    /// Whether anyone may mention the role (spec §2.3); otherwise it takes `MENTION_EVERYONE`.
     pub mentionable: bool,
 }
 
@@ -205,7 +205,7 @@ pub struct ModPerms {
     pub manage_roles: bool,
     /// Not held back by slow mode.
     pub bypass_slowmode: bool,
-    /// May mention `@everyone` and roles that are not mentionable (MENTION_EVERYONE).
+    /// May mention `@everyone` and roles that are not mentionable (`MENTION_EVERYONE`).
     pub mention_everyone: bool,
 }
 

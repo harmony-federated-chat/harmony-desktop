@@ -692,7 +692,7 @@ impl Chat {
     }
 
     /// People, and in a community also its roles and `@everyone`. Roles that are not
-    /// mentionable, and `@everyone`, are offered only with MENTION_EVERYONE (spec §2.5.1); the
+    /// mentionable, and `@everyone`, are offered only with `MENTION_EVERYONE` (spec §2.5.1); the
     /// host enforces the same.
     fn mentionables(&self) -> Vec<Mentionable> {
         let mut out = self.mentionable_people();

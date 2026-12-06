@@ -370,13 +370,17 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
             if let Some((m, end)) = found {
                 match &m.kind {
                     MentionKind::User(id) => {
-                        out.text.push_str(&format!("<@{}>", id.0));
+                        out.text.push_str("<@");
+                        out.text.push_str(&id.0);
+                        out.text.push('>');
                         if !out.users.contains(id) {
                             out.users.push(id.clone());
                         }
                     }
                     MentionKind::Role(id) => {
-                        out.text.push_str(&format!("<@&{}>", id.0));
+                        out.text.push_str("<@&");
+                        out.text.push_str(&id.0);
+                        out.text.push('>');
                         if !out.roles.contains(id) {
                             out.roles.push(id.clone());
                         }
