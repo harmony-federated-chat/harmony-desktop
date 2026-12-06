@@ -70,6 +70,9 @@ desktop-install: desktop
 	install -Dm644 packaging/linux/harmony-desktop.desktop $(HOME)/.local/share/applications/harmony-desktop.desktop
 	install -Dm644 assets/brand/icon-round.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/harmony-desktop.svg
 	-update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1
+	# A stale icon cache hides a new or changed icon; KDE also keeps its own rendered copy.
+	-gtk-update-icon-cache -f -t $(HOME)/.local/share/icons/hicolor >/dev/null 2>&1
+	-rm -f $(HOME)/.cache/icon-cache.kcache
 
 # Runs only the given tests against a throwaway PostgreSQL, e.g.
 #   make test-db-only T="-p harmony-desktop real::tests::roles"
