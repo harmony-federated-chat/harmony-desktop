@@ -47,6 +47,7 @@ mod view_account;
 mod view_approval;
 mod view_automation;
 mod view_moderation;
+mod view_profile;
 mod view_receipts;
 
 use std::sync::Arc;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Moderation on the real backend: audit log and reports mapped to the UI's types, and the
-//! enforcement of the community's encrypted content rules (chat spec §2.14b): a sender's client
+//! enforcement of the community's encrypted content rules (chat spec §2.15b): a sender's client
 //! refuses a blocked message, a moderator's client reports what matches.
 
 use std::sync::Arc;

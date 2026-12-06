@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use iced::widget::image::Handle;
 
 /// Pictures are kept at most this many pixels on a side; they are drawn small.
-const MAX_SIDE: u32 = 128;
+const MAX_SIDE: u32 = 512;
 
 /// A decoded picture, made off the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub struct Decoded {
     pub rgba: Vec<u8>,
 }
 
-/// Decodes PNG, JPEG, GIF or WebP bytes and shrinks them to at most 128 pixels.
+/// Decodes PNG, JPEG, GIF or WebP bytes and shrinks them to at most 512 pixels.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let img = if img.width().max(img.height()) > MAX_SIDE {
@@ -141,9 +141,9 @@ mod tests {
     #[test]
     fn decoding_checks_and_shrinks() {
         assert!(decode(b"not an image").is_err());
-        let d = decode(&png(512, 256)).unwrap();
-        assert_eq!((d.width, d.height), (128, 64));
-        assert_eq!(d.rgba.len(), 128 * 64 * 4);
+        let d = decode(&png(1024, 512)).unwrap();
+        assert_eq!((d.width, d.height), (512, 256));
+        assert_eq!(d.rgba.len(), 512 * 256 * 4);
         let d = decode(&png(20, 10)).unwrap();
         assert_eq!((d.width, d.height), (20, 10));
     }

@@ -51,6 +51,8 @@ pub enum DialogOk {
     Invite(Invite),
     /// Finished; the text is shown as a notice.
     Note(String),
+    /// The persona of a DM changed: show the lists again.
+    DmsChanged,
     /// A recovery code, to be shown once.
     Code(String),
 }
@@ -82,6 +84,20 @@ pub enum Msg {
     PasskeyOfferAccept,
     /// The invite pending since sign-in was joined (or not).
     InviteJoined(Res<Joined>),
+    /// A test hook (`HARMONY_DESKTOP_SHOT`): open a profile page, then save a screenshot.
+    Shot(u8),
+    ShotTaken(iced::window::Screenshot),
+    // profiles and personas
+    /// Opens the profile page of somebody (from a name, an avatar or the member list).
+    OpenProfile(UserId),
+    ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
+    /// Asks which identity to use, if the account has personas.
+    AskPersona(PersonaFor),
+    PersonasFor(PersonaFor, Res<Vec<crate::backend::PersonaInfo>>),
+    PickPersona(Option<String>),
+    /// Opens the bio editor with the current bio.
+    EditBio,
+    BioLoaded(Res<crate::backend::MyProfile>),
     // personal invite links (DM)
     DmInvitesLoaded(Res<Vec<DmInvite>>),
     DmInviteNew,
@@ -131,8 +147,6 @@ pub enum Msg {
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
-    /// `HARMONY_DESKTOP_SCREENSHOT`: the window as an image (a test hook).
-    Shot(window::Screenshot),
     // composer and messages
     Composer(text_editor::Action),
     Submit,
@@ -324,6 +338,49 @@ pub enum Dialog {
     /// "Move my account" (`false`) or "Finish a move" to this account (`true`); the state is
     /// in [`crate::account::AccountState::mv`].
     MoveAccount(bool),
+    /// A profile page (harmony-chat §2.11.2).
+    Profile(Box<ProfilePage>),
+    /// Which identity to use: the root or one of the personas.
+    ChoosePersona {
+        purpose: PersonaFor,
+        personas: Vec<crate::backend::PersonaInfo>,
+        selected: Option<String>,
+        form: Form,
+    },
+    /// Edit the account's bio (`a`).
+    Bio(Form),
+    /// Choose the account's banner (`a` is the image's path).
+    Banner(Form),
+    /// Choose a community's banner.
+    CommunityBanner(CommunityId, Form),
+    /// Edit a persona: its ID, the name (`a`) and the bio (`b`).
+    EditPersona(String, Form),
+    /// Choose a persona's avatar (`false`) or banner (`true`).
+    PersonaPicture(String, bool, Form),
+}
+
+/// A profile page being shown: what is known at once, and the full view once loaded.
+#[derive(Debug, Clone)]
+pub struct ProfilePage {
+    pub user: UserId,
+    pub scope: crate::backend::ProfileScope,
+    pub view: Option<crate::backend::ProfileView>,
+    pub error: Option<String>,
+}
+
+/// What a persona choice is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonaFor {
+    /// Joining with this invite code.
+    Join(String),
+    /// Creating a community (name, other server).
+    Create(String, Option<String>),
+    /// Opening a DM with these people.
+    OpenDm(Vec<UserId>),
+    /// Changing the persona of a community.
+    Community(CommunityId),
+    /// Changing the persona of a DM.
+    Dm(ChannelId),
 }
 
 /// What a [`Dialog::Confirm`] is about.
@@ -401,9 +458,6 @@ pub struct Settings {
 }
 
 pub struct App {
-    /// Test hook: where to save a screenshot of the window after a few seconds, and the ticks
-    /// so far. The app exits after saving it.
-    shot: Option<(PathBuf, u32)>,
     pub backend: Arc<dyn Backend>,
     picker: Arc<dyn FilePicker>,
     pub screen: Screen,
@@ -446,6 +500,8 @@ pub struct App {
     /// A save of the rail is under way; changes made meanwhile are saved after it.
     rail_saving: bool,
     rail_dirty: bool,
+    /// Where the test hook saves its screenshot.
+    shot: Option<PathBuf>,
 }
 
 /// Identifies the event subscription; one per backend instance.
@@ -479,10 +535,6 @@ impl App {
         let app = Self {
             backend: Arc::clone(&backend),
             picker,
-            shot: std::env::var("HARMONY_DESKTOP_SCREENSHOT")
-                .ok()
-                .filter(|p| !p.trim().is_empty())
-                .map(|p| (PathBuf::from(p), 0)),
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -514,6 +566,7 @@ impl App {
             show_members: true,
             accent: 0,
             toast: None,
+            shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
             images: ImageCache::default(),
             drag: None,
@@ -766,12 +819,50 @@ impl App {
         Task::batch([task, self.fetch_images()])
     }
 
+    /// The form of the open dialog that chooses a picture.
+    fn picture_form(&mut self) -> Option<&mut Form> {
+        match &mut self.dialog {
+            Some(
+                Dialog::Avatar(f)
+                | Dialog::CommunitySettings(_, f)
+                | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
+                | Dialog::CommunityBanner(_, f),
+            ) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The pictures a profile page shows, with where they are kept: the actor's own server.
+    fn profile_images(&self) -> Vec<(Option<CommunityId>, String)> {
+        let Some(Dialog::Profile(page)) = &self.dialog else {
+            return vec![];
+        };
+        let Some(v) = &page.view else {
+            return vec![];
+        };
+        let home = CommunityId::new(format!("@{}", v.root));
+        let mut out = vec![];
+        for id in [&v.banner, &v.user.avatar].into_iter().flatten() {
+            out.push((Some(home.clone()), id.clone()));
+        }
+        out
+    }
+
     /// Starts fetching the pictures in view that are not loaded yet.
     fn fetch_images(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
             return Task::none();
         };
-        let wanted = chat.wanted_images();
+        let mut wanted = chat.wanted_images();
+        wanted.extend(self.profile_images());
+        if let Some(Dialog::Profile(page)) = &self.dialog
+            && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
+            && let Some(id) = chat.detail(g).and_then(|d| d.community.banner.clone())
+        {
+            let _ = v;
+            wanted.push((Some(g.clone()), id));
+        }
         let mut tasks = vec![];
         for (scope, id) in wanted {
             if !self.images.request(&id) {
@@ -1076,6 +1167,11 @@ impl App {
                 }
                 chat.set_dms(init.dms);
                 chat.set_rail_layout(init.rail);
+                let shot = self.shot.is_some().then(|| {
+                    Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
+                        Msg::Shot(0)
+                    })
+                });
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
@@ -1087,7 +1183,7 @@ impl App {
                     );
                     return Task::batch([navigation, join]);
                 }
-                return navigation;
+                return Task::batch([navigation].into_iter().chain(shot));
             }
             Msg::Initial(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
 
@@ -1467,38 +1563,8 @@ impl App {
                     )));
                 return operation::focus("composer");
             }
-            Msg::Shot(shot) => {
-                if let Some((path, _)) = self.shot.take() {
-                    let ok = image::save_buffer(
-                        &path,
-                        &shot.rgba,
-                        shot.size.width,
-                        shot.size.height,
-                        image::ColorType::Rgba8,
-                    )
-                    .is_ok();
-                    std::process::exit(i32::from(!ok));
-                }
-            }
             Msg::Tick => {
                 self.now = now_ms();
-                if let Some((_, ticks)) = &mut self.shot {
-                    *ticks += 1;
-                    let ticks = *ticks;
-                    if ticks == 2 && std::env::var_os("HARMONY_DESKTOP_SCREENSHOT_DM").is_some() {
-                        let dm = self
-                            .chat
-                            .as_ref()
-                            .and_then(|c| c.dms.first())
-                            .map(|d| d.id.clone());
-                        if let Some(dm) = dm {
-                            return self.update(Msg::Jump(Nav::Dm(dm)));
-                        }
-                    }
-                    if ticks == 5 {
-                        return window::latest().and_then(window::screenshot).map(Msg::Shot);
-                    }
-                }
                 if let Some(tab) = self.demo_moderation {
                     let first = self
                         .chat
@@ -1647,8 +1713,7 @@ impl App {
                 }
             }
             Msg::FileDropped(path) => {
-                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
-                {
+                if let Some(f) = self.picture_form() {
                     // A picture dropped on the avatar or icon dialog is the choice.
                     f.error = None;
                     return Task::perform(
@@ -1680,8 +1745,7 @@ impl App {
                 Err(e) => self.toast(e.to_string()),
             },
             Msg::PickImage => {
-                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
-                {
+                if let Some(f) = self.picture_form() {
                     f.error = None;
                     let picker = Arc::clone(&self.picker);
                     return Task::perform(
@@ -1691,8 +1755,7 @@ impl App {
                 }
             }
             Msg::ImagePicked(result) => {
-                if let Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f)) = &mut self.dialog
-                {
+                if let Some(f) = self.picture_form() {
                     match result {
                         Ok(Some(img)) => {
                             f.a = img.path.display().to_string();
@@ -1742,6 +1805,8 @@ impl App {
                         | Dialog::NewPersona(None, _)
                         | Dialog::Avatar(_)
                         | Dialog::CommunitySettings(..)
+                        | Dialog::Bio(_)
+                        | Dialog::EditPersona(..)
                 );
                 let recovery = matches!(d, Dialog::Recovery(None, _));
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
@@ -1792,6 +1857,8 @@ impl App {
                     | Dialog::NewPersona(None, f)
                     | Dialog::Avatar(f)
                     | Dialog::CommunitySettings(_, f)
+                    | Dialog::Bio(f)
+                    | Dialog::EditPersona(_, f)
                     | Dialog::Report { form: f, .. },
                 ) => {
                     if field == 0 {
@@ -1838,10 +1905,7 @@ impl App {
                 if self.chat.as_ref().is_some_and(|c| c.me.id == user) {
                     return Task::none();
                 }
-                return self.call(
-                    move |b| Box::pin(async move { b.open_dm(vec![user]).await }),
-                    Msg::DmOpened,
-                );
+                return self.update(Msg::AskPersona(PersonaFor::OpenDm(vec![user])));
             }
             Msg::DmOpened(Ok(dm)) => {
                 if let Some(chat) = &mut self.chat {
@@ -1852,6 +1916,126 @@ impl App {
                 }
             }
             Msg::DmOpened(Err(e)) | Msg::InviteJoined(Err(e)) => self.toast(e.0),
+            Msg::Shot(0) => {
+                let who = std::env::var("HARMONY_DESKTOP_SHOT_USER").unwrap_or("u-ada".into());
+                let open = if who == "none" {
+                    Task::none()
+                } else {
+                    self.update(Msg::OpenProfile(UserId::new(who)))
+                };
+                let wait = Task::perform(tokio::time::sleep(Duration::from_secs(3)), |()| {
+                    Msg::Shot(1)
+                });
+                return Task::batch([open, wait]);
+            }
+            Msg::Shot(_) => {
+                return iced::window::latest()
+                    .and_then(iced::window::screenshot)
+                    .map(Msg::ShotTaken);
+            }
+            Msg::ShotTaken(shot) => {
+                if let Some(path) = &self.shot
+                    && let Some(img) = image::RgbaImage::from_raw(
+                        shot.size.width,
+                        shot.size.height,
+                        shot.rgba.to_vec(),
+                    )
+                {
+                    let _ = img.save(path);
+                }
+                return iced::exit();
+            }
+            Msg::OpenProfile(user) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let scope = match &chat.nav {
+                    Nav::Channel(g, _) => crate::backend::ProfileScope {
+                        community: Some(g.clone()),
+                        dm: None,
+                    },
+                    Nav::Dm(c) => crate::backend::ProfileScope {
+                        community: None,
+                        dm: Some(c.clone()),
+                    },
+                    Nav::Home => crate::backend::ProfileScope::default(),
+                };
+                self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
+                    user: user.clone(),
+                    scope: scope.clone(),
+                    view: None,
+                    error: None,
+                })));
+                let who = user.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.profile_of(user, scope).await }),
+                    move |r| Msg::ProfileLoaded(who.clone(), r),
+                );
+            }
+            Msg::ProfileLoaded(user, result) => {
+                if let Some(Dialog::Profile(page)) = &mut self.dialog
+                    && page.user == user
+                {
+                    match result {
+                        Ok(v) => page.view = Some(v),
+                        Err(e) => page.error = Some(e.0),
+                    }
+                }
+            }
+            Msg::AskPersona(purpose) => {
+                let p = purpose.clone();
+                return self.call(
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(p.clone(), r),
+                );
+            }
+            Msg::PersonasFor(purpose, result) => {
+                let personas = result.unwrap_or_default();
+                // Only the places that change an existing choice ask even without personas.
+                if personas.is_empty()
+                    && !matches!(purpose, PersonaFor::Community(_) | PersonaFor::Dm(_))
+                {
+                    return self.run_persona(purpose, None);
+                }
+                if personas.is_empty() {
+                    self.toast(
+                        "You have no personas yet. Make one in Settings, Security.".to_owned(),
+                    );
+                    return Task::none();
+                }
+                let selected = self.chat.as_ref().and_then(|c| match &purpose {
+                    PersonaFor::Community(g) => c.detail(g).and_then(|d| d.my_persona.clone()),
+                    PersonaFor::Dm(d) => c.dm(d).and_then(|d| d.my_persona.clone()),
+                    _ => None,
+                });
+                self.dialog = Some(Dialog::ChoosePersona {
+                    purpose,
+                    personas,
+                    selected,
+                    form: Form::default(),
+                });
+            }
+            Msg::PickPersona(choice) => {
+                if let Some(Dialog::ChoosePersona { selected, .. }) = &mut self.dialog {
+                    *selected = choice;
+                }
+            }
+            Msg::EditBio => {
+                return self.call(
+                    |b| Box::pin(async move { b.my_profile().await }),
+                    Msg::BioLoaded,
+                );
+            }
+            Msg::BioLoaded(result) => {
+                let bio = result
+                    .map(|p| p.bio.unwrap_or_default())
+                    .unwrap_or_default();
+                self.dialog = Some(Dialog::Bio(Form {
+                    a: bio,
+                    ..Form::default()
+                }));
+                return operation::focus("dialog-input");
+            }
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => {
@@ -2053,6 +2237,38 @@ impl App {
         ])
     }
 
+    /// Does what a persona choice was for, with `persona` (`None`: the root identity).
+    fn run_persona(&mut self, purpose: PersonaFor, persona: Option<String>) -> Task<Msg> {
+        match purpose {
+            PersonaFor::Join(code) => self.call(
+                move |b| Box::pin(async move { b.join_invite_as(code, persona).await }),
+                |r| Msg::DialogDone(r.map(DialogOk::Joined)),
+            ),
+            PersonaFor::Create(name, host) => self.call(
+                move |b| Box::pin(async move { b.create_community_as(name, host, persona).await }),
+                |r| Msg::DialogDone(r.map(DialogOk::Community)),
+            ),
+            PersonaFor::OpenDm(users) => {
+                self.dialog = None;
+                self.call(
+                    move |b| Box::pin(async move { b.open_dm_as(users, persona).await }),
+                    Msg::DmOpened,
+                )
+            }
+            PersonaFor::Community(g) => {
+                let g2 = g.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_persona(g, persona).await }),
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g2.clone()))),
+                )
+            }
+            PersonaFor::Dm(c) => self.call(
+                move |b| Box::pin(async move { b.set_dm_persona(c, persona).await }),
+                |r| Msg::DialogDone(r.map(|()| DialogOk::DmsChanged)),
+            ),
+        }
+    }
+
     fn dialog_submit(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
             return Task::none();
@@ -2062,9 +2278,37 @@ impl App {
                 f.busy = true;
                 let name = f.a.clone();
                 let host = f.other.then(|| f.b.clone());
+                // Which identity creates it, if there is a choice.
+                let purpose = PersonaFor::Create(name, host);
                 self.call(
-                    move |b| Box::pin(async move { b.create_community_on(name, host).await }),
-                    |r| Msg::DialogDone(r.map(DialogOk::Community)),
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(purpose.clone(), r),
+                )
+            }
+            Some(Dialog::ChoosePersona {
+                purpose,
+                selected,
+                form,
+                ..
+            }) if !form.busy => {
+                form.busy = true;
+                let (purpose, selected) = (purpose.clone(), selected.clone());
+                self.run_persona(purpose, selected)
+            }
+            Some(Dialog::Bio(f)) if !f.busy => {
+                f.busy = true;
+                let bio = f.a.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.set_bio(bio).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Bio saved.".into()))),
+                )
+            }
+            Some(Dialog::EditPersona(pid, f)) if !f.busy => {
+                f.busy = true;
+                let (pid, name, bio) = (pid.clone(), f.a.clone(), f.b.clone());
+                self.call(
+                    move |b| Box::pin(async move { b.edit_persona(pid, name, bio).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Persona saved.".into()))),
                 )
             }
             Some(Dialog::NewPersona(None, f)) if !f.busy => {
@@ -2107,10 +2351,10 @@ impl App {
             }
             Some(Dialog::Join(f)) if !f.busy => {
                 f.busy = true;
-                let code = f.a.clone();
+                let purpose = PersonaFor::Join(f.a.clone());
                 self.call(
-                    move |b| Box::pin(async move { b.join_invite(code).await }),
-                    |r| Msg::DialogDone(r.map(DialogOk::Joined)),
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(purpose.clone(), r),
                 )
             }
             Some(Dialog::NewChannel(g, f)) if !f.busy => {
@@ -2122,9 +2366,13 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
             }
-            Some(Dialog::Avatar(f) | Dialog::CommunitySettings(_, f))
-                if !f.busy && f.a.trim().is_empty() =>
-            {
+            Some(
+                Dialog::Avatar(f)
+                | Dialog::CommunitySettings(_, f)
+                | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
+                | Dialog::CommunityBanner(_, f),
+            ) if !f.busy && f.a.trim().is_empty() => {
                 f.error = Some("Choose a picture first.".into());
                 Task::none()
             }
@@ -2134,6 +2382,40 @@ impl App {
                 self.call(
                     move |b| Box::pin(async move { b.set_avatar(path).await }),
                     |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Avatar changed.".into()))),
+                )
+            }
+            Some(Dialog::PersonaPicture(pid, banner, f)) if !f.busy => {
+                f.busy = true;
+                let (pid, banner, path) = (pid.clone(), *banner, PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| {
+                        Box::pin(async move { b.set_persona_picture(pid, banner, path).await })
+                    },
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Persona picture changed.".into())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::Banner(f)) if !f.busy => {
+                f.busy = true;
+                let path = PathBuf::from(f.a.trim());
+                self.call(
+                    move |b| Box::pin(async move { b.set_banner(path).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Banner changed.".into()))),
+                )
+            }
+            Some(Dialog::CommunityBanner(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, path) = (g.clone(), PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_banner(g, path).await }),
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Community banner changed.".into())),
+                        )
+                    },
                 )
             }
             Some(Dialog::CommunitySettings(g, f)) if !f.busy => {
@@ -2225,12 +2507,23 @@ impl App {
                 self.dialog = None;
                 self.run_effects(vec![Effect::LoadCommunity(g)])
             }
+            Ok(DialogOk::DmsChanged) => {
+                self.dialog = None;
+                self.call(
+                    |b| Box::pin(async move { b.list_dms().await }),
+                    Msg::DmsLoaded,
+                )
+            }
             Ok(DialogOk::Note(text)) => {
                 let was_settings_item = matches!(
                     self.dialog,
                     Some(
                         Dialog::Confirm(..)
                             | Dialog::Avatar(_)
+                            | Dialog::Banner(_)
+                            | Dialog::PersonaPicture(..)
+                            | Dialog::Bio(_)
+                            | Dialog::EditPersona(..)
                             | Dialog::CommunitySettings(..)
                             | Dialog::DeletePersona(..)
                     )
@@ -2276,6 +2569,12 @@ impl App {
                         | Dialog::Confirm(_, f)
                         | Dialog::NewPersona(_, f)
                         | Dialog::DeletePersona(_, f)
+                        | Dialog::Bio(f)
+                        | Dialog::Banner(f)
+                        | Dialog::PersonaPicture(_, _, f)
+                        | Dialog::CommunityBanner(_, f)
+                        | Dialog::EditPersona(_, f)
+                        | Dialog::ChoosePersona { form: f, .. }
                         | Dialog::Recovery(_, f),
                     ) => {
                         f.busy = false;
@@ -2315,6 +2614,79 @@ pub fn initials(name: &str) -> String {
         .chain(second)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+#[cfg(test)]
+mod persona_tests {
+    use super::*;
+    use crate::backend::PersonaInfo;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoggedIn(Ok(crate::mock::seed_user())));
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        app
+    }
+
+    fn persona(pid: &str) -> PersonaInfo {
+        PersonaInfo {
+            pid: pid.into(),
+            display_name: None,
+            bio: None,
+            avatar: None,
+            banner: None,
+        }
+    }
+
+    #[test]
+    fn without_personas_there_is_nothing_to_choose() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Join("code".into()),
+            Ok(vec![]),
+        ));
+        assert!(!matches!(app.dialog, Some(Dialog::ChoosePersona { .. })));
+    }
+
+    #[test]
+    fn with_personas_joining_asks_which_identity() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Join("code".into()),
+            Ok(vec![persona("work")]),
+        ));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!("no choice shown");
+        };
+        assert_eq!(*selected, None, "the root identity is the default");
+        let _ = app.update(Msg::PickPersona(Some("work".into())));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!();
+        };
+        assert_eq!(selected.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn changing_the_persona_of_a_community_needs_a_persona() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Community(CommunityId::new("g")),
+            Ok(vec![]),
+        ));
+        assert!(app.dialog.is_none());
+        assert!(app.toast.is_some());
+    }
+
+    #[test]
+    fn a_name_opens_the_profile_page() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenProfile(UserId::new("ada@x.org")));
+        assert!(matches!(app.dialog, Some(Dialog::Profile(_))));
+    }
 }
 
 #[cfg(test)]
@@ -2381,6 +2753,8 @@ mod invite_tests {
             presence: Presence::Online,
             status: None,
             avatar: None,
+            bot: false,
+            persona: None,
         };
         let _ = app.update(Msg::LoggedIn(Ok(me)));
         assert_eq!(app.pending_join.as_deref(), Some(link));
@@ -2452,6 +2826,8 @@ mod code_tests {
             presence: Presence::Online,
             status: None,
             avatar: None,
+            bot: false,
+            persona: None,
         }
     }
 

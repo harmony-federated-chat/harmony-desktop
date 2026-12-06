@@ -1210,14 +1210,36 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         ),
         Nav::Home => (String::new(), String::new(), true),
     };
-    let mut head = row![text(title).size(16).font(BOLD)]
-        .spacing(12)
-        .align_y(Alignment::Center);
+    let dm_person = match &chat.nav {
+        Nav::Dm(c) => chat
+            .dm(c)
+            .filter(|d| !d.is_group())
+            .and_then(|d| d.participants.first())
+            .map(|u| u.id.clone()),
+        _ => None,
+    };
+    let title_el: El<'_> = match dm_person {
+        Some(u) => button(text(title).size(16).font(BOLD))
+            .padding(0)
+            .on_press(Msg::OpenProfile(u))
+            .style(theme::flat(false, 0.0))
+            .into(),
+        None => text(title).size(16).font(BOLD).into(),
+    };
+    let mut head = row![title_el].spacing(12).align_y(Alignment::Center);
     if !topic.is_empty() {
         head = head.push(text("|").color(theme::TEXT_FAINT));
         head = head.push(text(topic).size(13).color(theme::TEXT_MUTED));
     }
     head = head.push(space::horizontal());
+    if let Nav::Dm(c) = &chat.nav {
+        head = head.push(
+            button(text("Persona").size(12))
+                .padding([5, 10])
+                .on_press(Msg::AskPersona(crate::app::PersonaFor::Dm(c.clone())))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
     head = head.push(
         button(text("Search  Ctrl+K").size(12).color(theme::TEXT_MUTED))
             .padding([5, 10])
@@ -1405,16 +1427,30 @@ fn message<'a>(
     }
     if header {
         let mut h = row![
-            text(chat.user_name(&m.author))
-                .size(14)
-                .font(BOLD)
-                .color(name_color),
+            button(
+                text(chat.user_name(&m.author))
+                    .size(14)
+                    .font(BOLD)
+                    .color(name_color)
+            )
+            .padding(0)
+            .on_press(Msg::OpenProfile(m.author.clone()))
+            .style(theme::flat(false, 0.0)),
             text(format_time(m.timestamp, app.tz_offset_min))
                 .size(11)
                 .color(theme::TEXT_FAINT),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+        if chat.user(&m.author).is_some_and(|u| u.bot) {
+            h = h.push(crate::view_profile::chip("BOT", accent));
+        }
+        if let Some(p) = chat.user(&m.author).and_then(|u| u.persona.as_ref()) {
+            h = h.push(crate::view_profile::chip(
+                format!("persona {}", p.pid),
+                accent,
+            ));
+        }
         if m.edited {
             h = h.push(text("(edited)").size(11).color(theme::TEXT_FAINT));
         }
@@ -1541,14 +1577,19 @@ fn message<'a>(
     }
 
     let left: El<'a> = if header {
-        container(face(
-            app,
-            chat,
-            &m.author,
-            &chat.user_name(&m.author),
-            40.0,
-            None,
-        ))
+        container(
+            button(face(
+                app,
+                chat,
+                &m.author,
+                &chat.user_name(&m.author),
+                40.0,
+                None,
+            ))
+            .padding(0)
+            .on_press(Msg::OpenProfile(m.author.clone()))
+            .style(theme::flat(false, 20.0)),
+        )
         .width(gutter)
         .padding(Padding {
             left: 16.0,
@@ -2012,7 +2053,13 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
         color
     };
     let status = chat.user(u).and_then(|x| x.status.clone());
-    let mut label = column![text(name.clone()).size(14).color(color)];
+    let mut line = row![text(name.clone()).size(14).color(color)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if chat.user(u).is_some_and(|x| x.bot) {
+        line = line.push(crate::view_profile::chip("BOT", theme::accent(app.accent)));
+    }
+    let mut label = column![line];
     if let Some(s) = status {
         label = label.push(text(s).size(11).color(theme::TEXT_FAINT));
     }
@@ -2023,7 +2070,7 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
     )
     .width(Length::Fill)
     .padding([4, 8])
-    .on_press(Msg::OpenDm(u.clone()))
+    .on_press(Msg::OpenProfile(u.clone()))
     .style(theme::flat(false, 6.0))
     .into()
 }
@@ -2381,6 +2428,55 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 .into(),
             )
         }
+        Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
+        Dialog::ChoosePersona {
+            purpose,
+            personas,
+            selected,
+            form,
+        } => crate::view_profile::choose(app, purpose, personas, selected.as_deref(), form),
+        Dialog::Bio(_) | Dialog::EditPersona(..) => {
+            crate::view_profile::edit(app, d).unwrap_or_else(|| space::horizontal().into())
+        }
+        Dialog::Banner(f) => modal(
+            column![
+                text("Change your banner").size(20).font(BOLD),
+                muted("A wide PNG, JPEG or WebP picture, up to 2 MB."),
+            ]
+            .extend(picture_chooser(f, "/path/to/banner.png", accent))
+            .extend(err(f).map(Element::from))
+            .push(buttons("Use this banner", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::PersonaPicture(pid, banner, f) => modal(
+            column![
+                text(if *banner {
+                    format!("Banner of persona {pid}")
+                } else {
+                    format!("Picture of persona {pid}")
+                })
+                .size(20)
+                .font(BOLD),
+                muted("PNG, JPEG or WebP, up to 2 MB. Only places that show this persona see it."),
+            ]
+            .extend(picture_chooser(f, "/path/to/picture.png", accent))
+            .extend(err(f).map(Element::from))
+            .push(buttons("Use this picture", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::CommunityBanner(_, f) => modal(
+            column![
+                text("Community banner").size(20).font(BOLD),
+                muted("A wide PNG, JPEG or WebP picture, up to 2 MB."),
+            ]
+            .extend(picture_chooser(f, "/path/to/banner.png", accent))
+            .extend(err(f).map(Element::from))
+            .push(buttons("Set banner", f.busy))
+            .spacing(14)
+            .into(),
+        ),
         Dialog::Avatar(f) => modal(
             column![
                 text("Change your avatar").size(20).font(BOLD),
@@ -2404,6 +2500,21 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 .extend(picture_chooser(f, "/path/to/icon.png", accent))
                 .extend(err(f).map(Element::from))
                 .push(buttons("Set icon", f.busy))
+                .push(
+                    button(text("Show as a persona here...").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::AskPersona(crate::app::PersonaFor::Community(g.clone())))
+                        .style(theme::secondary),
+                )
+                .push(
+                    button(text("Change the banner...").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::CommunityBanner(
+                            g.clone(),
+                            Form::default(),
+                        )))
+                        .style(theme::secondary),
+                )
                 .spacing(12)
                 .into(),
             )
@@ -2844,6 +2955,18 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .padding([6, 12])
                         .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
                         .style(theme::secondary),
+                    button(text("Change banner").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::Banner(Form::default())))
+                        .style(theme::secondary),
+                    button(text("Edit bio").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::EditBio)
+                        .style(theme::secondary),
+                    button(text("My profile").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenProfile(chat.me.id.clone()))
+                        .style(theme::secondary),
                     button(text("Invite to DM").size(13))
                         .padding([6, 12])
                         .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
@@ -2990,7 +3113,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     }
                     col = col.push(text("Personas").font(BOLD));
                     col = col.push(muted(
-                        "Other sides of you, each with its own name. You show one in a community; the others stay unseen. To pick one for a community, use the SDK for now.",
+                        "Other sides of you, each with its own name. You show one in a community; the others stay unseen. Choose one from a community's or a conversation's menu.",
                     ));
                     if info.personas.is_empty() {
                         col = col.push(muted("None yet."));
@@ -3007,6 +3130,33 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                         muted(format!("@{}", persona.pid)),
                                     ]
                                     .width(Length::Fill),
+                                    button(text("Picture").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
+                                            persona.pid.clone(),
+                                            false,
+                                            Form::default()
+                                        )))
+                                        .style(theme::secondary),
+                                    button(text("Banner").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
+                                            persona.pid.clone(),
+                                            true,
+                                            Form::default()
+                                        )))
+                                        .style(theme::secondary),
+                                    button(text("Edit").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::EditPersona(
+                                            persona.pid.clone(),
+                                            Form {
+                                                a: persona.display_name.clone().unwrap_or_default(),
+                                                b: persona.bio.clone().unwrap_or_default(),
+                                                ..Form::default()
+                                            }
+                                        )))
+                                        .style(theme::secondary),
                                     button(text("Delete").size(13))
                                         .padding([6, 12])
                                         .on_press(Msg::OpenDialog(Dialog::DeletePersona(

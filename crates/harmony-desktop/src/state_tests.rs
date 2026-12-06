@@ -21,6 +21,8 @@ fn user(id: &str) -> User {
         presence: Presence::Online,
         status: None,
         avatar: None,
+        bot: false,
+        persona: None,
     }
 }
 
@@ -57,11 +59,13 @@ fn chat() -> Chat {
             id: CommunityId::new("g1"),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         Community {
             id: CommunityId::new("g2"),
             name: "Two".into(),
             icon: None,
+            banner: None,
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -70,6 +74,7 @@ fn chat() -> Chat {
                 id: CommunityId::new(g),
                 name: g.into(),
                 icon: None,
+                banner: None,
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -80,6 +85,7 @@ fn chat() -> Chat {
             members: vec![],
             users: vec![user("ada"), user("bob")],
             perms: ModPerms::default(),
+            my_persona: None,
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -88,6 +94,7 @@ fn chat() -> Chat {
         name: None,
         unread: 0,
         last_activity: T0,
+        my_persona: None,
     }]);
     chat
 }
@@ -630,6 +637,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             id: "g1".into(),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -653,6 +661,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         ],
         users,
         perms: ModPerms::default(),
+        my_persona: None,
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -701,6 +710,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         name: None,
         unread: 1,
         last_activity: T0,
+        my_persona: None,
     });
     c.set_dms(dms);
     assert_eq!(c.dms.len(), before + 1);
@@ -1278,4 +1288,80 @@ fn snippets_strip_the_formatting() {
     assert_eq!(snippet(&long).chars().count(), 83);
     let name = |f: &str| (f == "u-ada").then(|| "Ada".to_owned());
     assert_eq!(snippet_with("hi <@u-ada> <@u-x>", &name), "hi @Ada @u-x");
+}
+
+// ---- personas and profiles (harmony-chat §2.11) ----
+
+fn as_persona(mut u: User, pid: &str, name: &str, avatar: &str) -> User {
+    u.persona = Some(crate::backend::PersonaMark {
+        pid: pid.into(),
+        root_name: u.name.clone(),
+        root_avatar: u.avatar.clone(),
+    });
+    u.name = name.into();
+    u.avatar = Some(avatar.into());
+    u
+}
+
+#[test]
+fn a_persona_shows_only_in_the_community_that_presents_it() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.users = vec![
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+        user("bob"),
+    ];
+    chat.set_detail(detail);
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("ada")), "Ada (work)");
+    assert_eq!(chat.avatar_of(&uid("ada")), Some("pic-work"));
+    assert_eq!(chat.user_name(&uid("bob")), "bob");
+    // In another community, and at home, the account's own name shows.
+    open(&mut chat, "g2", "c3");
+    assert_eq!(chat.user_name(&uid("ada")), "ada");
+    assert_eq!(chat.avatar_of(&uid("ada")), None);
+}
+
+#[test]
+fn a_persona_shows_in_the_dm_that_presents_it() {
+    let mut chat = chat();
+    let dm = DmChannel {
+        id: ChannelId::new("d2"),
+        participants: vec![as_persona(user("cy"), "play", "Cy the bard", "pic-play")],
+        name: None,
+        unread: 0,
+        last_activity: T0,
+        my_persona: None,
+    };
+    chat.add_dm(dm);
+    chat.select_dm(&ChannelId::new("d2"));
+    assert_eq!(chat.user_name(&uid("cy")), "Cy the bard");
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("cy")), "cy");
+}
+
+#[test]
+fn pictures_of_other_servers_are_asked_of_their_own_server() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    let mut far = user("zoe");
+    far.handle = "zoe@b.test:8443".into();
+    far.avatar = Some("far-pic".into());
+    detail.users = vec![
+        far,
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+    ];
+    chat.set_detail(detail);
+    let wanted = chat.wanted_images();
+    assert!(
+        wanted.contains(&(
+            Some(CommunityId::new("@zoe@b.test:8443")),
+            "far-pic".to_owned()
+        )),
+        "{wanted:?}"
+    );
+    assert!(
+        wanted.contains(&(None, "pic-work".to_owned())),
+        "a persona picture of an account of this server: {wanted:?}"
+    );
 }

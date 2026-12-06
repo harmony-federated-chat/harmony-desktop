@@ -16,7 +16,7 @@ use crate::backend::{
 
 type Res<T> = Result<T, BackendError>;
 
-/// Longest slow mode, as the host allows (spec §2.12).
+/// Longest slow mode, as the host allows (spec §2.13).
 pub const MAX_SLOWMODE: u32 = 21_600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
