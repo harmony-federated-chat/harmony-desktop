@@ -116,7 +116,14 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .padding(10)
         .width(CELL * 9.0 + 52.0)
         .style(theme::card);
-    container(card)
+    // A click anywhere outside the card closes it; the card itself takes its own clicks.
+    let outside = iced::widget::mouse_area(
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(msg(E::ClosePicker));
+    let placed = container(iced::widget::opaque(card))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::End)
@@ -125,8 +132,8 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             right: 16.0,
             bottom: 112.0,
             ..Padding::ZERO
-        })
-        .into()
+        });
+    iced::widget::stack![outside, placed].into()
 }
 
 fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
