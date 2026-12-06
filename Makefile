@@ -58,7 +58,8 @@ test-db:
 			--test bots --test chat_communities --test chat_messages --test chat_mls --test chat_misc --test invite_signup --test chat_dm_invites --test chat_personas \
 			--test sessions_repo --test oidc_login --test federation --test federation_client --test continuity \
 			--test chat_federation --test admin --test services --test personas --test keymaterial --test migration -- --nocapture; \
-			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e --test bots_devices_e2e --test services --test personas --test migration -- --nocapture; \
+			HARMONY_TEST_PORTED=1 cargo test -p harmony-server --test continuity -- --nocapture; \
+			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e --test chat_federation_ported_e2e --test bots_devices_e2e --test services --test personas --test migration -- --nocapture; \
 			cargo test -p harmony-desktop real::tests -- --nocapture'
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).

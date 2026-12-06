@@ -55,13 +55,24 @@ pub fn parse_invite(input: &str, home_hosts: &[&str]) -> Result<InviteTarget, St
         .filter(|c| valid_code(c))
         .ok_or_else(bad)?
         .to_owned();
-    if home_hosts.iter().any(|h| host.eq_ignore_ascii_case(h)) {
+    let port = url.port().map_or_else(String::new, |p| format!(":{p}"));
+    let authority = format!("{host}{port}");
+    if home_hosts
+        .iter()
+        .any(|h| host.eq_ignore_ascii_case(h) || authority.eq_ignore_ascii_case(h))
+    {
         return Ok(InviteTarget::Home { code });
     }
-    let port = url.port().map_or_else(String::new, |p| format!(":{p}"));
+    // A server reached over HTTPS names itself with its port (core §3.1: `b.test:8443`); the
+    // port of a plain-HTTP development server is not part of its name.
+    let domain = if url.scheme() == "https" {
+        authority.to_ascii_lowercase()
+    } else {
+        host.to_ascii_lowercase()
+    };
     Ok(InviteTarget::Foreign {
         server_url: format!("{}://{host}{port}", url.scheme()),
-        domain: host.to_ascii_lowercase(),
+        domain,
         code,
     })
 }
@@ -115,6 +126,28 @@ mod tests {
                 code: "zz9".into()
             })
         );
+    }
+
+    #[test]
+    fn a_ported_https_server_is_named_with_its_port() {
+        assert_eq!(
+            parse_invite("https://B.test:8443/invite/zz9", &["a.test:8443"]),
+            Ok(InviteTarget::Foreign {
+                domain: "b.test:8443".into(),
+                server_url: "https://b.test:8443".into(),
+                code: "zz9".into()
+            })
+        );
+        // The home server's own ported link is home, and so is its port-less name.
+        assert_eq!(
+            parse_invite("https://a.test:8443/invite/k3j", &["a.test:8443", "a.test"]),
+            Ok(home("k3j"))
+        );
+        // Another port of the same host is another server.
+        assert!(matches!(
+            parse_invite("https://a.test:9443/invite/k3j", &["a.test:8443"]),
+            Ok(InviteTarget::Foreign { .. })
+        ));
     }
 
     #[test]
