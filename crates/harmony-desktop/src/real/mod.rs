@@ -744,6 +744,102 @@ impl Backend for RealBackend {
         })
     }
 
+    fn start_account_move(&self, new_account: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let target: harmony_core::fid::Fid = new_account
+                .trim()
+                .parse()
+                .map_err(|_| BackendError("The new account must look like name@server.".into()))?;
+            let me: harmony_core::fid::Fid = live
+                .saved
+                .fid
+                .parse()
+                .map_err(|_| BackendError("Your account name is not valid.".into()))?;
+            if target == me {
+                return fail("That is this account. Enter your new one.");
+            }
+            let creds = live.saved.credentials().map_err(BackendError)?;
+            let client = Self::migration_client(&live)?;
+            // A copy of the data first: it is also the step-up confirmation in the browser.
+            let bytes = client
+                .export(Some(&Self::step_up()))
+                .await
+                .map_err(account::bad)?;
+            let name = harmony_client::migration::new_export_name(&me);
+            let path = crate::files::write_new(&crate::files::downloads_dir(), &name, &bytes)
+                .await
+                .map_err(BackendError)?;
+            let status = client
+                .request_redirect(&me, &target, &[(creds.cert.serial().clone(), &creds.key)])
+                .await
+                .map_err(account::bad)?;
+            Ok(if status == "active" {
+                format!(
+                    "Moved: {target} is now confirmed. Your data is saved as {}.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Your data is saved as {}. Now sign in as {target} and choose Settings, Account, Finish a move, to confirm from there.",
+                    path.display()
+                )
+            })
+        })
+    }
+
+    fn finish_account_move(&self, old_account: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let source: harmony_core::fid::Fid = old_account
+                .trim()
+                .parse()
+                .map_err(|_| BackendError("The old account must look like name@server.".into()))?;
+            let me: harmony_core::fid::Fid = live
+                .saved
+                .fid
+                .parse()
+                .map_err(|_| BackendError("Your account name is not valid.".into()))?;
+            let creds = live.saved.credentials().map_err(BackendError)?;
+            let status = if source.domain().eq_ignore_ascii_case(me.domain()) {
+                Self::migration_client(&live)?
+                    .confirm_redirect(&source)
+                    .await
+            } else {
+                // The old server knows this account only as a guest: prove the key (core §6.8).
+                let url = format!("https://{}", source.domain());
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let guest = harmony_client::federation::FederationClient::new(live.http.clone())
+                    .acquire_fsat(
+                        &url,
+                        source.domain(),
+                        &me,
+                        creds.cert.serial(),
+                        &creds.key,
+                        now,
+                    )
+                    .await
+                    .map_err(account::bad)?;
+                harmony_client::migration::MigrationClient::new(
+                    live.http.clone(),
+                    &url,
+                    harmony_client::login::Hsat::new(guest.token.expose().to_owned()),
+                )
+                .map_err(account::bad)?
+                .confirm_redirect(&source)
+                .await
+            }
+            .map_err(account::bad)?;
+            Ok(if status == "active" {
+                format!("Done: {source} now points to this account.")
+            } else {
+                format!("Confirmed. {source} still has to start the move from its side.")
+            })
+        })
+    }
+
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async move {
             let link = self

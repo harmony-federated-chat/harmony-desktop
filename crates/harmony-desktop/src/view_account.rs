@@ -265,7 +265,18 @@ pub fn account_extras(app: &App) -> El<'_> {
                 ),
             ]
             .spacing(8),
-            muted("Moving to another server from the app is not offered yet; the SDK can do it."),
+            row![
+                button(text("Move my account...").size(13))
+                    .padding([6, 14])
+                    .on_press_maybe((!a.busy).then_some(AccountMsg::OpenMove(false).into()))
+                    .style(theme::secondary),
+                button(text("Finish a move to this account...").size(13))
+                    .padding([6, 14])
+                    .on_press_maybe((!a.busy).then_some(AccountMsg::OpenMove(true).into()))
+                    .style(theme::secondary),
+            ]
+            .spacing(8),
+            muted("Moving: make the account on the other server first. Moving needs two steps, one as each account."),
         ]
         .spacing(8),
     ));

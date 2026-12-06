@@ -63,9 +63,19 @@ pub struct AdminState {
     pub busy: bool,
 }
 
+/// The "Move my account" dialogs (`Dialog::MoveAccount`): the address typed, the tick.
+#[derive(Default)]
+pub struct MoveState {
+    pub input: String,
+    pub confirmed: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 /// The state of the account pages.
 #[derive(Default)]
 pub struct AccountState {
+    pub mv: MoveState,
     pub info: Option<AccountInfo>,
     /// The fields of the profile form: display name, email.
     pub profile: (String, String),
@@ -117,6 +127,12 @@ pub enum AccountMsg {
     /// "Delete my account", after the second click.
     DeleteAccount,
     AccountDeleted(Res<()>),
+    /// Opens the move dialog: `false` to move this account away, `true` to finish a move to it.
+    OpenMove(bool),
+    MoveInput(String),
+    MoveConfirm(bool),
+    MoveSubmit,
+    MoveDone(Res<String>),
     // administration
     Search(String),
     UsersLoaded(Res<Vec<AdminUser>>),
@@ -376,6 +392,54 @@ impl App {
                     Err(e) => {
                         self.account.notice = Some(format!("Could not delete your account: {e}"));
                     }
+                }
+            }
+            M::OpenMove(finish) => {
+                self.account.mv = MoveState::default();
+                self.dialog = Some(Dialog::MoveAccount(finish));
+                return iced::widget::operation::focus("dialog-input");
+            }
+            M::MoveInput(v) => {
+                self.account.mv.input = v;
+                self.account.mv.error = None;
+            }
+            M::MoveConfirm(on) => self.account.mv.confirmed = on,
+            M::MoveSubmit => {
+                let Some(Dialog::MoveAccount(finish)) = self.dialog else {
+                    return Task::none();
+                };
+                let mv = &mut self.account.mv;
+                if mv.busy || (!finish && !mv.confirmed) {
+                    return Task::none();
+                }
+                let address = mv.input.trim().to_owned();
+                if address.parse::<harmony_core::fid::Fid>().is_err() {
+                    mv.error = Some("Enter an address like name@server.example.".into());
+                    return Task::none();
+                }
+                mv.busy = true;
+                mv.error = None;
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            if finish {
+                                b.finish_account_move(address).await
+                            } else {
+                                b.start_account_move(address).await
+                            }
+                        })
+                    },
+                    |r| AccountMsg::MoveDone(r).into(),
+                );
+            }
+            M::MoveDone(r) => {
+                self.account.mv.busy = false;
+                match r {
+                    Ok(text) => {
+                        self.dialog = None;
+                        self.account.notice = Some(text);
+                    }
+                    Err(e) => self.account.mv.error = Some(e.to_string()),
                 }
             }
             M::OwnDone(r) => {
@@ -747,5 +811,47 @@ mod new_device_tests {
                 .as_ref()
                 .is_some_and(|(t, _)| t.contains("Don't share"))
         );
+    }
+
+    #[test]
+    fn moving_the_account_needs_an_address_and_the_confirmation() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::OpenMove(false));
+        assert!(matches!(app.dialog, Some(Dialog::MoveAccount(false))));
+        // Nothing is sent without an address or without ticking the box.
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(!app.account.mv.busy);
+        let _ = app.update_account(AccountMsg::MoveInput("alice".into()));
+        let _ = app.update_account(AccountMsg::MoveConfirm(true));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(!app.account.mv.busy, "not an address");
+        assert!(app.account.mv.error.is_some());
+        let _ = app.update_account(AccountMsg::MoveInput("alice@new.example".into()));
+        assert!(app.account.mv.error.is_none());
+        let _ = app.update_account(AccountMsg::MoveConfirm(false));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(!app.account.mv.busy, "not confirmed");
+        let _ = app.update_account(AccountMsg::MoveConfirm(true));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.account.mv.busy);
+        // A failure keeps the dialog open and says why; a success closes it with the result.
+        let _ = app.update_account(AccountMsg::MoveDone(Err(BackendError("no".into()))));
+        assert!(!app.account.mv.busy && app.account.mv.error.as_deref() == Some("no"));
+        assert!(app.dialog.is_some());
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let _ = app.update_account(AccountMsg::MoveDone(Ok("saved as /x".into())));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.account.notice.as_deref(), Some("saved as /x"));
+    }
+
+    #[test]
+    fn finishing_a_move_needs_no_tick_but_an_address() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::OpenMove(true));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(!app.account.mv.busy);
+        let _ = app.update_account(AccountMsg::MoveInput("alice@old.example".into()));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.account.mv.busy);
     }
 }

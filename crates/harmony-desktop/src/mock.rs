@@ -401,6 +401,18 @@ impl Backend for MockBackend {
         })
     }
 
+    fn start_account_move(&self, new_account: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            Ok(format!(
+                "Your data is saved as ~/Downloads/export-demo.tar.gz. Now sign in as {new_account} and choose Settings, Account, Finish a move, to confirm from there."
+            ))
+        })
+    }
+
+    fn finish_account_move(&self, old_account: String) -> Fut<'_, String> {
+        Box::pin(async move { Ok(format!("Done: {old_account} now points to this account.")) })
+    }
+
     fn account_info(&self) -> Fut<'_, AccountInfo> {
         Box::pin(async move { Ok(self.admin.account()) })
     }
