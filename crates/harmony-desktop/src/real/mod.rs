@@ -19,6 +19,7 @@ mod moderation;
 mod nudge;
 mod profile;
 mod rail;
+mod roles;
 #[cfg(test)]
 mod stack;
 #[cfg(test)]
@@ -45,7 +46,8 @@ use crate::backend::{
     Backend, BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite,
     InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage,
-    Presence, RailEntry, ReportAction, ReportItem, Result, RuleSpec, SecurityInfo, SessionId,
+    Presence, RailEntry, ReportAction, ReportItem, Result, RoleId, RolePatch, RoleSet, RuleSpec,
+    SecurityInfo, SessionId,
     SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
@@ -676,6 +678,39 @@ impl Backend for RealBackend {
 
     fn set_content_rules(&self, community: CommunityId, rules: Vec<RuleSpec>) -> Fut<'_, ()> {
         Box::pin(async move { self.live()?.set_rules(&community.0, &rules).await })
+    }
+
+    fn roles(&self, community: CommunityId) -> Fut<'_, RoleSet> {
+        Box::pin(async move { self.live()?.roles(&community.0).await })
+    }
+
+    fn create_role(&self, community: CommunityId, name: String) -> Fut<'_, RoleId> {
+        Box::pin(async move { self.live()?.create_role(&community.0, &name).await })
+    }
+
+    fn save_role(&self, community: CommunityId, role: RoleId, patch: RolePatch) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.save_role(&community.0, &role.0, &patch).await })
+    }
+
+    fn delete_role(&self, _community: CommunityId, role: RoleId) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.delete_role(&role.0).await) })
+    }
+
+    fn move_roles(&self, community: CommunityId, positions: Vec<(RoleId, i32)>) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.move_roles(&community.0, &positions).await })
+    }
+
+    fn set_member_roles(
+        &self,
+        community: CommunityId,
+        user: UserId,
+        roles: Vec<RoleId>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .set_member_roles(&community.0, &user, &roles)
+                .await
+        })
     }
 
     fn account_info(&self) -> Fut<'_, AccountInfo> {
