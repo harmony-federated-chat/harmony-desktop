@@ -10,7 +10,7 @@ use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, HostMode, Member, Message, MessageId, MessagePage,
     Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef,
-    Role, User, UserId, is_placeholder,
+    Role, RoleId, User, UserId, is_placeholder,
 };
 use crate::rail::Rail;
 use crate::receipts::{Reader, Receipts};
@@ -685,13 +685,35 @@ impl Chat {
     /// the other people of the open conversation. Names starting with `query` come first.
     pub fn mention_candidates(&self, query: &str) -> Vec<Mentionable> {
         let people: Vec<Mentionable> = self.mentionables();
-        richtext::suggestions(query, &people, 6)
+        richtext::suggestions(query, &people, 8)
             .into_iter()
             .cloned()
             .collect()
     }
 
+    /// People, and in a community also its roles and `@everyone`. Roles that are not
+    /// mentionable, and `@everyone`, are offered only with `MENTION_EVERYONE` (spec §2.5.1); the
+    /// host enforces the same.
     fn mentionables(&self) -> Vec<Mentionable> {
+        let mut out = self.mentionable_people();
+        if let Nav::Channel(g, _) = &self.nav {
+            if let Some(d) = self.details.get(g) {
+                let all = d.perms.mention_everyone;
+                out.extend(
+                    d.roles
+                        .iter()
+                        .filter(|r| r.id.0 != g.0 && (r.mentionable || all))
+                        .map(|r| Mentionable::role(r.id.clone(), r.name.clone(), r.color)),
+                );
+                if all {
+                    out.push(Mentionable::everyone());
+                }
+            }
+        }
+        out
+    }
+
+    fn mentionable_people(&self) -> Vec<Mentionable> {
         let users: Vec<&User> = match &self.nav {
             Nav::Channel(g, _) => self
                 .details
@@ -707,16 +729,45 @@ impl Chat {
         users
             .into_iter()
             .filter(|u| u.id != self.me.id)
-            .map(|u| Mentionable {
-                id: u.id.clone(),
-                name: u.name.clone(),
-            })
+            .map(|u| Mentionable::user(u.id.clone(), u.name.clone()))
             .collect()
     }
 
     /// Message text for editing: `<@fid>` shown as `@Name`.
     pub fn mention_text(&self, content: &str) -> String {
-        richtext::to_display(content, |u| self.user(u).map(|x| x.name.clone()))
+        richtext::to_display(
+            content,
+            |u| self.user(u).map(|x| x.name.clone()),
+            |r| self.role_name(r),
+        )
+    }
+
+    /// The name of a role of any open community.
+    pub fn role_name(&self, id: &RoleId) -> Option<String> {
+        self.role(id).map(|r| r.name.clone())
+    }
+
+    /// A role of the open community, else of any community.
+    pub fn role(&self, id: &RoleId) -> Option<&Role> {
+        let open = self.current_community().and_then(|g| self.details.get(g));
+        open.into_iter()
+            .chain(self.details.values())
+            .find_map(|d| d.roles.iter().find(|r| &r.id == id))
+    }
+
+    /// The roles the signed-in user has in the community of `channel`.
+    fn my_roles_in(&self, channel: &ChannelId) -> Vec<RoleId> {
+        self.details
+            .values()
+            .filter(|d| {
+                d.categories
+                    .iter()
+                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+            })
+            .flat_map(|d| d.members.iter())
+            .filter(|m| m.user == self.me.id)
+            .flat_map(|m| m.roles.clone())
+            .collect()
     }
 
     /// Turns what was typed into the text to send and who it mentions.
@@ -1038,6 +1089,7 @@ impl Chat {
             reply_to,
             attachments,
             mentions: resolved.users,
+            roles: resolved.roles,
             everyone: resolved.everyone,
         })
     }
@@ -1070,7 +1122,7 @@ impl Chat {
         let tl = self.timelines.get_mut(channel)?;
         let m = tl.get(client_id)?.clone();
         tl.restart_send(client_id);
-        let (mentions, everyone) = richtext::mentions_in(&m.content);
+        let (mentions, roles, everyone) = richtext::mentions_in(&m.content);
         Some(OutgoingMessage {
             channel: channel.clone(),
             client_id: client_id.clone(),
@@ -1078,6 +1130,7 @@ impl Chat {
             reply_to: m.reply_to.map(|r| r.id),
             attachments: m.attachments,
             mentions,
+            roles,
             everyone,
         })
     }
@@ -1349,7 +1402,7 @@ impl Chat {
         let mine = m.author == self.me.id;
         let viewing = self.current_channel() == Some(&channel);
         let mention = !mine
-            && (richtext::mentions_user(&m.content, &self.me.id)
+            && (richtext::mentions_user(&m.content, &self.me.id, &self.my_roles_in(&channel))
                 || m.content.contains(&format!("@{}", self.me.name)));
         let id = m.id.clone();
         if let Some(tl) = self.timelines.get_mut(&channel) {

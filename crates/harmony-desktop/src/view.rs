@@ -22,7 +22,7 @@ use crate::backend::{
 use crate::files::{self, Preview, Save};
 use crate::fonts::EMOJI;
 use crate::rail::{FOLDER_COLORS, MAX_FOLDERS, RailItem};
-use crate::richtext::{self, Token};
+use crate::richtext::{self, MentionKind, Token};
 use crate::state::{
     Chat, Item, Nav, format_ago, format_day, format_time, group_messages, typing_text,
 };
@@ -123,6 +123,19 @@ fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, _accent: Color)
             Token::Mention(u) => {
                 let mine = u == chat.me.id;
                 mention(format!("@{}", chat.user_name(&u)), mine)
+            }
+            Token::Role(id) => {
+                let role = chat.role(&id);
+                let (fg, bg) =
+                    theme::role_mention(role.and_then(|r| r.color), theme::t().text_link);
+                span(role.map_or_else(|| "@deleted-role".to_owned(), |r| format!("@{}", r.name)))
+                    .color(fg)
+                    .background(iced::Background::Color(bg))
+                    .border(iced::Border {
+                        radius: 4.0.into(),
+                        ..iced::Border::default()
+                    })
+                    .padding([0, 2])
             }
             Token::Everyone => mention("@everyone".to_owned(), true),
         })
@@ -2102,20 +2115,40 @@ fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let suggestions: El<'a> = if let Some(pop) = &app.mention {
         let mut list = Column::new().spacing(2);
         for (i, c) in pop.candidates.iter().enumerate() {
-            list = list.push(
-                button(
+            let line = match &c.kind {
+                MentionKind::User(id) => row![
+                    face(app, chat, id, &c.name, 22.0, None),
+                    text(c.name.as_str()).size(13),
+                    text(id.0.as_str()).size(11).color(theme::t().text_faint),
+                ],
+                MentionKind::Role(_) => {
+                    let (fg, _) = theme::role_mention(c.color, theme::t().text_link);
                     row![
-                        face(app, chat, &c.id, &c.name, 22.0, None),
-                        text(c.name.as_str()).size(13),
-                        text(c.id.0.as_str()).size(11).color(theme::t().text_faint),
+                        container(space::horizontal())
+                            .width(14)
+                            .height(14)
+                            .style(theme::bg(
+                                c.color.map_or(theme::t().text_faint, |[r, g, b]| {
+                                    Color::from_rgb8(r, g, b)
+                                })
+                            )),
+                        text(c.name.as_str()).size(13).color(fg),
+                        text("Role").size(11).color(theme::t().text_faint),
                     ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .on_press(Msg::MentionPick(i))
-                .style(theme::flat(i == pop.selected, 6.0)),
+                }
+                MentionKind::Everyone => row![
+                    text("@everyone").size(13),
+                    text("Notify everyone here")
+                        .size(11)
+                        .color(theme::t().text_faint),
+                ],
+            };
+            list = list.push(
+                button(line.spacing(8).align_y(Alignment::Center))
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .on_press(Msg::MentionPick(i))
+                    .style(theme::flat(i == pop.selected, 6.0)),
             );
         }
         container(list)

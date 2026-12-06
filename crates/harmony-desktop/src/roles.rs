@@ -1148,6 +1148,7 @@ mod tests {
                     color: r.color,
                     rank: u32::try_from(r.position).unwrap(),
                     hoisted: false,
+                    mentionable: r.mentionable,
                 })
                 .collect(),
             joined: None,

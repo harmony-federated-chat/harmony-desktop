@@ -101,11 +101,11 @@ struct State {
 /// Permission bits a seeded role starts with.
 fn default_role_bits(id: &RoleId) -> u64 {
     const BASIC: u64 = 0b11_1111; // view, send, history, react, attach, embed
-    if id.0.ends_with("-admin") {
+    if id.0.ends_with("admin") {
         crate::backend::ADMINISTRATOR
-    } else if id.0.ends_with("-mod") {
+    } else if id.0.ends_with("mod") {
         BASIC | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 16 | 1 << 17
-    } else if id.0.ends_with("-member") {
+    } else if id.0.ends_with("member") {
         BASIC
     } else {
         0
@@ -138,7 +138,7 @@ impl State {
                 position: i32::try_from(r.rank).unwrap_or(0),
                 permissions: extra(&r.id).0,
                 hoist: r.hoisted,
-                mentionable: extra(&r.id).1,
+                mentionable: r.mentionable,
             })
             .collect();
         roles.sort_by_key(|r| std::cmp::Reverse(r.position));
@@ -781,6 +781,7 @@ impl Backend for MockBackend {
                 color: None,
                 rank: 1,
                 hoisted: false,
+                mentionable: false,
             });
             s.role_extra.insert(id.clone(), (0, false));
             Ok(id)
@@ -820,6 +821,7 @@ impl Backend for MockBackend {
                 r.name = patch.name;
                 r.color = patch.color;
                 r.hoisted = patch.hoist;
+                r.mentionable = patch.mentionable;
             }
             Ok(())
         })
@@ -1674,7 +1676,7 @@ impl Backend for MockBackend {
                 roles: vec![admin_role(&community.id)],
                 members: vec![Member {
                     user: me.id.clone(),
-                    roles: vec![RoleId::new(format!("{}-admin", community.id))],
+                    roles: vec![mock_role_id(&community.id.0, "admin")],
                 }],
                 users: vec![me],
                 perms: ModPerms::all(),
@@ -1883,38 +1885,47 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
     }
 }
 
+/// Role ids are letters and digits only, so that `<@&id>` is valid in message text.
+fn mock_role_id(community: &str, kind: &str) -> RoleId {
+    RoleId::new(format!("{}{kind}", community.replace('-', "")))
+}
+
 fn admin_role(g: &CommunityId) -> Role {
     Role {
-        id: RoleId::new(format!("{g}-admin")),
+        id: mock_role_id(&g.0, "admin"),
         name: "Admin".into(),
         color: Some([237, 112, 112]),
         rank: 3,
         hoisted: true,
+        mentionable: false,
     }
 }
 
 fn roles(g: &str) -> Vec<Role> {
     vec![
         Role {
-            id: RoleId::new(format!("{g}-admin")),
+            id: mock_role_id(g, "admin"),
             name: "Admin".into(),
             color: Some([237, 112, 112]),
             rank: 3,
             hoisted: true,
+            mentionable: false,
         },
         Role {
-            id: RoleId::new(format!("{g}-mod")),
+            id: mock_role_id(g, "mod"),
             name: "Moderator".into(),
             color: Some([96, 190, 150]),
             rank: 2,
             hoisted: true,
+            mentionable: true,
         },
         Role {
-            id: RoleId::new(format!("{g}-member")),
+            id: mock_role_id(g, "member"),
             name: "Member".into(),
             color: Some([190, 196, 210]),
             rank: 1,
             hoisted: false,
+            mentionable: true,
         },
     ]
 }
@@ -2144,7 +2155,7 @@ fn seed(now: Millis) -> State {
                 .iter()
                 .map(|(u, r)| Member {
                     user: UserId::new(format!("u-{u}")),
-                    roles: vec![RoleId::new(format!("{}-{r}", spec.id))],
+                    roles: vec![mock_role_id(spec.id, r)],
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
@@ -2411,12 +2422,17 @@ fn showcase(s: &mut State, now: Millis) {
         size: 48_213,
         mime: "application/pdf".to_owned(),
     }];
+    let g = s.communities[0].community.id.0.clone();
     let parts = [
         "# Release notes\n**Bold**, *italic*, __underline__, ~~strike~~, `inline code` and ||a spoiler||.",
         "> Quoted by Ada: the **quote** has a bar",
         "- first item\n  - nested item\n- second item\n1. one\n2. two",
         "```rust\nfn main() {\n    println!(\"hello\"); // greeting\n}\n```",
-        "See [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389}",
+        &format!(
+            "See [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389} <@&{gm}> <@&{ga}> <@&gone>",
+            gm = mock_role_id(&g, "mod"),
+            ga = mock_role_id(&g, "admin"),
+        ),
     ];
     let mut notes = vec![];
     for (i, t) in parts.iter().enumerate() {
