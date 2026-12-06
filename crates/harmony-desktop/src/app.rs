@@ -155,8 +155,6 @@ pub enum Msg {
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
-    /// `HARMONY_DESKTOP_SCREENSHOT`: the window as an image (a test hook).
-    ShotWindow(window::Screenshot),
     // composer and messages
     Composer(text_editor::Action),
     Submit,
@@ -470,9 +468,6 @@ pub struct Settings {
 }
 
 pub struct App {
-    /// Test hook: where to save a screenshot of the window after a few seconds, and the ticks
-    /// so far. The app exits after saving it.
-    shot: Option<(PathBuf, u32)>,
     pub backend: Arc<dyn Backend>,
     picker: Arc<dyn FilePicker>,
     pub screen: Screen,
@@ -548,10 +543,6 @@ impl App {
         let app = Self {
             backend: Arc::clone(&backend),
             picker,
-            shot: std::env::var("HARMONY_DESKTOP_SCREENSHOT")
-                .ok()
-                .filter(|p| !p.trim().is_empty())
-                .map(|p| (PathBuf::from(p), 0)),
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -1635,40 +1626,8 @@ impl App {
                     )));
                 return operation::focus("composer");
             }
-            Msg::ShotWindow(shot) => {
-                if let Some((path, _)) = self.shot.take() {
-                    let ok = image::save_buffer(
-                        &path,
-                        &shot.rgba,
-                        shot.size.width,
-                        shot.size.height,
-                        image::ColorType::Rgba8,
-                    )
-                    .is_ok();
-                    std::process::exit(i32::from(!ok));
-                }
-            }
             Msg::Tick => {
                 self.now = now_ms();
-                if let Some((_, ticks)) = &mut self.shot {
-                    *ticks += 1;
-                    let ticks = *ticks;
-                    if ticks == 2 && std::env::var_os("HARMONY_DESKTOP_SCREENSHOT_DM").is_some() {
-                        let dm = self
-                            .chat
-                            .as_ref()
-                            .and_then(|c| c.dms.first())
-                            .map(|d| d.id.clone());
-                        if let Some(dm) = dm {
-                            return self.update(Msg::Jump(Nav::Dm(dm)));
-                        }
-                    }
-                    if ticks == 5 {
-                        return window::latest()
-                            .and_then(window::screenshot)
-                            .map(Msg::ShotWindow);
-                    }
-                }
                 if let Some(chat) = &mut self.chat {
                     chat.prune_typing(self.now);
                 }
