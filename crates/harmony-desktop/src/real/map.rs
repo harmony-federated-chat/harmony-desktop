@@ -14,7 +14,6 @@ use crate::backend::{
 };
 
 /// The role every member has, when the server sent none for a member.
-pub const EVERYONE: &str = "everyone";
 /// The category of channels that have no category.
 const NO_CATEGORY: &str = "-";
 
@@ -116,10 +115,10 @@ pub fn presence_to_status(p: Presence) -> &'static str {
     }
 }
 
-fn rgb(color: Option<u32>) -> [u8; 3] {
-    let c = color.filter(|c| *c != 0).unwrap_or(0x99_aa_b5);
-    let [_, r, g, b] = c.to_be_bytes();
-    [r, g, b]
+/// A role colour; 0 means none, as in the API.
+fn rgb(color: Option<u32>) -> Option<[u8; 3]> {
+    let [_, r, g, b] = color.filter(|c| *c != 0)?.to_be_bytes();
+    Some([r, g, b])
 }
 
 /// Unread and mention counts from the account's read states: a channel with a newer message
@@ -252,24 +251,14 @@ pub fn detail_as(
         .iter()
         .map(|m| Member {
             user: UserId::new(&m.fid),
-            role: m
+            roles: m
                 .roles
                 .iter()
-                .filter_map(|id| roles.iter().find(|r| r.id.0 == *id))
-                .max_by_key(|r| r.rank)
-                .map_or_else(|| RoleId::new(EVERYONE), |r| r.id.clone()),
+                .filter(|id| roles.iter().any(|r| r.id.0 == **id))
+                .map(RoleId::new)
+                .collect(),
         })
         .collect();
-    if ui_members.iter().any(|m| m.role.0 == EVERYONE) && !roles.iter().any(|r| r.id.0 == EVERYONE)
-    {
-        roles.push(Role {
-            id: RoleId::new(EVERYONE),
-            name: "Members".to_owned(),
-            color: rgb(None),
-            rank: 0,
-            hoisted: false,
-        });
-    }
     CommunityDetail {
         community: community(&view.community),
         categories: categories(&view.channels, counts),
@@ -594,11 +583,15 @@ mod tests {
             &people,
             &Counts::new(),
         );
-        assert_eq!(d.members[0].role.0, "r0");
-        assert_eq!(d.members[1].role.0, EVERYONE);
-        assert!(d.roles.iter().any(|r| r.id.0 == EVERYONE));
+        assert_eq!(
+            d.members[0].roles,
+            ["r1".into(), "r0".into()],
+            "every known role"
+        );
+        assert!(d.members[1].roles.is_empty());
         assert_eq!(d.roles[0].id.0, "r0", "highest first");
-        assert_eq!(d.roles[0].color, [255, 0, 0]);
+        assert_eq!(d.roles[0].color, Some([255, 0, 0]));
+        assert_eq!(d.roles[1].color, None, "no colour set");
         assert!(d.roles[0].hoisted);
         assert_eq!(d.users[0].name, "Ada L");
         assert_eq!(d.users[0].presence, Presence::Online);

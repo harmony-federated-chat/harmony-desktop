@@ -141,8 +141,8 @@ pub enum RailEntry {
 pub struct Role {
     pub id: RoleId,
     pub name: String,
-    /// Display colour as RGB.
-    pub color: [u8; 3],
+    /// Display colour as RGB; `None` leaves names in the default colour.
+    pub color: Option<[u8; 3]>,
     /// Roles are listed highest first.
     pub rank: u32,
     /// Whether members with this role get their own group in the member list.
@@ -152,7 +152,8 @@ pub struct Role {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Member {
     pub user: UserId,
-    pub role: RoleId,
+    /// The member's roles, in no particular order; @everyone is implied.
+    pub roles: Vec<RoleId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

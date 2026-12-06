@@ -947,8 +947,13 @@ impl Backend for MockBackend {
             let (roles, joined) = detail
                 .and_then(|d| {
                     let m = d.members.iter().find(|m| m.user == user)?;
-                    let role = d.roles.iter().find(|r| r.id == m.role)?.clone();
-                    Some((vec![role], Some(now_ms() - 40 * 24 * 3_600_000)))
+                    let roles = d
+                        .roles
+                        .iter()
+                        .filter(|r| m.roles.contains(&r.id))
+                        .cloned()
+                        .collect();
+                    Some((roles, Some(now_ms() - 40 * 24 * 3_600_000)))
                 })
                 .unwrap_or_default();
             let mutual = s
@@ -1423,7 +1428,7 @@ impl Backend for MockBackend {
                 roles: vec![admin_role(&community.id)],
                 members: vec![Member {
                     user: me.id.clone(),
-                    role: RoleId::new(format!("{}-admin", community.id)),
+                    roles: vec![RoleId::new(format!("{}-admin", community.id))],
                 }],
                 users: vec![me],
                 perms: ModPerms::all(),
@@ -1636,7 +1641,7 @@ fn admin_role(g: &CommunityId) -> Role {
     Role {
         id: RoleId::new(format!("{g}-admin")),
         name: "Admin".into(),
-        color: [237, 112, 112],
+        color: Some([237, 112, 112]),
         rank: 3,
         hoisted: true,
     }
@@ -1647,21 +1652,21 @@ fn roles(g: &str) -> Vec<Role> {
         Role {
             id: RoleId::new(format!("{g}-admin")),
             name: "Admin".into(),
-            color: [237, 112, 112],
+            color: Some([237, 112, 112]),
             rank: 3,
             hoisted: true,
         },
         Role {
             id: RoleId::new(format!("{g}-mod")),
             name: "Moderator".into(),
-            color: [96, 190, 150],
+            color: Some([96, 190, 150]),
             rank: 2,
             hoisted: true,
         },
         Role {
             id: RoleId::new(format!("{g}-member")),
             name: "Member".into(),
-            color: [190, 196, 210],
+            color: Some([190, 196, 210]),
             rank: 1,
             hoisted: false,
         },
@@ -1892,7 +1897,7 @@ fn seed(now: Millis) -> State {
                 .iter()
                 .map(|(u, r)| Member {
                     user: UserId::new(format!("u-{u}")),
-                    role: RoleId::new(format!("{}-{r}", spec.id)),
+                    roles: vec![RoleId::new(format!("{}-{r}", spec.id))],
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),

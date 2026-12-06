@@ -1262,9 +1262,16 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
-                // A test hook for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`.
-                if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "requests") {
-                    self.dialog = Some(Dialog::DmRequests);
+                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests` or `mention`.
+                match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
+                    Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    Ok("mention") => {
+                        self.composer = text_editor::Content::with_text("@");
+                        self.composer
+                            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                        self.refresh_mention();
+                    }
+                    _ => {}
                 }
                 // The invite that was pasted before signing in is joined once the lists are in.
                 if let Some(code) = self.pending_join.take() {

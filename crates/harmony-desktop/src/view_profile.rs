@@ -120,7 +120,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             roles = roles.push(text("Roles").font(SEMI).size(13));
             let mut line = iced::widget::Row::new().spacing(6);
             for r in &v.roles {
-                let [rr, gg, bb] = r.color;
+                let [rr, gg, bb] = r.color.unwrap_or([0x99, 0xaa, 0xb5]);
                 line = line.push(chip(r.name.clone(), Color::from_rgb8(rr, gg, bb)));
             }
             col = col.push(roles.push(line.wrap()));

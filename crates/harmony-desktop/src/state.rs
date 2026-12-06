@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, Delivery, DmChannel, Event, HostMode, Message, MessageId, MessagePage, Millis,
-    ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef, Role,
-    User, UserId, is_placeholder,
+    CommunityId, Delivery, DmChannel, Event, HostMode, Member, Message, MessageId, MessagePage,
+    Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef,
+    Role, User, UserId, is_placeholder,
 };
 use crate::rail::Rail;
 use crate::receipts::{Reader, Receipts};
@@ -1426,24 +1426,21 @@ impl Chat {
         let mut groups = vec![];
         let mut hoisted: Vec<&Role> = d.roles.iter().filter(|r| r.hoisted).collect();
         hoisted.sort_by_key(|r| std::cmp::Reverse(r.rank));
+        // Each online member sits under their highest role that is shown separately.
+        let group_of = |m: &Member| top_role(&d.roles, m, |r| r.hoisted).map(|r| r.id.clone());
         let mut placed: HashSet<&UserId> = HashSet::new();
         for role in hoisted {
-            let members: Vec<UserId> = d
+            let here: Vec<&Member> = d
                 .members
                 .iter()
-                .filter(|m| m.role == role.id && online(&m.user))
-                .map(|m| m.user.clone())
+                .filter(|m| online(&m.user) && group_of(m).as_ref() == Some(&role.id))
                 .collect();
-            placed.extend(
-                d.members
-                    .iter()
-                    .filter(|m| m.role == role.id && online(&m.user))
-                    .map(|m| &m.user),
-            );
+            placed.extend(here.iter().map(|m| &m.user));
+            let members: Vec<UserId> = here.iter().map(|m| m.user.clone()).collect();
             if !members.is_empty() {
                 groups.push(MemberGroup {
                     title: role.name.clone(),
-                    color: Some(role.color),
+                    color: role.color,
                     members: sorted(members),
                 });
             }
@@ -1467,14 +1464,11 @@ impl Chat {
         groups
     }
 
-    /// The display colour of a member's role, if any, in a community.
+    /// A member's name colour in a community: that of their highest role with a colour.
     pub fn role_color(&self, community: &CommunityId, user: &UserId) -> Option<[u8; 3]> {
         let d = self.details.get(community)?;
         let m = d.members.iter().find(|m| &m.user == user)?;
-        d.roles
-            .iter()
-            .find(|r| r.id == m.role && r.hoisted)
-            .map(|r| r.color)
+        top_role(&d.roles, m, |r| r.color.is_some()).and_then(|r| r.color)
     }
 
     /// A one-line preview of message text with the names of mentioned users.
@@ -1511,3 +1505,11 @@ pub fn snippet_with(content: &str, name_of: &dyn Fn(&str) -> Option<String>) -> 
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;
+
+/// The member's highest role that passes `want`.
+fn top_role<'a>(roles: &'a [Role], m: &Member, want: impl Fn(&Role) -> bool) -> Option<&'a Role> {
+    roles
+        .iter()
+        .filter(|r| want(r) && m.roles.contains(&r.id))
+        .max_by_key(|r| r.rank)
+}
