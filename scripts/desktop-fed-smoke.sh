@@ -79,7 +79,8 @@ sql() { fed compose exec -T "postgres-$1" psql -U harmony -d harmony -tA -c "$2"
 log_has() { fed logs "harmony-$1" 2>&1 | grep -q "$2"; }
 for s in a b; do
     wait_for "Pocket ID $s is up" curl -fsS "http://localhost:$(port_of $s)/.well-known/openid-configuration"
-    wait_for "server $s set Pocket ID up" log_has "$s" "identity provider setup done"
+    # The log line can be lost with the journald log driver: ask Pocket ID instead.
+    wait_for "server $s set Pocket ID up" pid_api "$s" oidc/clients/harmony/scim-service-provider
 done
 
 # A user, synced to its server, logged in the way a browser would. Prints the HSAT.
