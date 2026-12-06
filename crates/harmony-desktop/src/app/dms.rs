@@ -52,7 +52,7 @@ impl App {
             }
             Msg::RequestDone(result) => {
                 if let Err(e) = result {
-                    self.toast = Some((e.0, self.now));
+                    self.toast(e.0);
                 }
                 return self.call(
                     |b| Box::pin(async move { b.list_dm_requests().await }),

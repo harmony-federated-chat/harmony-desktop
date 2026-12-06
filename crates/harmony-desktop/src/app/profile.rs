@@ -112,6 +112,10 @@ impl App {
                 }
                 return iced::exit();
             }
+            Msg::ProfileCommunity(g) => {
+                self.dialog = None;
+                return self.update(Msg::SelectCommunity(g));
+            }
             Msg::OpenProfile(user) => {
                 let Some(chat) = &self.chat else {
                     return Task::none();
@@ -167,7 +171,8 @@ impl App {
                     return self.run_persona(purpose, None);
                 }
                 if personas.is_empty() {
-                    self.toast(
+                    self.toast_as(
+                        crate::theme::ToastKind::Info,
                         "You have no personas yet. Make one in Settings, Security.".to_owned(),
                     );
                     return Task::none();
@@ -279,6 +284,14 @@ mod persona_tests {
         let mut app = app();
         let _ = app.update(Msg::OpenProfile(UserId::new("ada@x.org")));
         assert!(matches!(app.dialog, Some(Dialog::Profile(_))));
+    }
+
+    #[test]
+    fn a_community_in_common_closes_the_profile_and_opens_it() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenProfile(UserId::new("ada@x.org")));
+        let _ = app.update(Msg::ProfileCommunity(CommunityId::new("g")));
+        assert!(app.dialog.is_none());
     }
 }
 

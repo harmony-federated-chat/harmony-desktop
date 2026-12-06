@@ -247,12 +247,21 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
     let _ = accent;
     container(
         row![
-            face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
-            column![
-                text(me.name.as_str()).size(14).font(BOLD),
-                text(status).size(11).color(theme::t().text_muted)
-            ]
-            .width(Length::Fill),
+            // A click on the face or name shows the own profile, where the status can be set.
+            mouse_area(
+                row![
+                    face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
+                    column![
+                        text(me.name.as_str()).size(14).font(BOLD),
+                        text(status).size(11).color(theme::t().text_muted)
+                    ]
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .on_press(Msg::OpenProfile(me.id.clone()))
+            .interaction(iced::mouse::Interaction::Pointer),
             button(text("Settings").size(12))
                 .padding([5, 9])
                 .on_press(Msg::OpenSettings)

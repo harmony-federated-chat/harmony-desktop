@@ -122,6 +122,16 @@ impl App {
                         })));
                     }
                     Ok("profile") => hook = self.update(Msg::OpenProfile(UserId::new("u-ada"))),
+                    Ok("me") => {
+                        let me = self.chat.as_ref().map(|c| c.me.id.clone());
+                        if let Some(me) = me {
+                            hook = self.update(Msg::OpenProfile(me));
+                        }
+                    }
+                    Ok("toast") => self.toast_as(
+                        crate::theme::ToastKind::Warning,
+                        "Slow mode: you can send again in 12 s.",
+                    ),
                     Ok("mention") => {
                         self.composer = text_editor::Content::with_text("@");
                         self.composer

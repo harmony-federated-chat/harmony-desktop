@@ -196,7 +196,10 @@ impl App {
                     }
                     // No portal: save into Downloads as before, and say why nothing opened.
                     Err(PickError::Unavailable(why)) => {
-                        self.toast(format!("{why} Saving to the Downloads folder."));
+                        self.toast_as(
+                            crate::theme::ToastKind::Info,
+                            format!("{why} Saving to the Downloads folder."),
+                        );
                         None
                     }
                     Err(e) => {
@@ -227,7 +230,10 @@ impl App {
             }
             Msg::Saved(id, result) => {
                 match &result {
-                    Ok(path) => self.toast(format!("Saved to {}", path.display())),
+                    Ok(path) => self.toast_as(
+                        crate::theme::ToastKind::Success,
+                        format!("Saved to {}", path.display()),
+                    ),
                     Err(e) => self.toast(format!("Could not save the file: {e}")),
                 }
                 self.files.save_done(&id, result.map_err(|e| e.0));

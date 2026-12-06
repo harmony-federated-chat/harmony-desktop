@@ -277,7 +277,7 @@ impl App {
                     )
                 );
                 self.dialog = None;
-                self.toast(text);
+                self.toast_as(crate::theme::ToastKind::Success, text);
                 if was_settings_item && self.settings.is_some() {
                     // The lists shown in the settings may have changed.
                     if let Some(s) = &mut self.settings {

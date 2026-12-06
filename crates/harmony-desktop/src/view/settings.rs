@@ -61,24 +61,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let content: El<'a> = match s.tab {
         SettingsTab::Account => {
             let me = &chat.me;
-            let mut presence = Row::new().spacing(8);
-            for p in [
-                Presence::Online,
-                Presence::Idle,
-                Presence::Dnd,
-                Presence::Offline,
-            ] {
-                presence = presence.push(
-                    button(
-                        row![presence_mark(p, 12.0), text(p.label()).size(13)]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                    )
-                    .padding([6, 12])
-                    .on_press(Msg::SetPresence(p))
-                    .style(theme::flat(me.presence == p, 8.0)),
-                );
-            }
+            let presence = presence_picker(me.presence);
             column![
                 text("My account").size(22).font(SERIF),
                 container(
@@ -456,4 +439,27 @@ pub(super) fn restore_section<'a>(
         None => {}
     }
     col.into()
+}
+
+/// Buttons that set the online status; `current` is highlighted.
+pub(crate) fn presence_picker<'a>(current: Presence) -> Row<'a, Msg> {
+    let mut presence = Row::new().spacing(8);
+    for p in [
+        Presence::Online,
+        Presence::Idle,
+        Presence::Dnd,
+        Presence::Offline,
+    ] {
+        presence = presence.push(
+            button(
+                row![presence_mark(p, 12.0), text(p.label()).size(13)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .on_press(Msg::SetPresence(p))
+            .style(theme::flat(current == p, 8.0)),
+        );
+    }
+    presence
 }

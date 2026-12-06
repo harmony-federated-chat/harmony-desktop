@@ -417,7 +417,7 @@ impl App {
                 }
             }
             M::CopyLink(url) => {
-                self.toast("Copied. Anyone with this link can sign in as you until it is used or expires. Don't share it.");
+                self.toast_as(crate::theme::ToastKind::Warning, "Copied. Anyone with this link can sign in as you until it is used or expires. Don't share it.");
                 return iced::clipboard::write(url);
             }
             M::Arm(what) => {
@@ -894,7 +894,7 @@ mod new_device_tests {
         assert!(
             app.toast
                 .as_ref()
-                .is_some_and(|(t, _)| t.contains("Don't share"))
+                .is_some_and(|(t, ..)| t.contains("Don't share"))
         );
     }
 

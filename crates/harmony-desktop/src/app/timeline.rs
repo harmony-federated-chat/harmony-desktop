@@ -75,7 +75,9 @@ impl App {
             Msg::Event(ev) if crate::approval::is_approval_event(&ev) => {
                 return self.approval_event(ev);
             }
-            Msg::Event(Event::Notice(text)) => self.toast(text),
+            Msg::Event(Event::Notice(text)) => {
+                self.toast_as(crate::theme::ToastKind::Warning, text);
+            }
             Msg::Event(Event::ReportsChanged(c)) => {
                 if self.moderation.as_ref().is_some_and(|m| m.community == c) {
                     return self.update(Msg::Moderation(crate::moderation::ModMsg::Tab(
@@ -200,7 +202,7 @@ impl App {
                 if self
                     .toast
                     .as_ref()
-                    .is_some_and(|(_, at)| self.now - at > TOAST_MS)
+                    .is_some_and(|(_, at, _)| self.now - at > TOAST_MS)
                 {
                     self.toast = None;
                 }

@@ -29,7 +29,7 @@ mod login;
 mod members;
 mod navigation;
 mod rail;
-mod settings;
+pub(crate) mod settings;
 mod timeline;
 
 use attachments::*;
@@ -83,13 +83,14 @@ pub fn view(app: &App) -> El<'_> {
     if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
         layers.push(dialog(app, chat, d));
     }
-    if let Some((msg, _)) = &app.toast {
+    if let Some((msg, _, kind)) = &app.toast {
+        let (bg, fg) = theme::toast_colors(*kind, theme::t(), theme::accent(app.accent));
         layers.push(
             container(
                 mouse_area(
-                    container(text(msg.as_str()).size(13))
+                    container(text(msg.as_str()).size(13).color(fg))
                         .padding([8, 14])
-                        .style(|_| theme::round(theme::t().danger, 8.0)(&iced::Theme::Dark)),
+                        .style(theme::round(bg, 8.0)),
                 )
                 .on_press(Msg::DismissToast),
             )

@@ -312,6 +312,33 @@ pub fn code(_: &Theme) -> container::Style {
     }
 }
 
+/// How serious a toast is; it picks the toast's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// The background and text colour of a toast of `kind`. The text is ink or white, whichever reads
+/// better on the background.
+pub fn toast_colors(kind: ToastKind, tokens: &Tokens, accent: Color) -> (Color, Color) {
+    let bg = match kind {
+        ToastKind::Info => accent,
+        ToastKind::Success => tokens.success,
+        ToastKind::Warning => tokens.warning,
+        ToastKind::Error => tokens.danger,
+    };
+    let white = c(0x00fc_fefe);
+    let fg = if contrast(INK, bg) >= contrast(white, bg) {
+        INK
+    } else {
+        white
+    };
+    (bg, fg)
+}
+
 pub fn round(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(color)),
@@ -499,6 +526,27 @@ pub fn editor(accent: Color) -> impl Fn(&Theme, text_editor::Status) -> text_edi
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn every_toast_is_readable_in_both_themes() {
+        for tokens in [&tokens_gen::DARK, &tokens_gen::LIGHT] {
+            for accent in tokens.accents {
+                for kind in [
+                    ToastKind::Info,
+                    ToastKind::Success,
+                    ToastKind::Warning,
+                    ToastKind::Error,
+                ] {
+                    let (bg, fg) = toast_colors(kind, tokens, accent);
+                    assert!(contrast(fg, bg) >= 4.5, "{kind:?} on {bg:?}");
+                }
+            }
+        }
+        let dark = &tokens_gen::DARK;
+        let error = toast_colors(ToastKind::Error, dark, dark.accents[0]).0;
+        let success = toast_colors(ToastKind::Success, dark, dark.accents[0]).0;
+        assert_ne!(error, success, "the kinds look different");
+    }
 
     /// The mode is global, so tests that switch it take turns.
     static MODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

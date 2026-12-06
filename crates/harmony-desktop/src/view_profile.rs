@@ -31,6 +31,9 @@ fn date(ms: i64, offset: i32) -> String {
     format!("{y}-{m:02}-{d:02}")
 }
 
+/// Corner radius of the profile banner.
+const BANNER_RADIUS: f32 = 16.0;
+
 pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a> {
     let accent = theme::accent(app.accent);
     let known = page
@@ -50,11 +53,15 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             .width(Length::Fill)
             .height(110)
             .content_fit(ContentFit::Cover)
+            .border_radius(BANNER_RADIUS)
             .into(),
         None => container(space::horizontal())
             .width(Length::Fill)
             .height(110)
-            .style(theme::round(theme::avatar_color(&user.handle), 8.0))
+            .style(theme::round(
+                theme::avatar_color(&user.handle),
+                BANNER_RADIUS,
+            ))
             .into(),
     };
     let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
@@ -114,7 +121,13 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             color: theme::t().text,
             accent,
         };
-        col = col.push(crate::mdview::render(&ctx, bio));
+        // Its own panel, so it doesn't read as one more line of the facts below.
+        col = col.push(
+            container(crate::mdview::render(&ctx, bio))
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(theme::chip),
+        );
     }
     if let Some(v) = v {
         col = col.push(muted(format!("Server: {}", v.server)));
@@ -141,13 +154,22 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             col = col.push(roles.push(line.wrap()));
         }
         if !v.mutual.is_empty() {
-            let names: Vec<String> = v.mutual.iter().map(|c| c.name.clone()).collect();
+            // Each one opens that community.
+            let mut links = iced::widget::Row::new().spacing(4);
+            for c in &v.mutual {
+                links = links.push(
+                    button(text(c.name.clone()).size(13).color(theme::t().text_link))
+                        .padding([2, 6])
+                        .on_press(Msg::ProfileCommunity(c.id.clone()))
+                        .style(theme::flat(false, 6.0)),
+                );
+            }
             col = col.push(
                 column![
-                    text(format!("Communities in common ({})", names.len()))
+                    text(format!("Communities in common ({})", v.mutual.len()))
                         .font(SEMI)
                         .size(13),
-                    muted(names.join(", ")),
+                    links.wrap(),
                 ]
                 .spacing(2),
             );
@@ -169,6 +191,15 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             .is_some_and(|d| d.perms.manage_roles);
     if may_manage_roles {
         col = col.push(crate::view_roles::member_roles(app, page.roles.as_ref()));
+    }
+    if chat.me.id == page.user {
+        col = col.push(
+            column![
+                text("Status").font(SEMI).size(13),
+                crate::view::settings::presence_picker(chat.me.presence).wrap(),
+            ]
+            .spacing(4),
+        );
     }
     let mut actions = row![space::horizontal()].spacing(8);
     if chat.me.id == page.user {

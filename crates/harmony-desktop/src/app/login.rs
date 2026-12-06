@@ -23,8 +23,14 @@ impl App {
         }
     }
 
+    /// Shows an error toast.
     pub(crate) fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), self.now));
+        self.toast_as(crate::theme::ToastKind::Error, text);
+    }
+
+    /// Shows a toast of the given kind (its colour says how serious it is).
+    pub(crate) fn toast_as(&mut self, kind: crate::theme::ToastKind, text: impl Into<String>) {
+        self.toast = Some((text.into(), self.now, kind));
     }
 
     pub(crate) fn call<T: Send + 'static>(

@@ -253,6 +253,8 @@ pub enum Msg {
     ShotTaken(iced::window::Screenshot),
     /// Opens the profile page of somebody (from a name, an avatar or the member list).
     OpenProfile(UserId),
+    /// A community in common on a profile was clicked: close the profile and open it.
+    ProfileCommunity(CommunityId),
     ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
     /// Asks which identity to use, if the account has personas.
     AskPersona(PersonaFor),
@@ -528,7 +530,7 @@ pub struct App {
     pub show_members: bool,
     pub accent: usize,
     pub theme_mode: crate::theme::ThemeMode,
-    pub toast: Option<(String, Millis)>,
+    pub toast: Option<(String, Millis, crate::theme::ToastKind)>,
     /// An invite pasted on the sign-in screen, joined once the lists are loaded.
     pending_join: Option<String>,
     /// Pictures of avatars and icons by id.
@@ -822,6 +824,7 @@ impl App {
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)
+            | Msg::ProfileCommunity(..)
             | Msg::ProfileLoaded(..)
             | Msg::AskPersona(..)
             | Msg::PersonasFor(..)

@@ -78,7 +78,10 @@ impl App {
             if dm.status == crate::backend::DmStatus::Draft {
                 let content = chat.resolve_mentions(text.trim()).text;
                 if !self.attachments.is_empty() {
-                    self.toast("No attachments until they accept your message.".to_owned());
+                    self.toast_as(
+                        crate::theme::ToastKind::Warning,
+                        "No attachments until they accept your message.",
+                    );
                     return Task::none();
                 }
                 let Some(to) = dm.participants.first().map(|u| u.id.clone()) else {
@@ -101,7 +104,10 @@ impl App {
         if let Some(ch) = chat.current_channel() {
             let wait = chat.slow_remaining(ch, now_ms());
             if wait > 0 {
-                self.toast(format!("Slow mode: you can send again in {wait} s."));
+                self.toast_as(
+                    crate::theme::ToastKind::Warning,
+                    format!("Slow mode: you can send again in {wait} s."),
+                );
                 return Task::none();
             }
         }
@@ -321,7 +327,11 @@ mod markdown_tests {
             mime: "image/png".into(),
         }];
         let _ = app.submit();
-        assert!(app.toast.as_ref().is_some_and(|(t, _)| t.contains("until")));
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(t, ..)| t.contains("until"))
+        );
         assert_eq!(app.composer.text().trim_end(), "hello", "the text is kept");
     }
 
