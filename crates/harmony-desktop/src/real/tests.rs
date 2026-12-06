@@ -510,15 +510,39 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
         })
         .await
         .unwrap();
+    // Alice sees a request, not a conversation, until she accepts (spec §3.3.1).
     alice
-        .expect("the new conversation", |e| {
-            matches!(e, Event::DmsChanged).then_some(())
+        .expect("the message request", |e| {
+            matches!(e, Event::DmRequestsChanged).then_some(())
         })
         .await;
+    assert!(alice.backend.list_dms().await.unwrap().is_empty());
+    let requests = alice.backend.list_dm_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].from.handle, bob_fid);
+    assert_eq!(requests[0].channel, dm.id);
+    alice
+        .backend
+        .accept_dm_request(requests[0].id.clone())
+        .await
+        .unwrap();
     let dms = alice.backend.list_dms().await.unwrap();
     assert_eq!(dms.len(), 1);
     assert_eq!(dms[0].id, dm.id);
-    alice.expect_message("psst").await;
+    let mut read = false;
+    for _ in 0..100 {
+        let page = alice
+            .backend
+            .load_messages(dm.id.clone(), None, 50)
+            .await
+            .unwrap();
+        if page.messages.iter().any(|m| m.content == "psst") {
+            read = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(read, "alice never read the first message");
     alice
         .backend
         .send_message(OutgoingMessage {

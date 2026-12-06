@@ -106,8 +106,18 @@ async fn bob_on_b_joins_alices_community_on_a() {
         .send_message(out(&dm.id, "f3", "A direct message to server B"))
         .await
         .unwrap();
+    // It arrives as a message request: bob accepts it first (spec §3.3.1).
     let mut listed = false;
     for _ in 0..100 {
+        if let Some(r) = bob
+            .list_dm_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.channel == dm.id)
+        {
+            bob.accept_dm_request(r.id).await.unwrap();
+        }
         if bob.list_dms().await.unwrap().iter().any(|d| d.id == dm.id) {
             listed = true;
             break;
