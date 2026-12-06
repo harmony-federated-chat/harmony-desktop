@@ -208,6 +208,7 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
 }
 
 /// Everything the UI shows of one community, with nobody presenting a persona.
+#[cfg(test)]
 pub fn detail(
     view: &sdk::CommunityView,
     members: &[sdk::Member],
@@ -269,6 +270,7 @@ pub fn detail_as(
 }
 
 /// A DM as the UI lists it. `me` is left out of the participants.
+#[cfg(test)]
 pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) -> DmChannel {
     dm_as(channel, me, people, counts, &Personas::new())
 }
@@ -509,7 +511,8 @@ mod tests {
             bots: HashSet::from(["bob@x.org".to_owned()]),
             ..People::default()
         };
-        let personas = Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
+        let personas =
+            Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
         let d = detail_as(
             &view(),
             &[member("ada@x.org", &[]), member("bob@x.org", &[])],
@@ -524,7 +527,11 @@ mod tests {
         assert_eq!(ada.handle, "ada@x.org", "the root FID stays");
         let mark = ada.persona.as_ref().unwrap();
         assert_eq!(
-            (mark.pid.as_str(), mark.root_name.as_str(), mark.root_avatar.as_deref()),
+            (
+                mark.pid.as_str(),
+                mark.root_name.as_str(),
+                mark.root_avatar.as_deref()
+            ),
             ("work", "Ada L", Some("root-pic"))
         );
         // The root view is recoverable, and the bot flag comes from the profile.
@@ -583,7 +590,13 @@ mod tests {
         }))
         .unwrap();
         let personas = Personas::from([("bob@y.org".to_owned(), shown("play", Some("Bobby")))]);
-        let d = dm_as(&c, "ada@x.org", &People::default(), &Counts::new(), &personas);
+        let d = dm_as(
+            &c,
+            "ada@x.org",
+            &People::default(),
+            &Counts::new(),
+            &personas,
+        );
         assert_eq!(d.my_persona.as_deref(), Some("work"));
         assert_eq!(d.participants[0].name, "Bobby");
         assert_eq!(d.participants[0].persona.as_ref().unwrap().root_name, "bob");

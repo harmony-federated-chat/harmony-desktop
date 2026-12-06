@@ -9,9 +9,7 @@ use harmony_core::persona::{PersonaCert, PersonaId, PersonaProfile};
 use iced::futures::future::join_all;
 
 use super::{Live, lock};
-use crate::backend::{
-    BackendError, Community, ProfileScope, ProfileView, Result, User,
-};
+use crate::backend::{BackendError, Community, ProfileScope, ProfileView, Result, User};
 use crate::real::map::{self, PersonaShown, Personas};
 
 fn secs() -> u64 {
@@ -75,7 +73,10 @@ impl Live {
     }
 
     /// The personas the participants of a DM present, verified.
-    pub(in crate::real) async fn dm_personas(&self, channel: &harmony_client::chat::Channel) -> Personas {
+    pub(in crate::real) async fn dm_personas(
+        &self,
+        channel: &harmony_client::chat::Channel,
+    ) -> Personas {
         let scope = format!("dm:{}", channel.id);
         let found = join_all(channel.personas.iter().map(|(fid, cert)| {
             let scope = scope.clone();
@@ -137,7 +138,8 @@ impl Live {
                     roles.sort_by_key(|r| std::cmp::Reverse(r.rank));
                 }
                 if let Some(cert) = &m.persona
-                    && let Some(profile) = self.verified(cert, &format!("chat:{}", community.0)).await
+                    && let Some(profile) =
+                        self.verified(cert, &format!("chat:{}", community.0)).await
                 {
                     persona = Some((cert.statement().pid().clone(), profile));
                 }
@@ -300,19 +302,15 @@ impl Live {
             let result = match persona.and_then(|p| p.profile().ok()) {
                 Some(profile) => match self.sign_persona(cert.statement().pid(), profile, &place) {
                     Ok(fresh) => match place {
-                        Place::Community(id) => self
-                            .client
-                            .set_member_persona(id, &fresh)
-                            .await
-                            .map(|_| ()),
+                        Place::Community(id) => {
+                            self.client.set_member_persona(id, &fresh).await.map(|_| ())
+                        }
                         Place::Dm(id) => self.client.set_dm_persona(id, &fresh).await.map(|_| ()),
                     },
                     Err(_) => continue,
                 },
                 None => match place {
-                    Place::Community(id) => {
-                        self.client.clear_member_persona(id).await.map(|_| ())
-                    }
+                    Place::Community(id) => self.client.clear_member_persona(id).await.map(|_| ()),
                     Place::Dm(id) => self.client.clear_dm_persona(id).await.map(|_| ()),
                 },
             };
@@ -338,4 +336,3 @@ impl Live {
 }
 
 use super::call;
-

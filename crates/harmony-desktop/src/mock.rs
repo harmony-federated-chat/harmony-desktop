@@ -754,6 +754,67 @@ impl Backend for MockBackend {
         })
     }
 
+    fn personas(&self) -> Fut<'_, Vec<PersonaInfo>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().personas.clone())
+        })
+    }
+
+    fn profile_of(
+        &self,
+        user: UserId,
+        scope: crate::backend::ProfileScope,
+    ) -> Fut<'_, crate::backend::ProfileView> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let found = s
+                .communities
+                .iter()
+                .flat_map(|d| d.users.iter())
+                .chain(s.dms.iter().flat_map(|d| d.participants.iter()))
+                .chain(std::iter::once(&s.me))
+                .find(|u| u.id == user)
+                .cloned()
+                .ok_or_else(|| BackendError("Nobody with that address.".into()))?;
+            let detail = scope
+                .community
+                .as_ref()
+                .and_then(|g| s.communities.iter().find(|d| &d.community.id == g));
+            let (roles, joined) = detail
+                .and_then(|d| {
+                    let m = d.members.iter().find(|m| m.user == user)?;
+                    let role = d.roles.iter().find(|r| r.id == m.role)?.clone();
+                    Some((vec![role], Some(now_ms() - 40 * 24 * 3_600_000)))
+                })
+                .unwrap_or_default();
+            let mutual = s
+                .communities
+                .iter()
+                .filter(|d| d.members.iter().any(|m| m.user == user))
+                .map(|d| d.community.clone())
+                .collect();
+            let server = found
+                .handle
+                .rsplit_once('@')
+                .map_or("", |(_, h)| h)
+                .to_owned();
+            Ok(crate::backend::ProfileView {
+                root: found.handle.clone(),
+                server,
+                banner: Some(format!("banner-{}", user.0)),
+                bio: Some("Writes code in the morning and bad puns after lunch.\nAsk me about the ferry timetable.".into()),
+                custom_status: None,
+                mutual,
+                roles,
+                joined,
+                note: None,
+                user: found,
+            })
+        })
+    }
+
     fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.latency().await;

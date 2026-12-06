@@ -1216,7 +1216,10 @@ impl Backend for RealBackend {
     fn set_bio(&self, bio: String) -> Fut<'_, ()> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(live.client.set_bio(Some(bio.trim()).filter(|b| !b.is_empty())).await)?;
+            sdk(live
+                .client
+                .set_bio(Some(bio.trim()).filter(|b| !b.is_empty()))
+                .await)?;
             Ok(())
         })
     }
@@ -1260,21 +1263,6 @@ impl Backend for RealBackend {
         })
     }
 
-    fn set_persona_picture(&self, pid: String, banner: bool, path: PathBuf) -> Fut<'_, ()> {
-        Box::pin(async move {
-            let live = self.live()?;
-            let (bytes, mime) = Self::read_image(&path).await?;
-            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
-            let field = if banner { "banner" } else { "avatar" };
-            Self::personas_client(&live)?
-                .update(&pid, &serde_json::json!({ field: id }))
-                .await
-                .map_err(|e| BackendError(e.to_string()))?;
-            live.reissue_personas(Some(&pid)).await;
-            Ok(())
-        })
-    }
-
     fn set_community_persona(
         &self,
         community: CommunityId,
@@ -1282,7 +1270,10 @@ impl Backend for RealBackend {
     ) -> Fut<'_, ()> {
         Box::pin(async move {
             self.live()?
-                .present(live::profiles::Place::Community(&community.0), persona.as_deref())
+                .present(
+                    live::profiles::Place::Community(&community.0),
+                    persona.as_deref(),
+                )
                 .await
         })
     }
@@ -1398,7 +1389,8 @@ impl Backend for RealBackend {
             if let Some(actor) = community.as_ref().and_then(|c| c.0.strip_prefix('@')) {
                 return live.actor_image(actor, &id).await;
             }
-            live.image(community.as_ref().map(|c| c.0.as_str()), &id).await
+            live.image(community.as_ref().map(|c| c.0.as_str()), &id)
+                .await
         })
     }
 

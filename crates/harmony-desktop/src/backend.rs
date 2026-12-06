@@ -861,10 +861,6 @@ pub trait Backend: Send + Sync + 'static {
     fn edit_persona(&self, _pid: String, _display_name: String, _bio: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Uses the image at `path` as a persona's banner (`banner`) or avatar.
-    fn set_persona_picture(&self, _pid: String, _banner: bool, _path: PathBuf) -> Fut<'_, ()> {
-        Box::pin(async { Err(BackendError("Not available here.".into())) })
-    }
     /// Presents persona `pid` in a community (`None`: the root identity).
     fn set_community_persona(
         &self,

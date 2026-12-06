@@ -1052,3 +1052,79 @@ fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
     chat.on_event(Event::MessageReplaced(m), T0);
     assert!(chat.status_notes().is_empty());
 }
+
+// ---- personas and profiles (harmony-chat §2.11) ----
+
+fn as_persona(mut u: User, pid: &str, name: &str, avatar: &str) -> User {
+    u.persona = Some(crate::backend::PersonaMark {
+        pid: pid.into(),
+        root_name: u.name.clone(),
+        root_avatar: u.avatar.clone(),
+    });
+    u.name = name.into();
+    u.avatar = Some(avatar.into());
+    u
+}
+
+#[test]
+fn a_persona_shows_only_in_the_community_that_presents_it() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.users = vec![
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+        user("bob"),
+    ];
+    chat.set_detail(detail);
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("ada")), "Ada (work)");
+    assert_eq!(chat.avatar_of(&uid("ada")), Some("pic-work"));
+    assert_eq!(chat.user_name(&uid("bob")), "bob");
+    // In another community, and at home, the account's own name shows.
+    open(&mut chat, "g2", "c3");
+    assert_eq!(chat.user_name(&uid("ada")), "ada");
+    assert_eq!(chat.avatar_of(&uid("ada")), None);
+}
+
+#[test]
+fn a_persona_shows_in_the_dm_that_presents_it() {
+    let mut chat = chat();
+    let dm = DmChannel {
+        id: ChannelId::new("d2"),
+        participants: vec![as_persona(user("cy"), "play", "Cy the bard", "pic-play")],
+        name: None,
+        unread: 0,
+        last_activity: T0,
+        my_persona: None,
+    };
+    chat.add_dm(dm);
+    chat.select_dm(&ChannelId::new("d2"));
+    assert_eq!(chat.user_name(&uid("cy")), "Cy the bard");
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("cy")), "cy");
+}
+
+#[test]
+fn pictures_of_other_servers_are_asked_of_their_own_server() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    let mut far = user("zoe");
+    far.handle = "zoe@b.test:8443".into();
+    far.avatar = Some("far-pic".into());
+    detail.users = vec![
+        far,
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+    ];
+    chat.set_detail(detail);
+    let wanted = chat.wanted_images();
+    assert!(
+        wanted.contains(&(
+            Some(CommunityId::new("@zoe@b.test:8443")),
+            "far-pic".to_owned()
+        )),
+        "{wanted:?}"
+    );
+    assert!(
+        wanted.contains(&(None, "pic-work".to_owned())),
+        "a persona picture of an account of this server: {wanted:?}"
+    );
+}
