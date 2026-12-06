@@ -120,9 +120,19 @@ pub enum Msg {
     },
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
+    /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
+    ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
+    ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
+    SetReceipts(bool),
+    /// The DM's own choice: `None` follows the setting.
+    SetDmReceipts(ChannelId, Option<bool>),
+    /// Everyone who read up to this message, in a dialog.
+    ShowReaders(MessageId),
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
+    /// `HARMONY_DESKTOP_SCREENSHOT`: the window as an image (a test hook).
+    Shot(window::Screenshot),
     // composer and messages
     Composer(text_editor::Action),
     Submit,
@@ -272,6 +282,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Who read up to a message, with the times (read receipts).
+    Readers(MessageId),
     Create(Form),
     Join(Form),
     NewChannel(CommunityId, Form),
@@ -387,6 +399,9 @@ pub struct Settings {
 }
 
 pub struct App {
+    /// Test hook: where to save a screenshot of the window after a few seconds, and the ticks
+    /// so far. The app exits after saving it.
+    shot: Option<(PathBuf, u32)>,
     pub backend: Arc<dyn Backend>,
     picker: Arc<dyn FilePicker>,
     pub screen: Screen,
@@ -458,6 +473,10 @@ impl App {
         let app = Self {
             backend: Arc::clone(&backend),
             picker,
+            shot: std::env::var("HARMONY_DESKTOP_SCREENSHOT")
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| (PathBuf::from(p), 0)),
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -619,6 +638,19 @@ impl App {
                 |b| Box::pin(async move { b.list_dms().await }),
                 Msg::DmsLoaded,
             ),
+            Effect::LoadReceipts { channel } => Task::batch([
+                self.call(
+                    {
+                        let channel = channel.clone();
+                        move |b| Box::pin(async move { b.load_read_receipts(channel).await })
+                    },
+                    move |r| Msg::ReceiptsLoaded(channel.clone(), r),
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.receipt_settings().await }),
+                    Msg::ReceiptSettingsLoaded,
+                ),
+            ]),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -1149,7 +1181,10 @@ impl App {
                     }
                 }
             }
-            Msg::RailLoaded(Err(_)) => {}
+            // Receipts are a nicety: a failure shows nothing.
+            Msg::RailLoaded(Err(_))
+            | Msg::ReceiptsLoaded(_, Err(_))
+            | Msg::ReceiptSettingsLoaded(Err(_)) => {}
             Msg::RailSaved(result) => {
                 self.rail_saving = false;
                 if let Err(e) = result {
@@ -1199,6 +1234,35 @@ impl App {
                 }
             }
             Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
+            Msg::ReceiptsLoaded(channel, Ok(list)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipts(&channel, list);
+                }
+            }
+            Msg::ReceiptSettingsLoaded(Ok(settings)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipt_settings(settings);
+                }
+            }
+            Msg::SetReceipts(send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.send = send;
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_receipts(send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::SetDmReceipts(channel, send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.set_choice(&channel, send);
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_receipts(channel, send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::ShowReaders(id) => self.dialog = Some(Dialog::Readers(id)),
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {
@@ -1379,8 +1443,38 @@ impl App {
                     )));
                 return operation::focus("composer");
             }
+            Msg::Shot(shot) => {
+                if let Some((path, _)) = self.shot.take() {
+                    let ok = image::save_buffer(
+                        &path,
+                        &shot.rgba,
+                        shot.size.width,
+                        shot.size.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .is_ok();
+                    std::process::exit(i32::from(!ok));
+                }
+            }
             Msg::Tick => {
                 self.now = now_ms();
+                if let Some((_, ticks)) = &mut self.shot {
+                    *ticks += 1;
+                    let ticks = *ticks;
+                    if ticks == 2 && std::env::var_os("HARMONY_DESKTOP_SCREENSHOT_DM").is_some() {
+                        let dm = self
+                            .chat
+                            .as_ref()
+                            .and_then(|c| c.dms.first())
+                            .map(|d| d.id.clone());
+                        if let Some(dm) = dm {
+                            return self.update(Msg::Jump(Nav::Dm(dm)));
+                        }
+                    }
+                    if ticks == 5 {
+                        return window::latest().and_then(window::screenshot).map(Msg::Shot);
+                    }
+                }
                 if let Some(chat) = &mut self.chat {
                     chat.prune_typing(self.now);
                 }

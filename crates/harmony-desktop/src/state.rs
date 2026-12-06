@@ -9,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, HostMode, Message, MessageId, MessagePage, Millis,
-    OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
+    OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef, Role, User,
+    UserId, is_placeholder,
 };
 use crate::rail::Rail;
+use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
@@ -372,6 +374,10 @@ pub enum Effect {
         channel: ChannelId,
         up_to: MessageId,
     },
+    /// Ask the host where the others stopped reading (read receipts).
+    LoadReceipts {
+        channel: ChannelId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -401,6 +407,7 @@ pub struct Chat {
     last_channel: HashMap<CommunityId, ChannelId>,
     collapsed: HashSet<CategoryId>,
     typing: Typing,
+    pub receipts: Receipts,
     last_typing_sent: Option<Millis>,
     next_local: u64,
     /// Hosts that limit this account because its home server cannot be reached.
@@ -423,6 +430,7 @@ impl Chat {
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             typing: Typing::default(),
+            receipts: Receipts::new(),
             last_typing_sent: None,
             next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
@@ -815,6 +823,9 @@ impl Chat {
                 before: None,
             });
         }
+        fx.push(Effect::LoadReceipts {
+            channel: channel.clone(),
+        });
         fx
     }
 
@@ -985,6 +996,33 @@ impl Chat {
             .toggle_reaction(id, emoji, &me)
     }
 
+    // -- read receipts --
+
+    /// What the host said about `channel` on open.
+    pub fn set_receipts(&mut self, channel: &ChannelId, list: Vec<ReadReceipt>) {
+        self.receipts.set(channel, list);
+    }
+
+    pub fn set_receipt_settings(&mut self, s: ReceiptSettings) {
+        self.receipts.set_settings(s);
+    }
+
+    /// The DM's own choice about sharing, if it has one.
+    pub fn receipt_choice(&self, channel: &ChannelId) -> Option<bool> {
+        self.receipts.choice(channel)
+    }
+
+    pub fn sends_receipts_in(&self, channel: &ChannelId) -> bool {
+        self.receipts.sends_in(channel)
+    }
+
+    /// The people to draw under each message of the open timeline of `channel`.
+    pub fn readers_under(&self, channel: &ChannelId) -> HashMap<MessageId, Vec<Reader>> {
+        self.timelines.get(channel).map_or_else(HashMap::new, |t| {
+            self.receipts.under(channel, &t.messages, &self.me.id)
+        })
+    }
+
     // -- typing --
 
     pub fn should_send_typing(&mut self, now: Millis) -> bool {
@@ -1052,6 +1090,15 @@ impl Chat {
             }
             Event::Typing { channel, user } => {
                 self.typing.seen.insert((channel, user), now);
+                vec![]
+            }
+            Event::ReadReceipt {
+                channel,
+                user,
+                up_to,
+                at,
+            } => {
+                self.receipts.apply(&channel, user, up_to, at);
                 vec![]
             }
             Event::PresenceChanged { user, presence } => {

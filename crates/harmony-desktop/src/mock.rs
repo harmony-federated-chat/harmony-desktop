@@ -1071,6 +1071,32 @@ impl Backend for MockBackend {
         })
     }
 
+    /// Demo receipts: the other members stopped at different messages near the end.
+    fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let s = self.lock();
+            let all = s.messages.get(&channel).map_or(&[][..], Vec::as_slice);
+            let members: Vec<UserId> = s
+                .members_of(&channel)
+                .into_iter()
+                .filter(|u| *u != s.me.id)
+                .collect();
+            let mut out = Vec::new();
+            for (i, user) in members.into_iter().take(9).enumerate() {
+                // Most stopped at the second to last message, a few are further ahead or behind.
+                let back = [2, 1, 1, 1, 1, 1, 1, 0, 2][i];
+                if let Some(m) = all.len().checked_sub(back + 1).and_then(|k| all.get(k)) {
+                    out.push(crate::backend::ReadReceipt {
+                        user,
+                        up_to: m.id.clone(),
+                        at: Some(m.timestamp + 20_000 * (i64::try_from(i).unwrap_or(0) + 1)),
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn mark_read(&self, channel: ChannelId, _up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();

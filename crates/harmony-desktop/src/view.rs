@@ -155,7 +155,7 @@ impl Highlighter for EmojiHighlighter {
 // ---- small pieces ----
 
 /// The picture of `user` (letters until it is loaded, or when there is none).
-fn face<'a>(
+pub(crate) fn face<'a>(
     app: &App,
     chat: &Chat,
     user: &UserId,
@@ -1218,6 +1218,9 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             }))
             .style(theme::secondary),
     );
+    if let Nav::Dm(c) = &chat.nav {
+        head = head.push(crate::view_receipts::dm_button(chat, c));
+    }
     if !is_dm {
         head = head.push(
             button(
@@ -1320,6 +1323,7 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         );
     }
     let today = crate::state::day_number(app.now, app.tz_offset_min);
+    let readers = chat.readers_under(channel);
     for item in group_messages(&tl.messages, app.tz_offset_min) {
         match item {
             Item::Day(d) => {
@@ -1340,7 +1344,15 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 );
             }
             Item::Message { index, header } => {
-                col = col.push(message(app, chat, &tl.messages[index], header, accent));
+                let m = &tl.messages[index];
+                col = col.push(message(
+                    app,
+                    chat,
+                    m,
+                    header,
+                    accent,
+                    readers.get(&m.id).map(Vec::as_slice),
+                ));
             }
         }
     }
@@ -1359,6 +1371,7 @@ fn message<'a>(
     m: &'a Message,
     header: bool,
     accent: Color,
+    readers: Option<&[crate::receipts::Reader]>,
 ) -> El<'a> {
     let hovered = app.hovered.as_ref() == Some(&m.id);
     let gutter = 56.0;
@@ -1513,6 +1526,9 @@ fn message<'a>(
             );
         }
         body = body.push(rs.wrap());
+    }
+    if let Some(readers) = readers {
+        body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
     }
 
     let left: El<'a> = if header {
@@ -1999,7 +2015,7 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
 
 // ---- dialogs ----
 
-fn modal<'a>(content: El<'a>) -> El<'a> {
+pub(crate) fn modal<'a>(content: El<'a>) -> El<'a> {
     let card = container(content).padding(24).width(420).style(theme::card);
     opaque(
         mouse_area(
@@ -2237,6 +2253,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
         Dialog::NewChannel(g, f) => {
             let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
             modal(
@@ -2820,6 +2837,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .spacing(8),
                 text("Status").font(BOLD),
                 presence.wrap(),
+                crate::view_receipts::setting(chat),
                 crate::view_account::account_extras(app),
             ]
             .spacing(14)
