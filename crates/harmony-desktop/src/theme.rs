@@ -567,7 +567,9 @@ mod tests {
 
     #[test]
     fn dark_is_the_default_and_the_mode_switches_what_t_returns() {
-        let _g = MODE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = MODE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(ThemeMode::default(), ThemeMode::Dark);
         set_mode(ThemeMode::Light);
         assert!(same(t().bg_main, resolve(&json(), "mist")));
@@ -577,7 +579,9 @@ mod tests {
 
     #[test]
     fn pale_role_colours_become_readable_on_the_light_theme() {
-        let _g = MODE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = MODE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_mode(ThemeMode::Light);
         let pale = Color::from_rgb8(190, 196, 210);
         let bg = t().bg_main;

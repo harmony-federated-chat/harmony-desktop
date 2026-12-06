@@ -47,8 +47,23 @@ pub const DARK: Tokens = Tokens {
     rail_icon_hover: c(0xf1debe),
     rail_icon_selected_bg: c(0xa5ca99),
     rail_icon_selected_fg: c(0x131418),
-    accents: [c(0xa5ca99), c(0xe3906b), c(0x8db6d0), c(0xb9a8dc), c(0xdcb55e)],
-    avatars: [c(0xa5ca99), c(0xe3906b), c(0xf1debe), c(0x8db6d0), c(0xb9a8dc), c(0xe0929c), c(0xdcb55e), c(0x7cc9b8)],
+    accents: [
+        c(0xa5ca99),
+        c(0xe3906b),
+        c(0x8db6d0),
+        c(0xb9a8dc),
+        c(0xdcb55e),
+    ],
+    avatars: [
+        c(0xa5ca99),
+        c(0xe3906b),
+        c(0xf1debe),
+        c(0x8db6d0),
+        c(0xb9a8dc),
+        c(0xe0929c),
+        c(0xdcb55e),
+        c(0x7cc9b8),
+    ],
 };
 
 pub const LIGHT: Tokens = Tokens {
@@ -93,6 +108,21 @@ pub const LIGHT: Tokens = Tokens {
     rail_icon_hover: c(0xf1debe),
     rail_icon_selected_bg: c(0xa5ca99),
     rail_icon_selected_fg: c(0x131418),
-    accents: [c(0x2c6a49), c(0xa3441f), c(0x2a6586), c(0x6a4fa3), c(0x7d5a08)],
-    avatars: [c(0xa5ca99), c(0xe3906b), c(0xf1debe), c(0x8db6d0), c(0xb9a8dc), c(0xe0929c), c(0xdcb55e), c(0x7cc9b8)],
+    accents: [
+        c(0x2c6a49),
+        c(0xa3441f),
+        c(0x2a6586),
+        c(0x6a4fa3),
+        c(0x7d5a08),
+    ],
+    avatars: [
+        c(0xa5ca99),
+        c(0xe3906b),
+        c(0xf1debe),
+        c(0x8db6d0),
+        c(0xb9a8dc),
+        c(0xe0929c),
+        c(0xdcb55e),
+        c(0x7cc9b8),
+    ],
 };

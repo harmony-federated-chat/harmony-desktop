@@ -2171,11 +2171,9 @@ fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
 fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> El<'a> {
     let name = chat.user_name(u);
     let p = chat.presence_of(u);
-    let color = chat
-        .role_color(g, u)
-        .map_or(theme::t().text, |[r, g, b]| {
-            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
-        });
+    let color = chat.role_color(g, u).map_or(theme::t().text, |[r, g, b]| {
+        theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
+    });
     let color = if p == Presence::Offline {
         color.scale_alpha(0.5)
     } else {
