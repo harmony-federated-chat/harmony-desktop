@@ -1654,7 +1654,7 @@ impl Backend for RealBackend {
                 attachments,
                 mentions: Mentions {
                     users: msg.mentions.iter().map(|u| u.0.clone()).collect(),
-                    roles: vec![],
+                    roles: msg.roles.iter().map(|r| r.0.clone()).collect(),
                     everyone: msg.everyone,
                 },
                 ..MessageDraft::default()

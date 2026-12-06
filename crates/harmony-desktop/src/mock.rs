@@ -138,7 +138,7 @@ impl State {
                 position: i32::try_from(r.rank).unwrap_or(0),
                 permissions: extra(&r.id).0,
                 hoist: r.hoisted,
-                mentionable: extra(&r.id).1,
+                mentionable: r.mentionable,
             })
             .collect();
         roles.sort_by_key(|r| std::cmp::Reverse(r.position));
@@ -781,6 +781,7 @@ impl Backend for MockBackend {
                 color: None,
                 rank: 1,
                 hoisted: false,
+                mentionable: false,
             });
             s.role_extra.insert(id.clone(), (0, false));
             Ok(id)
@@ -820,6 +821,7 @@ impl Backend for MockBackend {
                 r.name = patch.name;
                 r.color = patch.color;
                 r.hoisted = patch.hoist;
+                r.mentionable = patch.mentionable;
             }
             Ok(())
         })
@@ -1890,6 +1892,7 @@ fn admin_role(g: &CommunityId) -> Role {
         color: Some([237, 112, 112]),
         rank: 3,
         hoisted: true,
+        mentionable: false,
     }
 }
 
@@ -1901,6 +1904,7 @@ fn roles(g: &str) -> Vec<Role> {
             color: Some([237, 112, 112]),
             rank: 3,
             hoisted: true,
+            mentionable: false,
         },
         Role {
             id: RoleId::new(format!("{g}-mod")),
@@ -1908,6 +1912,7 @@ fn roles(g: &str) -> Vec<Role> {
             color: Some([96, 190, 150]),
             rank: 2,
             hoisted: true,
+            mentionable: true,
         },
         Role {
             id: RoleId::new(format!("{g}-member")),
@@ -1915,6 +1920,7 @@ fn roles(g: &str) -> Vec<Role> {
             color: Some([190, 196, 210]),
             rank: 1,
             hoisted: false,
+            mentionable: true,
         },
     ]
 }

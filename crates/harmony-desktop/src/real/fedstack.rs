@@ -30,6 +30,7 @@ fn out(channel: &ChannelId, id: &str, text: &str) -> OutgoingMessage {
         reply_to: None,
         attachments: vec![],
         mentions: vec![],
+        roles: vec![],
         everyone: false,
     }
 }

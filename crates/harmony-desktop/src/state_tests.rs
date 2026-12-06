@@ -630,6 +630,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         color: Some([1, 2, 3]),
         rank,
         hoisted,
+        mentionable: false,
     };
     let mut users = vec![user("zed"), user("amy"), user("bo"), user("cy")];
     users[3].presence = Presence::Offline; // cy is an offline admin
@@ -693,6 +694,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         color,
         rank,
         hoisted,
+        mentionable: false,
     };
     c.set_detail(CommunityDetail {
         community: Community {
@@ -1012,7 +1014,86 @@ fn mention_suggestions_come_from_the_open_community_without_me() {
         .map(|m| m.name.clone())
         .collect();
     assert_eq!(names, ["ada", "bob"]);
-    assert_eq!(c.mention_candidates("bo")[0].id, uid("bob"));
+    assert_eq!(
+        c.mention_candidates("bo")[0].kind,
+        crate::richtext::MentionKind::User(uid("bob"))
+    );
+}
+
+fn role_chat(perms: ModPerms) -> Chat {
+    let mut c = chat();
+    let mut d = c.detail(&"g1".into()).unwrap().clone();
+    let role = |id: &str, name: &str, mentionable| Role {
+        id: RoleId::new(id),
+        name: name.to_owned(),
+        color: Some([10, 20, 30]),
+        rank: 1,
+        hoisted: false,
+        mentionable,
+    };
+    d.roles = vec![role("r1", "Mods", true), role("r2", "Staff", false)];
+    d.members = vec![Member {
+        user: uid("me"),
+        roles: vec![RoleId::new("r1")],
+    }];
+    d.perms = perms;
+    c.set_detail(d);
+    open(&mut c, "g1", "c1");
+    c
+}
+
+fn offered(c: &Chat, q: &str) -> Vec<String> {
+    c.mention_candidates(q).iter().map(|m| m.name.clone()).collect()
+}
+
+#[test]
+fn mentionable_roles_are_offered_to_everyone() {
+    let c = role_chat(ModPerms::default());
+    assert_eq!(offered(&c, ""), ["ada", "bob", "Mods"]);
+    assert_eq!(offered(&c, "sta"), Vec::<String>::new());
+    assert_eq!(offered(&c, "e"), Vec::<String>::new());
+}
+
+#[test]
+fn all_roles_and_everyone_need_the_mention_everyone_permission() {
+    let c = role_chat(ModPerms {
+        mention_everyone: true,
+        ..ModPerms::default()
+    });
+    assert_eq!(offered(&c, ""), ["ada", "bob", "Mods", "Staff", "everyone"]);
+    assert_eq!(offered(&c, "e")[0], "everyone");
+}
+
+#[test]
+fn dms_have_no_roles_or_everyone() {
+    let mut c = role_chat(ModPerms::all());
+    c.nav = Nav::Dm(ChannelId::new("d1"));
+    assert_eq!(offered(&c, ""), ["ada"]);
+}
+
+#[test]
+fn sending_a_role_mention_and_editing_it_back() {
+    let mut c = role_chat(ModPerms::default());
+    let out = c.send("hi @Mods", None, vec![], T0).unwrap();
+    assert_eq!(out.content, "hi <@&r1>");
+    assert_eq!(out.roles, vec![RoleId::new("r1")]);
+    assert_eq!(c.mention_text("hi <@&r1> <@&zz>"), "hi @Mods <@&zz>");
+    let again = c.retry(&"c1".into(), &out.client_id).unwrap();
+    assert_eq!(again.roles, vec![RoleId::new("r1")]);
+    // A role the sender may not mention is left as plain text.
+    let out = c.send("@Staff", None, vec![], T0).unwrap();
+    assert_eq!(out.content, "@Staff");
+    assert!(out.roles.is_empty());
+}
+
+#[test]
+fn a_message_mentioning_a_role_i_have_counts_as_a_mention() {
+    let mut c = role_chat(ModPerms::default());
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c2", "ada", "hey <@&r1>", "m1");
+    incoming(&mut c, "c2", "ada", "hey <@&r2>", "m2");
+    let ch = c.channel(&"c2".into()).unwrap();
+    assert_eq!((ch.unread, ch.mentions), (2, 1));
 }
 
 // ---- rail folders and pictures ----

@@ -7,7 +7,7 @@
 //! Emoji are found here because the text renderer cannot be trusted to pick a colour emoji
 //! font by itself: the view draws them in the bundled font, see `crate::fonts`.
 
-use crate::backend::UserId;
+use crate::backend::{RoleId, UserId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
@@ -15,6 +15,8 @@ pub enum Token {
     Emoji(String),
     /// `<@fid>`.
     Mention(UserId),
+    /// `<@&role_id>`.
+    Role(RoleId),
     /// `@everyone`.
     Everyone,
 }
@@ -126,6 +128,17 @@ fn mention_at(chars: &[char]) -> Option<(String, usize)> {
         .then_some((fid, end + 1))
 }
 
+/// `<@&id>` at the start of `chars`: the role id and the length in chars.
+fn role_at(chars: &[char]) -> Option<(String, usize)> {
+    if chars.get(..3)? != ['<', '@', '&'] {
+        return None;
+    }
+    let end = chars.iter().position(|c| *c == '>')?;
+    let id: String = chars[3..end].iter().collect();
+    (!id.is_empty() && id.chars().count() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then_some((id, end + 1))
+}
+
 fn everyone_at(chars: &[char]) -> bool {
     let word: Vec<char> = "@everyone".chars().collect();
     chars.starts_with(&word)
@@ -162,6 +175,10 @@ fn tokenize_with(text: &str, mentions: bool) -> Vec<Token> {
             flush(&mut plain, &mut out);
             out.push(Token::Emoji(rest[..n].iter().collect()));
             i += n;
+        } else if let Some((id, n)) = role_at(rest).filter(|_| mentions) {
+            flush(&mut plain, &mut out);
+            out.push(Token::Role(RoleId::new(id)));
+            i += n;
         } else if let Some((fid, n)) = mention_at(rest).filter(|_| mentions) {
             flush(&mut plain, &mut out);
             out.push(Token::Mention(UserId::new(fid)));
@@ -192,6 +209,7 @@ pub fn emoji_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
         let len = match &t {
             Token::Text(s) | Token::Emoji(s) => s.len(),
             Token::Mention(u) => u.0.len() + 3,
+            Token::Role(r) => r.0.len() + 4,
             Token::Everyone => "@everyone".len(),
         };
         if matches!(t, Token::Emoji(_)) {
@@ -204,11 +222,48 @@ pub fn emoji_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 
 // ---- mentions ----
 
-/// A member who can be mentioned.
+/// What a mention suggestion stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionKind {
+    User(UserId),
+    Role(RoleId),
+    /// `@everyone`.
+    Everyone,
+}
+
+/// Something that can be mentioned: a member, a role or everyone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mentionable {
-    pub id: UserId,
+    pub kind: MentionKind,
     pub name: String,
+    /// The role's colour, for roles.
+    pub color: Option<[u8; 3]>,
+}
+
+impl Mentionable {
+    pub fn user(id: UserId, name: impl Into<String>) -> Self {
+        Self {
+            kind: MentionKind::User(id),
+            name: name.into(),
+            color: None,
+        }
+    }
+
+    pub fn role(id: RoleId, name: impl Into<String>, color: Option<[u8; 3]>) -> Self {
+        Self {
+            kind: MentionKind::Role(id),
+            name: name.into(),
+            color,
+        }
+    }
+
+    pub fn everyone() -> Self {
+        Self {
+            kind: MentionKind::Everyone,
+            name: "everyone".to_owned(),
+            color: None,
+        }
+    }
 }
 
 /// What the user is typing right now, if it is an `@` mention: the byte offset of the `@` in
@@ -229,28 +284,39 @@ pub fn mention_query(line_before_cursor: &str) -> Option<(usize, &str)> {
         .then_some((at, query))
 }
 
-/// Members whose name starts with (then contains) `query`, best first, at most `limit`.
+/// Mentionables whose name starts with (then contains) `query`, best first, at most `limit`.
+/// Among equal matches people come before roles; `@everyone` comes first for a typed prefix of
+/// it and last when nothing is typed.
 pub fn suggestions<'a>(
     query: &str,
     members: &'a [Mentionable],
     limit: usize,
 ) -> Vec<&'a Mentionable> {
     let q = query.to_lowercase();
-    let mut hits: Vec<(u8, &Mentionable)> = members
+    let mut hits: Vec<(u8, u8, &Mentionable)> = members
         .iter()
         .filter_map(|m| {
             let name = m.name.to_lowercase();
-            if name.starts_with(&q) {
-                Some((0, m))
+            let rank = if name.starts_with(&q) {
+                0
             } else if name.split_whitespace().any(|w| w.starts_with(&q)) {
-                Some((1, m))
+                1
+            } else if name.contains(&q) {
+                2
             } else {
-                name.contains(&q).then_some((2, m))
-            }
+                return None;
+            };
+            let kind = match m.kind {
+                MentionKind::Everyone if q.is_empty() => 3,
+                MentionKind::Everyone => 0,
+                MentionKind::User(_) => 1,
+                MentionKind::Role(_) => 2,
+            };
+            Some((rank, kind, m))
         })
         .collect();
-    hits.sort_by_key(|(rank, m)| (*rank, m.name.to_lowercase()));
-    hits.into_iter().take(limit).map(|(_, m)| m).collect()
+    hits.sort_by_key(|(rank, kind, m)| (*rank, *kind, m.name.to_lowercase()));
+    hits.into_iter().take(limit).map(|(_, _, m)| m).collect()
 }
 
 /// The result of reading a typed message for mentions.
@@ -259,13 +325,17 @@ pub struct Resolved {
     /// The text with `@Name` replaced by `<@fid>`.
     pub text: String,
     pub users: Vec<UserId>,
+    pub roles: Vec<RoleId>,
     pub everyone: bool,
 }
 
-/// Replaces `@Name` (a member's name, longest match first, not followed by a letter) by
-/// `<@fid>` and collects the mentioned users. `@everyone` is kept as it is.
+/// Replaces `@Name` (a member's or role's name, longest match first, not followed by a letter)
+/// by `<@fid>` or `<@&role_id>` and collects who is mentioned. `@everyone` is kept as it is.
 pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
-    let mut by_len: Vec<&Mentionable> = members.iter().filter(|m| !m.name.is_empty()).collect();
+    let mut by_len: Vec<&Mentionable> = members
+        .iter()
+        .filter(|m| !m.name.is_empty() && m.kind != MentionKind::Everyone)
+        .collect();
     by_len.sort_by_key(|m| std::cmp::Reverse(m.name.chars().count()));
     let chars: Vec<char> = text.chars().collect();
     // Code is literal (chat spec §2.9.6.3): no mentions are made inside it.
@@ -298,11 +368,20 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
                     .then_some((*m, end))
             });
             if let Some((m, end)) = found {
-                out.text.push_str("<@");
-                out.text.push_str(&m.id.0);
-                out.text.push('>');
-                if !out.users.contains(&m.id) {
-                    out.users.push(m.id.clone());
+                match &m.kind {
+                    MentionKind::User(id) => {
+                        out.text.push_str(&format!("<@{}>", id.0));
+                        if !out.users.contains(id) {
+                            out.users.push(id.clone());
+                        }
+                    }
+                    MentionKind::Role(id) => {
+                        out.text.push_str(&format!("<@&{}>", id.0));
+                        if !out.roles.contains(id) {
+                            out.roles.push(id.clone());
+                        }
+                    }
+                    MentionKind::Everyone => {}
                 }
                 i = end;
                 continue;
@@ -315,27 +394,40 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
 }
 
 /// The inverse of [`resolve`], for editing: `<@fid>` becomes `@Name` where the name is known.
-pub fn to_display(text: &str, name_of: impl Fn(&UserId) -> Option<String>) -> String {
+pub fn to_display(
+    text: &str,
+    name_of: impl Fn(&UserId) -> Option<String>,
+    role_name_of: impl Fn(&RoleId) -> Option<String>,
+) -> String {
     tokenize(text)
         .into_iter()
         .map(|t| match t {
             Token::Text(s) | Token::Emoji(s) => s,
             Token::Mention(u) => name_of(&u).map_or_else(|| format!("<@{u}>"), |n| format!("@{n}")),
+            Token::Role(r) => {
+                role_name_of(&r).map_or_else(|| format!("<@&{r}>"), |n| format!("@{n}"))
+            }
             Token::Everyone => "@everyone".to_owned(),
         })
         .collect()
 }
 
-/// Whether `text` mentions `me` (by `<@fid>`, or `@everyone` when `everyone` counts).
-pub fn mentions_user(text: &str, me: &UserId) -> bool {
+/// Whether `text` mentions `me`: by `<@fid>`, by `@everyone`, or by a role in `my_roles`.
+pub fn mentions_user(text: &str, me: &UserId, my_roles: &[RoleId]) -> bool {
     let m = harmony_markdown::parse(text).mentions();
-    m.everyone || m.users.contains(&me.0)
+    m.everyone
+        || m.users.contains(&me.0)
+        || m.roles.iter().any(|r| my_roles.iter().any(|mine| &mine.0 == r))
 }
 
-/// The users and `@everyone` a text already mentions with `<@fid>`.
-pub fn mentions_in(text: &str) -> (Vec<UserId>, bool) {
+/// The users, roles and `@everyone` a text already mentions with `<@fid>` and `<@&id>`.
+pub fn mentions_in(text: &str) -> (Vec<UserId>, Vec<RoleId>, bool) {
     let m = harmony_markdown::parse(text).mentions();
-    (m.users.into_iter().map(UserId::new).collect(), m.everyone)
+    (
+        m.users.into_iter().map(UserId::new).collect(),
+        m.roles.into_iter().map(RoleId::new).collect(),
+        m.everyone,
+    )
 }
 
 #[cfg(test)]
@@ -344,18 +436,9 @@ mod tests {
 
     fn people() -> Vec<Mentionable> {
         vec![
-            Mentionable {
-                id: UserId::new("ada@x.org"),
-                name: "Ada".into(),
-            },
-            Mentionable {
-                id: UserId::new("adam@x.org"),
-                name: "Adam Smith".into(),
-            },
-            Mentionable {
-                id: UserId::new("bob@x.org"),
-                name: "Bob".into(),
-            },
+            Mentionable::user(UserId::new("ada@x.org"), "Ada"),
+            Mentionable::user(UserId::new("adam@x.org"), "Adam Smith"),
+            Mentionable::user(UserId::new("bob@x.org"), "Bob"),
         ]
     }
 
@@ -428,10 +511,18 @@ mod tests {
 
     #[test]
     fn display_form_round_trips() {
-        let names = |u: &UserId| people().iter().find(|m| &m.id == u).map(|m| m.name.clone());
+        let names = |u: &UserId| {
+            people()
+                .iter()
+                .find(|m| m.kind == MentionKind::User(u.clone()))
+                .map(|m| m.name.clone())
+        };
         let r = resolve("hi @Bob", &people());
-        assert_eq!(to_display(&r.text, names), "hi @Bob");
-        assert_eq!(to_display("<@who@x.org>", |_| None), "<@who@x.org>");
+        assert_eq!(to_display(&r.text, names, |_| None), "hi @Bob");
+        assert_eq!(
+            to_display("<@who@x.org>", |_| None, |_| None),
+            "<@who@x.org>"
+        );
     }
 
     #[test]
@@ -457,8 +548,8 @@ mod tests {
     #[test]
     fn code_is_not_a_mention() {
         let me = UserId::new("ada@x.org");
-        assert!(!mentions_user("`<@ada@x.org>`", &me));
-        assert!(!mentions_user("```\n@everyone\n```", &me));
+        assert!(!mentions_user("`<@ada@x.org>`", &me, &[]));
+        assert!(!mentions_user("```\n@everyone\n```", &me, &[]));
         assert_eq!(
             mentions_in("a `<@b@x.org>` <@c@x.org>").0,
             [UserId::new("c@x.org")]
@@ -485,8 +576,106 @@ mod tests {
     #[test]
     fn mentioning_me_includes_everyone() {
         let me = UserId::new("ada@x.org");
-        assert!(mentions_user("hi <@ada@x.org>", &me));
-        assert!(mentions_user("@everyone look", &me));
-        assert!(!mentions_user("hi <@bob@x.org>", &me));
+        assert!(mentions_user("hi <@ada@x.org>", &me, &[]));
+        assert!(mentions_user("@everyone look", &me, &[]));
+        assert!(!mentions_user("hi <@bob@x.org>", &me, &[]));
+    }
+
+    fn with_roles() -> Vec<Mentionable> {
+        let mut v = people();
+        v.push(Mentionable::role(RoleId::new("r1"), "Mods", Some([1, 2, 3])));
+        v.push(Mentionable::role(RoleId::new("r2"), "Mods Extra", None));
+        v.push(Mentionable::role(RoleId::new("r3"), "Bobcats", None));
+        v.push(Mentionable::everyone());
+        v
+    }
+
+    fn names<'a>(v: &[&'a Mentionable]) -> Vec<&'a str> {
+        v.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    #[test]
+    fn suggestions_include_roles_after_people_and_everyone_first_for_e() {
+        let all = with_roles();
+        // People first, then roles, @everyone last when nothing is typed yet.
+        assert_eq!(
+            names(&suggestions("", &all, 8)),
+            ["Ada", "Adam Smith", "Bob", "Bobcats", "Mods", "Mods Extra", "everyone"]
+        );
+        assert_eq!(names(&suggestions("mod", &all, 8)), ["Mods", "Mods Extra"]);
+        assert_eq!(names(&suggestions("bo", &all, 8)), ["Bob", "Bobcats"]);
+        // The limit counts roles too.
+        assert_eq!(suggestions("", &all, 3).len(), 3);
+        let mut with_eve = all.clone();
+        with_eve.push(Mentionable::user(UserId::new("eve@x.org"), "Eve"));
+        assert_eq!(suggestions("e", &with_eve, 8)[0].kind, MentionKind::Everyone);
+        assert_eq!(suggestions("every", &with_eve, 8)[0].kind, MentionKind::Everyone);
+    }
+
+    #[test]
+    fn a_role_resolves_to_its_id_and_the_longest_match_wins_across_kinds() {
+        let all = with_roles();
+        let r = resolve("hi @Mods, @Mods Extra and @Bobcats @Bob @Bobcatsx", &all);
+        assert_eq!(
+            r.text,
+            "hi <@&r1>, <@&r2> and <@&r3> <@bob@x.org> @Bobcatsx"
+        );
+        assert_eq!(
+            r.roles,
+            vec![RoleId::new("r1"), RoleId::new("r2"), RoleId::new("r3")]
+        );
+        assert_eq!(r.users, vec![UserId::new("bob@x.org")]);
+        assert!(!r.everyone);
+        // A user named like a role prefix: the longer one is taken.
+        let mut shared = people();
+        shared.push(Mentionable::role(RoleId::new("r9"), "Bob Squad", None));
+        let r = resolve("@Bob Squad @Bob", &shared);
+        assert_eq!(r.text, "<@&r9> <@bob@x.org>");
+    }
+
+    #[test]
+    fn roles_in_code_stay_literal() {
+        let r = resolve("`@Mods` @Mods
+```
+@Mods
+```", &with_roles());
+        assert_eq!(r.text, "`@Mods` <@&r1>
+```
+@Mods
+```");
+        assert_eq!(r.roles, vec![RoleId::new("r1")]);
+        assert!(mentions_in("`<@&r1>`").1.is_empty());
+        assert_eq!(mentions_in("<@&r1> <@&r1>").1, [RoleId::new("r1")]);
+    }
+
+    #[test]
+    fn role_tokens_and_display_form() {
+        assert_eq!(
+            tokenize("a <@&r1>!"),
+            vec![
+                Token::Text("a ".into()),
+                Token::Role(RoleId::new("r1")),
+                Token::Text("!".into())
+            ]
+        );
+        let shown = to_display(
+            "<@&r1> <@&gone>",
+            |_| None,
+            |r| (r.0 == "r1").then(|| "Mods".to_owned()),
+        );
+        assert_eq!(shown, "@Mods <@&gone>");
+        let s = "x<@&r1>👍";
+        let r = emoji_ranges(s);
+        assert_eq!(&s[r[0].clone()], "👍");
+    }
+
+    #[test]
+    fn a_role_i_have_mentions_me() {
+        let me = UserId::new("ada@x.org");
+        let mine = [RoleId::new("r1")];
+        assert!(mentions_user("hey <@&r1>", &me, &mine));
+        assert!(!mentions_user("hey <@&r2>", &me, &mine));
+        assert!(!mentions_user("hey `<@&r1>`", &me, &mine));
+        assert!(!mentions_user("hey <@&r1>", &me, &[]));
     }
 }
