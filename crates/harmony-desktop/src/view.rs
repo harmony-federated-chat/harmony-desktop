@@ -1057,11 +1057,7 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
             .height(Length::Fill)
             .into();
     };
-    let header = row![
-        text(detail.community.name.as_str())
-            .size(15)
-            .font(BOLD)
-            .width(Length::Fill),
+    let actions = row![
         button(text("Settings").size(12))
             .padding([3, 8])
             .on_press(Msg::OpenDialog(Dialog::CommunitySettings(
@@ -1084,6 +1080,15 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
     }))
     .spacing(4)
     .align_y(Alignment::Center);
+    // The name gets its own line so long names aren't squeezed by the buttons.
+    let header = column![
+        text(detail.community.name.as_str())
+            .size(15)
+            .font(BOLD)
+            .width(Length::Fill),
+        actions,
+    ]
+    .spacing(6);
     let mut col = Column::new().spacing(1).padding([0, 8]);
     for cat in &detail.categories {
         let collapsed = chat.is_collapsed(&cat.id);
