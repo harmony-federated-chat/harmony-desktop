@@ -274,6 +274,7 @@ pub fn detail_as(
             .and_then(|m| m.persona.as_ref())
             .map(|c| c.statement().pid().to_string()),
         perms: perms(view),
+        expressions: crate::backend::Expressions::default(),
     }
 }
 
@@ -281,6 +282,8 @@ const MANAGE_MESSAGES: u64 = 1 << 7;
 const MANAGE_CHANNELS: u64 = 1 << 8;
 const MANAGE_ROLES: u64 = 1 << 9;
 const MANAGE_COMMUNITY: u64 = 1 << 11;
+const MANAGE_EXPRESSIONS: u64 = 1 << 24;
+const PIN_MESSAGES: u64 = 1 << 25;
 const KICK_MEMBERS: u64 = 1 << 12;
 const BAN_MEMBERS: u64 = 1 << 13;
 const MODERATE_REPORTS: u64 = 1 << 16;
@@ -314,6 +317,9 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         ban: has(BAN_MEMBERS),
         manage_roles: has(MANAGE_ROLES),
         bypass_slowmode: has(MANAGE_MESSAGES) || has(MANAGE_CHANNELS),
+        manage_expressions: has(MANAGE_EXPRESSIONS),
+        // Moderators who can delete messages may pin them too (spec §2.17).
+        pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
     }
 }
 
@@ -467,6 +473,10 @@ pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Messag
         reactions: reactions(&m.reactions, me),
         attachments,
         delivery,
+        sticker: match &m.content {
+            sdk::MessageContent::Ready(b) => b.sticker.clone(),
+            _ => None,
+        },
     }
 }
 
@@ -755,6 +765,7 @@ mod tests {
             mentions: Mentions::default(),
             silent: false,
             verification: Verification::CurrentVerified,
+            sticker: None,
         })
     }
 

@@ -92,6 +92,8 @@ struct State {
     rng: Rng,
     audit: Vec<crate::backend::AuditItem>,
     reports: Vec<crate::backend::ReportItem>,
+    /// Pinned messages by channel, newest pin first.
+    pins: HashMap<ChannelId, Vec<crate::backend::Pin>>,
     rules: Vec<crate::backend::RuleSpec>,
     /// Permissions and the mentionable flag of roles that were edited; other roles have the
     /// defaults of [`default_role_bits`].
@@ -244,6 +246,7 @@ impl State {
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sent,
+            sticker: None,
         };
         self.messages
             .entry(channel.clone())
@@ -1378,6 +1381,7 @@ impl Backend for MockBackend {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: Delivery::Sent,
+                sticker: None,
             });
             s.dms.push(dm.clone());
             Ok(dm)
@@ -1435,6 +1439,7 @@ impl Backend for MockBackend {
                 reactions: vec![],
                 attachments: msg.attachments,
                 delivery: Delivery::Sent,
+                sticker: None,
             };
             s.messages
                 .entry(msg.channel.clone())
@@ -1493,6 +1498,152 @@ impl Backend for MockBackend {
             self.latency().await;
             if let Some(v) = self.lock().messages.get_mut(&channel) {
                 v.retain(|m| m.id != id);
+            }
+            Ok(())
+        })
+    }
+
+    fn create_emoji(
+        &self,
+        community: CommunityId,
+        name: String,
+        path: PathBuf,
+    ) -> Fut<'_, crate::backend::CustomEmoji> {
+        Box::pin(async move {
+            self.latency().await;
+            check_image(&path)?;
+            let mut s = self.lock();
+            let id = s.id("emoji");
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            if d.expressions.emoji.iter().any(|e| e.name == name) {
+                return Err(BackendError("That name is already in use.".into()));
+            }
+            let e = crate::backend::CustomEmoji { id, name, animated: false };
+            d.expressions.emoji.push(e.clone());
+            Ok(e)
+        })
+    }
+
+    fn rename_emoji(&self, community: CommunityId, id: String, name: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let d = s.communities.iter_mut().find(|d| d.community.id == community);
+            if let Some(e) = d.and_then(|d| d.expressions.emoji.iter_mut().find(|e| e.id == id)) {
+                e.name = name;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_emoji(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+                d.expressions.emoji.retain(|e| e.id != id);
+            }
+            Ok(())
+        })
+    }
+
+    fn create_sticker(
+        &self,
+        community: CommunityId,
+        name: String,
+        description: String,
+        path: PathBuf,
+    ) -> Fut<'_, crate::backend::Sticker> {
+        Box::pin(async move {
+            self.latency().await;
+            check_image(&path)?;
+            let mut s = self.lock();
+            let id = s.id("sticker");
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            let st = crate::backend::Sticker { id, name, description, animated: false };
+            d.expressions.stickers.push(st.clone());
+            Ok(st)
+        })
+    }
+
+    fn update_sticker(
+        &self,
+        community: CommunityId,
+        id: String,
+        name: String,
+        description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let d = s.communities.iter_mut().find(|d| d.community.id == community);
+            if let Some(x) = d.and_then(|d| d.expressions.stickers.iter_mut().find(|e| e.id == id)) {
+                x.name = name;
+                x.description = description;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_sticker(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+                d.expressions.stickers.retain(|e| e.id != id);
+            }
+            Ok(())
+        })
+    }
+
+    fn send_sticker(
+        &self,
+        channel: ChannelId,
+        _client_id: MessageId,
+        sticker: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let m = Message {
+                id: MessageId::new(s.id("m")),
+                channel: channel.clone(),
+                author: s.me.id.clone(),
+                content: String::new(),
+                timestamp: now_ms(),
+                edited: false,
+                reply_to: None,
+                reactions: vec![],
+                attachments: vec![],
+                delivery: Delivery::Sent,
+                sticker: Some(sticker),
+            };
+            s.messages.entry(channel).or_default().push(m.clone());
+            Ok(m)
+        })
+    }
+
+    fn pins(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::Pin>> {
+        Box::pin(async move { Ok(self.lock().pins.get(&channel).cloned().unwrap_or_default()) })
+    }
+
+    fn set_pinned(&self, channel: ChannelId, id: MessageId, pinned: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let me = s.me.id.clone();
+            let found = s
+                .messages
+                .get(&channel)
+                .and_then(|v| v.iter().find(|m| m.id == id))
+                .cloned();
+            let list = s.pins.entry(channel).or_default();
+            list.retain(|p| p.message.id != id);
+            if let (true, Some(message)) = (pinned, found) {
+                list.insert(0, crate::backend::Pin { message, pinned_by: me, pinned_at: now_ms() });
             }
             Ok(())
         })
@@ -1679,6 +1830,7 @@ impl Backend for MockBackend {
                 users: vec![me],
                 perms: ModPerms::all(),
                 my_persona: None,
+                expressions: crate::backend::Expressions::default(),
             };
             s.communities.push(detail);
             Ok(community)
@@ -2041,6 +2193,7 @@ fn seed(now: Millis) -> State {
         // HARMONY_MOCK_SIGNED_IN=1 skips the login screen (handy for screenshots and tests).
         audit: demo_audit(now),
         reports: demo_reports(now),
+        pins: HashMap::new(),
         rules: vec![],
         role_extra: HashMap::new(),
         signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
@@ -2150,6 +2303,7 @@ fn seed(now: Millis) -> State {
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
             perms: ModPerms::all(),
             my_persona: None,
+            expressions: crate::backend::Expressions::default(),
         }
     };
     for spec in &specs {
@@ -2253,6 +2407,7 @@ fn seed(now: Millis) -> State {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: Delivery::Sent,
+                sticker: None,
             });
         }
         if id == "dm-ada" {
@@ -2274,6 +2429,7 @@ fn seed(now: Millis) -> State {
                     reactions: vec![],
                     attachments: vec![],
                     delivery: Delivery::Sent,
+                    sticker: None,
                 });
             }
         }
@@ -2377,6 +2533,7 @@ fn showcase(s: &mut State, now: Millis) {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        sticker: None,
     };
     let mut a = mk(
         0,
@@ -2428,7 +2585,55 @@ fn showcase(s: &mut State, now: Millis) {
     thanks.timestamp = notes[4].timestamp + MIN;
     s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
     s.messages.entry(ch.clone()).or_default().extend(notes);
-    s.messages.entry(ch).or_default().push(thanks);
+    s.messages.entry(ch.clone()).or_default().push(thanks);
+    seed_expressions(s, &ch, now);
+}
+
+/// Custom emoji, a sticker, emoji-only messages and two pins for the first community.
+fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
+    use crate::backend::{CustomEmoji, Pin, Sticker};
+    if let Some(d) = s.communities.first_mut() {
+        d.expressions.emoji = vec![
+            CustomEmoji { id: "emojiparty".into(), name: "party_parrot".into(), animated: true },
+            CustomEmoji { id: "emojicat".into(), name: "blob_cat".into(), animated: false },
+            CustomEmoji { id: "emojiship".into(), name: "ship_it".into(), animated: false },
+        ];
+        d.expressions.stickers = vec![
+            Sticker { id: "sticker-wave".into(), name: "wave".into(), description: "A friendly wave".into(), animated: false },
+            Sticker { id: "sticker-cheers".into(), name: "cheers".into(), description: "Raising a glass".into(), animated: false },
+        ];
+    }
+    let mk = |i: usize, author: &str, content: &str| Message {
+        id: MessageId::new(format!("{ch}-expr{i}")),
+        channel: ch.clone(),
+        author: UserId::new(author),
+        content: content.to_owned(),
+        timestamp: now - 8 * MIN + i as Millis * 30_000,
+        edited: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+        delivery: Delivery::Sent,
+        sticker: None,
+    };
+    let mut a = mk(0, "u-ada", "Shipped it <:ship_it:emojiship> and the cat approves <:blob_cat:emojicat>, see the notes above");
+    a.reactions = vec![Reaction {
+        emoji: "<:party_parrot:emojiparty>".to_owned(),
+        users: vec![UserId::new("u-bob"), UserId::new("u-grace")],
+    }];
+    let b = mk(1, "u-bob", "<:party_parrot:emojiparty> <:party_parrot:emojiparty> <:blob_cat:emojicat>");
+    let mut c = mk(2, "u-grace", "");
+    c.sticker = Some("sticker-wave".into());
+    let pins = [&a, &c]
+        .iter()
+        .map(|m| Pin {
+            message: (*m).clone(),
+            pinned_by: UserId::new("u-ada"),
+            pinned_at: now - 5 * MIN,
+        })
+        .collect();
+    s.pins.insert(ch.clone(), pins);
+    s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
 }
 
 /// Generates a few days of history for a channel, oldest first.
@@ -2466,6 +2671,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sent,
+            sticker: None,
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);

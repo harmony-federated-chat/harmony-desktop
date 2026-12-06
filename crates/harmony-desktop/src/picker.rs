@@ -37,6 +37,10 @@ pub type PickFut<T> = BoxFuture<'static, Result<T, PickError>>;
 pub trait FilePicker: Send + Sync {
     /// One picture (PNG, JPEG or WebP).
     fn pick_image(&self) -> PickFut<Option<PathBuf>>;
+    /// The picture of an emoji or sticker (PNG, GIF or WebP).
+    fn pick_expression(&self) -> PickFut<Option<PathBuf>> {
+        self.pick_image()
+    }
     /// Any number of files of any kind.
     fn pick_files(&self) -> PickFut<Vec<PathBuf>>;
     /// Where to save a file, starting in `dir` with the name `name`.
@@ -220,6 +224,18 @@ impl FilePicker for PortalPicker {
             let file = rfd::AsyncFileDialog::new()
                 .set_title("Choose a picture")
                 .add_filter("Pictures", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+                .await;
+            Ok(file.map(|f| f.path().to_path_buf()))
+        })
+    }
+
+    fn pick_expression(&self) -> PickFut<Option<PathBuf>> {
+        Box::pin(async {
+            require_portal()?;
+            let file = rfd::AsyncFileDialog::new()
+                .set_title("Choose a picture for the emoji or sticker")
+                .add_filter("Pictures", &["png", "gif", "webp"])
                 .pick_file()
                 .await;
             Ok(file.map(|f| f.path().to_path_buf()))

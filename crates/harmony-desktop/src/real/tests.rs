@@ -1608,3 +1608,112 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
             .is_err()
     );
 }
+
+/// Custom emoji, stickers and pins through the backend trait: the owner makes them, a member
+/// sees them in the community detail, uses them and cannot change them.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_stickers_and_pins_work_through_the_backend() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let channel = general(&alice.backend.community_detail(club.id.clone()).await.unwrap());
+    let link = alice.backend.create_invite(club.id.clone()).await.unwrap().code;
+    bob.backend.accept_invite(link).await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("party.png");
+    let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([200, 20, 20, 255]));
+    img.save(&path).unwrap();
+
+    let a = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(a.perms.manage_expressions && a.perms.pin_messages);
+    let b = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(!b.perms.manage_expressions && !b.perms.pin_messages);
+    assert!(
+        bob.backend
+            .create_emoji(club.id.clone(), "mine".into(), path.clone())
+            .await
+            .is_err()
+    );
+
+    let emoji = alice
+        .backend
+        .create_emoji(club.id.clone(), "party".into(), path.clone())
+        .await
+        .unwrap();
+    let sticker = alice
+        .backend
+        .create_sticker(club.id.clone(), "hello".into(), "Hi there".into(), path)
+        .await
+        .unwrap();
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(seen.expressions.emoji, vec![emoji.clone()]);
+    assert_eq!(seen.expressions.stickers, vec![sticker.clone()]);
+    let picture = bob
+        .backend
+        .load_image(Some(club.id.clone()), emoji.id.clone())
+        .await
+        .unwrap();
+    assert!(!picture.is_empty());
+
+    // Text, reaction and sticker.
+    let text = format!("hi {}", emoji.token());
+    let sent = alice
+        .backend
+        .send_message(outgoing(&channel, &text, 1))
+        .await
+        .unwrap();
+    bob.backend
+        .set_reaction(channel.clone(), sent.id.clone(), emoji.token(), true)
+        .await
+        .unwrap();
+    let st = alice
+        .backend
+        .send_sticker(channel.clone(), MessageId::new("local-2"), sticker.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(st.sticker.as_deref(), Some(sticker.id.as_str()));
+
+    // Pins: the owner pins, the member sees it and cannot pin.
+    alice
+        .backend
+        .set_pinned(channel.clone(), sent.id.clone(), true)
+        .await
+        .unwrap();
+    let pins = bob.backend.pins(channel.clone()).await.unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].message.content, text);
+    assert!(
+        bob.backend
+            .set_pinned(channel.clone(), st.id.clone(), true)
+            .await
+            .is_err()
+    );
+    alice
+        .backend
+        .set_pinned(channel.clone(), sent.id.clone(), false)
+        .await
+        .unwrap();
+    assert!(bob.backend.pins(channel).await.unwrap().is_empty());
+
+    alice
+        .backend
+        .delete_emoji(club.id.clone(), emoji.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .expressions
+            .emoji
+            .is_empty()
+    );
+}

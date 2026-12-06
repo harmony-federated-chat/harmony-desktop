@@ -29,11 +29,15 @@ pub enum MdLink {
     Url(String),
     /// The spoiler with this number in the message (in reading order).
     Spoiler(usize),
+    /// A marker where a custom emoji (by id) is drawn as a picture; not clickable.
+    Emoji(String),
 }
 
 /// What the renderer needs to know about the message and the viewer.
 pub struct Ctx<'c> {
     pub chat: &'c Chat,
+    /// The loaded pictures, for custom emoji.
+    pub images: &'c crate::images::ImageCache,
     pub message: &'c MessageId,
     pub revealed: &'c HashSet<(MessageId, usize)>,
     pub size: f32,
@@ -78,7 +82,13 @@ impl Style {
 pub fn render(ctx: &Ctx<'_>, content: &str) -> El<'static> {
     let doc = harmony_markdown::parse(content);
     let mut spoilers = 0;
-    blocks(ctx, &doc.blocks, &mut spoilers, ctx.size)
+    // A message of nothing but emoji shows them big.
+    let size = if emoji_only(&doc.blocks) {
+        ctx.size * 2.4
+    } else {
+        ctx.size
+    };
+    blocks(ctx, &doc.blocks, &mut spoilers, size)
 }
 
 fn click(message: &MessageId) -> impl Fn(MdLink) -> Msg + 'static {
@@ -86,6 +96,7 @@ fn click(message: &MessageId) -> impl Fn(MdLink) -> Msg + 'static {
     move |l| match l {
         MdLink::Url(u) => Msg::OpenLink(u),
         MdLink::Spoiler(i) => Msg::RevealSpoiler(message.clone(), i),
+        MdLink::Emoji(_) => Msg::Hover(None),
     }
 }
 
@@ -188,10 +199,98 @@ fn paragraph(
     };
     let mut spans = vec![];
     inlines(ctx, content, style, spoilers, &mut spans);
+    if spans
+        .iter()
+        .any(|s| matches!(s.link, Some(MdLink::Emoji(_))))
+    {
+        return flow(ctx, spans, size);
+    }
     rich_text::<MdLink, Msg, _, _>(spans)
         .size(size)
         .on_link_click(click(ctx.message))
         .into()
+}
+
+/// Whether the document is one paragraph of emoji, Unicode or custom, and white space.
+fn emoji_only(bs: &[Block]) -> bool {
+    let [Block::Paragraph(c)] = bs else {
+        return false;
+    };
+    let mut any = false;
+    for n in c {
+        match n {
+            Inline::Emoji { .. } => any = true,
+            Inline::Text(t) => {
+                for tok in richtext::split_emoji(t) {
+                    match tok {
+                        Token::Emoji(_) => any = true,
+                        Token::Text(s) if s.trim().is_empty() => {}
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    any
+}
+
+/// A paragraph with custom emoji pictures in it: words and pictures in a wrapping row, line by
+/// line (a picture cannot sit inside one run of text). Words keep their style.
+fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
+    let mut lines: Vec<Vec<El<'static>>> = vec![vec![]];
+    let mut word: Vec<Sp> = vec![];
+    let flush = |word: &mut Vec<Sp>, line: &mut Vec<El<'static>>| {
+        if !word.is_empty() {
+            line.push(
+                rich_text::<MdLink, Msg, _, _>(std::mem::take(word))
+                    .size(size)
+                    .on_link_click(click(ctx.message))
+                    .into(),
+            );
+        }
+    };
+    for sp in spans {
+        if let Some(MdLink::Emoji(id)) = &sp.link {
+            let line = lines.last_mut().expect("a line");
+            flush(&mut word, line);
+            line.push(emoji_picture(ctx, id, size));
+            continue;
+        }
+        for piece in sp.text.split_inclusive(char::is_whitespace) {
+            let mut s = sp.clone();
+            s.text = piece.to_owned().into();
+            word.push(s);
+            if piece.ends_with('\n') {
+                flush(&mut word, lines.last_mut().expect("a line"));
+                lines.push(vec![]);
+            } else if piece.ends_with(char::is_whitespace) {
+                flush(&mut word, lines.last_mut().expect("a line"));
+            }
+        }
+    }
+    flush(&mut word, lines.last_mut().expect("a line"));
+    let mut col = Column::new();
+    for l in lines {
+        col = col.push(row(l).wrap());
+    }
+    col.into()
+}
+
+/// A custom emoji at about the height of the text.
+fn emoji_picture(ctx: &Ctx<'_>, id: &str, size: f32) -> El<'static> {
+    let px = size * 1.4;
+    match ctx.images.get(id) {
+        Some(h) => iced::widget::image(h.clone())
+            .width(px)
+            .height(px)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        None => container(text("").size(size))
+            .width(px)
+            .height(px)
+            .into(),
+    }
 }
 
 fn inlines(ctx: &Ctx<'_>, nodes: &[Inline], style: Style, spoilers: &mut usize, out: &mut Vec<Sp>) {
@@ -386,7 +485,14 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
                 .map_or_else(|| "channel".to_owned(), |c| c.name.clone());
             out.push(chip(format!("#{name}"), false));
         }
-        Inline::Emoji { name, .. } => out.push(styled(format!(":{name}:"), style)),
+        Inline::Emoji { name, id } => {
+            // Only the emoji of this community have a picture; others stay `:name:`.
+            if style.hidden.is_none() && ctx.chat.custom_emoji(id).is_some() {
+                out.push(span("\u{FFFC}").link(MdLink::Emoji(id.clone())));
+            } else {
+                out.push(styled(format!(":{name}:"), style));
+            }
+        }
     }
 }
 
@@ -515,6 +621,7 @@ mod tests {
         let message = MessageId::new("m1");
         let ctx = Ctx {
             chat: &chat,
+            images: &crate::images::ImageCache::default(),
             message: &message,
             revealed,
             size: 14.0,

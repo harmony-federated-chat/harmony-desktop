@@ -26,6 +26,8 @@ pub enum ModTab {
     Rules,
     Channels,
     Roles,
+    /// Custom emoji and stickers (harmony-chat §2.16).
+    Expressions,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -47,6 +49,8 @@ pub struct ModState {
     pub slow: HashMap<ChannelId, String>,
     /// The Roles tab, once loaded.
     pub roles: Option<crate::roles::RolesTab>,
+    /// The Emoji & stickers tab.
+    pub expr: crate::expressions::ExprTab,
     pub busy: bool,
     pub notice: Option<String>,
 }
@@ -67,6 +71,7 @@ impl ModState {
             new_flag: true,
             slow: HashMap::new(),
             roles: None,
+            expr: crate::expressions::ExprTab::default(),
             busy: false,
             notice: None,
         }
@@ -155,6 +160,8 @@ impl App {
             ),
             ModTab::Channels => Task::none(),
             ModTab::Roles => self.load_roles(c),
+            // The lists come with the community.
+            ModTab::Expressions => self.run_effects(vec![crate::state::Effect::LoadCommunity(c)]),
         }
     }
 
@@ -173,8 +180,10 @@ impl App {
                 ModTab::Audit
             } else if perms.manage_community {
                 ModTab::Rules
-            } else {
+            } else if perms.manage_roles {
                 ModTab::Roles
+            } else {
+                ModTab::Expressions
             };
             self.moderation = Some(ModState::new(c, tab));
             return self.load_mod_tab();

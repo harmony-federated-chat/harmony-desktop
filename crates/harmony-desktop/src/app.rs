@@ -235,6 +235,8 @@ pub enum Msg {
     Automation(crate::automation::AutomationMsg),
     /// The moderation screen of a community.
     Moderation(crate::moderation::ModMsg),
+    /// Custom emoji, stickers and pins.
+    Expr(crate::expressions::ExprMsg),
     /// The role checklist on a profile.
     MemberRoles(crate::roles::MemberRolesMsg),
     /// Device approval: new-sign-in notices, the waiting screen.
@@ -479,7 +481,7 @@ pub struct Settings {
 
 pub struct App {
     pub backend: Arc<dyn Backend>,
-    picker: Arc<dyn FilePicker>,
+    pub(crate) picker: Arc<dyn FilePicker>,
     pub screen: Screen,
     pub chat: Option<Chat>,
     pub now: Millis,
@@ -503,6 +505,10 @@ pub struct App {
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
     pub moderation: Option<crate::moderation::ModState>,
+    /// The emoji picker, when open.
+    pub emoji_picker: Option<crate::expressions::Picker>,
+    /// Whether the panel of pinned messages is open.
+    pub pins_open: bool,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
     /// the first community once, for screenshots in a virtual display.
     demo_moderation: Option<crate::moderation::ModTab>,
@@ -587,6 +593,8 @@ impl App {
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
             moderation: None,
+            emoji_picker: None,
+            pins_open: false,
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
                 .and_then(|v| match v.as_str() {
@@ -594,6 +602,7 @@ impl App {
                     "audit" => Some(crate::moderation::ModTab::Audit),
                     "rules" => Some(crate::moderation::ModTab::Rules),
                     "roles" => Some(crate::moderation::ModTab::Roles),
+                    "expressions" => Some(crate::moderation::ModTab::Expressions),
                     _ => None,
                 }),
             demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
@@ -773,6 +782,13 @@ impl App {
                     Msg::ReceiptSettingsLoaded,
                 ),
             ]),
+            Effect::LoadPins(channel) => {
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.pins(ch).await }),
+                    move |r| crate::expressions::ExprMsg::PinsLoaded(channel.clone(), r).into(),
+                )
+            }
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -921,6 +937,7 @@ impl App {
         };
         let mut wanted = chat.wanted_images();
         wanted.extend(self.profile_images());
+        wanted.extend(self.expression_images());
         if let Some(Dialog::Profile(page)) = &self.dialog
             && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
             && let Some(id) = chat.detail(g).and_then(|d| d.community.banner.clone())
@@ -1320,6 +1337,11 @@ impl App {
                         self.composer
                             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         self.refresh_mention();
+                    }
+                    Ok(name @ ("emoji" | "stickers" | "react" | "pins" | "expressions")) => {
+                        if let Some(t) = self.open_expression_demo(name) {
+                            hook = t;
+                        }
                     }
                     Ok("settings") => {
                         self.settings = Some(Settings {
@@ -2262,6 +2284,7 @@ impl App {
             Msg::Account(m) => return self.update_account(m),
             Msg::Automation(m) => return self.update_automation(m),
             Msg::Moderation(m) => return self.update_moderation(m),
+            Msg::Expr(m) => return self.update_expr(m),
             Msg::MemberRoles(m) => return self.update_member_roles(m),
             Msg::Approval(m) => return self.update_approval(m),
             Msg::CloseSettings => self.settings = None,
@@ -2363,6 +2386,7 @@ impl App {
             Msg::Escape => {
                 if self.mention.is_some() {
                     self.mention = None;
+                } else if self.emoji_picker.take().is_some() {
                 } else if self.rail_menu.take().is_some() {
                 } else if self.dialog.is_some() {
                     self.dialog = None;

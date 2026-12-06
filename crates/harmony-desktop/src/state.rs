@@ -12,6 +12,7 @@ use crate::backend::{
     Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef,
     Role, User, UserId, is_placeholder,
 };
+use crate::backend::{CustomEmoji, Pin, Sticker};
 use crate::rail::Rail;
 use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
@@ -378,6 +379,8 @@ pub enum Effect {
     LoadReceipts {
         channel: ChannelId,
     },
+    /// List the pinned messages of a channel (spec §2.17).
+    LoadPins(ChannelId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -422,6 +425,8 @@ pub struct Chat {
     host_modes: std::collections::BTreeMap<String, HostMode>,
     /// When slow mode lets this account write again, by channel.
     slow_until: HashMap<ChannelId, Millis>,
+    /// The pinned messages of the channels looked at, newest pin first.
+    pins: HashMap<ChannelId, Vec<Pin>>,
 }
 
 impl Chat {
@@ -446,6 +451,7 @@ impl Chat {
             next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
             slow_until: HashMap::new(),
+            pins: HashMap::new(),
         }
     }
 
@@ -936,6 +942,7 @@ impl Chat {
             fx.push(Effect::LoadReceipts {
                 channel: channel.clone(),
             });
+            fx.push(Effect::LoadPins(channel.clone()));
         }
         fx
     }
@@ -1001,7 +1008,7 @@ impl Chat {
     ) -> Option<OutgoingMessage> {
         let channel = self.current_channel()?.clone();
         let resolved = self.resolve_mentions(text.trim());
-        let content = resolved.text;
+        let content = self.expand_shortcodes(&resolved.text);
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
@@ -1012,7 +1019,7 @@ impl Chat {
             Some(ReplyRef {
                 id: id.clone(),
                 author: m.author.clone(),
-                snippet: self.snippet(&m.content),
+                snippet: self.snippet_of(m),
             })
         });
         let local = Message {
@@ -1026,6 +1033,7 @@ impl Chat {
             reactions: vec![],
             attachments: attachments.clone(),
             delivery: Delivery::Sending,
+            sticker: None,
         };
         self.timelines
             .entry(channel.clone())
@@ -1069,6 +1077,9 @@ impl Chat {
     pub fn retry(&mut self, channel: &ChannelId, client_id: &MessageId) -> Option<OutgoingMessage> {
         let tl = self.timelines.get_mut(channel)?;
         let m = tl.get(client_id)?.clone();
+        if m.sticker.is_some() {
+            return None;
+        }
         tl.restart_send(client_id);
         let (mentions, everyone) = richtext::mentions_in(&m.content);
         Some(OutgoingMessage {
@@ -1091,6 +1102,9 @@ impl Chat {
     pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
         if let Some(t) = self.timelines.get_mut(channel) {
             t.delete(id);
+        }
+        if let Some(p) = self.pins.get_mut(channel) {
+            p.retain(|p| &p.message.id != id);
         }
     }
 
@@ -1255,6 +1269,7 @@ impl Chat {
                 }
                 vec![]
             }
+            Event::PinsChanged(channel) => vec![Effect::LoadPins(channel)],
             Event::Resync => self.resync(),
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
@@ -1469,6 +1484,105 @@ impl Chat {
         let d = self.details.get(community)?;
         let m = d.members.iter().find(|m| &m.user == user)?;
         top_role(&d.roles, m, |r| r.color.is_some()).and_then(|r| r.color)
+    }
+
+    // -- custom emoji, stickers and pins (harmony-chat §2.16, §2.17) --
+
+    /// The emoji and stickers of the community the open channel is in. DMs have none:
+    /// emoji are not shared across communities in v0.2.
+    pub fn current_expressions(&self) -> Option<&crate::backend::Expressions> {
+        match &self.nav {
+            Nav::Channel(g, _) => self.details.get(g).map(|d| &d.expressions),
+            _ => None,
+        }
+    }
+
+    /// A custom emoji of the open community by id.
+    pub fn custom_emoji(&self, id: &str) -> Option<&CustomEmoji> {
+        self.current_expressions()?.emoji.iter().find(|e| e.id == id)
+    }
+
+    /// A sticker of the open community by id.
+    pub fn sticker(&self, id: &str) -> Option<&Sticker> {
+        self.current_expressions()?
+            .stickers
+            .iter()
+            .find(|s| s.id == id)
+    }
+
+    /// The custom emoji the picker offers: those of the open community.
+    pub fn picker_emoji(&self) -> &[CustomEmoji] {
+        self.current_expressions().map_or(&[], |e| &e.emoji)
+    }
+
+    pub fn picker_stickers(&self) -> &[Sticker] {
+        self.current_expressions().map_or(&[], |e| &e.stickers)
+    }
+
+    /// Turns `:name:` of the open community's emoji into `<:name:id>` (what is sent). Anything
+    /// else, including a token already there, stays as it is.
+    pub fn expand_shortcodes(&self, text: &str) -> String {
+        let emoji = self.picker_emoji();
+        if emoji.is_empty() || !text.contains(':') {
+            return text.to_owned();
+        }
+        crate::expressions::expand_shortcodes(text, emoji)
+    }
+
+    /// Adds a sticker message to the open channel, waiting to be sent. `None` if the open
+    /// community has no such sticker.
+    pub fn send_sticker(&mut self, sticker: &str, now: Millis) -> Option<(ChannelId, MessageId)> {
+        self.sticker(sticker)?;
+        let channel = self.current_channel()?.clone();
+        let client_id = MessageId::new(format!("local-{}", self.next_local));
+        self.next_local += 1;
+        let local = Message {
+            id: client_id.clone(),
+            channel: channel.clone(),
+            author: self.me.id.clone(),
+            content: String::new(),
+            timestamp: now,
+            edited: false,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: Delivery::Sending,
+            sticker: Some(sticker.to_owned()),
+        };
+        self.timelines
+            .entry(channel.clone())
+            .or_default()
+            .push_pending(local);
+        Some((channel, client_id))
+    }
+
+    /// The preview line of a message: its text, or `[sticker]`.
+    pub fn snippet_of(&self, m: &Message) -> String {
+        if m.sticker.is_some() && m.content.is_empty() {
+            return "[sticker]".to_owned();
+        }
+        self.snippet(&m.content)
+    }
+
+    /// Whether this account may pin and unpin in `channel`: everybody in a DM, else with the
+    /// permission.
+    pub fn can_pin(&self, channel: &ChannelId) -> bool {
+        if self.dm(channel).is_some() {
+            return true;
+        }
+        self.perms_of_channel(channel).pin_messages
+    }
+
+    pub fn set_pins(&mut self, channel: &ChannelId, pins: Vec<Pin>) {
+        self.pins.insert(channel.clone(), pins);
+    }
+
+    pub fn pins(&self, channel: &ChannelId) -> &[Pin] {
+        self.pins.get(channel).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn is_pinned(&self, channel: &ChannelId, id: &MessageId) -> bool {
+        self.pins(channel).iter().any(|p| &p.message.id == id)
     }
 
     /// A one-line preview of message text with the names of mentioned users.

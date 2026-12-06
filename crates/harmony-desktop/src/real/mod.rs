@@ -7,9 +7,9 @@
 
 mod account;
 mod automation;
+mod expressions;
 #[cfg(test)]
 mod fedstack;
-#[cfg(test)]
 mod follow;
 mod invite;
 mod keychain;
@@ -1662,6 +1662,131 @@ impl Backend for RealBackend {
             live.check_outgoing(&msg.channel.0, &draft.text).await?;
             let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
             Ok(live.ui_message(&sent).await)
+        })
+    }
+
+    fn create_emoji(
+        &self,
+        community: CommunityId,
+        name: String,
+        path: PathBuf,
+    ) -> Fut<'_, crate::backend::CustomEmoji> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) =
+                expressions::read_picture(&path, expressions::EMOJI_LIMIT, "emoji").await?;
+            let made = sdk(live
+                .client
+                .create_emoji(&community.0, &name, &bytes, mime)
+                .await)?;
+            Ok(expressions::emoji(&made))
+        })
+    }
+
+    fn rename_emoji(&self, community: CommunityId, id: String, name: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .rename_emoji(&community.0, &id, &name)
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn delete_emoji(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self.live()?.client.delete_emoji(&community.0, &id).await)
+        })
+    }
+
+    fn create_sticker(
+        &self,
+        community: CommunityId,
+        name: String,
+        description: String,
+        path: PathBuf,
+    ) -> Fut<'_, crate::backend::Sticker> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) =
+                expressions::read_picture(&path, expressions::STICKER_LIMIT, "sticker").await?;
+            let description = Some(description.trim()).filter(|d| !d.is_empty());
+            let made = sdk(live
+                .client
+                .create_sticker(&community.0, &name, description, &bytes, mime)
+                .await)?;
+            Ok(expressions::sticker(&made))
+        })
+    }
+
+    fn update_sticker(
+        &self,
+        community: CommunityId,
+        id: String,
+        name: String,
+        description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let description = Some(description.trim()).filter(|d| !d.is_empty());
+            sdk(self
+                .live()?
+                .client
+                .update_sticker(&community.0, &id, Some(&name), Some(description))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn delete_sticker(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self.live()?.client.delete_sticker(&community.0, &id).await)
+        })
+    }
+
+    fn send_sticker(
+        &self,
+        channel: ChannelId,
+        _client_id: MessageId,
+        sticker: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let draft = MessageDraft {
+                sticker: Some(sticker),
+                ..MessageDraft::default()
+            };
+            let sent = sdk(live.client.send_message(&channel.0, &draft).await)?;
+            Ok(live.ui_message(&sent).await)
+        })
+    }
+
+    fn pins(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::Pin>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let pins = sdk(live.client.list_pins(&channel.0).await)?;
+            let mut out = Vec::with_capacity(pins.len());
+            for p in &pins {
+                let message = live.ui_message(&p.message).await;
+                out.push(crate::backend::Pin {
+                    message,
+                    pinned_by: UserId::new(&p.pinned_by),
+                    pinned_at: i64::try_from(p.pinned_at).unwrap_or(0),
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    fn set_pinned(&self, channel: ChannelId, id: MessageId, pinned: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let client = &self.live()?.client;
+            if pinned {
+                sdk(client.pin_message(&channel.0, &id.0).await)?;
+            } else {
+                sdk(client.unpin_message(&channel.0, &id.0).await)?;
+            }
+            Ok(())
         })
     }
 
