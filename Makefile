@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: desktop-install dev-image fmt lint test test-db build check-windows image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
+.PHONY: desktop-install test-db-only dev-image fmt lint test test-db build check-windows image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -70,6 +70,20 @@ desktop-install: desktop
 	install -Dm644 packaging/linux/harmony-desktop.desktop $(HOME)/.local/share/applications/harmony-desktop.desktop
 	install -Dm644 assets/brand/icon-round.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/harmony-desktop.svg
 	-update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1
+
+# Runs only the given tests against a throwaway PostgreSQL, e.g.
+#   make test-db-only T="-p harmony-desktop real::tests::roles"
+#   make test-db-only T="-p harmony-client --test chat_federation_e2e an_actor_of_another"
+test-db-only:
+	@set -e; \
+	net=harmony-testdb-$$$$; pg=$$net-pg; \
+	trap '$(PODMAN) rm -f $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
+	$(PODMAN) network create $$net >/dev/null; \
+	$(PODMAN) run -d --name $$pg --network $$net -e POSTGRES_PASSWORD=test \
+		docker.io/library/postgres:17 -c max_connections=400 >/dev/null; \
+	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
+	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
+		$(IMAGE) cargo test $(T) -- --nocapture
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
 image:
