@@ -1809,7 +1809,13 @@ fn showcase(s: &mut State, now: Millis) {
         size: 48_213,
         mime: "application/pdf".to_owned(),
     }];
-    s.messages.entry(ch).or_default().extend([a, b, c]);
+    let mut d = mk(
+        3,
+        "u-bob",
+        "# Release notes\n**Bold**, *italic*, __underline__, ~~strike~~, `inline code` and ||a spoiler||.\n> Quoted by Ada: the **quote** has a bar\n- first item\n  - nested item\n- second item\n1. one\n2. two\n```rust\nfn main() {\n    println!(\"hello\"); // greeting\n}\n```\nSee [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389}",
+    );
+    d.timestamp += 5 * MIN;
+    s.messages.entry(ch).or_default().extend([a, b, c, d]);
 }
 
 /// Generates a few days of history for a channel, oldest first.

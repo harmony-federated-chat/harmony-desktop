@@ -47,7 +47,7 @@ mod view_automation;
 
 use std::sync::Arc;
 
-use iced::{Size, window};
+use iced::{Size, Task, window};
 
 use crate::app::App;
 use crate::backend::Backend;
@@ -176,7 +176,10 @@ fn main() -> iced::Result {
         None => Arc::new(picker::PortalPicker),
     };
     iced::application(
-        move || App::boot(Arc::clone(&backend), Arc::clone(&picker)),
+        move || {
+            let (app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
+            (app, Task::batch([task, app::screenshot_task()]))
+        },
         App::update,
         view::view,
     )

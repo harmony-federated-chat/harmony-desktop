@@ -133,6 +133,8 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// A test hook (`HARMONY_DESKTOP_SCREENSHOT`): the window as a picture.
+    Screenshot(iced::window::Screenshot),
     /// A link in a message was clicked (only valid targets are opened).
     OpenLink(String),
     /// A spoiler (its number in the message) was clicked.
@@ -1432,6 +1434,18 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::Screenshot(shot) => {
+                // Only asked for by the hook below, which names the file.
+                if let Some(path) = std::env::var_os("HARMONY_DESKTOP_SCREENSHOT") {
+                    let size = shot.size;
+                    if let Some(img) =
+                        image::RgbaImage::from_raw(size.width, size.height, shot.rgba.to_vec())
+                    {
+                        let _ = img.save(path);
+                    }
+                }
+                return iced::exit();
+            }
             Msg::OpenLink(url) => {
                 if !harmony_markdown::is_valid_target(&url) {
                     return Task::none();
@@ -2122,6 +2136,23 @@ impl App {
             }
         }
     }
+}
+
+/// A test hook: with `HARMONY_DESKTOP_SCREENSHOT=<file.png>` the window is saved as a picture after
+/// `HARMONY_DESKTOP_SCREENSHOT_DELAY_MS` (default 6000), then the app exits. Screenshots run in a
+/// virtual display, never on the user's session.
+pub fn screenshot_task() -> Task<Msg> {
+    if std::env::var_os("HARMONY_DESKTOP_SCREENSHOT").is_none() {
+        return Task::none();
+    }
+    let delay = std::env::var("HARMONY_DESKTOP_SCREENSHOT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6000);
+    Task::future(tokio::time::sleep(std::time::Duration::from_millis(delay)))
+        .then(|()| iced::window::latest())
+        .and_then(iced::window::screenshot)
+        .map(Msg::Screenshot)
 }
 
 pub fn initials(name: &str) -> String {
