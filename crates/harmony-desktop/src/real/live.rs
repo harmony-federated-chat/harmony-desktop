@@ -552,10 +552,15 @@ impl Live {
         self.dm_from(&channel).await
     }
 
-    pub async fn accept(&self, target: InviteTarget) -> Result<Community> {
+    pub async fn accept(&self, target: InviteTarget, persona: Option<&str>) -> Result<Community> {
+        let signer = match persona {
+            Some(p) => Some(self.persona_signer(p).await?),
+            None => None,
+        };
+        let sign: Option<harmony_client::chat::PersonaSigner<'_>> = signer.as_ref().map(|f| f as _);
         let joined = match target {
             InviteTarget::Home { code } => {
-                let joined = call(self.client.accept_invite(&code).await)?;
+                let joined = call(self.client.accept_invite_as(None, &code, sign).await)?;
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);
                 }
@@ -567,7 +572,11 @@ impl Live {
                 code,
             } => {
                 self.learn_server(&domain, server_url);
-                let joined = call(self.client.accept_invite_on(&domain, &code).await)?;
+                let joined = call(
+                    self.client
+                        .accept_invite_as(Some(&domain), &code, sign)
+                        .await,
+                )?;
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);
                 }

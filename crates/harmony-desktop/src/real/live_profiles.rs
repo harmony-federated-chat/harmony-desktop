@@ -124,9 +124,11 @@ impl Live {
         }
         let mut roles = Vec::new();
         let mut joined = None;
+        let mut nick: Option<String> = None;
         let mut persona: Option<(PersonaId, PersonaProfile)> = None;
         if let Some(community) = &scope.community {
             if let Ok(m) = self.client.get_member(&community.0, user).await {
+                nick = m.nick.clone().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
                 joined = Some(map::millis(m.joined_at));
                 if let Some(view) = self.view(&community.0) {
                     roles = view
@@ -158,6 +160,10 @@ impl Live {
             shown_user = map::as_persona(shown_user, Some(&shown(pid, profile)));
             banner = profile.banner().map(str::to_owned);
             bio = profile.bio().map(str::to_owned);
+        }
+        // A nickname wins in the community where it was given (spec §2.6).
+        if let Some(n) = nick {
+            shown_user.name = n;
         }
         let mutual = self.mutual_communities(user).await;
         if root.is_none() && persona.is_none() && mutual.is_empty() && joined.is_none() {
@@ -219,6 +225,10 @@ impl Live {
         profile: PersonaProfile,
         place: &Place<'_>,
     ) -> Result<PersonaCert> {
+        self.sign_for(pid, profile, &place.scope())
+    }
+
+    fn sign_for(&self, pid: &PersonaId, profile: PersonaProfile, scope: &str) -> Result<PersonaCert> {
         let fid = self
             .saved
             .fid
@@ -230,8 +240,21 @@ impl Live {
             .parse()
             .map_err(|_| BackendError("Your session is not valid.".into()))?;
         self.renewing
-            .sign_persona(&fid, &session, pid, profile, &place.scope())
+            .sign_persona(&fid, &session, pid, profile, scope)
             .map_err(|e| BackendError(e.to_string()))
+    }
+
+    /// Signs persona `pid`'s certificate for whatever place the SDK names, to put it in the
+    /// request that joins or creates the place (spec §2.11.6).
+    pub(in crate::real) async fn persona_signer(
+        &self,
+        pid: &str,
+    ) -> Result<impl Fn(&str) -> std::result::Result<PersonaCert, String> + Send + Sync + '_>
+    {
+        let (pid, profile) = self.own_persona(pid).await?;
+        Ok(move |scope: &str| {
+            self.sign_for(&pid, profile.clone(), scope).map_err(|e| e.0)
+        })
     }
 
     /// Presents persona `pid` in `place`, or the root identity (`None`).

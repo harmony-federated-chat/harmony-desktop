@@ -1406,6 +1406,33 @@ impl Backend for RealBackend {
         Box::pin(async move { self.live()?.dms().await })
     }
 
+    fn open_dm_as(&self, users: Vec<UserId>, persona: Option<String>) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let Some(pid) = persona else {
+                return self.open_dm(users).await;
+            };
+            let signer = live.persona_signer(&pid).await?;
+            let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
+            // The persona goes in with a DM created now; one that exists gets it afterwards.
+            let channel = match recipients.as_slice() {
+                [peer] => sdk(live.client.start_dm_with(peer, Some(&signer)).await)?,
+                _ => sdk(live.client.create_dm_as(&recipients, None, &signer).await)?,
+            };
+            let mine = channel
+                .personas
+                .get(&live.saved.fid)
+                .map(|c| c.statement().pid().to_string());
+            if mine.as_deref() != Some(pid.as_str()) {
+                live.present(live::profiles::Place::Dm(&channel.id), Some(&pid))
+                    .await?;
+            }
+            let mut dm = live.dm_from(&channel).await?;
+            dm.my_persona = Some(pid);
+            Ok(dm)
+        })
+    }
+
     fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel> {
         Box::pin(async move {
             let live = self.live()?;
@@ -1639,7 +1666,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let hosts = [live.domain.as_str(), live.server_host.as_str()];
             let target = parse_invite(&code, &hosts).map_err(BackendError)?;
-            live.accept(target).await
+            live.accept(target, None).await
         })
     }
 
@@ -1652,6 +1679,10 @@ impl Backend for RealBackend {
     }
 
     fn join_invite(&self, code: String) -> Fut<'_, Joined> {
+        self.join_invite_as(code, None)
+    }
+
+    fn join_invite_as(&self, code: String, persona: Option<String>) -> Fut<'_, Joined> {
         Box::pin(async move {
             let live = self.live()?;
             let hosts = [live.domain.as_str(), live.server_host.as_str()];
@@ -1664,9 +1695,16 @@ impl Backend for RealBackend {
             };
             let preview = fetch_preview(&server_url, &bare).await?;
             if preview.is_dm() {
-                live.accept_dm(target).await.map(Joined::Dm)
+                // A personal link opens a DM that exists at once: the persona follows.
+                let dm = live.accept_dm(target).await?;
+                if let Some(p) = &persona {
+                    live.present(live::profiles::Place::Dm(&dm.id.0), Some(p)).await?;
+                }
+                Ok(Joined::Dm(dm))
             } else {
-                live.accept(target).await.map(Joined::Community)
+                live.accept(target, persona.as_deref())
+                    .await
+                    .map(Joined::Community)
             }
         })
     }
