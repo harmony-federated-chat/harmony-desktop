@@ -1,0 +1,331 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Rendering. Pure functions from [`App`] to widgets; no logic worth unit tests lives here.
+
+use iced::advanced::text::Highlighter;
+use iced::widget::image::Handle;
+use iced::widget::text::Span;
+use iced::widget::{
+    Row, center, column, container, image, mouse_area, opaque, rich_text, span, stack, svg, text,
+};
+use iced::{Alignment, Color, ContentFit, Element, Font, Length, font};
+
+use crate::app::{App, Msg, Screen, initials};
+use crate::backend::{Presence, UserId};
+use crate::fonts::EMOJI;
+use crate::richtext::{self, Token};
+use crate::state::Chat;
+use crate::theme::{self, PresenceShape};
+
+mod attachments;
+mod composer;
+mod dialog;
+mod login;
+mod members;
+mod navigation;
+mod rail;
+mod settings;
+mod timeline;
+
+use attachments::*;
+use composer::*;
+use dialog::*;
+use login::*;
+use members::*;
+use navigation::*;
+use rail::*;
+use settings::*;
+use timeline::*;
+
+pub(crate) type El<'a> = Element<'a, Msg>;
+
+pub(crate) const BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..crate::fonts::SANS
+};
+
+pub(crate) const SEMI: Font = Font {
+    weight: font::Weight::Semibold,
+    ..crate::fonts::SANS
+};
+
+/// Headings: community and channel names, dialog titles, empty states, the profile name.
+pub(crate) const SERIF: Font = crate::fonts::SERIF;
+
+pub fn view(app: &App) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let body: El<'_> = match &app.screen {
+        Screen::Boot => center(text("Starting Harmony...").color(theme::t().text_muted)).into(),
+        Screen::Login(l) => match &app.automation.device {
+            Some(d) => crate::view_automation::device_sign_in(d, accent),
+            None => login(l, accent),
+        },
+        Screen::Main => match &app.chat {
+            Some(chat) if app.settings.is_some() => settings(app, chat),
+            Some(chat) if app.moderation.is_some() => crate::view_moderation::screen(app, chat),
+            // A device nobody approved reads nothing yet (harmony-chat §4.2.7).
+            Some(_) if app.approval.state == crate::backend::Approval::Waiting => {
+                crate::view_approval::waiting(app)
+            }
+            Some(chat) => main_view(app, chat),
+            None => center(text("Loading...")).into(),
+        },
+    };
+    let mut layers: Vec<El<'_>> = vec![body];
+    if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
+        layers.push(rail_menu(chat, &m.item, m.y));
+    }
+    if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
+        layers.push(dialog(app, chat, d));
+    }
+    if let Some((msg, _)) = &app.toast {
+        layers.push(
+            container(
+                mouse_area(
+                    container(text(msg.as_str()).size(13))
+                        .padding([8, 14])
+                        .style(|_| theme::round(theme::t().danger, 8.0)(&iced::Theme::Dark)),
+                )
+                .on_press(Msg::DismissToast),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .padding(24)
+            .into(),
+        );
+    }
+    stack(layers).into()
+}
+
+/// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are
+/// highlighted (more strongly when they are of the viewer); text without either is plain.
+fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, _accent: Color) -> El<'a> {
+    let tokens = richtext::tokenize(content);
+    if tokens.iter().all(|t| matches!(t, Token::Text(_))) {
+        return text(content.to_owned()).size(size).color(color).into();
+    }
+    let mention = |label: String, mine: bool| -> Span<'a, (), Font> {
+        span(label)
+            .color(if mine {
+                theme::t().text
+            } else {
+                theme::t().text_link
+            })
+            .background(iced::Background::Color(if mine {
+                theme::t().mention_bg
+            } else {
+                theme::t().accent_subtle
+            }))
+            .border(iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            })
+            .padding([0, 2])
+    };
+    let spans: Vec<Span<'a, (), Font>> = tokens
+        .into_iter()
+        .map(|t| match t {
+            Token::Text(t) => span(t).color(color),
+            Token::Emoji(e) => span(e).font(EMOJI),
+            Token::Mention(u) => {
+                let mine = u == chat.me.id;
+                mention(format!("@{}", chat.user_name(&u)), mine)
+            }
+            Token::Role(id) => {
+                let role = chat.role(&id);
+                let (fg, bg) =
+                    theme::role_mention(role.and_then(|r| r.color), theme::t().text_link);
+                span(role.map_or_else(|| "@deleted-role".to_owned(), |r| format!("@{}", r.name)))
+                    .color(fg)
+                    .background(iced::Background::Color(bg))
+                    .border(iced::Border {
+                        radius: 4.0.into(),
+                        ..iced::Border::default()
+                    })
+                    .padding([0, 2])
+            }
+            Token::Everyone => mention("@everyone".to_owned(), true),
+        })
+        .collect();
+    rich_text::<(), Msg, _, _>(spans).size(size).into()
+}
+
+/// Draws the emoji of the composer in the emoji font.
+struct EmojiHighlighter {
+    line: usize,
+}
+
+impl Highlighter for EmojiHighlighter {
+    type Settings = ();
+    type Highlight = ();
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, ())>;
+
+    fn new((): &()) -> Self {
+        Self { line: 0 }
+    }
+    fn update(&mut self, (): &()) {}
+    fn change_line(&mut self, line: usize) {
+        self.line = self.line.min(line);
+    }
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.line += 1;
+        richtext::emoji_ranges(line)
+            .into_iter()
+            .map(|r| (r, ()))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+    fn current_line(&self) -> usize {
+        self.line
+    }
+}
+
+/// The picture of `user` (letters until it is loaded, or when there is none).
+pub(crate) fn face<'a>(
+    app: &App,
+    chat: &Chat,
+    user: &UserId,
+    name: &str,
+    size: f32,
+    presence: Option<Presence>,
+) -> El<'a> {
+    let pic = chat.avatar_of(user).and_then(|id| app.images.get(id));
+    avatar(pic, name, &user.0, size, presence)
+}
+
+pub(crate) fn avatar<'a>(
+    pic: Option<&Handle>,
+    name: &str,
+    seed: &str,
+    size: f32,
+    presence: Option<Presence>,
+) -> El<'a> {
+    let face: El<'a> = if let Some(h) = pic {
+        image(h.clone())
+            .width(size)
+            .height(size)
+            .content_fit(ContentFit::Cover)
+            .border_radius(size / 2.0)
+            .into()
+    } else {
+        container(
+            text(initials(name))
+                .size(size * 0.4)
+                .font(BOLD)
+                .color(theme::INK),
+        )
+        .width(size)
+        .height(size)
+        .center_x(size)
+        .center_y(size)
+        .style(theme::round(theme::avatar_color(seed), size / 2.0))
+        .into()
+    };
+    let Some(p) = presence else {
+        return face;
+    };
+    let dot = size * 0.34;
+    let badge = container(presence_mark(p, dot))
+        .padding(1)
+        .style(move |_| container::Style {
+            background: Some(theme::t().bg_sidebar.into()),
+            border: iced::Border {
+                radius: f32::midpoint(dot, 2.0).into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        });
+    stack![
+        face,
+        container(badge)
+            .width(size)
+            .height(size)
+            .align_x(Alignment::End)
+            .align_y(Alignment::End)
+    ]
+    .width(size)
+    .height(size)
+    .into()
+}
+
+/// The presence as a small shape in the presence colour (never colour alone: dot, crescent,
+/// dot with a bar, hollow ring).
+pub(crate) fn presence_mark<'a>(p: Presence, size: f32) -> El<'a> {
+    let bytes: &'static [u8] = match theme::presence_shape(p) {
+        PresenceShape::Dot => include_bytes!("../../assets/icons/presence-online.svg"),
+        PresenceShape::Crescent => include_bytes!("../../assets/icons/presence-idle.svg"),
+        PresenceShape::DotWithBar => include_bytes!("../../assets/icons/presence-dnd.svg"),
+        PresenceShape::Ring => include_bytes!("../../assets/icons/presence-offline.svg"),
+    };
+    let color = theme::presence_color(p);
+    svg(svg::Handle::from_memory(bytes))
+        .width(size)
+        .height(size)
+        .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
+}
+
+pub(crate) fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(12).color(theme::t().text_muted)
+}
+
+/// An unread or mention count: the call-to-action colour, the one warm thing in the UI.
+fn pill<'a>(n: u32) -> El<'a> {
+    container(
+        text(if n > 99 {
+            "99+".to_owned()
+        } else {
+            n.to_string()
+        })
+        .size(11)
+        .font(BOLD)
+        .color(theme::t().text_on_cta),
+    )
+    .padding([1, 6])
+    .style(theme::round(theme::t().cta, 9.0))
+    .into()
+}
+
+fn human_size(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if b < 1024.0 {
+        format!("{bytes} B")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    }
+}
+
+fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let mut content = Row::new().push(rail(app, chat, accent));
+    if let Some(f) = chat.rail.open_folder() {
+        content = content.push(folder_column(app, chat, f, accent));
+    }
+    let content = content
+        .push(sidebar(app, chat, accent))
+        .push(main_area(app, chat, accent));
+    let body: El<'a> = match crate::view_approval::banner(app) {
+        Some(banner) => column![banner, content.height(Length::Fill)].into(),
+        None => content.into(),
+    };
+    container(body).style(theme::bg(theme::t().bg_main)).into()
+}
+
+pub(crate) fn modal<'a>(content: El<'a>) -> El<'a> {
+    let card = container(content).padding(24).width(420).style(theme::card);
+    opaque(
+        mouse_area(
+            container(center(opaque(card)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::scrim),
+        )
+        .on_press(Msg::CloseDialog),
+    )
+}

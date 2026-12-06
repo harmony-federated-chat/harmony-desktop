@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The sidebar: direct messages, channels and the user panel.
+
+use iced::widget::{Column, button, column, container, row, rule, scrollable, space, text};
+use iced::{Alignment, Color, Element, Font, Length};
+
+use crate::app::{App, Dialog, Form, Msg};
+use crate::backend::CommunityId;
+use crate::state::{Chat, Nav};
+use crate::theme::{self};
+
+use super::*;
+
+pub(super) fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
+    let list: El<'a> = match &chat.nav {
+        Nav::Home | Nav::Dm(_) => dm_list(app, chat),
+        Nav::Channel(g, _) => channel_list(chat, g, accent),
+    };
+    container(column![list, user_panel(app, chat, accent)])
+        .width(244)
+        .height(Length::Fill)
+        .style(theme::bg(theme::t().bg_sidebar))
+        .into()
+}
+
+pub(super) fn section_title<'a>(s: &str) -> El<'a> {
+    text(s.to_uppercase())
+        .size(11)
+        .font(BOLD)
+        .color(theme::t().text_faint)
+        .into()
+}
+
+pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
+    let mut col = Column::new().spacing(2).padding([0, 8]);
+    if !app.dm_requests.is_empty() {
+        let waiting = app.dm_requests.iter().filter(|r| !r.ignored).count();
+        let mut label = row![
+            text("Message requests")
+                .size(14)
+                .font(BOLD)
+                .width(Length::Fill)
+        ]
+        .align_y(Alignment::Center);
+        if waiting > 0 {
+            label = label.push(pill(u32::try_from(waiting).unwrap_or(u32::MAX)));
+        }
+        col = col.push(
+            button(label)
+                .width(Length::Fill)
+                .padding([8, 10])
+                .on_press(Msg::OpenDialog(Dialog::DmRequests))
+                .style(theme::secondary),
+        );
+    }
+    col = col.push(container(section_title("Direct messages")).padding([6, 8]));
+    for d in &chat.dms {
+        let selected = chat.nav == Nav::Dm(d.id.clone());
+        let first = d.participants.first();
+        let face = if d.is_group() {
+            avatar(None, &d.title(), &d.id.0, 32.0, None)
+        } else if let Some(u) = first {
+            face(
+                app,
+                chat,
+                &u.id,
+                &u.name,
+                32.0,
+                Some(chat.presence_of(&u.id)),
+            )
+        } else {
+            avatar(None, "?", "?", 32.0, None)
+        };
+        let sub = if d.is_group() {
+            format!("{} members", d.participants.len() + 1)
+        } else {
+            String::new()
+        };
+        let mut label = column![
+            text(d.title())
+                .size(14)
+                .font(if d.unread > 0 { BOLD } else { Font::DEFAULT })
+                .color(if d.unread > 0 || selected {
+                    theme::t().text
+                } else {
+                    theme::t().text_muted
+                })
+        ];
+        if !sub.is_empty() {
+            label = label.push(text(sub).size(11).color(theme::t().text_faint));
+        }
+        let mut r = row![face, label.width(Length::Fill)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        if d.unread > 0 {
+            r = r.push(pill(d.unread));
+        }
+        col = col.push(
+            button(r)
+                .width(Length::Fill)
+                .padding([5, 8])
+                .on_press(Msg::SelectDm(d.id.clone()))
+                .style(theme::flat(selected, 6.0)),
+        );
+    }
+    column![
+        container(text("Messages").size(15).font(BOLD))
+            .padding([14, 16])
+            .width(Length::Fill),
+        rule::horizontal(1),
+        scrollable(col).height(Length::Fill)
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a> {
+    let Some(detail) = chat.detail(g) else {
+        return container(muted("Loading..."))
+            .padding(16)
+            .height(Length::Fill)
+            .into();
+    };
+    let actions = row![
+        button(text("Settings").size(12))
+            .padding([3, 8])
+            .on_press(Msg::OpenDialog(Dialog::CommunitySettings(
+                g.clone(),
+                Form::default()
+            )))
+            .style(theme::flat(false, 6.0)),
+        button(text("Invite").size(12))
+            .padding([3, 8])
+            .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
+            .style(theme::secondary),
+    ]
+    .extend(detail.perms.any().then(|| {
+        Element::from(
+            button(text("Moderate").size(12))
+                .padding([3, 8])
+                .on_press(crate::moderation::ModMsg::Open(g.clone()).into())
+                .style(theme::flat(false, 6.0)),
+        )
+    }))
+    .spacing(4)
+    .align_y(Alignment::Center);
+    // The name gets its own line so long names aren't squeezed by the buttons.
+    let header = column![
+        text(detail.community.name.as_str())
+            .size(17)
+            .font(SERIF)
+            .width(Length::Fill),
+        actions,
+    ]
+    .spacing(6);
+    let mut col = Column::new().spacing(1).padding([0, 8]);
+    for cat in &detail.categories {
+        let collapsed = chat.is_collapsed(&cat.id);
+        col = col.push(
+            row![
+                button(
+                    text(format!(
+                        "{}  {}",
+                        if collapsed { "▸" } else { "▾" },
+                        cat.name.to_uppercase()
+                    ))
+                    .size(11)
+                    .font(BOLD)
+                    .color(theme::t().text_faint)
+                )
+                .width(Length::Fill)
+                .padding([8, 6])
+                .on_press(Msg::ToggleCategory(cat.id.clone()))
+                .style(theme::flat(false, 4.0)),
+            ]
+            .extend(detail.perms.manage_channels.then(|| {
+                Element::from(
+                    button(text("+").size(14).color(theme::t().text_faint))
+                        .padding([2, 8])
+                        .on_press(Msg::OpenDialog(Dialog::NewChannel(
+                            g.clone(),
+                            Form::default(),
+                        )))
+                        .style(theme::flat(false, 4.0)),
+                )
+            }))
+            .align_y(Alignment::Center),
+        );
+        for ch in &cat.channels {
+            let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
+            // Collapsed categories still show channels that need attention.
+            if collapsed && !selected && ch.unread == 0 {
+                continue;
+            }
+            let strong = ch.unread > 0 || selected;
+            let mut r = row![
+                text("#").size(16).color(theme::t().text_faint),
+                text(ch.name.as_str())
+                    .size(14)
+                    .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
+                    .color(if strong {
+                        theme::t().text
+                    } else {
+                        theme::t().text_muted
+                    })
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if ch.mentions > 0 {
+                r = r.push(pill(ch.mentions));
+            } else if ch.unread > 0 {
+                r = r.push(
+                    container(space::horizontal())
+                        .width(8)
+                        .height(8)
+                        .style(theme::round(theme::t().text, 4.0)),
+                );
+            }
+            col = col.push(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
+                    .style(theme::flat(selected, 6.0)),
+            );
+        }
+    }
+    let _ = accent;
+    column![
+        container(header).padding([10, 16]).width(Length::Fill),
+        rule::horizontal(1),
+        scrollable(col).height(Length::Fill)
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
+    let me = &chat.me;
+    let status = me
+        .status
+        .clone()
+        .unwrap_or_else(|| me.presence.label().to_owned());
+    let _ = accent;
+    container(
+        row![
+            face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
+            column![
+                text(me.name.as_str()).size(14).font(BOLD),
+                text(status).size(11).color(theme::t().text_muted)
+            ]
+            .width(Length::Fill),
+            button(text("Settings").size(12))
+                .padding([5, 9])
+                .on_press(Msg::OpenSettings)
+                .style(theme::secondary),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::bg(theme::t().bg_panel))
+    .id_hint(app)
+    .into()
+}
+
+pub(super) trait IdHint<'a> {
+    fn id_hint(self, app: &App) -> Self;
+}
+
+impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
+    fn id_hint(self, _: &App) -> Self {
+        self
+    }
+}
