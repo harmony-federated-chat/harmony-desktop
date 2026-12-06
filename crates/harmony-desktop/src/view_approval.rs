@@ -56,9 +56,9 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
             )
             .size(12)
             .color(if suspicious {
-                theme::WARNING
+                theme::t().warning
             } else {
-                theme::TEXT_MUTED
+                theme::t().text_muted
             }),
         );
     }
@@ -67,8 +67,8 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
     if let Some(code) = code {
         info = info.push(
             row![
-                text("Check that your new device shows").color(theme::TEXT),
-                text(spaced(code)).size(20).font(BOLD).color(theme::TEXT),
+                text("Check that your new device shows").color(theme::t().text),
+                text(spaced(code)).size(20).font(BOLD).color(theme::t().text),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -105,9 +105,9 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
         .width(Length::Fill)
         .style(theme::round(
             if n.approved || !suspicious {
-                theme::BG_RAISED
+                theme::t().bg_raised
             } else {
-                theme::with_alpha(theme::WARNING, 0.18)
+                theme::with_alpha(theme::t().warning, 0.18)
             },
             8.0,
         ))
@@ -140,7 +140,7 @@ pub fn waiting(app: &App) -> El<'_> {
             "To keep your messages private, a device you are already signed in on must approve \
              this one. Open Harmony there: it shows \"New sign-in\" with an Approve button."
         )
-        .color(theme::TEXT_MUTED),
+        .color(theme::t().text_muted),
         match &ui.own_code {
             Some(code) => column![
                 muted("Your other device asks you to compare this code. Approve there only if it shows the same."),
@@ -173,11 +173,11 @@ pub fn waiting(app: &App) -> El<'_> {
     .spacing(12)
     .max_width(560);
     if let Some(e) = &ui.error {
-        col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+        col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
     col = col.push(muted("No device and no recovery code?"));
     if ui.fresh_armed {
-        col = col.push(text(FRESH_WARNING).size(13).color(theme::WARNING));
+        col = col.push(text(FRESH_WARNING).size(13).color(theme::t().warning));
     }
     col = col.push(
         button(
@@ -197,7 +197,7 @@ pub fn waiting(app: &App) -> El<'_> {
     ))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(theme::bg(theme::BG_MAIN))
+    .style(theme::bg(theme::t().bg_main))
     .into()
 }
 

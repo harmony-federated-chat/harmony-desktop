@@ -15,7 +15,7 @@ use crate::view::{BOLD, El, SEMI, avatar, modal, muted};
 
 /// A small label next to a name: `BOT`, or the persona's ID.
 pub fn chip<'a>(label: impl text::IntoFragment<'a>, accent: Color) -> El<'a> {
-    container(text(label).size(10).font(SEMI).color(Color::WHITE))
+    container(text(label).size(10).font(SEMI).color(theme::t().text_on_accent))
         .padding([1, 5])
         .style(theme::round(accent, 4.0))
         .into()
@@ -138,10 +138,10 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             );
         }
         if let Some(n) = &v.note {
-            col = col.push(text(n.clone()).size(12).color(theme::WARNING));
+            col = col.push(text(n.clone()).size(12).color(theme::t().warning));
         }
     } else if let Some(e) = &page.error {
-        col = col.push(text(e.clone()).size(13).color(theme::DANGER));
+        col = col.push(text(e.clone()).size(13).color(theme::t().danger));
     } else {
         col = col.push(muted("Loading the full profile..."));
     }
@@ -225,7 +225,7 @@ pub fn choose<'a>(
     ]
     .spacing(12);
     if let Some(e) = &form.error {
-        c = c.push(text(e.clone()).size(13).color(theme::DANGER));
+        c = c.push(text(e.clone()).size(13).color(theme::t().danger));
     }
     c = c.push(
         row![
@@ -284,7 +284,7 @@ pub fn edit<'a>(app: &'a App, d: &'a Dialog) -> Option<El<'a>> {
         c = c.push(x);
     }
     if let Some(e) = &f.error {
-        c = c.push(text(e.clone()).size(13).color(theme::DANGER));
+        c = c.push(text(e.clone()).size(13).color(theme::t().danger));
     }
     c = c.push(
         row![

@@ -16,3 +16,20 @@ pub const TWEMOJI_BYTES: &[u8] = include_bytes!("../assets/fonts/Twemoji.ttf");
 
 /// The family name inside the font file.
 pub const EMOJI: Font = Font::with_name("Twemoji");
+
+/// Inter (UI and chat text), static instances: Regular, SemiBold and Bold. SIL OFL 1.1.
+pub const INTER_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+pub const INTER_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+pub const INTER_BOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
+/// Newsreader (headings), static instances: Regular, Medium and Italic. SIL OFL 1.1.
+pub const NEWSREADER_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/Newsreader-Regular.ttf");
+pub const NEWSREADER_MEDIUM_BYTES: &[u8] = include_bytes!("../assets/fonts/Newsreader-Medium.ttf");
+pub const NEWSREADER_ITALIC_BYTES: &[u8] = include_bytes!("../assets/fonts/Newsreader-Italic.ttf");
+
+/// The default font of the app.
+pub const SANS: Font = Font::with_name("Inter");
+/// The heading font.
+pub const SERIF: Font = Font {
+    weight: iced::font::Weight::Medium,
+    ..Font::with_name("Newsreader")
+};

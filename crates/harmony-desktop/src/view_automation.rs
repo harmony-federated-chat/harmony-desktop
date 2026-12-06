@@ -53,9 +53,9 @@ fn notice(text_: Option<&String>, good: bool) -> Option<El<'_>> {
         text(n.as_str())
             .size(13)
             .color(if good {
-                theme::TEXT_MUTED
+                theme::t().text_muted
             } else {
-                theme::DANGER
+                theme::t().danger
             })
             .into()
     })
@@ -80,7 +80,7 @@ pub fn bots_page(app: &App) -> El<'_> {
                 text(shown.title.as_str()).font(SEMI),
                 text("Copy this key now. It is shown only once and cannot be looked up again.")
                     .size(13)
-                    .color(theme::DANGER),
+                    .color(theme::t().danger),
                 text(shown.secret.as_str()).size(13),
                 row![
                     small("Copy key", M::HideSecret).on_press(Msg::CopyText(shown.secret.clone())),
@@ -174,7 +174,7 @@ pub fn approve_page(app: &App) -> El<'_> {
         muted(
             "Another device that is not signed in shows a code. Enter it here to sign that device in to your account."
         ),
-        text(APPROVE_WARNING).size(13).color(theme::DANGER),
+        text(APPROVE_WARNING).size(13).color(theme::t().danger),
         text_input("BCDF-GHJK", &a.code)
             .on_input(|s| M::CodeInput(s).into())
             .on_submit(M::Lookup.into())
@@ -252,7 +252,7 @@ pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     .align_x(Alignment::Center);
     match (&d.code, &d.error) {
         (_, Some(e)) => {
-            col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+            col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             col = col.push(
                 button(center(text("Try again").font(SEMI)))
                     .width(Length::Fill)

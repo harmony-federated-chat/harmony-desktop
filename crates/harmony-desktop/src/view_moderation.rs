@@ -56,7 +56,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         text("Moderation")
             .size(12)
             .font(BOLD)
-            .color(theme::TEXT_FAINT),
+            .color(theme::t().text_faint),
         muted(name)
     ]
     .extend(tab("Reports", ModTab::Reports, perms.reports))
@@ -78,7 +78,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     };
     let mut content = Column::new().spacing(14);
     if let Some(n) = &m.notice {
-        content = content.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
+        content = content.push(text(n.as_str()).size(13).color(theme::t().text_muted));
     }
     content = content.push(body);
     let close = button(text("Close  (Esc)").size(13))
@@ -88,13 +88,13 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     container(row![
         container(nav)
             .padding(16)
-            .style(theme::bg(theme::BG_SIDEBAR)),
+            .style(theme::bg(theme::t().bg_sidebar)),
         container(scrollable(container(content).max_width(900).padding(28)))
             .width(Length::Fill)
             .height(Length::Fill),
         container(close).padding(16),
     ])
-    .style(theme::bg(theme::BG_MAIN))
+    .style(theme::bg(theme::t().bg_main))
     .into()
 }
 
@@ -195,7 +195,7 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
     col = col.push(
         text("The message, as signed by its author")
             .size(12)
-            .color(theme::TEXT_FAINT),
+            .color(theme::t().text_faint),
     );
     col = col.push(card(
         column![

@@ -189,6 +189,13 @@ fn main() -> iced::Result {
         view::view,
     )
     .font(fonts::TWEMOJI_BYTES)
+    .font(fonts::INTER_REGULAR_BYTES)
+    .font(fonts::INTER_SEMIBOLD_BYTES)
+    .font(fonts::INTER_BOLD_BYTES)
+    .font(fonts::NEWSREADER_REGULAR_BYTES)
+    .font(fonts::NEWSREADER_MEDIUM_BYTES)
+    .font(fonts::NEWSREADER_ITALIC_BYTES)
+    .default_font(fonts::SANS)
     .title(App::title)
     .theme(App::theme)
     .subscription(App::subscription)
