@@ -49,6 +49,10 @@ pub fn view(app: &App) -> El<'_> {
         },
         Screen::Main => match &app.chat {
             Some(chat) if app.settings.is_some() => settings(app, chat),
+            // A device nobody approved reads nothing yet (harmony-chat §4.2.7).
+            Some(_) if app.approval.state == crate::backend::Approval::Waiting => {
+                crate::view_approval::waiting(app)
+            }
             Some(chat) => main_view(app, chat),
             None => center(text("Loading...")).into(),
         },
@@ -482,7 +486,11 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let content = content
         .push(sidebar(app, chat, accent))
         .push(main_area(app, chat, accent));
-    container(content).style(theme::bg(theme::BG_MAIN)).into()
+    let body: El<'a> = match crate::view_approval::banner(app) {
+        Some(banner) => column![banner, content.height(Length::Fill)].into(),
+        None => content.into(),
+    };
+    container(body).style(theme::bg(theme::BG_MAIN)).into()
 }
 
 /// The icon of a community: its picture, or its first letters on a colour.
@@ -2859,6 +2867,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     }
                 }
             }
+            col = col.push(crate::view_approval::admin_links(app));
             col.into()
         }
         SettingsTab::Security => {

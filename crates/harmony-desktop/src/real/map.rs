@@ -308,6 +308,25 @@ pub fn reply_id(m: &sdk::Message) -> Option<String> {
     }
 }
 
+/// This device's approval (harmony-chat §4.2.7); a device of an actor without a root is
+/// approved as soon as it publishes one, so it does not wait.
+pub fn approval(status: harmony_e2ee::ApprovalStatus) -> crate::backend::Approval {
+    match status {
+        harmony_e2ee::ApprovalStatus::Waiting => crate::backend::Approval::Waiting,
+        _ => crate::backend::Approval::Approved,
+    }
+}
+
+pub fn sign_in(s: sdk::SignIn) -> crate::backend::SignInNotice {
+    crate::backend::SignInNotice {
+        session: s.session_id,
+        device: s.client_hint.unwrap_or_else(|| "Unknown device".to_owned()),
+        method: s.sign_in_method,
+        at: millis(s.signed_in_at),
+        approved: s.approved,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use harmony_client::chat::{Mentions, MessageBody, Pending};

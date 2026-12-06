@@ -707,6 +707,29 @@ impl Live {
                 }
                 self.closed(&reason).await
             }
+            E::ApprovalNeeded => vec![Event::ApprovalChanged(crate::backend::Approval::Waiting)],
+            E::NewSignIn(s) => vec![Event::NewSignIn(super::map::sign_in(s))],
+            E::VerificationCode { session_id, code } if session_id == self.saved.session_id => {
+                vec![Event::OwnVerificationCode(code)]
+            }
+            E::DeviceApproved { session_id } => {
+                let mut out = Vec::new();
+                if session_id == self.saved.session_id {
+                    out.push(Event::ApprovalChanged(crate::backend::Approval::Approved));
+                }
+                out.push(Event::SignInApproved(session_id));
+                out
+            }
+            E::DevicesReset { fid } if fid == me => {
+                // Another device of this account started fresh: this one may wait again.
+                match self.client.approval_status().await {
+                    Ok(status) => vec![Event::ApprovalChanged(super::map::approval(status))],
+                    Err(_) => vec![],
+                }
+            }
+            E::DevicesReset { fid } => vec![Event::Notice(format!(
+                "{fid} started fresh on a new device. If that is unexpected, ask them another way."
+            ))],
             E::Ready(ready) if ready.session_id != self.saved.session_id => {
                 // The state of another server this device is connected to (as a foreign
                 // actor): its communities join the list, the account's own state stays.

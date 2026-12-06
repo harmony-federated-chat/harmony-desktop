@@ -74,6 +74,11 @@ struct State {
     backup: bool,
     recovery_code: bool,
     personas: Vec<PersonaInfo>,
+    /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
+    approval: crate::backend::Approval,
+    sign_ins: Vec<crate::backend::SignInNotice>,
+    /// The waiting device's comparison code, until it is announced.
+    code_to_show: Option<&'static str>,
     invites: HashMap<String, CommunityId>,
     scheduled: Vec<(Millis, Scheduled)>,
     /// The arrangement of the rail, as the user left it.
@@ -174,6 +179,10 @@ impl State {
     /// Advances the simulation; returns events that became due.
     fn tick(&mut self, now: Millis) -> Vec<Event> {
         let mut events = vec![];
+        // A waiting device: an approving device asked to compare codes.
+        if let Some(code) = self.code_to_show.take() {
+            events.push(Event::OwnVerificationCode(code.into()));
+        }
         if let Some(mode) = self.demo_continuity.take() {
             events.push(Event::HostStatus {
                 host: "a.example".into(),
@@ -328,7 +337,106 @@ fn check_image(path: &std::path::Path) -> Result<(), BackendError> {
     }
 }
 
+/// The comparison code both mock devices show.
+const MOCK_CODE: &str = "471902";
+
+/// `HARMONY_MOCK_WAITING=1`: this device waits for approval (the waiting screen).
+fn mock_approval() -> crate::backend::Approval {
+    if std::env::var("HARMONY_MOCK_WAITING").is_ok_and(|v| v == "1") {
+        crate::backend::Approval::Waiting
+    } else {
+        crate::backend::Approval::Approved
+    }
+}
+
+/// `HARMONY_MOCK_SIGN_IN=prompt`: a sign-in made with an administrator's link waits for
+/// approval; `=notice`: a phone signed in with a code this device approved.
+fn mock_sign_ins(now: Millis) -> Vec<crate::backend::SignInNotice> {
+    let notice =
+        |session: &str, device: &str, method: &str, approved| crate::backend::SignInNotice {
+            session: session.into(),
+            device: device.into(),
+            method: method.into(),
+            at: now - 2 * 60_000,
+            approved,
+        };
+    match std::env::var("HARMONY_MOCK_SIGN_IN").as_deref() {
+        Ok("prompt") => vec![notice("s-admin", "Firefox on Linux", "admin_link", false)],
+        Ok("notice") => vec![notice("s-phone", "Harmony on Pixel 9", "device_flow", true)],
+        _ => vec![],
+    }
+}
+
 impl Backend for MockBackend {
+    fn approval(&self) -> Fut<'_, crate::backend::Approval> {
+        Box::pin(async move { Ok(self.lock().approval) })
+    }
+
+    fn waiting_sign_ins(&self) -> Fut<'_, Vec<crate::backend::SignInNotice>> {
+        Box::pin(async move { Ok(self.lock().sign_ins.clone()) })
+    }
+
+    fn start_verification(&self, _session: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(MOCK_CODE.to_owned())
+        })
+    }
+
+    fn approve_device(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            for n in self
+                .lock()
+                .sign_ins
+                .iter_mut()
+                .filter(|n| n.session == session)
+            {
+                n.approved = true;
+            }
+            Ok(())
+        })
+    }
+
+    fn reject_sign_in(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            self.lock().sign_ins.retain(|n| n.session != session);
+            Ok(())
+        })
+    }
+
+    fn approve_with_recovery_code(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            if code.trim().len() < 20 {
+                return Err(BackendError("That recovery code is not right.".into()));
+            }
+            self.lock().approval = crate::backend::Approval::Approved;
+            Ok(())
+        })
+    }
+
+    fn start_fresh(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            self.lock().approval = crate::backend::Approval::Approved;
+            Ok(())
+        })
+    }
+
+    fn admin_login_links(&self) -> Fut<'_, Vec<crate::backend::AdminLinkInfo>> {
+        Box::pin(async move {
+            let now = crate::backend::now_ms();
+            Ok(vec![crate::backend::AdminLinkInfo {
+                created_by: "admin@harmony.example".into(),
+                created_at: now - 3 * 86_400_000,
+                expires_at: now - 3 * 86_400_000 + 15 * 60_000,
+                used: true,
+            }])
+        })
+    }
+
     fn login_status(&self) -> Fut<'_, LoginStatus> {
         Box::pin(async move {
             self.latency().await;
@@ -1376,6 +1484,9 @@ fn seed(now: Millis) -> State {
         backup: false,
         recovery_code: false,
         personas: vec![],
+        approval: mock_approval(),
+        sign_ins: mock_sign_ins(now),
+        code_to_show: (mock_approval() == crate::backend::Approval::Waiting).then_some(MOCK_CODE),
         sessions: vec![
             SessionInfo {
                 id: SessionId::new("s1"),

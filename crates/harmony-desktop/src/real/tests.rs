@@ -43,10 +43,34 @@ fn hex(n: usize) -> String {
         .collect()
 }
 
+/// Certificates the test registered; approval statements (§4.2.7) come from the server.
 #[derive(Default, Clone)]
-struct Directory(Arc<RwLock<HashMap<(String, String), SessionCerts>>>);
+struct Directory(
+    Arc<RwLock<HashMap<(String, String), SessionCerts>>>,
+    Arc<std::sync::OnceLock<harmony_client::certs::HttpCertResolver>>,
+);
+
+impl Directory {
+    /// Fetches approvals from the chat server of `domain` at `url`.
+    fn serve_approvals(&self, domain: &str, url: &str) {
+        let _ = self.1.set(
+            harmony_client::certs::HttpCertResolver::new(reqwest::Client::new())
+                .with_server(domain, url),
+        );
+    }
+}
 
 impl CertResolver for Directory {
+    fn approvals(
+        &self,
+        fid: &Fid,
+        session: &CoreSessionId,
+    ) -> Lookup<Vec<harmony_e2ee::approval::ApprovalStatement>> {
+        self.1
+            .get()
+            .map_or(Lookup::NotFound, |r| r.approvals(fid, session))
+    }
+
     fn session_certs(&self, fid: &Fid, session: &CoreSessionId) -> Lookup<SessionCerts> {
         match self
             .0
@@ -126,6 +150,8 @@ impl World {
             },
         )
         .unwrap();
+        let directory = Directory::default();
+        directory.serve_approvals(DOMAIN, &url);
         Some(Self {
             url,
             home_key,
@@ -133,7 +159,7 @@ impl World {
             serial: 1000,
             tokens,
             certs,
-            directory: Directory::default(),
+            directory,
             pool,
             _attachments: attachments,
         })

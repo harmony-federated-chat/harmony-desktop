@@ -128,7 +128,7 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
         col = col.push(text("Code").size(12).color(theme::TEXT_MUTED));
         col = col.push(text(shown.link.code.as_str()).size(22).font(BOLD));
         col = col.push(muted(
-            "On the new device, open Harmony, choose \"Sign in with a code from another device\" and enter this code (or paste the link below). It works once.",
+            "On the new device, open Harmony, choose \"Sign in with a code from another device\" and paste the link below: this device then approves it by itself. Or enter this code, and compare the code both devices show afterwards. It works once.",
         ));
     }
     col = col.push(
@@ -182,7 +182,7 @@ pub fn account_extras(app: &App) -> El<'_> {
     let mut device = column![
         text("Add another device").font(SEMI),
         muted("1. On the new device, open Harmony and choose \"Sign in with a code from another device\"."),
-        muted("2. Enter the code that is shown here. It works once and expires in 15 minutes."),
+        muted("2. Paste the link that is shown here (this device then approves the new one by itself), or enter the code and compare the code both devices show. It works once and expires in 15 minutes."),
         muted("The QR code opens the same link on a phone's browser, where you can sign in to your account and add a passkey."),
     ]
     .spacing(6);

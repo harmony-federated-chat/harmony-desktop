@@ -105,6 +105,22 @@ pub struct RealBackend {
     /// The sign-in with another device that waits for its approval, and which attempt it is.
     device: Mutex<Option<automation::DeviceAttempt>>,
     device_epoch: std::sync::atomic::AtomicU64,
+    /// The secret of the new-device link pasted at sign-in (its fragment, §4.2.7), proven once
+    /// the chat client runs.
+    link_secret: Mutex<Option<String>>,
+}
+
+/// The fragment parameter of a new-device link that carries its secret.
+pub const PAIR_PARAM: &str = "harmony-pair";
+
+/// The link secret in a pasted new-device link's fragment, if any.
+pub fn link_secret(input: &str) -> Option<String> {
+    let (_, fragment) = input.trim().split_once('#')?;
+    fragment
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(PAIR_PARAM)?.strip_prefix('='))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -222,6 +238,7 @@ impl RealBackend {
             uploads: Mutex::new(Vec::new()),
             device: Mutex::new(None),
             device_epoch: std::sync::atomic::AtomicU64::new(0),
+            link_secret: Mutex::new(None),
         }
     }
 
@@ -301,6 +318,14 @@ impl RealBackend {
             }
         }
         let me = live.me();
+        // Signed in with a pasted new-device link: prove its secret, so that the device that
+        // made the link approves this one without a prompt.
+        let secret = lock(&self.link_secret).take();
+        if let Some(secret) = secret
+            && let Err(err) = live.client.request_approval(Some(&secret)).await
+        {
+            eprintln!("harmony-desktop: warning: proving the new-device link failed: {err}");
+        }
         {
             let live = Arc::clone(&live);
             let profile = self.profile.clone();
@@ -631,7 +656,17 @@ impl Backend for RealBackend {
                 .login_link(Some(15))
                 .await
                 .map_err(account::bad)?;
-            Ok(account::link(link))
+            let mut link = account::link(link);
+            // The device given the link proves its secret and is approved without asking
+            // (§4.2.7). The fragment never reaches a server.
+            if let Ok(live) = self.live() {
+                link.url = format!(
+                    "{}#{PAIR_PARAM}={}",
+                    link.url,
+                    live.client.new_device_link_secret()
+                );
+            }
+            Ok(link)
         })
     }
 
@@ -693,6 +728,7 @@ impl Backend for RealBackend {
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+            *lock(&self.link_secret) = link_secret(&input);
             let input = parse_one_time(&input).map_err(|e| BackendError(e.to_string()))?;
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
             let origin = idp_origin(&http, &server)
@@ -1158,6 +1194,80 @@ impl Backend for RealBackend {
         })
     }
 
+    fn approval(&self) -> Fut<'_, crate::backend::Approval> {
+        Box::pin(async move {
+            let status = sdk(self.live()?.client.approval_status().await)?;
+            Ok(map::approval(status))
+        })
+    }
+
+    fn waiting_sign_ins(&self) -> Fut<'_, Vec<crate::backend::SignInNotice>> {
+        Box::pin(async move {
+            let list = sdk(self.live()?.client.devices_waiting().await)?;
+            Ok(list.into_iter().map(map::sign_in).collect())
+        })
+    }
+
+    fn start_verification(&self, session: String) -> Fut<'_, String> {
+        Box::pin(async move { sdk(self.live()?.client.start_verification(&session).await) })
+    }
+
+    fn approve_device(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .approve_device(&session, &Self::step_up())
+                .await)
+        })
+    }
+
+    fn reject_sign_in(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let client = Self::sessions_client(&live)?;
+            let records = client
+                .list()
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            let record = records
+                .into_iter()
+                .find(|r| r.session_id.as_deref() == Some(session.as_str()))
+                .ok_or_else(|| BackendError("That session has already ended.".into()))?;
+            client
+                .revoke(&record.id)
+                .await
+                .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn approve_with_recovery_code(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.approve_with_recovery_code(&code).await) })
+    }
+
+    fn start_fresh(&self) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.start_fresh(&Self::step_up()).await) })
+    }
+
+    fn admin_login_links(&self) -> Fut<'_, Vec<crate::backend::AdminLinkInfo>> {
+        Box::pin(async move {
+            let links = self
+                .account()?
+                .admin_login_links()
+                .await
+                .map_err(account::bad)?;
+            Ok(links
+                .into_iter()
+                .map(|l| crate::backend::AdminLinkInfo {
+                    created_by: l.created_by,
+                    created_at: map::millis(l.created_at.saturating_mul(1000)),
+                    expires_at: map::millis(l.expires_at.saturating_mul(1000)),
+                    used: l.session_record.is_some(),
+                })
+                .collect())
+        })
+    }
+
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async move { sdk(self.live()?.client.delete_vault(&Self::step_up()).await) })
     }
@@ -1525,5 +1635,25 @@ impl RealBackend {
         let mut b = Self::new(profile, "http://localhost");
         b.resolver = Some(resolver);
         b
+    }
+}
+
+#[cfg(test)]
+mod link_secret_tests {
+    use super::link_secret;
+
+    #[test]
+    fn the_secret_comes_from_the_fragment_only() {
+        assert_eq!(
+            link_secret("https://id.example/lc/ABCD1234#harmony-pair=s3cr3t").as_deref(),
+            Some("s3cr3t")
+        );
+        assert_eq!(
+            link_secret(" https://id.example/lc/X#a=1&harmony-pair=k ").as_deref(),
+            Some("k")
+        );
+        assert_eq!(link_secret("https://id.example/lc/ABCD1234"), None);
+        assert_eq!(link_secret("ABCD1234"), None);
+        assert_eq!(link_secret("https://id.example/lc/X#harmony-pair="), None);
     }
 }

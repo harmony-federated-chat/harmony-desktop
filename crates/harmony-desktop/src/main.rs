@@ -22,6 +22,7 @@
 
 mod account;
 mod app;
+mod approval;
 mod automation;
 mod backend;
 mod files;
@@ -39,6 +40,7 @@ mod state;
 mod theme;
 mod view;
 mod view_account;
+mod view_approval;
 mod view_automation;
 
 use std::sync::Arc;
