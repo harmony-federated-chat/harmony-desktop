@@ -256,9 +256,7 @@ impl Live {
     }
 
     pub async fn rules_of(&self, community: &str) -> Result<Vec<RuleSpec>> {
-        let Some(view) = self.view_of(community) else {
-            return fail("Unknown community.");
-        };
+        let view = self.view_or_fetch(community).await?;
         let Some(ch) = view.channels.iter().find(|c| c.kind == "text") else {
             return Ok(vec![]);
         };
@@ -269,9 +267,7 @@ impl Live {
     }
 
     pub async fn set_rules(&self, community: &str, specs: &[RuleSpec]) -> Result<()> {
-        let Some(view) = self.view_of(community) else {
-            return fail("Unknown community.");
-        };
+        let view = self.view_or_fetch(community).await?;
         let rules = ContentRules {
             version: 1,
             rules: specs.iter().map(from_spec).collect(),

@@ -319,8 +319,14 @@ impl Live {
         }
     }
 
-    pub(super) fn view_of(&self, id: &str) -> Option<sdk::CommunityView> {
-        self.view(id)
+    /// The cached view of a community, or the server's when the cache has none yet.
+    pub(super) async fn view_or_fetch(&self, id: &str) -> Result<sdk::CommunityView> {
+        if let Some(v) = self.view(id) {
+            return Ok(v);
+        }
+        let view = call(self.client.get_community(id).await)?;
+        self.remember_view(view.clone());
+        Ok(view)
     }
 
     pub(super) fn views(&self) -> Vec<sdk::CommunityView> {
