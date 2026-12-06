@@ -284,6 +284,9 @@ pub fn mention_query(line_before_cursor: &str) -> Option<(usize, &str)> {
         .then_some((at, query))
 }
 
+/// Places in the suggestions kept for roles when there are many people.
+const ROLE_PLACES: usize = 3;
+
 /// Mentionables whose name starts with (then contains) `query`, best first, at most `limit`.
 /// Among equal matches people come before roles; `@everyone` comes first for a typed prefix of
 /// it and last when nothing is typed.
@@ -316,6 +319,21 @@ pub fn suggestions<'a>(
         })
         .collect();
     hits.sort_by_key(|(rank, kind, m)| (*rank, *kind, m.name.to_lowercase()));
+    // Many people must not push every role out of the list: the last few places go to the best
+    // roles when none made it.
+    let is_person = |m: &Mentionable| matches!(m.kind, MentionKind::User(_));
+    let rest: Vec<_> = hits
+        .iter()
+        .skip(limit)
+        .filter(|h| !is_person(h.2))
+        .cloned()
+        .collect();
+    if hits.iter().take(limit).all(|h| is_person(h.2)) && !rest.is_empty() {
+        let n = rest.len().min(ROLE_PLACES);
+        hits.retain(|h| !rest[..n].iter().any(|r| std::ptr::eq(r.2, h.2)));
+        hits.truncate(limit.saturating_sub(n));
+        hits.extend(rest.into_iter().take(n));
+    }
     hits.into_iter().take(limit).map(|(_, _, m)| m).collect()
 }
 
@@ -633,6 +651,30 @@ mod tests {
         assert_eq!(
             suggestions("every", &with_eve, 8)[0].kind,
             MentionKind::Everyone
+        );
+    }
+
+    #[test]
+    fn many_people_leave_room_for_roles() {
+        let mut all: Vec<Mentionable> = (0..12)
+            .map(|i| Mentionable::user(UserId::new(format!("u{i}@x.org")), format!("User {i:02}")))
+            .collect();
+        all.push(Mentionable::role(RoleId::new("r1"), "Mods", None));
+        all.push(Mentionable::role(RoleId::new("r2"), "Staff", None));
+        let got = suggestions("", &all, 8);
+        assert_eq!(got.len(), 8);
+        assert_eq!(
+            names(&got[..6]),
+            [
+                "User 00", "User 01", "User 02", "User 03", "User 04", "User 05"
+            ]
+        );
+        assert_eq!(names(&got[6..]), ["Mods", "Staff"]);
+        // A typed query keeps its own ranking.
+        assert!(
+            suggestions("user", &all, 8)
+                .iter()
+                .all(|m| m.name.starts_with("User"))
         );
     }
 
