@@ -2021,13 +2021,19 @@ mod tests {
         let list = backend.list_dm_requests().await.unwrap();
         assert_eq!(list.len(), 2);
         assert!(list[1].text.is_none(), "an older client sends no preview");
-        backend.ignore_dm_request("req-2".into(), true).await.unwrap();
+        backend
+            .ignore_dm_request("req-2".into(), true)
+            .await
+            .unwrap();
         assert!(backend.list_dm_requests().await.unwrap()[1].ignored);
         let before = backend.list_dms().await.unwrap().len();
         let dm = backend.accept_dm_request("req-1".into()).await.unwrap();
         assert_eq!(dm.participants[0].handle, list[0].from.handle);
         assert_eq!(backend.list_dms().await.unwrap().len(), before + 1);
-        backend.block_dm_request("req-2".into(), true).await.unwrap();
+        backend
+            .block_dm_request("req-2".into(), true)
+            .await
+            .unwrap();
         assert!(backend.list_dm_requests().await.unwrap().is_empty());
         let p = backend.set_dm_from("anyone".into()).await.unwrap();
         assert_eq!(p.dm_from, "anyone");

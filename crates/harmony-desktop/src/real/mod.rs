@@ -1637,9 +1637,10 @@ impl Backend for RealBackend {
     ) -> Fut<'_, crate::backend::DmPrivacy> {
         Box::pin(async move {
             let live = self.live()?;
-            Ok(map::privacy(&sdk(
-                live.client.set_community_dms(&id.0, allow).await,
-            )?))
+            Ok(map::privacy(&sdk(live
+                .client
+                .set_community_dms(&id.0, allow)
+                .await)?))
         })
     }
 

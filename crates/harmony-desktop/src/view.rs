@@ -967,10 +967,18 @@ fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
     let mut col = Column::new().spacing(2).padding([0, 8]);
     if !app.dm_requests.is_empty() {
         let waiting = app.dm_requests.iter().filter(|r| !r.ignored).count();
-        let mut label = row![text("Message requests").size(14).font(BOLD).width(Length::Fill)]
-            .align_y(Alignment::Center);
+        let mut label = row![
+            text("Message requests")
+                .size(14)
+                .font(BOLD)
+                .width(Length::Fill)
+        ]
+        .align_y(Alignment::Center);
         if waiting > 0 {
-            label = label.push(pill(u32::try_from(waiting).unwrap_or(u32::MAX), theme::DANGER));
+            label = label.push(pill(
+                u32::try_from(waiting).unwrap_or(u32::MAX),
+                theme::DANGER,
+            ));
         }
         col = col.push(
             button(label)
