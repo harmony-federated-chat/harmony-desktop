@@ -417,7 +417,9 @@ pub fn mentions_user(text: &str, me: &UserId, my_roles: &[RoleId]) -> bool {
     let m = harmony_markdown::parse(text).mentions();
     m.everyone
         || m.users.contains(&me.0)
-        || m.roles.iter().any(|r| my_roles.iter().any(|mine| &mine.0 == r))
+        || m.roles
+            .iter()
+            .any(|r| my_roles.iter().any(|mine| &mine.0 == r))
 }
 
 /// The users, roles and `@everyone` a text already mentions with `<@fid>` and `<@&id>`.
@@ -583,7 +585,11 @@ mod tests {
 
     fn with_roles() -> Vec<Mentionable> {
         let mut v = people();
-        v.push(Mentionable::role(RoleId::new("r1"), "Mods", Some([1, 2, 3])));
+        v.push(Mentionable::role(
+            RoleId::new("r1"),
+            "Mods",
+            Some([1, 2, 3]),
+        ));
         v.push(Mentionable::role(RoleId::new("r2"), "Mods Extra", None));
         v.push(Mentionable::role(RoleId::new("r3"), "Bobcats", None));
         v.push(Mentionable::everyone());
@@ -600,7 +606,15 @@ mod tests {
         // People first, then roles, @everyone last when nothing is typed yet.
         assert_eq!(
             names(&suggestions("", &all, 8)),
-            ["Ada", "Adam Smith", "Bob", "Bobcats", "Mods", "Mods Extra", "everyone"]
+            [
+                "Ada",
+                "Adam Smith",
+                "Bob",
+                "Bobcats",
+                "Mods",
+                "Mods Extra",
+                "everyone"
+            ]
         );
         assert_eq!(names(&suggestions("mod", &all, 8)), ["Mods", "Mods Extra"]);
         assert_eq!(names(&suggestions("bo", &all, 8)), ["Bob", "Bobcats"]);
@@ -608,8 +622,14 @@ mod tests {
         assert_eq!(suggestions("", &all, 3).len(), 3);
         let mut with_eve = all.clone();
         with_eve.push(Mentionable::user(UserId::new("eve@x.org"), "Eve"));
-        assert_eq!(suggestions("e", &with_eve, 8)[0].kind, MentionKind::Everyone);
-        assert_eq!(suggestions("every", &with_eve, 8)[0].kind, MentionKind::Everyone);
+        assert_eq!(
+            suggestions("e", &with_eve, 8)[0].kind,
+            MentionKind::Everyone
+        );
+        assert_eq!(
+            suggestions("every", &with_eve, 8)[0].kind,
+            MentionKind::Everyone
+        );
     }
 
     #[test]
@@ -635,14 +655,20 @@ mod tests {
 
     #[test]
     fn roles_in_code_stay_literal() {
-        let r = resolve("`@Mods` @Mods
+        let r = resolve(
+            "`@Mods` @Mods
 ```
 @Mods
-```", &with_roles());
-        assert_eq!(r.text, "`@Mods` <@&r1>
+```",
+            &with_roles(),
+        );
+        assert_eq!(
+            r.text,
+            "`@Mods` <@&r1>
 ```
 @Mods
-```");
+```"
+        );
         assert_eq!(r.roles, vec![RoleId::new("r1")]);
         assert!(mentions_in("`<@&r1>`").1.is_empty());
         assert_eq!(mentions_in("<@&r1> <@&r1>").1, [RoleId::new("r1")]);

@@ -861,7 +861,10 @@ mod tests {
         };
         assert!(!with("bob@x.org", "2").mention_everyone);
         assert!(with("bob@x.org", "66").mention_everyone);
-        assert!(with("bob@x.org", "2147483648").mention_everyone, "administrator");
+        assert!(
+            with("bob@x.org", "2147483648").mention_everyone,
+            "administrator"
+        );
         assert!(with("ada@x.org", "0").mention_everyone, "owner");
     }
 }

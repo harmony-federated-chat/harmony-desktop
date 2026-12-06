@@ -1043,7 +1043,10 @@ fn role_chat(perms: ModPerms) -> Chat {
 }
 
 fn offered(c: &Chat, q: &str) -> Vec<String> {
-    c.mention_candidates(q).iter().map(|m| m.name.clone()).collect()
+    c.mention_candidates(q)
+        .iter()
+        .map(|m| m.name.clone())
+        .collect()
 }
 
 #[test]

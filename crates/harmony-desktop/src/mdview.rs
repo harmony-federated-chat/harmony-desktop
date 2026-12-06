@@ -380,10 +380,7 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
         Inline::Everyone => out.push(chip("@everyone".to_owned(), true)),
         Inline::Role(id) => {
             let role = ctx.chat.role(&crate::backend::RoleId::new(id.clone()));
-            let label = role.map_or_else(
-                || "@deleted-role".to_owned(),
-                |r| format!("@{}", r.name),
-            );
+            let label = role.map_or_else(|| "@deleted-role".to_owned(), |r| format!("@{}", r.name));
             let (fg, bg) = theme::role_mention(role.and_then(|r| r.color), ctx.accent);
             let mut s = chip(label, false);
             if style.hidden.is_none() {

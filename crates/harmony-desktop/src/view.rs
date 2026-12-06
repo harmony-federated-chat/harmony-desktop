@@ -126,7 +126,8 @@ fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, _accent: Color)
             }
             Token::Role(id) => {
                 let role = chat.role(&id);
-                let (fg, bg) = theme::role_mention(role.and_then(|r| r.color), theme::t().text_link);
+                let (fg, bg) =
+                    theme::role_mention(role.and_then(|r| r.color), theme::t().text_link);
                 span(role.map_or_else(|| "@deleted-role".to_owned(), |r| format!("@{}", r.name)))
                     .color(fg)
                     .background(iced::Background::Color(bg))
@@ -2126,9 +2127,11 @@ fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         container(space::horizontal())
                             .width(14)
                             .height(14)
-                            .style(theme::bg(c.color.map_or(theme::t().text_faint, |[r, g, b]| {
-                                Color::from_rgb8(r, g, b)
-                            }))),
+                            .style(theme::bg(
+                                c.color.map_or(theme::t().text_faint, |[r, g, b]| {
+                                    Color::from_rgb8(r, g, b)
+                                })
+                            )),
                         text(c.name.as_str()).size(13).color(fg),
                         text("Role").size(11).color(theme::t().text_faint),
                     ]
@@ -2142,10 +2145,10 @@ fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             };
             list = list.push(
                 button(line.spacing(8).align_y(Alignment::Center))
-                .width(Length::Fill)
-                .padding([4, 8])
-                .on_press(Msg::MentionPick(i))
-                .style(theme::flat(i == pop.selected, 6.0)),
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .on_press(Msg::MentionPick(i))
+                    .style(theme::flat(i == pop.selected, 6.0)),
             );
         }
         container(list)
