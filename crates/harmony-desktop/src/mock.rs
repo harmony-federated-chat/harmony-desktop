@@ -77,6 +77,8 @@ struct State {
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
     approval: crate::backend::Approval,
     sign_ins: Vec<crate::backend::SignInNotice>,
+    /// The waiting device's comparison code, until it is announced.
+    code_to_show: Option<&'static str>,
     invites: HashMap<String, CommunityId>,
     scheduled: Vec<(Millis, Scheduled)>,
     /// The arrangement of the rail, as the user left it.
@@ -177,6 +179,10 @@ impl State {
     /// Advances the simulation; returns events that became due.
     fn tick(&mut self, now: Millis) -> Vec<Event> {
         let mut events = vec![];
+        // A waiting device: an approving device asked to compare codes.
+        if let Some(code) = self.code_to_show.take() {
+            events.push(Event::OwnVerificationCode(code.into()));
+        }
         if let Some(mode) = self.demo_continuity.take() {
             events.push(Event::HostStatus {
                 host: "a.example".into(),
@@ -331,6 +337,9 @@ fn check_image(path: &std::path::Path) -> Result<(), BackendError> {
     }
 }
 
+/// The comparison code both mock devices show.
+const MOCK_CODE: &str = "471902";
+
 /// `HARMONY_MOCK_WAITING=1`: this device waits for approval (the waiting screen).
 fn mock_approval() -> crate::backend::Approval {
     if std::env::var("HARMONY_MOCK_WAITING").is_ok_and(|v| v == "1") {
@@ -365,6 +374,13 @@ impl Backend for MockBackend {
 
     fn waiting_sign_ins(&self) -> Fut<'_, Vec<crate::backend::SignInNotice>> {
         Box::pin(async move { Ok(self.lock().sign_ins.clone()) })
+    }
+
+    fn start_verification(&self, _session: String) -> Fut<'_, String> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(MOCK_CODE.to_owned())
+        })
     }
 
     fn approve_device(&self, session: String) -> Fut<'_, ()> {
@@ -1458,6 +1474,7 @@ fn seed(now: Millis) -> State {
         personas: vec![],
         approval: mock_approval(),
         sign_ins: mock_sign_ins(now),
+        code_to_show: (mock_approval() == crate::backend::Approval::Waiting).then_some(MOCK_CODE),
         sessions: vec![
             SessionInfo {
                 id: SessionId::new("s1"),

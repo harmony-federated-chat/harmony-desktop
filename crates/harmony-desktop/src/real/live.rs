@@ -703,6 +703,9 @@ impl Live {
             }
             E::ApprovalNeeded => vec![Event::ApprovalChanged(crate::backend::Approval::Waiting)],
             E::NewSignIn(s) => vec![Event::NewSignIn(super::map::sign_in(s))],
+            E::VerificationCode { session_id, code } if session_id == self.saved.session_id => {
+                vec![Event::OwnVerificationCode(code)]
+            }
             E::DeviceApproved { session_id } => {
                 let mut out = Vec::new();
                 if session_id == self.saved.session_id {

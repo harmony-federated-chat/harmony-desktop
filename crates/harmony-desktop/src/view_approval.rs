@@ -14,6 +14,15 @@ use crate::state::format_ago;
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, muted};
 
+/// `471902` as `471 902`, easier to compare.
+fn spaced(code: &str) -> String {
+    if code.len() == 6 && code.is_ascii() {
+        format!("{} {}", &code[..3], &code[3..])
+    } else {
+        code.to_owned()
+    }
+}
+
 /// New sign-ins shown at once; older ones wait until these are dismissed.
 const SHOWN: usize = 2;
 
@@ -54,12 +63,28 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
         );
     }
     let busy = app.approval.busy;
+    let code = app.approval.codes.get(&n.session).filter(|_| !n.approved);
+    if let Some(code) = code {
+        info = info.push(
+            row![
+                text("Check that your new device shows").color(theme::TEXT),
+                text(spaced(code)).size(20).font(BOLD).color(theme::TEXT),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !n.approved {
+        // First the code to compare, then the approval (harmony-chat §4.2.7).
+        let (label, msg) = match code {
+            Some(_) => ("It matches, approve", M::Approve(n.session.clone())),
+            None => ("Approve", M::Compare(n.session.clone())),
+        };
         actions = actions.push(
-            button(text("Approve").size(13))
+            button(text(label).size(13))
                 .padding([6, 12])
-                .on_press_maybe((!busy).then(|| Msg::Approval(M::Approve(n.session.clone()))))
+                .on_press_maybe((!busy).then(|| Msg::Approval(msg)))
                 .style(theme::primary(accent)),
         );
     }
@@ -116,6 +141,16 @@ pub fn waiting(app: &App) -> El<'_> {
              this one. Open Harmony there: it shows \"New sign-in\" with an Approve button."
         )
         .color(theme::TEXT_MUTED),
+        match &ui.own_code {
+            Some(code) => column![
+                muted("Your other device asks you to compare this code. Approve there only if it shows the same."),
+                text(spaced(code)).size(34).font(BOLD),
+            ]
+            .spacing(4),
+            None => column![muted(
+                "When you press Approve there, a code appears here to compare."
+            )],
+        },
         text("No other device?").font(SEMI),
         muted("Enter the recovery code you saved when you turned on the key backup."),
         row![

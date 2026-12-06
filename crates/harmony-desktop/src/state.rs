@@ -1097,6 +1097,7 @@ impl Chat {
             | Event::SessionEnded(_)
             | Event::NewSignIn(_)
             | Event::SignInApproved(_)
+            | Event::OwnVerificationCode(_)
             | Event::ApprovalChanged(_) => vec![],
         }
     }

@@ -137,12 +137,7 @@ impl RealBackend {
             approver(self)?
                 .approve(&Self::step_up(), &code)
                 .await
-                .map_err(bad)?;
-            // The device that signs in with the code is approved without asking (§4.2.7).
-            if let Ok(live) = self.live() {
-                live.client.expect_implied_approval();
-            }
-            Ok(())
+                .map_err(bad)
         })
     }
 

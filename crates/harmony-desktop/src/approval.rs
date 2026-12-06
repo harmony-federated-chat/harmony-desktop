@@ -6,6 +6,8 @@
 //! and "Start fresh"), and the administrators' login links in Settings, Sessions. The widgets
 //! are in [`crate::view_approval`].
 
+use std::collections::HashMap;
+
 use iced::Task;
 
 use crate::app::{App, Msg};
@@ -32,12 +34,20 @@ pub struct ApprovalUi {
     pub fresh_armed: bool,
     /// Settings, Sessions: login links administrators made.
     pub admin_links: Option<Vec<AdminLinkInfo>>,
+    /// The comparison codes of waiting sign-ins, by session, once the new device answered.
+    pub codes: HashMap<String, String>,
+    /// This waiting device's own comparison code, once an approving device asked.
+    pub own_code: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum ApprovalMsg {
     Loaded(Res<Approval>),
     WaitingLoaded(Res<Vec<SignInNotice>>),
+    /// Show the comparison code of a waiting sign-in.
+    Compare(String),
+    Compared(String, Res<String>),
+    /// Approve it, once its code is shown.
     Approve(String),
     Approved(String, Res<()>),
     NotMe(String),
@@ -55,7 +65,10 @@ pub enum ApprovalMsg {
 pub(crate) fn is_approval_event(ev: &Event) -> bool {
     matches!(
         ev,
-        Event::NewSignIn(_) | Event::SignInApproved(_) | Event::ApprovalChanged(_)
+        Event::NewSignIn(_)
+            | Event::SignInApproved(_)
+            | Event::ApprovalChanged(_)
+            | Event::OwnVerificationCode(_)
     )
 }
 
@@ -86,10 +99,12 @@ impl App {
         match ev {
             Event::NewSignIn(n) => self.add_notice(n),
             Event::SignInApproved(session) => self.mark_approved(&session),
+            Event::OwnVerificationCode(code) => self.approval.own_code = Some(code),
             Event::ApprovalChanged(state) => {
                 self.approval.state = state;
                 if state == Approval::Approved {
                     self.approval.error = None;
+                    self.approval.own_code = None;
                     self.approval.fresh_armed = false;
                 }
             }
@@ -115,6 +130,7 @@ impl App {
         {
             n.approved = true;
         }
+        self.approval.codes.remove(session);
     }
 
     pub(crate) fn update_approval(&mut self, msg: ApprovalMsg) -> Task<Msg> {
@@ -129,7 +145,30 @@ impl App {
                 }
             }
             M::WaitingLoaded(Err(_)) => {}
+            M::Compare(session) => {
+                if ui.busy {
+                    return Task::none();
+                }
+                ui.busy = true;
+                let s2 = session.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.start_verification(session).await }),
+                    move |r| Msg::Approval(M::Compared(s2.clone(), r)),
+                );
+            }
+            M::Compared(session, r) => {
+                ui.busy = false;
+                match r {
+                    Ok(code) => {
+                        ui.codes.insert(session, code);
+                    }
+                    Err(e) => self.toast(e.0),
+                }
+            }
             M::Approve(session) => {
+                if ui.busy || !ui.codes.contains_key(&session) {
+                    return Task::none();
+                }
                 ui.busy = true;
                 let s2 = session.clone();
                 return self.call(
@@ -159,7 +198,10 @@ impl App {
                     Err(e) => self.toast(e.0),
                 }
             }
-            M::Dismiss(session) => ui.notices.retain(|n| n.session != session),
+            M::Dismiss(session) => {
+                ui.notices.retain(|n| n.session != session);
+                ui.codes.remove(&session);
+            }
             M::RecoveryInput(text) => {
                 ui.recovery = text;
                 ui.error = None;
@@ -266,6 +308,20 @@ mod tests {
             ["s2", "s1"],
             "newest first"
         );
+        // Approving needs the codes compared first (harmony-chat §4.2.7).
+        let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
+        assert!(!app.approval.busy, "no code shown, nothing approved");
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compare("s1".into())));
+        assert!(app.approval.busy);
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compared(
+            "s1".into(),
+            Ok("471902".into()),
+        )));
+        assert!(!app.approval.busy);
+        assert_eq!(
+            app.approval.codes.get("s1").map(String::as_str),
+            Some("471902")
+        );
         let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
         assert!(app.approval.busy);
         let _ = app.update(Msg::Approval(ApprovalMsg::Approved("s1".into(), Ok(()))));
@@ -320,6 +376,27 @@ mod tests {
         assert_eq!(app.approval.state, Approval::Approved);
         assert!(app.approval.recovery.is_empty(), "the code is not kept");
         assert!(app.approval.error.is_none());
+    }
+
+    #[test]
+    fn a_waiting_device_shows_its_code_and_a_failed_comparison_is_told() {
+        let mut app = signed_in();
+        let _ = app.update(Msg::Approval(ApprovalMsg::Loaded(Ok(Approval::Waiting))));
+        let _ = app.update(Msg::Event(Event::OwnVerificationCode("012345".into())));
+        assert_eq!(app.approval.own_code.as_deref(), Some("012345"));
+        let _ = app.update(Msg::Event(Event::NewSignIn(notice("s1", false))));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compare("s1".into())));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compared(
+            "s1".into(),
+            Err(BackendError("the new device did not answer".into())),
+        )));
+        assert!(!app.approval.busy);
+        assert!(app.approval.codes.is_empty());
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|t| t.0.contains("did not answer"))
+        );
     }
 
     #[test]

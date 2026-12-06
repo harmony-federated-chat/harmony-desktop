@@ -635,6 +635,8 @@ pub enum Event {
     NewSignIn(SignInNotice),
     /// A device of this account was approved (this one, or another).
     SignInApproved(String),
+    /// This device waits for approval: the code an approving device compares (§4.2.7).
+    OwnVerificationCode(String),
     /// Whether this device may read changed (approved, or another device started fresh).
     ApprovalChanged(Approval),
 }
@@ -710,7 +712,12 @@ pub trait Backend: Send + Sync + 'static {
     fn waiting_sign_ins(&self) -> Fut<'_, Vec<SignInNotice>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    /// Approves another session from the prompt (a sensitive action).
+    /// Starts comparing codes with a waiting session; the code both devices show.
+    fn start_verification(&self, _session: String) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Approves another session from the prompt, after its codes were compared (a sensitive
+    /// action).
     fn approve_device(&self, _session: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
