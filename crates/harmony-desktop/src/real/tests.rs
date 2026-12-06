@@ -1085,8 +1085,16 @@ async fn a_personal_invite_link_opens_a_dm_and_can_be_previewed_signed_out() {
         }
         other @ Joined::Community(_) => panic!("expected a DM, got {other:?}"),
     }
-    // Alice sees the DM with Bob in her list.
-    let alice_dms = alice.backend.list_dms().await.unwrap();
+    // Alice sees the DM with Bob in her list: her own invite is consent, so her client accepts
+    // it by itself, a moment after Bob's client posted it (spec §3.3.1).
+    let mut alice_dms = Vec::new();
+    for _ in 0..100 {
+        alice_dms = alice.backend.list_dms().await.unwrap();
+        if !alice_dms.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
     assert_eq!(alice_dms.len(), 1);
     assert_eq!(alice_dms[0].participants[0].id.0, bob_fid);
 
