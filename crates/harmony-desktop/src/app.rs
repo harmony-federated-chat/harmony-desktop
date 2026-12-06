@@ -400,6 +400,9 @@ pub struct App {
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
     pub moderation: Option<crate::moderation::ModState>,
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules`): open that tab of
+    /// the first community once, for screenshots in a virtual display.
+    demo_moderation: Option<crate::moderation::ModTab>,
     pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
@@ -467,6 +470,14 @@ impl App {
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
             moderation: None,
+            demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
+                .ok()
+                .and_then(|v| match v.as_str() {
+                    "reports" => Some(crate::moderation::ModTab::Reports),
+                    "audit" => Some(crate::moderation::ModTab::Audit),
+                    "rules" => Some(crate::moderation::ModTab::Rules),
+                    _ => None,
+                }),
             approval: crate::approval::ApprovalUi::default(),
             show_members: true,
             accent: 0,
@@ -1379,6 +1390,19 @@ impl App {
             }
             Msg::Tick => {
                 self.now = now_ms();
+                if let Some(tab) = self.demo_moderation {
+                    let first = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.communities.first().map(|g| g.id.clone()))
+                        .filter(|g| self.chat.as_ref().is_some_and(|c| c.detail(g).is_some()));
+                    if let Some(g) = first {
+                        self.demo_moderation = None;
+                        let open = self.update_moderation(crate::moderation::ModMsg::Open(g));
+                        let tab = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
+                        return Task::batch([open, tab]);
+                    }
+                }
                 if let Some(chat) = &mut self.chat {
                     chat.prune_typing(self.now);
                 }

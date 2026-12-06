@@ -1992,9 +1992,9 @@ fn demo_audit(now: Millis) -> Vec<crate::backend::AuditItem> {
         }
     };
     vec![
-        item("a5", "u-mia", "report.update", "r1", None, "status: open -> resolved", 120_000),
+        item("a5", "u-ada", "report.update", "r1", None, "status: open -> resolved", 120_000),
         item("a4", "system", "automod.block", "u-eve", None, "rule: mentions", 900_000),
-        item("a3", "u-mia", "member.timeout", "u-eve", Some("cool off"), "until: in 1 hour", 3_600_000),
+        item("a3", "u-ada", "member.timeout", "u-eve", Some("cool off"), "until: in 1 hour", 3_600_000),
         item("a2", "u-ada", "channel.update", "general", None, "slowmode_seconds: 0 -> 10", 7_200_000),
         item("a1", "u-ada", "member.ban", "u-spam", Some("advert bot"), "", 86_400_000),
     ]
@@ -2007,7 +2007,7 @@ fn demo_reports(now: Millis) -> Vec<crate::backend::ReportItem> {
             community: CommunityId::new("g-hq"),
             channel: ChannelId::new("g-hq-general"),
             message: Some(MessageId::new(format!("m-{id}"))),
-            reporter: UserId::new("u-mia"),
+            reporter: UserId::new("u-ada"),
             author: Some(UserId::new(author)),
             reason: reason.to_owned(),
             comment: comment.to_owned(),

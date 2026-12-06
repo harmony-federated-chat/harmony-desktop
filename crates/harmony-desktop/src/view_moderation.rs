@@ -83,6 +83,15 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     .into()
 }
 
+/// The name of a user we know, or the id as the host has it.
+fn who(chat: &Chat, id: &crate::backend::UserId) -> String {
+    if chat.user(id).is_some() {
+        chat.user_name(id)
+    } else {
+        id.0.clone()
+    }
+}
+
 fn reason_label(r: &str) -> &str {
     crate::app::REPORT_REASONS
         .iter()
@@ -100,7 +109,7 @@ fn reports<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         list = list.push(
             button(
                 column![
-                    text(format!("{} from {}", reason_label(&r.reason), chat.user_name(&r.reporter)))
+                    text(format!("{} from {}", reason_label(&r.reason), who(chat, &r.reporter)))
                         .size(14)
                         .font(SEMI),
                     muted(format!(
@@ -144,10 +153,10 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
     let author = r
         .author
         .as_ref()
-        .map_or_else(|| "unknown".to_owned(), |a| chat.user_name(a));
+        .map_or_else(|| "unknown".to_owned(), |a| who(chat, a));
     let mut col = Column::new().spacing(10);
     col = col.push(text(format!("{} ({})", reason_label(&r.reason), r.status)).size(18).font(BOLD));
-    col = col.push(muted(format!("Reported by {}", chat.user_name(&r.reporter))));
+    col = col.push(muted(format!("Reported by {}", who(chat, &r.reporter))));
     if let Some(rule) = &r.rule {
         col = col.push(muted(format!("Caught by the rule \"{rule}\".")));
     }
@@ -199,20 +208,20 @@ fn audit<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
     ]
     .spacing(8);
     for e in &page.items {
-        let who = if e.actor.0 == "system" {
+        let by = if e.actor.0 == "system" {
             "The host's rules".to_owned()
         } else {
-            chat.user_name(&e.actor)
+            who(chat, &e.actor)
         };
         let mut line = column![row![
             text(e.action.as_str()).font(SEMI).width(180),
-            text(who).width(Length::Fill),
+            text(by).width(Length::Fill),
             muted(format_ago(app.now, e.at)).size(12),
         ]
         .spacing(8)];
         let mut sub = Vec::new();
         if let Some(t) = &e.target {
-            sub.push(format!("on {}", chat.user_name(&crate::backend::UserId::new(t))));
+            sub.push(format!("on {}", who(chat, &crate::backend::UserId::new(t))));
         }
         if !e.detail.is_empty() {
             sub.push(e.detail.clone());
