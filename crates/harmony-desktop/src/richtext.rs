@@ -326,7 +326,7 @@ pub fn suggestions<'a>(
         .iter()
         .skip(limit)
         .filter(|h| !is_person(h.2))
-        .cloned()
+        .copied()
         .collect();
     if hits.iter().take(limit).all(|h| is_person(h.2)) && !rest.is_empty() {
         let n = rest.len().min(ROLE_PLACES);
