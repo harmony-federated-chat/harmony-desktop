@@ -25,6 +25,7 @@ pub enum ModTab {
     Audit,
     Rules,
     Channels,
+    Roles,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -44,6 +45,8 @@ pub struct ModState {
     pub new_flag: bool,
     /// Slow mode fields by channel, as typed.
     pub slow: HashMap<ChannelId, String>,
+    /// The Roles tab, once loaded.
+    pub roles: Option<crate::roles::RolesTab>,
     pub busy: bool,
     pub notice: Option<String>,
 }
@@ -63,6 +66,7 @@ impl ModState {
             new_block: true,
             new_flag: true,
             slow: HashMap::new(),
+            roles: None,
             busy: false,
             notice: None,
         }
@@ -108,6 +112,7 @@ pub enum ModMsg {
     SlowInput(ChannelId, String),
     SetSlow(ChannelId),
     SlowSet(ChannelId, u32, Res<()>),
+    Roles(crate::roles::RolesMsg),
 }
 
 impl From<ModMsg> for Msg {
@@ -149,6 +154,7 @@ impl App {
                 |r| ModMsg::RulesLoaded(r).into(),
             ),
             ModTab::Channels => Task::none(),
+            ModTab::Roles => self.load_roles(c),
         }
     }
 
@@ -165,17 +171,22 @@ impl App {
                 ModTab::Reports
             } else if perms.audit_log {
                 ModTab::Audit
-            } else {
+            } else if perms.manage_community {
                 ModTab::Rules
+            } else {
+                ModTab::Roles
             };
             self.moderation = Some(ModState::new(c, tab));
             return self.load_mod_tab();
+        }
+        if let M::Roles(r) = msg {
+            return self.update_roles_tab(r);
         }
         let Some(m) = &mut self.moderation else {
             return Task::none();
         };
         match msg {
-            M::Open(_) => {}
+            M::Open(_) | M::Roles(_) => {}
             M::Close => self.moderation = None,
             M::Tab(t) => {
                 m.tab = t;

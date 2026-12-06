@@ -199,6 +199,8 @@ pub struct ModPerms {
     pub manage_channels: bool,
     pub kick: bool,
     pub ban: bool,
+    /// May create, edit, order and assign roles.
+    pub manage_roles: bool,
     /// Not held back by slow mode.
     pub bypass_slowmode: bool,
 }
@@ -206,7 +208,7 @@ pub struct ModPerms {
 impl ModPerms {
     /// Whether the community has anything to show on the moderation screen.
     pub fn any(self) -> bool {
-        self.audit_log || self.reports || self.manage_community
+        self.audit_log || self.reports || self.manage_community || self.manage_roles
     }
 
     /// Everything, for the owner and the mock.
@@ -218,8 +220,95 @@ impl ModPerms {
             manage_channels: true,
             kick: true,
             ban: true,
+            manage_roles: true,
             bypass_slowmode: true,
         }
+    }
+}
+
+/// The permission that makes a role hold every permission (spec §2.5.1).
+pub const ADMINISTRATOR: u64 = 1 << 31;
+
+/// A role with everything the Roles tab edits (spec §2.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct RoleInfo {
+    pub id: RoleId,
+    pub name: String,
+    /// `None` for the default grey.
+    pub color: Option<[u8; 3]>,
+    /// Higher is above; `@everyone` is 0.
+    pub position: i32,
+    /// The permission bits (spec §2.5.1).
+    pub permissions: u64,
+    pub hoist: bool,
+    pub mentionable: bool,
+}
+
+/// The settings of a role as saved from the Roles tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct RolePatch {
+    pub name: String,
+    pub color: Option<[u8; 3]>,
+    pub permissions: u64,
+    pub hoist: bool,
+    pub mentionable: bool,
+}
+
+/// The roles of a community and where the signed-in user stands among them, which decides what
+/// the UI offers (the host enforces the same rules, spec §2.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleSet {
+    pub community: CommunityId,
+    /// Highest first, `@everyone` last.
+    pub roles: Vec<RoleInfo>,
+    pub owner: bool,
+    /// Position of the user's highest role.
+    pub position: i32,
+    /// The permissions the user holds.
+    pub permissions: u64,
+}
+
+impl RoleSet {
+    /// `@everyone` has the ID of its community.
+    pub fn is_everyone(&self, r: &RoleInfo) -> bool {
+        r.id.0 == self.community.0
+    }
+
+    pub fn get(&self, id: &RoleId) -> Option<&RoleInfo> {
+        self.roles.iter().find(|r| &r.id == id)
+    }
+
+    /// Only roles below the user's highest role may be touched, unless they own the community.
+    pub fn can_edit(&self, r: &RoleInfo) -> bool {
+        self.owner || r.position < self.position
+    }
+
+    pub fn can_move(&self, r: &RoleInfo) -> bool {
+        !self.is_everyone(r) && self.can_edit(r)
+    }
+
+    /// Members can get any role they may edit, except the implicit `@everyone`.
+    pub fn can_assign(&self, r: &RoleInfo) -> bool {
+        self.can_move(r)
+    }
+
+    /// Only permissions the user holds may be granted.
+    pub fn can_grant(&self, bit: u64) -> bool {
+        self.owner || self.permissions & (ADMINISTRATOR | bit) != 0
+    }
+
+    /// The new positions when `id` moves one place up or down, or `None` if it cannot move
+    /// there: it is `@everyone`, at the end of the list, or this user may not touch it or the
+    /// role it trades places with.
+    pub fn moved(&self, id: &RoleId, up: bool) -> Option<Vec<(RoleId, i32)>> {
+        let ordered: Vec<&RoleInfo> = self.roles.iter().filter(|r| !self.is_everyone(r)).collect();
+        let i = ordered.iter().position(|r| &r.id == id)?;
+        let j = if up { i.checked_sub(1)? } else { i + 1 };
+        let (a, b) = (*ordered.get(i)?, *ordered.get(j)?);
+        (self.can_move(a) && self.can_move(b))
+            .then(|| vec![(a.id.clone(), b.position), (b.id.clone(), a.position)])
     }
 }
 
@@ -1013,6 +1102,35 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Replaces the content rules of every channel of a community.
     fn set_content_rules(&self, _community: CommunityId, _rules: Vec<RuleSpec>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    // Roles
+    /// The roles of a community with the user's place among them (needs `MANAGE_ROLES`).
+    fn roles(&self, _community: CommunityId) -> Fut<'_, RoleSet> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Creates a role below the user's own, with no permissions. Returns its ID.
+    fn create_role(&self, _community: CommunityId, _name: String) -> Fut<'_, RoleId> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Saves a role's settings.
+    fn save_role(&self, _community: CommunityId, _role: RoleId, _patch: RolePatch) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn delete_role(&self, _community: CommunityId, _role: RoleId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Gives roles new positions, as from [`RoleSet::moved`].
+    fn move_roles(&self, _community: CommunityId, _positions: Vec<(RoleId, i32)>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Replaces a member's roles (`@everyone` is implicit).
+    fn set_member_roles(
+        &self,
+        _community: CommunityId,
+        _user: UserId,
+        _roles: Vec<RoleId>,
+    ) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Makes a recovery code for the key backup (opt-in). Returns the code, shown once.

@@ -205,7 +205,12 @@ pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
     };
     button::Style {
         background: Some(Background::Color(c)),
-        text_color: TEXT,
+        // Greyed out when it can't be pressed.
+        text_color: if matches!(status, button::Status::Disabled) {
+            TEXT_FAINT
+        } else {
+            TEXT
+        },
         border: border::rounded(8),
         ..button::Style::default()
     }

@@ -40,6 +40,7 @@ mod rail;
 mod real;
 mod receipts;
 mod richtext;
+mod roles;
 mod state;
 mod theme;
 mod view;
@@ -49,6 +50,7 @@ mod view_automation;
 mod view_moderation;
 mod view_profile;
 mod view_receipts;
+mod view_roles;
 
 use std::sync::Arc;
 
