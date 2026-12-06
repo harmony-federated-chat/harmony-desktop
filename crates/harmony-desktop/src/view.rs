@@ -9,7 +9,7 @@ use iced::widget::image::Handle;
 use iced::widget::text::Span;
 use iced::widget::{
     Column, Row, button, center, column, container, image, mouse_area, opaque, rich_text, row,
-    rule, scrollable, space, span, stack, text, text_editor, text_input, toggler, tooltip,
+    rule, scrollable, space, span, stack, svg, text, text_editor, text_input, toggler, tooltip,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, border, font};
 
@@ -26,23 +26,25 @@ use crate::richtext::{self, Token};
 use crate::state::{
     Chat, Item, Nav, format_ago, format_day, format_time, group_messages, typing_text,
 };
-use crate::theme::{self, ACCENTS};
+use crate::theme::{self, ACCENT_NAMES, PresenceShape, ThemeMode};
 
 pub(crate) type El<'a> = Element<'a, Msg>;
 
 pub(crate) const BOLD: Font = Font {
     weight: font::Weight::Bold,
-    ..Font::DEFAULT
+    ..crate::fonts::SANS
 };
 pub(crate) const SEMI: Font = Font {
     weight: font::Weight::Semibold,
-    ..Font::DEFAULT
+    ..crate::fonts::SANS
 };
+/// Headings: community and channel names, dialog titles, empty states, the profile name.
+pub(crate) const SERIF: Font = crate::fonts::SERIF;
 
 pub fn view(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let body: El<'_> = match &app.screen {
-        Screen::Boot => center(text("Starting Harmony...").color(theme::TEXT_MUTED)).into(),
+        Screen::Boot => center(text("Starting Harmony...").color(theme::t().text_muted)).into(),
         Screen::Login(l) => match &app.automation.device {
             Some(d) => crate::view_automation::device_sign_in(d, accent),
             None => login(l, accent),
@@ -71,7 +73,7 @@ pub fn view(app: &App) -> El<'_> {
                 mouse_area(
                     container(text(msg.as_str()).size(13))
                         .padding([8, 14])
-                        .style(|_| theme::round(theme::DANGER, 8.0)(&iced::Theme::Dark)),
+                        .style(|_| theme::round(theme::t().danger, 8.0)(&iced::Theme::Dark)),
                 )
                 .on_press(Msg::DismissToast),
             )
@@ -90,18 +92,23 @@ pub fn view(app: &App) -> El<'_> {
 
 /// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are
 /// highlighted (more strongly when they are of the viewer); text without either is plain.
-fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, accent: Color) -> El<'a> {
+fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, _accent: Color) -> El<'a> {
     let tokens = richtext::tokenize(content);
     if tokens.iter().all(|t| matches!(t, Token::Text(_))) {
         return text(content.to_owned()).size(size).color(color).into();
     }
     let mention = |label: String, mine: bool| -> Span<'a, (), Font> {
         span(label)
-            .color(if mine { theme::TEXT } else { accent })
-            .background(iced::Background::Color(theme::with_alpha(
-                accent,
-                if mine { 0.45 } else { 0.2 },
-            )))
+            .color(if mine {
+                theme::t().text
+            } else {
+                theme::t().text_link
+            })
+            .background(iced::Background::Color(if mine {
+                theme::t().mention_bg
+            } else {
+                theme::t().accent_subtle
+            }))
             .border(iced::Border {
                 radius: 4.0.into(),
                 ..iced::Border::default()
@@ -187,7 +194,7 @@ pub(crate) fn avatar<'a>(
             text(initials(name))
                 .size(size * 0.4)
                 .font(BOLD)
-                .color(Color::WHITE),
+                .color(theme::INK),
         )
         .width(size)
         .height(size)
@@ -200,15 +207,13 @@ pub(crate) fn avatar<'a>(
         return face;
     };
     let dot = size * 0.34;
-    let badge = container(space::horizontal())
-        .width(dot)
-        .height(dot)
+    let badge = container(presence_mark(p, dot))
+        .padding(1)
         .style(move |_| container::Style {
-            background: Some(theme::presence_color(p).into()),
+            background: Some(theme::t().bg_sidebar.into()),
             border: iced::Border {
-                color: theme::BG_SIDEBAR,
-                width: 2.0,
-                radius: (dot / 2.0).into(),
+                radius: f32::midpoint(dot, 2.0).into(),
+                ..iced::Border::default()
             },
             ..container::Style::default()
         });
@@ -225,11 +230,29 @@ pub(crate) fn avatar<'a>(
     .into()
 }
 
-pub(crate) fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).size(12).color(theme::TEXT_MUTED)
+/// The presence as a small shape in the presence colour (never colour alone: dot, crescent,
+/// dot with a bar, hollow ring).
+pub(crate) fn presence_mark<'a>(p: Presence, size: f32) -> El<'a> {
+    let bytes: &'static [u8] = match theme::presence_shape(p) {
+        PresenceShape::Dot => include_bytes!("../assets/icons/presence-online.svg"),
+        PresenceShape::Crescent => include_bytes!("../assets/icons/presence-idle.svg"),
+        PresenceShape::DotWithBar => include_bytes!("../assets/icons/presence-dnd.svg"),
+        PresenceShape::Ring => include_bytes!("../assets/icons/presence-offline.svg"),
+    };
+    let color = theme::presence_color(p);
+    svg(svg::Handle::from_memory(bytes))
+        .width(size)
+        .height(size)
+        .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
 }
 
-fn pill<'a>(n: u32, color: Color) -> El<'a> {
+pub(crate) fn muted<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(12).color(theme::t().text_muted)
+}
+
+/// An unread or mention count: the call-to-action colour, the one warm thing in the UI.
+fn pill<'a>(n: u32) -> El<'a> {
     container(
         text(if n > 99 {
             "99+".to_owned()
@@ -238,10 +261,10 @@ fn pill<'a>(n: u32, color: Color) -> El<'a> {
         })
         .size(11)
         .font(BOLD)
-        .color(Color::WHITE),
+        .color(theme::t().text_on_cta),
     )
     .padding([1, 6])
-    .style(theme::round(color, 9.0))
+    .style(theme::round(theme::t().cta, 9.0))
     .into()
 }
 
@@ -259,10 +282,19 @@ fn human_size(bytes: u64) -> String {
 
 // ---- login ----
 
+/// The logo with the wordmark, in the colours of the theme in use.
+fn lockup<'a>() -> El<'a> {
+    let art: &'static [u8] = match theme::mode() {
+        ThemeMode::Dark => include_bytes!("../../../assets/brand/lockup.svg"),
+        ThemeMode::Light => include_bytes!("../../../assets/brand/lockup-light.svg"),
+    };
+    svg(svg::Handle::from_memory(art)).width(240).into()
+}
+
 fn login(l: &Login, accent: Color) -> El<'_> {
     let mut form = column![
-        text("Harmony").size(34).font(BOLD),
-        text("Sign in to start chatting.").color(theme::TEXT_MUTED),
+        lockup(),
+        text("Sign in to start chatting.").color(theme::t().text_muted),
         space::vertical().height(8),
     ]
     .spacing(6)
@@ -304,7 +336,7 @@ fn login(l: &Login, accent: Color) -> El<'_> {
         .style(theme::flat(false, 6.0)),
     );
     if let Some(e) = &l.error {
-        form = form.push(text(e.as_str()).size(13).color(theme::DANGER));
+        form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
     if l.busy {
         form = form.push(muted(
@@ -438,7 +470,7 @@ fn login_invite(l: &Login, accent: Color) -> El<'_> {
             column![
                 text(if info.dm { "Chat with" } else { "Join" })
                     .size(12)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::t().text_muted),
                 text(info.title.as_str()).size(18).font(BOLD),
                 muted(info.detail.as_str()),
             ]
@@ -491,7 +523,7 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         Some(banner) => column![banner, content.height(Length::Fill)].into(),
         None => content.into(),
     };
-    container(body).style(theme::bg(theme::BG_MAIN)).into()
+    container(body).style(theme::bg(theme::t().bg_main)).into()
 }
 
 /// The icon of a community: its picture, or its first letters on a colour.
@@ -511,8 +543,10 @@ fn community_face<'a>(
             .border_radius(radius)
             .into();
     }
+    // The selected tile is sage in both themes (the rail stays dark), whatever the user accent.
+    let _ = accent;
     let base = if selected {
-        accent
+        theme::t().rail_icon_selected_bg
     } else {
         theme::avatar_color(&c.id.0)
     };
@@ -520,7 +554,11 @@ fn community_face<'a>(
         text(initials(&c.name))
             .size((size * 0.33).max(8.0))
             .font(BOLD)
-            .color(Color::WHITE),
+            .color(if selected {
+                theme::t().rail_icon_selected_fg
+            } else {
+                theme::INK
+            }),
     ))
     .width(size)
     .height(size)
@@ -539,7 +577,7 @@ fn rgb(c: [u8; 3]) -> Color {
 
 /// The icon of a folder: a tab and a body with the first four communities as a small grid.
 fn folder_face<'a>(app: &App, chat: &Chat, f: &Folder, open: bool) -> El<'a> {
-    let tint = f.color.map_or(theme::BG_SELECTED, rgb);
+    let tint = f.color.map_or(theme::t().bg_selected, rgb);
     let tint = if open { tint } else { tint.scale_alpha(0.7) };
     let cell = |slot: usize| -> El<'a> {
         let Some(c) = f
@@ -636,7 +674,7 @@ fn rail_slot<'a>(
         container(space::horizontal())
             .width(4)
             .height(marker_h)
-            .style(theme::round(Color::WHITE, 2.0)),
+            .style(theme::round(theme::t().rail_icon_hover, 2.0)),
     )
     .width(12)
     .height(48)
@@ -662,7 +700,7 @@ fn rail_slot<'a>(
     let mut stacked = stack![row![marker, framed].align_y(Alignment::Center)];
     if mentions > 0 {
         stacked = stacked.push(
-            container(pill(mentions, theme::DANGER))
+            container(pill(mentions))
                 .width(72)
                 .height(48)
                 .padding(Padding {
@@ -682,7 +720,7 @@ fn rail_slot<'a>(
         slot,
         container(text(tip).size(12))
             .padding([4, 8])
-            .style(theme::round(theme::BG_PANEL, 6.0)),
+            .style(theme::round(theme::t().bg_panel, 6.0)),
         tooltip::Position::Right,
     )
     .into()
@@ -696,13 +734,11 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         .align_x(Alignment::Center)
         .padding([10, 0]);
     col = col.push(rail_button(
-        "DM",
         home_selected,
         (home_unread > 0 && !home_selected).then_some(0),
-        (home_unread, theme::DANGER),
+        home_unread,
         Msg::GoHome,
-        accent,
-        theme::BG_RAISED,
+        theme::rail_tile(),
     ));
     col = col.push(container(rule::horizontal(2)).width(32));
     for (i, entry) in chat.rail.entries().iter().enumerate() {
@@ -731,11 +767,11 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         }
     }
     col = col.push(
-        button(center(text("+").size(24).color(theme::SUCCESS)))
+        button(center(text("+").size(24).color(theme::t().success)))
             .width(48)
             .height(48)
             .on_press(Msg::OpenDialog(Dialog::Add))
-            .style(theme::rail(false, theme::BG_RAISED, accent)),
+            .style(theme::rail(false, theme::rail_tile(), accent)),
     );
     // The empty space below the items (and between them) takes a drop: last place in the rail.
     let backdrop = mouse_area(
@@ -747,7 +783,7 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     container(stack![backdrop, scrollable(col).height(Length::Fill)])
         .width(72)
         .height(Length::Fill)
-        .style(theme::bg(theme::BG_RAIL))
+        .style(theme::bg(theme::rail_bg()))
         .into()
 }
 
@@ -778,7 +814,7 @@ fn folder_column<'a>(app: &'a App, chat: &'a Chat, f: &'a Folder, accent: Color)
             text(folder_title(chat, f))
                 .size(11)
                 .font(BOLD)
-                .color(theme::TEXT_MUTED),
+                .color(theme::t().text_muted),
         )
         .width(72)
         .padding([0, 4])
@@ -795,7 +831,7 @@ fn folder_column<'a>(app: &'a App, chat: &'a Chat, f: &'a Folder, accent: Color)
         container(scrollable(col).height(Length::Fill))
             .width(72)
             .height(Length::Fill)
-            .style(theme::bg(theme::BG_SIDEBAR)),
+            .style(theme::bg(theme::t().bg_sidebar)),
         rule::vertical(1)
     ]
     .into()
@@ -897,20 +933,30 @@ fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
     .into()
 }
 
+/// The home tile: the bubble-wave direct messages icon (ink on the selected tile).
 fn rail_button<'a>(
-    label: &str,
     selected: bool,
     dot: Option<u8>,
-    badge: (u32, Color),
+    badge: u32,
     on_press: Msg,
-    accent: Color,
     base: Color,
 ) -> El<'a> {
-    let icon = button(center(text(label.to_owned()).size(16).font(BOLD)))
-        .width(48)
-        .height(48)
-        .on_press(on_press)
-        .style(theme::rail(selected, base, accent));
+    let art: &'static [u8] = if selected {
+        include_bytes!("../../../assets/brand/icon-dm-selected.svg")
+    } else {
+        include_bytes!("../../../assets/brand/icon-dm.svg")
+    };
+    let icon = button(center(
+        svg(svg::Handle::from_memory(art)).width(28).height(28),
+    ))
+    .width(48)
+    .height(48)
+    .on_press(on_press)
+    .style(theme::rail(
+        selected,
+        base,
+        theme::t().rail_icon_selected_bg,
+    ));
     let marker_h = if selected {
         28.0
     } else if dot.is_some() {
@@ -922,15 +968,15 @@ fn rail_button<'a>(
         container(space::horizontal())
             .width(4)
             .height(marker_h)
-            .style(theme::round(Color::WHITE, 2.0)),
+            .style(theme::round(theme::t().rail_icon_hover, 2.0)),
     )
     .width(12)
     .height(48)
     .align_y(Alignment::Center);
     let mut stacked = stack![row![marker, icon].align_y(Alignment::Center)];
-    if badge.0 > 0 {
+    if badge > 0 {
         stacked = stacked.push(
-            container(container(pill(badge.0, badge.1)).style(|_| container::Style::default()))
+            container(container(pill(badge)).style(|_| container::Style::default()))
                 .width(72)
                 .height(48)
                 .padding(Padding {
@@ -952,7 +998,7 @@ fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     container(column![list, user_panel(app, chat, accent)])
         .width(244)
         .height(Length::Fill)
-        .style(theme::bg(theme::BG_SIDEBAR))
+        .style(theme::bg(theme::t().bg_sidebar))
         .into()
 }
 
@@ -960,7 +1006,7 @@ fn section_title<'a>(s: &str) -> El<'a> {
     text(s.to_uppercase())
         .size(11)
         .font(BOLD)
-        .color(theme::TEXT_FAINT)
+        .color(theme::t().text_faint)
         .into()
 }
 
@@ -976,10 +1022,7 @@ fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         ]
         .align_y(Alignment::Center);
         if waiting > 0 {
-            label = label.push(pill(
-                u32::try_from(waiting).unwrap_or(u32::MAX),
-                theme::DANGER,
-            ));
+            label = label.push(pill(u32::try_from(waiting).unwrap_or(u32::MAX)));
         }
         col = col.push(
             button(label)
@@ -1017,19 +1060,19 @@ fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
                 .size(14)
                 .font(if d.unread > 0 { BOLD } else { Font::DEFAULT })
                 .color(if d.unread > 0 || selected {
-                    theme::TEXT
+                    theme::t().text
                 } else {
-                    theme::TEXT_MUTED
+                    theme::t().text_muted
                 })
         ];
         if !sub.is_empty() {
-            label = label.push(text(sub).size(11).color(theme::TEXT_FAINT));
+            label = label.push(text(sub).size(11).color(theme::t().text_faint));
         }
         let mut r = row![face, label.width(Length::Fill)]
             .spacing(10)
             .align_y(Alignment::Center);
         if d.unread > 0 {
-            r = r.push(pill(d.unread, theme::DANGER));
+            r = r.push(pill(d.unread));
         }
         col = col.push(
             button(r)
@@ -1083,8 +1126,8 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
     // The name gets its own line so long names aren't squeezed by the buttons.
     let header = column![
         text(detail.community.name.as_str())
-            .size(15)
-            .font(BOLD)
+            .size(17)
+            .font(SERIF)
             .width(Length::Fill),
         actions,
     ]
@@ -1102,13 +1145,13 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
                     ))
                     .size(11)
                     .font(BOLD)
-                    .color(theme::TEXT_FAINT)
+                    .color(theme::t().text_faint)
                 )
                 .width(Length::Fill)
                 .padding([8, 6])
                 .on_press(Msg::ToggleCategory(cat.id.clone()))
                 .style(theme::flat(false, 4.0)),
-                button(text("+").size(14).color(theme::TEXT_FAINT))
+                button(text("+").size(14).color(theme::t().text_faint))
                     .padding([2, 8])
                     .on_press(Msg::OpenDialog(Dialog::NewChannel(
                         g.clone(),
@@ -1126,27 +1169,27 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
             }
             let strong = ch.unread > 0 || selected;
             let mut r = row![
-                text("#").size(16).color(theme::TEXT_FAINT),
+                text("#").size(16).color(theme::t().text_faint),
                 text(ch.name.as_str())
                     .size(14)
                     .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
                     .color(if strong {
-                        theme::TEXT
+                        theme::t().text
                     } else {
-                        theme::TEXT_MUTED
+                        theme::t().text_muted
                     })
                     .width(Length::Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
             if ch.mentions > 0 {
-                r = r.push(pill(ch.mentions, theme::DANGER));
+                r = r.push(pill(ch.mentions));
             } else if ch.unread > 0 {
                 r = r.push(
                     container(space::horizontal())
                         .width(8)
                         .height(8)
-                        .style(theme::round(theme::TEXT, 4.0)),
+                        .style(theme::round(theme::t().text, 4.0)),
                 );
             }
             col = col.push(
@@ -1180,7 +1223,7 @@ fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
             column![
                 text(me.name.as_str()).size(14).font(BOLD),
-                text(status).size(11).color(theme::TEXT_MUTED)
+                text(status).size(11).color(theme::t().text_muted)
             ]
             .width(Length::Fill),
             button(text("Settings").size(12))
@@ -1193,7 +1236,7 @@ fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     )
     .padding(10)
     .width(Length::Fill)
-    .style(theme::bg(theme::BG_PANEL))
+    .style(theme::bg(theme::t().bg_panel))
     .id_hint(app)
     .into()
 }
@@ -1211,7 +1254,7 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let Some(channel) = chat.current_channel().filter(|c| !c.0.is_empty()) else {
         return container(center(
             column![
-                text("Pick a conversation").size(20).font(BOLD),
+                text("Pick a conversation").size(20).font(SERIF),
                 muted("Choose a channel or a direct message to get started.")
             ]
             .spacing(6)
@@ -1247,17 +1290,17 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         _ => None,
     };
     let title_el: El<'_> = match dm_person {
-        Some(u) => button(text(title).size(16).font(BOLD))
+        Some(u) => button(text(title).size(18).font(SERIF))
             .padding(0)
             .on_press(Msg::OpenProfile(u))
             .style(theme::flat(false, 0.0))
             .into(),
-        None => text(title).size(16).font(BOLD).into(),
+        None => text(title).size(18).font(SERIF).into(),
     };
     let mut head = row![title_el].spacing(12).align_y(Alignment::Center);
     if !topic.is_empty() {
-        head = head.push(text("|").color(theme::TEXT_FAINT));
-        head = head.push(text(topic).size(13).color(theme::TEXT_MUTED));
+        head = head.push(text("|").color(theme::t().text_faint));
+        head = head.push(text(topic).size(13).color(theme::t().text_muted));
     }
     head = head.push(space::horizontal());
     if let Nav::Dm(c) = &chat.nav {
@@ -1269,7 +1312,7 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         );
     }
     head = head.push(
-        button(text("Search  Ctrl+K").size(12).color(theme::TEXT_MUTED))
+        button(text("Search  Ctrl+K").size(12).color(theme::t().text_muted))
             .padding([5, 10])
             .on_press(Msg::OpenDialog(Dialog::Switcher {
                 query: String::new(),
@@ -1324,7 +1367,7 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
 fn status_banner<'a>(notes: &[String]) -> El<'a> {
     let mut col = column![].spacing(2);
     for note in notes {
-        col = col.push(text(note.clone()).size(13).color(theme::TEXT));
+        col = col.push(text(note.clone()).size(13).color(theme::t().text));
     }
     container(col)
         .padding([8, 16])
@@ -1332,10 +1375,10 @@ fn status_banner<'a>(notes: &[String]) -> El<'a> {
         .style(|_| container::Style {
             background: Some(iced::Background::Color(iced::Color {
                 a: 0.18,
-                ..theme::WARNING
+                ..theme::t().warning
             })),
             border: iced::Border {
-                color: theme::WARNING,
+                color: theme::t().warning,
                 width: 0.0,
                 radius: 0.0.into(),
             },
@@ -1373,7 +1416,7 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         col = col.push(
             container(
                 column![
-                    text(format!("Welcome to {name}")).size(22).font(BOLD),
+                    text(format!("Welcome to {name}")).size(22).font(SERIF),
                     muted("This is the start of the conversation.")
                 ]
                 .spacing(4),
@@ -1393,7 +1436,7 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                             text(format_day(d, today))
                                 .size(11)
                                 .font(BOLD)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::t().text_muted),
                             rule::horizontal(1)
                         ]
                         .spacing(10)
@@ -1437,18 +1480,22 @@ fn message<'a>(
     let name_color = chat
         .current_community()
         .and_then(|g| chat.role_color(g, &m.author))
-        .map_or(theme::TEXT, |[r, g, b]| Color::from_rgb8(r, g, b));
+        .map_or(theme::t().text, |[r, g, b]| {
+            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_main)
+        });
 
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if let Some(r) = &m.reply_to {
         body = body.push(
             row![
-                text("↳").size(13).color(theme::TEXT_FAINT),
+                text("↳").size(13).color(theme::t().text_faint),
                 text(chat.user_name(&r.author))
                     .size(12)
                     .font(BOLD)
-                    .color(theme::TEXT_MUTED),
-                text(r.snippet.as_str()).size(12).color(theme::TEXT_FAINT),
+                    .color(theme::t().text_muted),
+                text(r.snippet.as_str())
+                    .size(12)
+                    .color(theme::t().text_faint),
             ]
             .spacing(6),
         );
@@ -1466,7 +1513,7 @@ fn message<'a>(
             .style(theme::flat(false, 0.0)),
             text(format_time(m.timestamp, app.tz_offset_min))
                 .size(11)
-                .color(theme::TEXT_FAINT),
+                .color(theme::t().text_faint),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -1480,19 +1527,23 @@ fn message<'a>(
             ));
         }
         if m.edited {
-            h = h.push(text("(edited)").size(11).color(theme::TEXT_FAINT));
+            h = h.push(text("(edited)").size(11).color(theme::t().text_faint));
         }
         body = body.push(h);
     }
     match &m.delivery {
         Delivery::Problem(reason) => {
-            body = body.push(text(format!("[!] {reason}")).size(13).color(theme::WARNING));
+            body = body.push(
+                text(format!("[!] {reason}"))
+                    .size(13)
+                    .color(theme::t().warning),
+            );
         }
         _ if !m.content.is_empty() => {
             let color = if m.delivery == Delivery::Sending {
-                theme::TEXT_FAINT
+                theme::t().text_faint
             } else {
-                theme::TEXT
+                theme::t().text
             };
             let ctx = crate::mdview::Ctx {
                 chat,
@@ -1504,21 +1555,25 @@ fn message<'a>(
             };
             let mut line = row![crate::mdview::render(&ctx, &m.content)];
             if m.edited && !header {
-                line = line.push(text(" (edited)").size(11).color(theme::TEXT_FAINT));
+                line = line.push(text(" (edited)").size(11).color(theme::t().text_faint));
             }
             body = body.push(line);
         }
         _ => {}
     }
     if m.delivery == Delivery::Unverified {
-        body = body.push(text("unverified for now").size(11).color(theme::WARNING));
+        body = body.push(
+            text("unverified for now")
+                .size(11)
+                .color(theme::t().warning),
+        );
     }
     if let Delivery::Failed(reason) = &m.delivery {
         body = body.push(
             row![
                 text(format!("Not sent: {reason}"))
                     .size(12)
-                    .color(theme::DANGER),
+                    .color(theme::t().danger),
                 button(text("Retry").size(12))
                     .padding([2, 8])
                     .on_press(Msg::Retry(m.id.clone()))
@@ -1560,15 +1615,15 @@ fn message<'a>(
                         if mine {
                             theme::with_alpha(accent, 0.22)
                         } else if hot {
-                            theme::BG_SELECTED
+                            theme::t().bg_selected
                         } else {
-                            theme::BG_RAISED
+                            theme::t().bg_raised
                         }
                         .into(),
                     ),
-                    text_color: theme::TEXT,
+                    text_color: theme::t().text,
                     border: iced::Border {
-                        color: if mine { accent } else { theme::BG_RAISED },
+                        color: if mine { accent } else { theme::t().bg_raised },
                         width: 1.0,
                         radius: 10.0.into(),
                     },
@@ -1583,7 +1638,7 @@ fn message<'a>(
                     chat,
                     &format!("{who} reacted with {}", r.emoji),
                     12.0,
-                    theme::TEXT,
+                    theme::t().text,
                     accent,
                 )
             })
@@ -1628,7 +1683,7 @@ fn message<'a>(
         let t: El<'a> = if hovered {
             text(format_time(m.timestamp, app.tz_offset_min))
                 .size(10)
-                .color(theme::TEXT_FAINT)
+                .color(theme::t().text_faint)
                 .into()
         } else {
             space::horizontal().into()
@@ -1653,7 +1708,7 @@ fn message<'a>(
         .padding(row_pad)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: hovered.then(|| theme::BG_HOVER.scale_alpha(0.55).into()),
+            background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
             ..container::Style::default()
         });
 
@@ -1695,7 +1750,7 @@ fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
                 text(a.name.as_str()).size(13),
                 text(format!("Could not load the picture: {e}"))
                     .size(12)
-                    .color(theme::DANGER),
+                    .color(theme::t().danger),
                 button(text("Try again").size(12))
                     .padding([2, 8])
                     .on_press(Msg::ViewImage(a.clone()))
@@ -1712,7 +1767,9 @@ fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
             container(
                 row![
                     text(a.name.as_str()).size(13),
-                    text(human_size(a.size)).size(11).color(theme::TEXT_FAINT),
+                    text(human_size(a.size))
+                        .size(11)
+                        .color(theme::t().text_faint),
                     if loading {
                         muted("Loading...").size(12).into()
                     } else {
@@ -1738,7 +1795,9 @@ fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
 fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> El<'a> {
     let mut r = row![
         text(a.name.as_str()).size(13),
-        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT)
+        text(human_size(a.size))
+            .size(11)
+            .color(theme::t().text_faint)
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1764,12 +1823,16 @@ fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> El<'a> {
                     .push(
                         text(format!("Saved to {}", path.display()))
                             .size(11)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::t().text_faint),
                     );
             }
             Some(Save::Failed(e)) => {
                 r = r
-                    .push(text(format!("Failed: {e}")).size(11).color(theme::DANGER))
+                    .push(
+                        text(format!("Failed: {e}"))
+                            .size(11)
+                            .color(theme::t().danger),
+                    )
                     .push(save("Try again"));
             }
         }
@@ -1801,7 +1864,7 @@ fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
                 .style(theme::flat(false, 6.0)),
         );
         r = r.push(
-            button(text("Delete").size(12).color(theme::DANGER))
+            button(text("Delete").size(12).color(theme::t().danger))
                 .padding([3, 8])
                 .on_press(Msg::Delete(m.id.clone()))
                 .style(theme::flat(false, 6.0)),
@@ -1822,9 +1885,9 @@ fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
     container(r)
         .padding(2)
         .style(|_| container::Style {
-            background: Some(theme::BG_SIDEBAR.into()),
+            background: Some(theme::t().bg_sidebar.into()),
             border: iced::Border {
-                color: theme::BG_SELECTED,
+                color: theme::t().bg_selected,
                 width: 1.0,
                 radius: 8.0.into(),
             },
@@ -1846,7 +1909,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 d.title()
             ))
             .size(13)
-            .color(theme::TEXT_MUTED),
+            .color(theme::t().text_muted),
         )
         .padding([14, 16])
         .width(Length::Fill)
@@ -1858,7 +1921,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         container(
             text(typing_text(&names).unwrap_or_default())
                 .size(12)
-                .color(theme::TEXT_MUTED),
+                .color(theme::t().text_muted),
         )
         .height(18)
         .padding([0, 4]),
@@ -1870,10 +1933,10 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                     row![
                         text(format!("Replying to {}", chat.user_name(&m.author)))
                             .size(12)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::t().text_muted),
                         text(chat.snippet(&m.content))
                             .size(12)
-                            .color(theme::TEXT_FAINT)
+                            .color(theme::t().text_faint)
                             .width(Length::Fill),
                         button(text("Cancel").size(12))
                             .padding([2, 8])
@@ -1894,7 +1957,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 row![
                     text("Editing message. Enter to save, Esc to cancel.")
                         .size(12)
-                        .color(theme::TEXT_MUTED)
+                        .color(theme::t().text_muted)
                         .width(Length::Fill),
                     button(text("Cancel").size(12))
                         .padding([2, 8])
@@ -1914,7 +1977,9 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 container(
                     row![
                         text(a.name.as_str()).size(12),
-                        text(human_size(a.size)).size(11).color(theme::TEXT_FAINT),
+                        text(human_size(a.size))
+                            .size(11)
+                            .color(theme::t().text_faint),
                         button(text("x").size(11))
                             .padding([0, 5])
                             .on_press(Msg::RemoveAttachment(i))
@@ -2011,7 +2076,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
     let hint = if wait > 0 {
         text(format!("Slow mode: you can send again in {wait} s."))
             .size(11)
-            .color(theme::DANGER)
+            .color(theme::t().danger)
     } else if slow > 0 {
         muted(format!("Slow mode: one message every {slow} s.")).size(11)
     } else {
@@ -2038,7 +2103,7 @@ fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     row![
                         face(app, chat, &c.id, &c.name, 22.0, None),
                         text(c.name.as_str()).size(13),
-                        text(c.id.0.as_str()).size(11).color(theme::TEXT_FAINT),
+                        text(c.id.0.as_str()).size(11).color(theme::t().text_faint),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -2083,7 +2148,7 @@ fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
                 ))
                 .size(11)
                 .font(BOLD)
-                .color(theme::TEXT_FAINT),
+                .color(theme::t().text_faint),
             )
             .padding(Padding {
                 top: 10.0,
@@ -2099,16 +2164,16 @@ fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
     container(scrollable(col).height(Length::Fill))
         .width(232)
         .height(Length::Fill)
-        .style(theme::bg(theme::BG_SIDEBAR))
+        .style(theme::bg(theme::t().bg_sidebar))
         .into()
 }
 
 fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> El<'a> {
     let name = chat.user_name(u);
     let p = chat.presence_of(u);
-    let color = chat
-        .role_color(g, u)
-        .map_or(theme::TEXT, |[r, g, b]| Color::from_rgb8(r, g, b));
+    let color = chat.role_color(g, u).map_or(theme::t().text, |[r, g, b]| {
+        theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
+    });
     let color = if p == Presence::Offline {
         color.scale_alpha(0.5)
     } else {
@@ -2123,7 +2188,7 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
     }
     let mut label = column![line];
     if let Some(s) = status {
-        label = label.push(text(s).size(11).color(theme::TEXT_FAINT));
+        label = label.push(text(s).size(11).color(theme::t().text_faint));
     }
     button(
         row![face(app, chat, u, &name, 32.0, Some(p)), label]
@@ -2228,7 +2293,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
     let err = |f: &'a Form| {
         f.error
             .as_deref()
-            .map(|e| text(e).size(13).color(theme::DANGER))
+            .map(|e| text(e).size(13).color(theme::t().danger))
     };
     match d {
         Dialog::Add => {
@@ -2242,7 +2307,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 .map(|c| muted(c.note.clone()));
             modal(
                 column![
-                    text("Add a community").size(20).font(BOLD),
+                    text("Add a community").size(20).font(SERIF),
                     muted(
                         "Communities are shared spaces with channels for your friends, team or club."
                     ),
@@ -2291,7 +2356,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     })
             };
             let mut col = column![
-                text("Create a community").size(20).font(BOLD),
+                text("Create a community").size(20).font(SERIF),
                 muted("Where should this community live?"),
                 row![
                     choose("On my server", false),
@@ -2322,13 +2387,13 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             }
             match &verdict {
                 Some((false, note)) => {
-                    col = col.push(text(note.clone()).size(13).color(theme::DANGER));
+                    col = col.push(text(note.clone()).size(13).color(theme::t().danger));
                     if home_closed {
                         col = col.push(muted("You can still create it on another server."));
                     }
                 }
                 Some((true, _)) if f.other => {
-                    col = col.push(text("This server accepts it.").size(13).color(theme::SUCCESS));
+                    col = col.push(text("This server accepts it.").size(13).color(theme::t().success));
                 }
                 _ => {}
             }
@@ -2364,7 +2429,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::FolderName(_, f) => modal(
             column![
-                text("Folder name").size(20).font(BOLD),
+                text("Folder name").size(20).font(SERIF),
                 muted("Leave it empty for no name."),
                 input("Name", &f.a, 0, true)
             ]
@@ -2375,7 +2440,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::Join(f) => modal(
             column![
-                text("Join a community").size(20).font(BOLD),
+                text("Join a community").size(20).font(SERIF),
                 muted("Paste an invite link or code, from a community or a person."),
                 input("Invite code", &f.a, 0, true)
             ]
@@ -2389,7 +2454,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
             modal(
                 column![
-                    text("New channel").size(20).font(BOLD),
+                    text("New channel").size(20).font(SERIF),
                     muted(format!("In {name}")),
                     input("channel-name", &f.a, 0, true),
                     input("Topic (optional)", &f.b, 1, false),
@@ -2402,7 +2467,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::Invite(_, code) => modal(
             column![
-                text("Invite people").size(20).font(BOLD),
+                text("Invite people").size(20).font(SERIF),
                 muted("Share this link. Whoever has it can join."),
                 container(
                     text(code.as_deref().unwrap_or("Creating..."))
@@ -2434,7 +2499,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::DmRequests => {
             let mut col = column![
-                text("Message requests").size(20).font(BOLD),
+                text("Message requests").size(20).font(SERIF),
                 muted(
                     "People who are not in your messages yet. They are not told whether you read \
                      this, and nothing from them is loaded until you accept."
@@ -2459,7 +2524,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                         text(t.as_str()).size(14),
                         text("Unverified until you accept")
                             .size(11)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::t().text_faint),
                     ]
                     .spacing(2)
                     .into(),
@@ -2508,7 +2573,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::DmPrivacy(privacy, error) => {
             let mut col = column![
-                text("Who can message me").size(20).font(BOLD),
+                text("Who can message me").size(20).font(SERIF),
                 muted("Everyone else sends a request first. You decide whether to accept it."),
             ]
             .spacing(10);
@@ -2553,7 +2618,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 }
             }
             if let Some(e) = error {
-                col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+                col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             }
             modal(
                 col.push(
@@ -2571,7 +2636,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::DmInvites(links, error) => {
             let mut col = column![
-                text("Invite to DM").size(20).font(BOLD),
+                text("Invite to DM").size(20).font(SERIF),
                 muted("Share a personal link. Whoever opens it can start a chat with you."),
             ]
             .spacing(10);
@@ -2614,7 +2679,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 }
             }
             if let Some(e) = error {
-                col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+                col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             }
             modal(
                 col.push(
@@ -2646,7 +2711,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::Banner(f) => modal(
             column![
-                text("Change your banner").size(20).font(BOLD),
+                text("Change your banner").size(20).font(SERIF),
                 muted("A wide PNG, JPEG or WebP picture, up to 2 MB."),
             ]
             .extend(picture_chooser(f, "/path/to/banner.png", accent))
@@ -2674,7 +2739,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::CommunityBanner(_, f) => modal(
             column![
-                text("Community banner").size(20).font(BOLD),
+                text("Community banner").size(20).font(SERIF),
                 muted("A wide PNG, JPEG or WebP picture, up to 2 MB."),
             ]
             .extend(picture_chooser(f, "/path/to/banner.png", accent))
@@ -2685,7 +2750,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::Avatar(f) => modal(
             column![
-                text("Change your avatar").size(20).font(BOLD),
+                text("Change your avatar").size(20).font(SERIF),
                 muted("PNG, JPEG or WebP, up to 2 MB. You can also drop a picture on the window."),
             ]
             .extend(picture_chooser(f, "/path/to/picture.png", accent))
@@ -2698,7 +2763,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
             modal(
                 column![
-                    text("Community settings").size(20).font(BOLD),
+                    text("Community settings").size(20).font(SERIF),
                     muted(format!("{name}. Only people who manage the community can change this.")),
                     text("Icon").font(BOLD),
                     muted("PNG, JPEG or WebP, up to 2 MB."),
@@ -2744,7 +2809,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             }
             modal(
                 column![
-                    text("Report this message").size(20).font(BOLD),
+                    text("Report this message").size(20).font(SERIF),
                     muted("The moderators of this community get the message, with proof of who wrote it."),
                     choices,
                     input("Add a comment (optional)", &form.b, 1, false),
@@ -2769,7 +2834,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 ),
             };
             modal(
-                column![text(title).size(20).font(BOLD), muted(body)]
+                column![text(title).size(20).font(SERIF), muted(body)]
                     .extend(
                         f.busy
                             .then(|| muted("Waiting for you in the browser...").into()),
@@ -2782,7 +2847,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::NewPersona(None, f) => modal(
             column![
-                text("New persona").size(20).font(BOLD),
+                text("New persona").size(20).font(SERIF),
                 muted("A persona is another side of you with its own name. Others only see it where you choose to show it."),
                 input("ID, like work", &f.a, 0, true),
                 input("Display name (optional)", &f.b, 1, false),
@@ -2794,7 +2859,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::NewPersona(Some(secret), f) => modal(
             column![
-                text("Persona created").size(20).font(BOLD),
+                text("Persona created").size(20).font(SERIF),
                 muted("This is the persona's secret. Give it to the people who may look the persona up. It is shown only now."),
                 container(text(secret.as_str()).size(15).font(BOLD))
                     .padding(14)
@@ -2819,7 +2884,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::DeletePersona(pid, f) => modal(
             column![
-                text("Delete this persona?").size(20).font(BOLD),
+                text("Delete this persona?").size(20).font(SERIF),
                 muted(format!("{pid} goes away. Its ID can be used again later.")),
             ]
             .extend(err(f).map(Element::from))
@@ -2833,13 +2898,13 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             let mut col = Column::new().spacing(12);
             if finish {
                 col = col
-                    .push(text("Finish a move to this account").size(20).font(BOLD))
+                    .push(text("Finish a move to this account").size(20).font(SERIF))
                     .push(muted(
                         "Use this when you started moving another of your accounts here. Enter that old account. Your old server then points people to this account.",
                     ));
             } else {
                 col = col
-                    .push(text("Move my account").size(20).font(BOLD))
+                    .push(text("Move my account").size(20).font(SERIF))
                     .push(muted(
                         "Moving means starting over on another server with a new account, and telling this server about it. Create the new account first, then enter its address.",
                     ))
@@ -2876,7 +2941,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                 col = col.push(muted("Waiting for you in the browser..."));
             }
             if let Some(e) = &mv.error {
-                col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+                col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             }
             let ready = !mv.busy && !mv.input.trim().is_empty() && (finish || mv.confirmed);
             let label = match (mv.busy, finish) {
@@ -2904,7 +2969,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         }
         Dialog::PasskeyOffer => modal(
             column![
-                text("Add a passkey on this device").size(20).font(BOLD),
+                text("Add a passkey on this device").size(20).font(SERIF),
                 muted(
                     "You signed in with a code. Add a passkey, and next time you can sign in without one.",
                 ),
@@ -2926,7 +2991,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::Recovery(code, f) => modal(
             column![
-                text("Your recovery code").size(20).font(BOLD),
+                text("Your recovery code").size(20).font(SERIF),
                 muted("Keep it somewhere safe, like a password manager. It is shown only now. With it you can get your messages back on a new device if you lose all others."),
                 container(
                     text(code.as_deref().unwrap_or("Making it..."))
@@ -2961,7 +3026,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     .height(Length::Shrink)
                     .into(),
                 Some(Preview::Failed(e)) => text(format!("Could not load the picture: {e}"))
-                    .color(theme::DANGER)
+                    .color(theme::t().danger)
                     .into(),
                 _ => muted("Loading...").into(),
             };
@@ -2987,7 +3052,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                     .spacing(10)
                     .align_y(Alignment::Center);
                     if let Some(Save::Failed(e)) = other {
-                        r = r.push(text(e.as_str()).size(12).color(theme::DANGER));
+                        r = r.push(text(e.as_str()).size(12).color(theme::t().danger));
                     }
                     r.into()
                 }
@@ -3037,9 +3102,9 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
                             } else {
                                 "#"
                             })
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::t().text_faint),
                             text(h.label.clone()).width(Length::Fill),
-                            text(h.context.clone()).size(12).color(theme::TEXT_FAINT),
+                            text(h.context.clone()).size(12).color(theme::t().text_faint),
                         ]
                         .spacing(8),
                     )
@@ -3087,7 +3152,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         text("Settings")
             .size(12)
             .font(BOLD)
-            .color(theme::TEXT_FAINT),
+            .color(theme::t().text_faint),
         tab("Account", SettingsTab::Account),
         tab("Sessions", SettingsTab::Sessions),
         tab("Security", SettingsTab::Security),
@@ -3102,7 +3167,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     )
     .push(space::vertical().height(Length::Fill))
     .push(
-        button(text("Sign out").color(theme::DANGER))
+        button(text("Sign out").color(theme::t().danger))
             .width(Length::Fill)
             .padding([8, 12])
             .on_press(Msg::SignOut)
@@ -3124,15 +3189,9 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             ] {
                 presence = presence.push(
                     button(
-                        row![
-                            container(space::horizontal())
-                                .width(10)
-                                .height(10)
-                                .style(theme::round(theme::presence_color(p), 5.0)),
-                            text(p.label()).size(13)
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                        row![presence_mark(p, 12.0), text(p.label()).size(13)]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                     )
                     .padding([6, 12])
                     .on_press(Msg::SetPresence(p))
@@ -3140,12 +3199,12 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 );
             }
             column![
-                text("My account").size(22).font(BOLD),
+                text("My account").size(22).font(SERIF),
                 container(
                     row![
                         face(app, chat, &me.id, &me.name, 72.0, None),
                         column![
-                            text(me.name.as_str()).size(20).font(BOLD),
+                            text(me.name.as_str()).size(20).font(SERIF),
                             muted(me.handle.as_str())
                         ]
                         .spacing(2)
@@ -3199,7 +3258,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         }
         SettingsTab::Sessions => {
             let mut col = column![
-                text("Sessions").size(22).font(BOLD),
+                text("Sessions").size(22).font(SERIF),
                 muted(
                     "Devices that are signed in to your account. Revoke any you do not recognise."
                 ),
@@ -3235,7 +3294,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         ]
                         .align_y(Alignment::Center);
                         r = if x.current {
-                            r.push(text("This device").size(12).color(theme::SUCCESS))
+                            r.push(text("This device").size(12).color(theme::t().success))
                         } else {
                             r.push(
                                 button(text("Revoke").size(13))
@@ -3258,7 +3317,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         }
         SettingsTab::Security => {
             let mut col = column![
-                text("Security").size(22).font(BOLD),
+                text("Security").size(22).font(SERIF),
                 text("Key backup").font(BOLD),
                 muted(
                     "Your messages are end-to-end encrypted. Your devices share the keys with each other, so a new device reads your history without any step from you."
@@ -3321,7 +3380,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                     .width(Length::Fill),
                                     text(if service.primary { "Primary" } else { "" })
                                         .size(12)
-                                        .color(theme::SUCCESS),
+                                        .color(theme::t().success),
                                 ]
                                 .align_y(Alignment::Center),
                             )
@@ -3417,20 +3476,35 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         SettingsTab::Approve => crate::view_automation::approve_page(app),
         SettingsTab::Appearance => {
             let mut sw = Row::new().spacing(10);
-            for (i, (name, color)) in ACCENTS.iter().enumerate() {
-                sw = sw.push(
+            for (i, name) in ACCENT_NAMES.iter().enumerate() {
+                sw = sw.push(tooltip(
                     button(center(
-                        text(if app.accent == i { "✓" } else { "" }).color(Color::WHITE),
+                        text(if app.accent == i { "✓" } else { "" })
+                            .color(theme::t().text_on_accent),
                     ))
                     .width(40)
                     .height(40)
                     .on_press(Msg::SetAccent(i))
-                    .style(theme::rail(false, *color, *color)),
+                    .style(theme::swatch(theme::accent(i))),
+                    container(text(*name).size(12))
+                        .padding([4, 8])
+                        .style(theme::round(theme::t().bg_panel, 6.0)),
+                    tooltip::Position::Bottom,
+                ));
+            }
+            let mut modes = Row::new().spacing(8);
+            for m in ThemeMode::ALL {
+                modes = modes.push(
+                    button(text(m.label()).size(14))
+                        .padding([8, 16])
+                        .on_press(Msg::SetThemeMode(m))
+                        .style(theme::flat(app.theme_mode == m, 8.0)),
                 );
-                let _ = name;
             }
             column![
-                text("Appearance").size(22).font(BOLD),
+                text("Appearance").size(26).font(SERIF),
+                text("Theme").font(BOLD),
+                modes,
                 text("Accent colour").font(BOLD),
                 sw,
                 toggler(app.show_members)
@@ -3449,13 +3523,13 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     container(row![
         container(nav)
             .padding(16)
-            .style(theme::bg(theme::BG_SIDEBAR)),
+            .style(theme::bg(theme::t().bg_sidebar)),
         container(scrollable(container(content).max_width(640).padding(32)))
             .width(Length::Fill)
             .height(Length::Fill),
         container(close).padding(16),
     ])
-    .style(theme::bg(theme::BG_MAIN))
+    .style(theme::bg(theme::t().bg_main))
     .into()
 }
 
@@ -3491,10 +3565,10 @@ fn restore_section<'a>(r: &'a crate::account::RestoreState, accent: Color) -> El
                     if *n == 1 { "key" } else { "keys" }
                 ))
                 .size(13)
-                .color(theme::SUCCESS),
+                .color(theme::t().success),
             );
         }
-        Some(Err(e)) => col = col.push(text(e.clone()).size(13).color(theme::DANGER)),
+        Some(Err(e)) => col = col.push(text(e.clone()).size(13).color(theme::t().danger)),
         None => {}
     }
     col.into()

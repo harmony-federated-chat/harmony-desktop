@@ -13,7 +13,7 @@ use crate::app::{App, Msg};
 use crate::backend::{AdminUser, Millis};
 use crate::state::format_ago;
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, avatar, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, avatar, muted};
 
 fn field<'a>(
     label: &'a str,
@@ -71,10 +71,10 @@ fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
 fn warning<'a>(message: &'a str) -> El<'a> {
     container(
         row![
-            text("\u{26a0}").size(20).color(theme::DANGER),
+            text("\u{26a0}").size(20).color(theme::t().danger),
             text(message)
                 .size(13)
-                .color(theme::TEXT)
+                .color(theme::t().text)
                 .width(Length::Fill),
         ]
         .spacing(10)
@@ -86,12 +86,12 @@ fn warning<'a>(message: &'a str) -> El<'a> {
         background: Some(
             iced::Color {
                 a: 0.12,
-                ..theme::DANGER
+                ..theme::t().danger
             }
             .into(),
         ),
         border: iced::Border {
-            color: theme::DANGER,
+            color: theme::t().danger,
             width: 1.0,
             radius: 8.0.into(),
         },
@@ -125,7 +125,7 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     }
     col = col.push(text(shown.link.url.as_str()).size(13));
     if !shown.link.code.is_empty() {
-        col = col.push(text("Code").size(12).color(theme::TEXT_MUTED));
+        col = col.push(text("Code").size(12).color(theme::t().text_muted));
         col = col.push(text(shown.link.code.as_str()).size(22).font(BOLD));
         col = col.push(muted(
             "On the new device, open Harmony, choose \"Sign in with a code from another device\" and paste the link below: this device then approves it by itself. Or enter this code, and compare the code both devices show afterwards. It works once.",
@@ -281,7 +281,7 @@ pub fn account_extras(app: &App) -> El<'_> {
         .spacing(8),
     ));
     if let Some(n) = &a.notice {
-        col = col.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
+        col = col.push(text(n.as_str()).size(13).color(theme::t().text_muted));
     }
     col.into()
 }
@@ -296,15 +296,15 @@ fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
         row![
             avatar(None, &u.name, &u.id, 32.0, None),
             column![
-                text(u.name.as_str()).font(SEMI).color(theme::TEXT),
+                text(u.name.as_str()).font(SEMI).color(theme::t().text),
                 muted(format!("{} - {}", u.username, u.email)),
             ]
             .width(Length::Fill),
             column![
                 text(status).size(12).color(if u.disabled {
-                    theme::DANGER
+                    theme::t().danger
                 } else {
-                    theme::SUCCESS
+                    theme::t().success
                 }),
                 muted(when(app.now, u.last_seen)),
             ]
@@ -325,12 +325,12 @@ pub fn admin_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let ad = &app.account.admin;
     let mut col = column![
-        text("Administration").size(22).font(BOLD),
+        text("Administration").size(22).font(SERIF),
         muted("People, sign-in links and server settings. Only server administrators see this."),
     ]
     .spacing(12);
     if let Some(n) = &ad.notice {
-        col = col.push(text(n.as_str()).size(13).color(theme::TEXT_MUTED));
+        col = col.push(text(n.as_str()).size(13).color(theme::t().text_muted));
     }
 
     // Users

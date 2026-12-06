@@ -160,7 +160,7 @@ fn list(
         }
         col = col.push(
             row![
-                container(text(marker).size(size).color(theme::TEXT_MUTED))
+                container(text(marker).size(size).color(theme::t().text_muted))
                     .width(26)
                     .align_x(iced::alignment::Horizontal::Right),
                 body
@@ -205,8 +205,8 @@ fn styled(text: impl Into<String>, style: Style) -> Sp {
     let mut s: Sp = span(text.into()).font(style.font());
     if let Some(i) = style.hidden {
         s = s
-            .color(HIDDEN)
-            .background(iced::Background::Color(HIDDEN))
+            .color(hidden())
+            .background(iced::Background::Color(hidden()))
             .link(MdLink::Spoiler(i));
     } else {
         s = s
@@ -218,7 +218,9 @@ fn styled(text: impl Into<String>, style: Style) -> Sp {
 }
 
 /// The colour of a spoiler that is not revealed.
-const HIDDEN: Color = Color::from_rgb(0.24, 0.26, 0.32);
+fn hidden() -> Color {
+    theme::t().bg_selected
+}
 
 fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &mut Vec<Sp>) {
     let chip = |label: String, strong: bool| -> Sp {
@@ -233,7 +235,7 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
         if style.hidden.is_some() {
             return s;
         }
-        s.color(if strong { theme::TEXT } else { ctx.accent })
+        s.color(if strong { theme::t().text } else { ctx.accent })
             .background(iced::Background::Color(theme::with_alpha(
                 ctx.accent,
                 if strong { 0.45 } else { 0.2 },
@@ -313,7 +315,7 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
                 for s in &mut out[start..] {
                     *s = s
                         .clone()
-                        .background(iced::Background::Color(theme::with_alpha(HIDDEN, 0.6)));
+                        .background(iced::Background::Color(theme::with_alpha(hidden(), 0.6)));
                 }
             } else {
                 inlines(
@@ -332,7 +334,7 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
             let mut s = styled(t.clone(), style).font(Font::MONOSPACE);
             if style.hidden.is_none() {
                 s = s
-                    .background(iced::Background::Color(theme::BG_PANEL))
+                    .background(iced::Background::Color(theme::t().bg_code))
                     .border(iced::Border {
                         radius: 4.0.into(),
                         ..iced::Border::default()
@@ -357,7 +359,7 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
                         styled(
                             format!(" ({url})"),
                             Style {
-                                color: theme::TEXT_MUTED,
+                                color: theme::t().text_muted,
                                 underline: true,
                                 ..style
                             },
@@ -402,7 +404,7 @@ fn code_block(lang: Option<&str>, code: &str, size: f32) -> El<'static> {
     let header = row![
         text(lang.unwrap_or("code").to_owned())
             .size(11)
-            .color(theme::TEXT_FAINT)
+            .color(theme::t().text_faint)
             .width(Length::Fill),
         button(text("Copy").size(11))
             .padding([1, 8])
@@ -422,7 +424,7 @@ fn code_block(lang: Option<&str>, code: &str, size: f32) -> El<'static> {
             left: 10.0,
         })
         .width(Length::Fill)
-        .style(theme::round(theme::BG_PANEL, 6.0))
+        .style(theme::code)
         .into()
 }
 
@@ -452,7 +454,7 @@ fn highlight(lang: Option<&str>, code: &str) -> Vec<Sp> {
     runs.into_iter()
         .map(|(t, color, font)| {
             let s: Sp = span(t).font(font);
-            s.color(color.unwrap_or(theme::TEXT))
+            s.color(color.unwrap_or(theme::t().text))
         })
         .collect()
 }
@@ -516,7 +518,7 @@ mod tests {
             message: &message,
             revealed,
             size: 14.0,
-            color: theme::TEXT,
+            color: theme::t().text,
             accent: theme::accent(0),
         };
         // Building the widget tree must not panic, whatever the text.

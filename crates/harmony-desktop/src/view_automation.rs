@@ -10,7 +10,7 @@ use iced::{Alignment, Color, ContentFit, Length};
 use crate::app::{App, Msg};
 use crate::automation::{APPROVE_WARNING, AutomationMsg as M, DeviceSignIn};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
 fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content)
@@ -53,9 +53,9 @@ fn notice(text_: Option<&String>, good: bool) -> Option<El<'_>> {
         text(n.as_str())
             .size(13)
             .color(if good {
-                theme::TEXT_MUTED
+                theme::t().text_muted
             } else {
-                theme::DANGER
+                theme::t().danger
             })
             .into()
     })
@@ -67,7 +67,7 @@ pub fn bots_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let b = &app.automation.bots;
     let mut col = column![
-        text("Bots").size(22).font(BOLD),
+        text("Bots").size(22).font(SERIF),
         muted(
             "A bot is an account that a program signs in to with a key. It can join communities with an invite and send messages, like any member. Whoever holds its key can act as the bot, so keep keys secret."
         ),
@@ -80,7 +80,7 @@ pub fn bots_page(app: &App) -> El<'_> {
                 text(shown.title.as_str()).font(SEMI),
                 text("Copy this key now. It is shown only once and cannot be looked up again.")
                     .size(13)
-                    .color(theme::DANGER),
+                    .color(theme::t().danger),
                 text(shown.secret.as_str()).size(13),
                 row![
                     small("Copy key", M::HideSecret).on_press(Msg::CopyText(shown.secret.clone())),
@@ -170,11 +170,11 @@ pub fn approve_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let a = &app.automation.approve;
     let mut col = column![
-        text("Approve a sign-in").size(22).font(BOLD),
+        text("Approve a sign-in").size(22).font(SERIF),
         muted(
             "Another device that is not signed in shows a code. Enter it here to sign that device in to your account."
         ),
-        text(APPROVE_WARNING).size(13).color(theme::DANGER),
+        text(APPROVE_WARNING).size(13).color(theme::t().danger),
         text_input("BCDF-GHJK", &a.code)
             .on_input(|s| M::CodeInput(s).into())
             .on_submit(M::Lookup.into())
@@ -243,7 +243,7 @@ pub fn other_device_button<'a>(busy: bool) -> El<'a> {
 /// The code and QR code the new device shows while it waits for an approval.
 pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     let mut col = column![
-        text("Sign in with another device").size(22).font(BOLD),
+        text("Sign in with another device").size(22).font(SERIF),
         muted(
             "On a device where you are already signed in, open Settings, then Approve a sign-in, and enter this code."
         ),
@@ -252,7 +252,7 @@ pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     .align_x(Alignment::Center);
     match (&d.code, &d.error) {
         (_, Some(e)) => {
-            col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+            col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             col = col.push(
                 button(center(text("Try again").font(SEMI)))
                     .width(Length::Fill)

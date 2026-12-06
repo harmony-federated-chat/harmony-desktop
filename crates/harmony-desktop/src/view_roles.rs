@@ -24,7 +24,7 @@ fn msg(m: R) -> Msg {
 
 /// A round colour dot; grey for a role without a colour.
 fn swatch<'a>(color: Option<[u8; 3]>, size: f32) -> El<'a> {
-    let c = color.map_or(theme::TEXT_FAINT, |[r, g, b]| Color::from_rgb8(r, g, b));
+    let c = color.map_or(theme::t().text_faint, |[r, g, b]| Color::from_rgb8(r, g, b));
     container(space::horizontal())
         .width(size)
         .height(size)
@@ -251,7 +251,12 @@ fn editor<'a>(app: &'a App, m: &'a ModState, t: &'a RolesTab, r: &'a RoleInfo) -
     // Permissions.
     col = col.push(text("Permissions").size(16).font(BOLD));
     for g in GROUPS {
-        col = col.push(text(g.title).size(12).font(BOLD).color(theme::TEXT_FAINT));
+        col = col.push(
+            text(g.title)
+                .size(12)
+                .font(BOLD)
+                .color(theme::t().text_faint),
+        );
         for p in g.perms {
             let on = d.permissions & p.bit != 0;
             // Turning one off is always fine; turning one on needs it to be held.
@@ -268,7 +273,7 @@ fn editor<'a>(app: &'a App, m: &'a ModState, t: &'a RolesTab, r: &'a RoleInfo) -
                         text(if p.danger { "  Powerful" } else { "" })
                             .size(11)
                             .font(SEMI)
-                            .color(theme::DANGER),
+                            .color(theme::t().danger),
                     ],
                 ]
                 .spacing(1),

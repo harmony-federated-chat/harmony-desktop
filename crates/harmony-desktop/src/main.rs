@@ -191,12 +191,25 @@ fn main() -> iced::Result {
         view::view,
     )
     .font(fonts::TWEMOJI_BYTES)
+    .font(fonts::INTER_REGULAR_BYTES)
+    .font(fonts::INTER_SEMIBOLD_BYTES)
+    .font(fonts::INTER_BOLD_BYTES)
+    .font(fonts::NEWSREADER_REGULAR_BYTES)
+    .font(fonts::NEWSREADER_MEDIUM_BYTES)
+    .font(fonts::NEWSREADER_ITALIC_BYTES)
+    .default_font(fonts::SANS)
     .title(App::title)
     .theme(App::theme)
     .subscription(App::subscription)
     .window(window::Settings {
         size: Size::new(1280.0, 800.0),
         min_size: Some(Size::new(760.0, 480.0)),
+        icon: window::icon::from_rgba(
+            include_bytes!("../assets/icons/app-icon-64.rgba").to_vec(),
+            64,
+            64,
+        )
+        .ok(),
         platform_specific: platform_window_settings(),
         ..window::Settings::default()
     })

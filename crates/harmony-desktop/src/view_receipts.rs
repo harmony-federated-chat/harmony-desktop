@@ -12,7 +12,7 @@ use crate::backend::{ChannelId, MessageId};
 use crate::receipts::{self, Reader};
 use crate::state::{Chat, Nav, format_ago};
 use crate::theme;
-use crate::view::{BOLD, El, face, modal, muted};
+use crate::view::{BOLD, El, SERIF, face, modal, muted};
 
 const AVATAR: f32 = 16.0;
 
@@ -96,7 +96,7 @@ pub(crate) fn readers_dialog<'a>(
     }
     modal(
         column![
-            text("Read up to here").size(20).font(BOLD),
+            text("Read up to here").size(20).font(SERIF),
             muted("The last message each of them has read."),
             list,
             row![

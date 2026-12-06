@@ -14,7 +14,7 @@ publish.workspace = true
 # No linux-theme-detection (pulls in D-Bus); the app has its own dark theme.
 iced = { version = "0.14", default-features = false, features = [
     "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
-    "image-without-codecs", "advanced", "highlighter",
+    "image-without-codecs", "advanced", "highlighter", "svg",
 ] }
 # The codecs for image previews in the timeline; iced's `image` feature would add all of them.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

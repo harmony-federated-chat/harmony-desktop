@@ -247,6 +247,7 @@ pub enum Msg {
     Revoked(SessionId, Res<()>),
     SetPresence(Presence),
     SetAccent(usize),
+    SetThemeMode(crate::theme::ThemeMode),
     SignOut,
     SignedOut,
     // misc
@@ -508,6 +509,7 @@ pub struct App {
     pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
+    pub theme_mode: crate::theme::ThemeMode,
     pub toast: Option<(String, Millis)>,
     /// An invite pasted on the sign-in screen, joined once the lists are loaded.
     pending_join: Option<String>,
@@ -591,6 +593,11 @@ impl App {
             approval: crate::approval::ApprovalUi::default(),
             show_members: true,
             accent: 0,
+            theme_mode: std::env::var("HARMONY_DESKTOP_THEME")
+                .ok()
+                .and_then(|v| crate::theme::ThemeMode::parse(&v))
+                .inspect(|m| crate::theme::set_mode(*m))
+                .unwrap_or_default(),
             toast: None,
             profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
@@ -1295,6 +1302,13 @@ impl App {
                     Ok("settings") => {
                         self.settings = Some(Settings {
                             tab: SettingsTab::Account,
+                            sessions: None,
+                            security: None,
+                        });
+                    }
+                    Ok("appearance") => {
+                        self.settings = Some(Settings {
+                            tab: SettingsTab::Appearance,
                             sessions: None,
                             security: None,
                         });
@@ -2297,6 +2311,10 @@ impl App {
                 );
             }
             Msg::SetAccent(i) => self.accent = i,
+            Msg::SetThemeMode(m) => {
+                self.theme_mode = m;
+                crate::theme::set_mode(m);
+            }
             Msg::SignOut => {
                 return self.call(
                     |b| Box::pin(async move { b.logout().await }),
