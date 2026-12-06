@@ -1,0 +1,300 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Profiles and personas: the profile page, the identity choice and the bio.
+
+use std::time::Duration;
+
+use iced::Task;
+use iced::widget::{operation, text_editor};
+
+use crate::backend::{CommunityId, UserId};
+use crate::state::Nav;
+
+use super::*;
+
+impl App {
+    /// The form of the open dialog that chooses a picture.
+    pub(super) fn picture_form(&mut self) -> Option<&mut Form> {
+        match &mut self.dialog {
+            Some(
+                Dialog::Avatar(f)
+                | Dialog::CommunitySettings(_, f)
+                | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
+                | Dialog::CommunityBanner(_, f),
+            ) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The pictures a profile page shows, with where they are kept: the actor's own server.
+    pub(super) fn profile_images(&self) -> Vec<(Option<CommunityId>, String)> {
+        let Some(Dialog::Profile(page)) = &self.dialog else {
+            return vec![];
+        };
+        let Some(v) = &page.view else {
+            return vec![];
+        };
+        let home = CommunityId::new(format!("@{}", v.root));
+        let mut out = vec![];
+        for id in [&v.banner, &v.user.avatar].into_iter().flatten() {
+            out.push((Some(home.clone()), id.clone()));
+        }
+        out
+    }
+
+    /// Does what a persona choice was for, with `persona` (`None`: the root identity).
+    pub(super) fn run_persona(
+        &mut self,
+        purpose: PersonaFor,
+        persona: Option<String>,
+    ) -> Task<Msg> {
+        match purpose {
+            PersonaFor::Join(code) => self.call(
+                move |b| Box::pin(async move { b.join_invite_as(code, persona).await }),
+                |r| Msg::DialogDone(r.map(DialogOk::Joined)),
+            ),
+            PersonaFor::Create(name, host) => self.call(
+                move |b| Box::pin(async move { b.create_community_as(name, host, persona).await }),
+                |r| Msg::DialogDone(r.map(DialogOk::Community)),
+            ),
+            PersonaFor::OpenDm(users) => {
+                self.dialog = None;
+                self.call(
+                    move |b| Box::pin(async move { b.open_dm_as(users, persona).await }),
+                    Msg::DmOpened,
+                )
+            }
+            PersonaFor::Community(g) => {
+                let g2 = g.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_persona(g, persona).await }),
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g2.clone()))),
+                )
+            }
+            PersonaFor::Dm(c) => self.call(
+                move |b| Box::pin(async move { b.set_dm_persona(c, persona).await }),
+                |r| Msg::DialogDone(r.map(|()| DialogOk::DmsChanged)),
+            ),
+        }
+    }
+
+    pub(super) fn update_profile(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::BioEdit(action) => self.bio_editor.perform(action),
+            Msg::Shot(0) => {
+                let who = std::env::var("HARMONY_DESKTOP_SHOT_USER").unwrap_or("u-ada".into());
+                let open = if who == "none" {
+                    Task::none()
+                } else {
+                    self.update(Msg::OpenProfile(UserId::new(who)))
+                };
+                let wait = Task::perform(tokio::time::sleep(Duration::from_secs(3)), |()| {
+                    Msg::Shot(1)
+                });
+                return Task::batch([open, wait]);
+            }
+            Msg::Shot(_) => {
+                return iced::window::latest()
+                    .and_then(iced::window::screenshot)
+                    .map(Msg::ShotTaken);
+            }
+            Msg::ShotTaken(shot) => {
+                if let Some(path) = &self.profile_shot
+                    && let Some(img) = image::RgbaImage::from_raw(
+                        shot.size.width,
+                        shot.size.height,
+                        shot.rgba.to_vec(),
+                    )
+                {
+                    let _ = img.save(path);
+                }
+                return iced::exit();
+            }
+            Msg::OpenProfile(user) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let scope = match &chat.nav {
+                    Nav::Channel(g, _) => crate::backend::ProfileScope {
+                        community: Some(g.clone()),
+                        dm: None,
+                    },
+                    Nav::Dm(c) => crate::backend::ProfileScope {
+                        community: None,
+                        dm: Some(c.clone()),
+                    },
+                    Nav::Home => crate::backend::ProfileScope::default(),
+                };
+                self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
+                    user: user.clone(),
+                    at: Some(crate::pointer::position()),
+                    scope: scope.clone(),
+                    view: None,
+                    error: None,
+                    roles: None,
+                })));
+                let who = user.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.profile_of(user, scope).await }),
+                    move |r| Msg::ProfileLoaded(who.clone(), r),
+                );
+            }
+            Msg::ProfileLoaded(user, result) => {
+                if let Some(Dialog::Profile(page)) = &mut self.dialog
+                    && page.user == user
+                {
+                    match result {
+                        Ok(v) => page.view = Some(v),
+                        Err(e) => page.error = Some(e.0),
+                    }
+                }
+            }
+            Msg::AskPersona(purpose) => {
+                let p = purpose.clone();
+                return self.call(
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(p.clone(), r),
+                );
+            }
+            Msg::PersonasFor(purpose, result) => {
+                let personas = result.unwrap_or_default();
+                // Only the places that change an existing choice ask even without personas.
+                if personas.is_empty()
+                    && !matches!(purpose, PersonaFor::Community(_) | PersonaFor::Dm(_))
+                {
+                    return self.run_persona(purpose, None);
+                }
+                if personas.is_empty() {
+                    self.toast(
+                        "You have no personas yet. Make one in Settings, Security.".to_owned(),
+                    );
+                    return Task::none();
+                }
+                let selected = self.chat.as_ref().and_then(|c| match &purpose {
+                    PersonaFor::Community(g) => c.detail(g).and_then(|d| d.my_persona.clone()),
+                    PersonaFor::Dm(d) => c.dm(d).and_then(|d| d.my_persona.clone()),
+                    _ => None,
+                });
+                self.dialog = Some(Dialog::ChoosePersona {
+                    purpose,
+                    personas,
+                    selected,
+                    form: Form::default(),
+                });
+            }
+            Msg::PickPersona(choice) => {
+                if let Some(Dialog::ChoosePersona { selected, .. }) = &mut self.dialog {
+                    *selected = choice;
+                }
+            }
+            Msg::EditBio => {
+                return self.call(
+                    |b| Box::pin(async move { b.my_profile().await }),
+                    Msg::BioLoaded,
+                );
+            }
+            Msg::BioLoaded(result) => {
+                let bio = result
+                    .map(|p| p.bio.unwrap_or_default())
+                    .unwrap_or_default();
+                self.bio_editor = text_editor::Content::with_text(&bio);
+                self.dialog = Some(Dialog::Bio(Form::default()));
+                return operation::focus("dialog-input");
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+#[cfg(test)]
+mod persona_tests {
+    use super::*;
+    use crate::backend::PersonaInfo;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoggedIn(Ok(crate::mock::seed_user())));
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        app
+    }
+
+    fn persona(pid: &str) -> PersonaInfo {
+        PersonaInfo {
+            pid: pid.into(),
+            display_name: None,
+            bio: None,
+            avatar: None,
+            banner: None,
+        }
+    }
+
+    #[test]
+    fn without_personas_there_is_nothing_to_choose() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Join("code".into()),
+            Ok(vec![]),
+        ));
+        assert!(!matches!(app.dialog, Some(Dialog::ChoosePersona { .. })));
+    }
+
+    #[test]
+    fn with_personas_joining_asks_which_identity() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Join("code".into()),
+            Ok(vec![persona("work")]),
+        ));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!("no choice shown");
+        };
+        assert_eq!(*selected, None, "the root identity is the default");
+        let _ = app.update(Msg::PickPersona(Some("work".into())));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!();
+        };
+        assert_eq!(selected.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn changing_the_persona_of_a_community_needs_a_persona() {
+        let mut app = app();
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Community(CommunityId::new("g")),
+            Ok(vec![]),
+        ));
+        assert!(app.dialog.is_none());
+        assert!(app.toast.is_some());
+    }
+
+    #[test]
+    fn a_name_opens_the_profile_page() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenProfile(UserId::new("ada@x.org")));
+        assert!(matches!(app.dialog, Some(Dialog::Profile(_))));
+    }
+}
+
+/// The bio as typed, ready to save: trailing blank lines and spaces go (the editor keeps a final
+/// newline), the rest stays as written.
+pub fn bio_text(typed: &str) -> String {
+    typed.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod bio_tests {
+    use super::bio_text;
+
+    #[test]
+    fn a_bio_keeps_its_lines_but_not_the_trailing_newline() {
+        assert_eq!(bio_text("Hi\n\n**me**\n"), "Hi\n\n**me**");
+        assert_eq!(bio_text("  \n"), "");
+    }
+}

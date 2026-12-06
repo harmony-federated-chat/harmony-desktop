@@ -1,0 +1,501 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Dialogs: opening, input, submitting and the results of every dialog kind.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::Task;
+use iced::widget::operation;
+
+use crate::account::AccountMsg;
+use crate::picker::{self, PickError};
+use crate::state::Effect;
+
+use super::profile::bio_text;
+use super::*;
+
+impl App {
+    pub(super) fn dialog_submit(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        match &mut self.dialog {
+            Some(Dialog::Create(f)) if !f.busy => {
+                f.busy = true;
+                let name = f.a.clone();
+                let host = f.other.then(|| f.b.clone());
+                // Which identity creates it, if there is a choice.
+                let purpose = PersonaFor::Create(name, host);
+                self.call(
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(purpose.clone(), r),
+                )
+            }
+            Some(Dialog::ChoosePersona {
+                purpose,
+                selected,
+                form,
+                ..
+            }) if !form.busy => {
+                form.busy = true;
+                let (purpose, selected) = (purpose.clone(), selected.clone());
+                self.run_persona(purpose, selected)
+            }
+            Some(Dialog::Bio(f)) if !f.busy => {
+                f.busy = true;
+                let bio = bio_text(&self.bio_editor.text());
+                self.call(
+                    move |b| Box::pin(async move { b.set_bio(bio).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Bio saved.".into()))),
+                )
+            }
+            Some(Dialog::EditPersona(pid, f)) if !f.busy => {
+                f.busy = true;
+                let (pid, name, bio) = (pid.clone(), f.a.clone(), f.b.clone());
+                self.call(
+                    move |b| Box::pin(async move { b.edit_persona(pid, name, bio).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Persona saved.".into()))),
+                )
+            }
+            Some(Dialog::NewPersona(None, f)) if !f.busy => {
+                let (pid, name) = (f.a.trim().to_ascii_lowercase(), f.b.trim().to_owned());
+                if pid.is_empty() {
+                    f.error = Some("Give the persona an ID, like work.".into());
+                    return Task::none();
+                }
+                if pid.parse::<harmony_core::persona::PersonaId>().is_err() || pid == "root" {
+                    f.error = Some(
+                        "An ID has 1 to 20 letters, digits or . _ % + - and is not root.".into(),
+                    );
+                    return Task::none();
+                }
+                f.busy = true;
+                self.call(
+                    move |b| Box::pin(async move { b.create_persona(pid, name).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Code)),
+                )
+            }
+            Some(Dialog::DeletePersona(pid, f)) if !f.busy => {
+                f.busy = true;
+                let pid = pid.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.delete_persona(pid).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Persona deleted.".into()))),
+                )
+            }
+            Some(Dialog::FolderName(folder, f)) => {
+                let (folder, name) = (folder.clone(), f.a.clone());
+                self.dialog = None;
+                let renamed = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|c| c.rail.rename(&folder, Some(&name)));
+                if renamed {
+                    return self.save_rail();
+                }
+                Task::none()
+            }
+            Some(Dialog::Join(f)) if !f.busy => {
+                f.busy = true;
+                let purpose = PersonaFor::Join(f.a.clone());
+                self.call(
+                    |b| Box::pin(async move { b.personas().await }),
+                    move |r| Msg::PersonasFor(purpose.clone(), r),
+                )
+            }
+            Some(Dialog::NewChannel(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, name, topic) = (g.clone(), f.a.clone(), f.b.clone());
+                let g2 = g.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.create_channel(g, None, name, topic).await }),
+                    move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
+                )
+            }
+            Some(
+                Dialog::Avatar(f)
+                | Dialog::CommunitySettings(_, f)
+                | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
+                | Dialog::CommunityBanner(_, f),
+            ) if !f.busy && f.a.trim().is_empty() => {
+                f.error = Some("Choose a picture first.".into());
+                Task::none()
+            }
+            Some(Dialog::Avatar(f)) if !f.busy => {
+                f.busy = true;
+                let path = PathBuf::from(f.a.trim());
+                self.call(
+                    move |b| Box::pin(async move { b.set_avatar(path).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Avatar changed.".into()))),
+                )
+            }
+            Some(Dialog::PersonaPicture(pid, banner, f)) if !f.busy => {
+                f.busy = true;
+                let (pid, banner, path) = (pid.clone(), *banner, PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| {
+                        Box::pin(async move { b.set_persona_picture(pid, banner, path).await })
+                    },
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Persona picture changed.".into())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::Banner(f)) if !f.busy => {
+                f.busy = true;
+                let path = PathBuf::from(f.a.trim());
+                self.call(
+                    move |b| Box::pin(async move { b.set_banner(path).await }),
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Banner changed.".into()))),
+                )
+            }
+            Some(Dialog::CommunityBanner(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, path) = (g.clone(), PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_banner(g, path).await }),
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Community banner changed.".into())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::CommunitySettings(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, path) = (g.clone(), PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| Box::pin(async move { b.set_community_icon(g, path).await }),
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Community icon changed.".into())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::Report {
+                channel,
+                id,
+                reason,
+                form,
+            }) if !form.busy => {
+                form.busy = true;
+                let (channel, id, comment) = (channel.clone(), id.clone(), form.b.clone());
+                let reason = REPORT_REASONS[*reason].0.to_owned();
+                self.call(
+                    move |b| {
+                        Box::pin(
+                            async move { b.report_message(channel, id, reason, comment).await },
+                        )
+                    },
+                    |r| {
+                        Msg::DialogDone(r.map(|()| {
+                            DialogOk::Note("Reported. The moderators will look at it.".into())
+                        }))
+                    },
+                )
+            }
+            Some(Dialog::Confirm(what, form)) if !form.busy => {
+                form.busy = true;
+                match what {
+                    Confirm::SignOutOthers => self.call(
+                        move |b| Box::pin(async move { b.revoke_other_sessions().await }),
+                        |r| {
+                            Msg::DialogDone(r.map(|n| {
+                                DialogOk::Note(format!("Signed out {n} other device(s)."))
+                            }))
+                        },
+                    ),
+                    Confirm::DeleteBackup => self.call(
+                        move |b| Box::pin(async move { b.delete_key_backup().await }),
+                        |r| {
+                            Msg::DialogDone(
+                                r.map(|()| DialogOk::Note("Key backup deleted.".into())),
+                            )
+                        },
+                    ),
+                }
+            }
+            Some(Dialog::Switcher { query, selected }) => {
+                let hits = chat.switcher_results(query);
+                let target = hits.get(*selected).map(|h| h.target.clone());
+                self.dialog = None;
+                match (target, &mut self.chat) {
+                    (Some(t), Some(chat)) => {
+                        let fx = chat.navigate(&t);
+                        self.after_navigation(fx)
+                    }
+                    _ => Task::none(),
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub(super) fn dialog_done(&mut self, result: Res<DialogOk>) -> Task<Msg> {
+        match result {
+            Ok(DialogOk::Community(c)) => {
+                self.dialog = None;
+                let id = c.id;
+                self.call(
+                    move |b| Box::pin(async move { b.community_detail(id).await }),
+                    |r| Msg::DetailLoaded(r, true),
+                )
+            }
+            Ok(DialogOk::Joined(joined)) => {
+                self.dialog = None;
+                self.update(Msg::InviteJoined(Ok(joined)))
+            }
+            Ok(DialogOk::Channel(g)) => {
+                self.dialog = None;
+                self.run_effects(vec![Effect::LoadCommunity(g)])
+            }
+            Ok(DialogOk::DmsChanged) => {
+                self.dialog = None;
+                self.call(
+                    |b| Box::pin(async move { b.list_dms().await }),
+                    Msg::DmsLoaded,
+                )
+            }
+            Ok(DialogOk::Note(text)) => {
+                let was_settings_item = matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::Confirm(..)
+                            | Dialog::Avatar(_)
+                            | Dialog::Banner(_)
+                            | Dialog::PersonaPicture(..)
+                            | Dialog::Bio(_)
+                            | Dialog::EditPersona(..)
+                            | Dialog::CommunitySettings(..)
+                            | Dialog::DeletePersona(..)
+                    )
+                );
+                self.dialog = None;
+                self.toast(text);
+                if was_settings_item && self.settings.is_some() {
+                    // The lists shown in the settings may have changed.
+                    if let Some(s) = &mut self.settings {
+                        s.sessions = None;
+                        s.security = None;
+                    }
+                    let tab = self.settings.as_ref().map(|s| s.tab);
+                    if let Some(tab) = tab {
+                        return self.update(Msg::SettingsTab(tab));
+                    }
+                }
+                Task::none()
+            }
+            Ok(DialogOk::Code(code)) => {
+                if let Some(Dialog::Recovery(shown, _) | Dialog::NewPersona(shown, _)) =
+                    &mut self.dialog
+                {
+                    *shown = Some(code);
+                }
+                Task::none()
+            }
+            Ok(DialogOk::Invite(inv)) => {
+                if let Some(Dialog::Invite(_, code)) = &mut self.dialog {
+                    *code = Some(inv.code);
+                }
+                Task::none()
+            }
+            Err(e) => {
+                match &mut self.dialog {
+                    Some(
+                        Dialog::Create(f)
+                        | Dialog::Join(f)
+                        | Dialog::NewChannel(_, f)
+                        | Dialog::Avatar(f)
+                        | Dialog::CommunitySettings(_, f)
+                        | Dialog::Report { form: f, .. }
+                        | Dialog::Confirm(_, f)
+                        | Dialog::NewPersona(_, f)
+                        | Dialog::DeletePersona(_, f)
+                        | Dialog::Bio(f)
+                        | Dialog::Banner(f)
+                        | Dialog::PersonaPicture(_, _, f)
+                        | Dialog::CommunityBanner(_, f)
+                        | Dialog::EditPersona(_, f)
+                        | Dialog::ChoosePersona { form: f, .. }
+                        | Dialog::Recovery(_, f),
+                    ) => {
+                        f.busy = false;
+                        f.error = Some(e.0);
+                    }
+                    _ => self.toast(e.0),
+                }
+                Task::none()
+            }
+        }
+    }
+    pub(super) fn update_dialogs(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::PickImage => {
+                if let Some(f) = self.picture_form() {
+                    f.error = None;
+                    let picker = Arc::clone(&self.picker);
+                    return Task::perform(
+                        async move { picker::choose_image(&*picker).await },
+                        Msg::ImagePicked,
+                    );
+                }
+            }
+            Msg::ImagePicked(result) => {
+                if let Some(f) = self.picture_form() {
+                    match result {
+                        Ok(Some(img)) => {
+                            f.a = img.path.display().to_string();
+                            f.preview = Some(iced::widget::image::Handle::from_bytes(img.bytes));
+                            f.typed_path = false;
+                            f.error = None;
+                        }
+                        Ok(None) => {}
+                        Err(PickError::Unavailable(why)) => {
+                            f.typed_path = true;
+                            f.error = Some(format!("{why} Type where the picture is instead."));
+                        }
+                        Err(e) => f.error = Some(e.to_string()),
+                    }
+                }
+            }
+            Msg::OpenDialog(d) => {
+                if self.chat.is_none() {
+                    return Task::none();
+                }
+                let focus = matches!(
+                    d,
+                    Dialog::Switcher { .. }
+                        | Dialog::Create(_)
+                        | Dialog::Join(_)
+                        | Dialog::NewChannel(..)
+                        | Dialog::FolderName(..)
+                        | Dialog::NewPersona(None, _)
+                        | Dialog::Avatar(_)
+                        | Dialog::CommunitySettings(..)
+                        | Dialog::Bio(_)
+                        | Dialog::EditPersona(..)
+                );
+                let recovery = matches!(d, Dialog::Recovery(None, _));
+                let creation = matches!(d, Dialog::Add | Dialog::Create(_));
+                let dm_invites = matches!(d, Dialog::DmInvites(None, _));
+                let privacy = matches!(d, Dialog::DmPrivacy(None, _));
+                let invite = if let Dialog::Invite(g, None) = &d {
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                self.dialog = Some(d);
+                let mut tasks = vec![];
+                if focus {
+                    tasks.push(operation::focus("dialog-input"));
+                }
+                if creation {
+                    self.account.create_check = None;
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.creation_check(None).await }),
+                        |r| AccountMsg::HomeCreation(r).into(),
+                    ));
+                }
+                if dm_invites {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.list_dm_invites().await }),
+                        Msg::DmInvitesLoaded,
+                    ));
+                }
+                if privacy {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.dm_privacy().await }),
+                        Msg::PrivacyLoaded,
+                    ));
+                }
+                if recovery {
+                    tasks.push(self.call(
+                        move |b| Box::pin(async move { b.create_recovery_code().await }),
+                        |r| Msg::DialogDone(r.map(DialogOk::Code)),
+                    ));
+                }
+                if let Some(g) = invite {
+                    tasks.push(self.call(
+                        move |b| Box::pin(async move { b.create_invite(g).await }),
+                        |r| Msg::DialogDone(r.map(DialogOk::Invite)),
+                    ));
+                }
+                return Task::batch(tasks);
+            }
+            Msg::DialogInput(field, value) => match &mut self.dialog {
+                Some(
+                    Dialog::Create(f)
+                    | Dialog::Join(f)
+                    | Dialog::NewChannel(_, f)
+                    | Dialog::FolderName(_, f)
+                    | Dialog::NewPersona(None, f)
+                    | Dialog::Avatar(f)
+                    | Dialog::CommunitySettings(_, f)
+                    | Dialog::Bio(f)
+                    | Dialog::EditPersona(_, f)
+                    | Dialog::Report { form: f, .. },
+                ) => {
+                    if field == 0 {
+                        f.a = value;
+                    } else {
+                        f.b = value;
+                    }
+                }
+                _ => {}
+            },
+            Msg::SwitcherQuery(q) => {
+                if let Some(Dialog::Switcher { query, selected }) = &mut self.dialog {
+                    *query = q;
+                    *selected = 0;
+                }
+            }
+            Msg::SwitcherMove(delta) if self.dialog.is_none() && self.mention.is_some() => {
+                if let Some(p) = &mut self.mention {
+                    let n = i64::try_from(p.candidates.len()).unwrap_or(1).max(1);
+                    p.selected = usize::try_from(
+                        (i64::try_from(p.selected).unwrap_or(0) + i64::from(delta)).rem_euclid(n),
+                    )
+                    .unwrap_or(0);
+                }
+            }
+            Msg::SwitcherMove(delta) => {
+                if let (Some(Dialog::Switcher { query, selected }), Some(chat)) =
+                    (&mut self.dialog, &self.chat)
+                {
+                    let n = chat.switcher_results(query).len().max(1);
+                    let next = (i64::try_from(*selected).unwrap_or(0) + i64::from(delta))
+                        .rem_euclid(i64::try_from(n).unwrap_or(1));
+                    *selected = usize::try_from(next).unwrap_or(0);
+                }
+            }
+            Msg::DialogSubmit => return self.dialog_submit(),
+            Msg::DialogDone(result) => return self.dialog_done(result),
+            Msg::CloseDialog => {
+                let made_code = matches!(
+                    self.dialog,
+                    Some(Dialog::Recovery(Some(_), _) | Dialog::NewPersona(Some(_), _))
+                );
+                self.dialog = None;
+                if made_code && self.settings.is_some() {
+                    // The Security page shows the new state.
+                    return self.update(Msg::SettingsTab(SettingsTab::Security));
+                }
+            }
+            Msg::CopyText(text) => return iced::clipboard::write(text),
+
+            Msg::ReportReason(i) => {
+                if let Some(Dialog::Report { reason, .. }) = &mut self.dialog {
+                    *reason = i.min(REPORT_REASONS.len() - 1);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

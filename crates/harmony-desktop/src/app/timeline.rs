@@ -1,0 +1,252 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The timeline: message pages, live events, hovering, reactions and read receipts.
+
+use iced::Task;
+
+use crate::backend::{Event, MessageId, now_ms};
+use crate::files::{self};
+use crate::state::Nav;
+
+use super::*;
+
+impl App {
+    pub(super) fn update_timeline(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            // Receipts are a nicety: a failure shows nothing.
+            Msg::ReceiptsLoaded(_, Err(_)) | Msg::ReceiptSettingsLoaded(Err(_)) => {}
+            Msg::Page {
+                channel,
+                older,
+                result,
+            } => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(page) => {
+                        let fx = chat.on_page(&channel, page, older);
+                        return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                    }
+                    Err(e) => {
+                        chat.older_failed(&channel);
+                        self.toast(format!("Could not load messages: {e}"));
+                    }
+                }
+            }
+            Msg::ReceiptsLoaded(channel, Ok(list)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipts(&channel, list);
+                }
+            }
+            Msg::ReceiptSettingsLoaded(Ok(settings)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipt_settings(settings);
+                }
+            }
+            Msg::SetReceipts(send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.send = send;
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_receipts(send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::SetDmReceipts(channel, send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.set_choice(&channel, send);
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_receipts(channel, send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::ShowReaders(id) => self.dialog = Some(Dialog::Readers(id)),
+            Msg::Scrolled(vp) => {
+                if vp.absolute_offset_reversed().y < 160.0 {
+                    if let Some(chat) = &mut self.chat {
+                        if let Some(ch) = chat.current_channel().cloned() {
+                            let fx = chat.request_older(&ch);
+                            return self.run_effects(fx);
+                        }
+                    }
+                }
+            }
+            Msg::Event(ev) if crate::approval::is_approval_event(&ev) => {
+                return self.approval_event(ev);
+            }
+            Msg::Event(Event::Notice(text)) => self.toast(text),
+            Msg::Event(Event::ReportsChanged(c)) => {
+                if self.moderation.as_ref().is_some_and(|m| m.community == c) {
+                    return self.update(Msg::Moderation(crate::moderation::ModMsg::Tab(
+                        self.moderation
+                            .as_ref()
+                            .map_or(crate::moderation::ModTab::Reports, |m| m.tab),
+                    )));
+                }
+            }
+            Msg::Event(Event::SessionEnded(why)) => {
+                self.chat = None;
+                self.settings = None;
+                self.dialog = None;
+                self.screen = Screen::Login(self.new_login(Some(why)));
+            }
+            Msg::Event(ev) => {
+                let now = now_ms();
+                let mut extra = Task::none();
+                if matches!(ev, Event::Resync) {
+                    // Back online: pictures that failed may load now, and other devices may
+                    // have rearranged the rail meanwhile.
+                    self.images.retry_failed();
+                    extra = self.call(
+                        |b| Box::pin(async move { b.load_rail().await }),
+                        Msg::RailLoaded,
+                    );
+                }
+                if let Event::CommunityChanged(c) = &ev
+                    && self.moderation.as_ref().is_some_and(|m| {
+                        m.tab == crate::moderation::ModTab::Roles && &m.community == c
+                    })
+                {
+                    // Someone changed the roles, or the member list: show them as they are now.
+                    extra = Task::batch([extra, self.load_roles(c.clone())]);
+                }
+                let removed = matches!(ev, Event::CommunityRemoved(_));
+                if let Some(chat) = &mut self.chat {
+                    let fx = chat.on_event(ev, now);
+                    if removed {
+                        // The open community may be gone: show where we ended up.
+                        self.dialog = None;
+                        return Task::batch([self.after_navigation(fx), extra]);
+                    }
+                    return Task::batch([self.run_effects(fx), self.fetch_previews(), extra]);
+                }
+            }
+            Msg::CaughtUp { channel, result } => {
+                if let (Some(chat), Ok(page)) = (&mut self.chat, result) {
+                    let fx = chat.on_caught_up(&channel, page);
+                    return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                }
+            }
+            Msg::ReactionHover(id, emoji) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                let unresolved = chat
+                    .timeline(&ch)
+                    .and_then(|t| t.get(&id))
+                    .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+                    .is_some_and(crate::backend::Reaction::unresolved);
+                if unresolved && self.asking.insert((id.clone(), emoji.clone())) {
+                    let (ch2, id2, emoji2) = (ch.clone(), id.clone(), emoji.clone());
+                    return self.call(
+                        move |b| Box::pin(async move { b.reaction_users(ch2, id2, emoji2).await }),
+                        move |result| Msg::ReactorsLoaded {
+                            channel: ch.clone(),
+                            id: id.clone(),
+                            emoji: emoji.clone(),
+                            result,
+                        },
+                    );
+                }
+            }
+            Msg::ReactorsLoaded {
+                channel,
+                id,
+                emoji,
+                result,
+            } => {
+                self.asking.remove(&(id.clone(), emoji.clone()));
+                if let (Some(chat), Ok(users)) = (&mut self.chat, result) {
+                    chat.set_reactors(&channel, &id, &emoji, users);
+                }
+            }
+            Msg::Tick => {
+                self.now = now_ms();
+                if let Some(user) = self.demo_member_roles.clone() {
+                    match &self.dialog {
+                        Some(Dialog::Profile(p)) if p.view.is_some() => {
+                            self.demo_member_roles = None;
+                            return self.update_member_roles(crate::roles::MemberRolesMsg::Open);
+                        }
+                        None if self.chat.as_ref().is_some_and(|c| {
+                            matches!(c.nav, Nav::Channel(..)) && c.current_channel().is_some()
+                        }) =>
+                        {
+                            return self.update(Msg::OpenProfile(user));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(tab) = self.demo_moderation {
+                    let first = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.communities.first().map(|g| g.id.clone()))
+                        .filter(|g| self.chat.as_ref().is_some_and(|c| c.detail(g).is_some()));
+                    if let Some(g) = first {
+                        self.demo_moderation = None;
+                        let open = self.update_moderation(crate::moderation::ModMsg::Open(g));
+                        let tab = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
+                        return Task::batch([open, tab]);
+                    }
+                }
+                if let Some(chat) = &mut self.chat {
+                    chat.prune_typing(self.now);
+                }
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, at)| self.now - at > TOAST_MS)
+                {
+                    self.toast = None;
+                }
+            }
+
+            Msg::Hover(id) => self.hovered = id,
+            Msg::OpenLink(url) => {
+                if !harmony_markdown::is_valid_target(&url) {
+                    return Task::none();
+                }
+                if let Err(e) = files::open_url(&url) {
+                    self.toast(e);
+                }
+            }
+            Msg::RevealSpoiler(id, i) => {
+                self.revealed.insert((id, i));
+            }
+            Msg::Unhover(id) => unhover(&mut self.hovered, &id),
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// Clears the hovered message only if it is still `left`.
+fn unhover(hovered: &mut Option<MessageId>, left: &MessageId) {
+    if hovered.as_ref() == Some(left) {
+        *hovered = None;
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn a_late_exit_does_not_clear_the_newly_hovered_message() {
+        let a = MessageId("a".into());
+        let b = MessageId("b".into());
+        // Moving up: b (earlier in the tree) enters before a exits, so a's exit comes second.
+        let mut hovered = Some(b.clone());
+        unhover(&mut hovered, &a);
+        assert_eq!(hovered, Some(b.clone()));
+        unhover(&mut hovered, &b);
+        assert_eq!(hovered, None);
+    }
+}
