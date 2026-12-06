@@ -11,7 +11,7 @@ use iced::futures::StreamExt as _;
 
 use super::follow::follow;
 use super::*;
-use crate::backend::Delivery;
+use crate::backend::{Approval, Delivery};
 
 fn var(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
@@ -185,6 +185,15 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     // Alice used another device and signed it out. Its leaf stays in the group until the host
     // removes it; a device that joins meanwhile must still be able to read.
     let (alice2, _) = desktop(&root, "alice2", &server).await;
+    // A new device reads nothing until it is approved (harmony-chat §4.2.7). Approving from
+    // the prompt needs the browser step-up, so here the recovery code approves it.
+    assert_eq!(alice2.approval().await.unwrap(), Approval::Waiting);
+    let code = alice.create_recovery_code().await.unwrap();
+    alice2
+        .approve_with_recovery_code(code.clone())
+        .await
+        .unwrap();
+    assert_eq!(alice2.approval().await.unwrap(), Approval::Approved);
     read_all(&alice2, &channel, 2).await;
     let before = group_epoch(&alice, &club.id, &channel).await;
     alice2.logout().await.unwrap();
@@ -198,6 +207,7 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     .expect("no commit removed the signed-out device");
     let (alice3, _) = desktop(&root, "alice3", &server).await;
     let mut new_device_events = alice3.events();
+    alice3.approve_with_recovery_code(code).await.unwrap();
 
     let link = alice.create_invite(club.id.clone()).await.unwrap().code;
     bob.accept_invite(link).await.unwrap();

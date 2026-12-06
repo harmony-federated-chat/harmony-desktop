@@ -157,11 +157,13 @@ pub fn waiting(app: &App) -> El<'_> {
         .on_press_maybe((!ui.busy).then_some(Msg::Approval(M::StartFresh)))
         .style(theme::danger),
     );
-    container(center(container(col).padding(28).style(theme::card)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::bg(theme::BG_MAIN))
-        .into()
+    container(center(
+        container(col).padding(28).max_width(620).style(theme::card),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(theme::bg(theme::BG_MAIN))
+    .into()
 }
 
 /// Settings, Sessions: the login links server administrators made for this account.
