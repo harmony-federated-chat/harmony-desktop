@@ -475,8 +475,16 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             .then_some(())
         })
         .await;
-    let receipts = alice.backend.load_read_receipts(channel.clone()).await.unwrap();
-    assert!(receipts.iter().any(|r| r.user.0 == bob_fid && r.up_to == with_file.id));
+    let receipts = alice
+        .backend
+        .load_read_receipts(channel.clone())
+        .await
+        .unwrap();
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.user.0 == bob_fid && r.up_to == with_file.id)
+    );
     // The setting round-trips through the host.
     bob.backend.set_receipts(false).await.unwrap();
     assert!(!bob.backend.receipt_settings().await.unwrap().send);

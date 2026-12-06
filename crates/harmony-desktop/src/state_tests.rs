@@ -1098,10 +1098,19 @@ fn a_reader_sits_under_the_message_they_stopped_at_and_moves_down() {
     chat.on_event(receipt("c1", "bob", Some("m4")), T0);
     // m4 is bob's own message: his own position never shows under it.
     assert!(under(&chat, "c1").is_empty());
+    // Positions never move back: a late older update changes nothing.
     chat.on_event(receipt("c1", "bob", Some("m3")), T0);
+    assert!(under(&chat, "c1").is_empty());
+    // A reader further up moves down.
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
     assert_eq!(
         under(&chat, "c1"),
-        [("m3".to_owned(), vec!["bob".to_owned()])]
+        [("m2".to_owned(), vec!["ada".to_owned()])]
+    );
+    chat.on_event(receipt("c1", "ada", Some("m4")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m4".to_owned(), vec!["ada".to_owned()])]
     );
 }
 
