@@ -167,6 +167,7 @@ pub fn role(r: &sdk::Role) -> Role {
         color: rgb(r.color),
         rank: u32::try_from(r.position.max(0)).unwrap_or(0),
         hoisted: r.hoist,
+        mentionable: r.mentionable,
     }
 }
 
@@ -288,6 +289,7 @@ const KICK_MEMBERS: u64 = 1 << 12;
 const BAN_MEMBERS: u64 = 1 << 13;
 const MODERATE_REPORTS: u64 = 1 << 16;
 const VIEW_AUDIT_LOG: u64 = 1 << 17;
+const MENTION_EVERYONE: u64 = 1 << 6;
 const ADMINISTRATOR: u64 = 1 << 31;
 
 /// What the caller may do about moderation in a community: the owner and administrators
@@ -320,6 +322,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         manage_expressions: has(MANAGE_EXPRESSIONS),
         // Moderators who can delete messages may pin them too (spec §2.17).
         pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
+        mention_everyone: has(MENTION_EVERYONE),
     }
 }
 
@@ -849,5 +852,30 @@ mod tests {
     #[test]
     fn a_channel_helper_builds() {
         assert_eq!(ch("a", "text", "n", None, 0).name.as_deref(), Some("n"));
+    }
+
+    #[test]
+    fn the_mention_everyone_bit_decides_what_may_be_mentioned() {
+        let with = |me: &str, bits: &str| -> ModPerms {
+            perms(
+                &serde_json::from_value(serde_json::json!({
+                    "community": { "id": "c1", "host": "x.org", "name": "Club", "owner": "ada@x.org" },
+                    "channels": [],
+                    "roles": [
+                        { "id": "c1", "community_id": "c1", "name": "@everyone", "position": 0, "permissions": "2" },
+                        { "id": "r1", "community_id": "c1", "name": "Mod", "position": 3, "permissions": bits }
+                    ],
+                    "me": { "community_id": "c1", "fid": me, "roles": ["r1"] }
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(!with("bob@x.org", "2").mention_everyone);
+        assert!(with("bob@x.org", "66").mention_everyone);
+        assert!(
+            with("bob@x.org", "2147483648").mention_everyone,
+            "administrator"
+        );
+        assert!(with("ada@x.org", "0").mention_everyone, "owner");
     }
 }

@@ -814,7 +814,8 @@ impl Live {
             E::DevicesReset { fid } => vec![Event::Notice(format!(
                 "{fid} started fresh on a new device. If that is unexpected, ask them another way."
             ))],
-            E::Ready(ready) if ready.session_id != self.saved.session_id => {
+            // A foreign session carries the home session id, so only `is_home` tells them apart.
+            E::Ready(ready) if !ready.is_home => {
                 // The state of another server this device is connected to (as a foreign
                 // actor): its communities join the list, the account's own state stays.
                 let mut out = Vec::new();

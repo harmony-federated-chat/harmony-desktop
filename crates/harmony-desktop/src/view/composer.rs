@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The composer: the editor, pending attachments and the mention list.
+
+use iced::widget::{Column, Row, button, container, row, space, text, text_editor, tooltip};
+use iced::{Alignment, Color, Length, Padding};
+
+use crate::app::{App, Msg};
+use crate::backend::ChannelId;
+use crate::fonts::EMOJI;
+use crate::richtext::MentionKind;
+use crate::state::{Chat, Nav, typing_text};
+use crate::theme::{self};
+
+use super::*;
+
+pub(super) fn composer<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    channel: &'a ChannelId,
+    accent: Color,
+) -> El<'a> {
+    if let Nav::Dm(c) = &chat.nav
+        && let Some(d) = chat.dm(c)
+        && d.status.locked()
+    {
+        return container(
+            text(format!(
+                "Request sent. Waiting for {} to accept before you can send more.",
+                d.title()
+            ))
+            .size(13)
+            .color(theme::t().text_muted),
+        )
+        .padding([14, 16])
+        .width(Length::Fill)
+        .into();
+    }
+    let mut col = Column::new().spacing(6).padding([0, 16]);
+    let names = chat.typing_names(channel, app.now);
+    col = col.push(
+        container(
+            text(typing_text(&names).unwrap_or_default())
+                .size(12)
+                .color(theme::t().text_muted),
+        )
+        .height(18)
+        .padding([0, 4]),
+    );
+    if let Some(id) = &app.reply_to {
+        if let Some(m) = chat.timeline(channel).and_then(|t| t.get(id)) {
+            col = col.push(
+                container(
+                    row![
+                        text(format!("Replying to {}", chat.user_name(&m.author)))
+                            .size(12)
+                            .color(theme::t().text_muted),
+                        text(chat.snippet(&m.content))
+                            .size(12)
+                            .color(theme::t().text_faint)
+                            .width(Length::Fill),
+                        button(text("Cancel").size(12))
+                            .padding([2, 8])
+                            .on_press(Msg::CancelCompose)
+                            .style(theme::flat(false, 6.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 12])
+                .style(theme::reply_bar(accent)),
+            );
+        }
+    }
+    if app.editing.is_some() {
+        col = col.push(
+            container(
+                row![
+                    text("Editing message. Enter to save, Esc to cancel.")
+                        .size(12)
+                        .color(theme::t().text_muted)
+                        .width(Length::Fill),
+                    button(text("Cancel").size(12))
+                        .padding([2, 8])
+                        .on_press(Msg::CancelCompose)
+                        .style(theme::flat(false, 6.0)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .style(theme::reply_bar(accent)),
+        );
+    }
+    if !app.attachments.is_empty() || app.uploading > 0 {
+        let mut chips = Row::new().spacing(6);
+        for (i, a) in app.attachments.iter().enumerate() {
+            chips = chips.push(
+                container(
+                    row![
+                        text(a.name.as_str()).size(12),
+                        text(human_size(a.size))
+                            .size(11)
+                            .color(theme::t().text_faint),
+                        button(text("x").size(11))
+                            .padding([0, 5])
+                            .on_press(Msg::RemoveAttachment(i))
+                            .style(theme::flat(false, 4.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(theme::chip),
+            );
+        }
+        if app.uploading > 0 {
+            chips = chips.push(muted("Uploading..."));
+        }
+        col = col.push(chips.wrap());
+    }
+    let placeholder = match &chat.nav {
+        Nav::Channel(_, c) => format!(
+            "Message #{}",
+            chat.channel(c).map_or("", |c| c.name.as_str())
+        ),
+        Nav::Dm(c)
+            if chat
+                .dm(c)
+                .is_some_and(|d| d.status == crate::backend::DmStatus::Draft) =>
+        {
+            format!(
+                "Write your first message to {}. They can accept or ignore it.",
+                chat.dm(c)
+                    .map(crate::backend::DmChannel::title)
+                    .unwrap_or_default()
+            )
+        }
+        Nav::Dm(c) => format!(
+            "Message {}",
+            chat.dm(c)
+                .map(crate::backend::DmChannel::title)
+                .unwrap_or_default()
+        ),
+        Nav::Home => String::new(),
+    };
+    let popup_open = app.mention.as_ref().map(|p| p.selected);
+    let editor = text_editor(&app.composer)
+        .id("composer")
+        .placeholder(placeholder)
+        .on_action(Msg::Composer)
+        .height(iced::Length::Shrink)
+        .min_height(44)
+        .max_height(180)
+        .padding(12)
+        .highlight_with::<EmojiHighlighter>((), |(), _| iced::advanced::text::highlighter::Format {
+            color: None,
+            font: Some(EMOJI),
+        })
+        .key_binding(move |kp| {
+            use iced::keyboard::{Key, key::Named};
+            use text_editor::Binding;
+            match kp.key.as_ref() {
+                // With suggestions open, these pick or move through them.
+                Key::Named(Named::Enter | Named::Tab) if popup_open.is_some() => {
+                    Some(Binding::Custom(Msg::MentionPick(popup_open.unwrap_or(0))))
+                }
+                Key::Named(Named::ArrowUp | Named::ArrowDown) if popup_open.is_some() => {
+                    Some(Binding::Sequence(vec![]))
+                }
+                Key::Character(c) if kp.modifiers.command() => {
+                    match crate::compose_keys::Fmt::from_key(c) {
+                        Some(f) => Some(Binding::Custom(Msg::Format(f))),
+                        None => Binding::from_key_press(kp),
+                    }
+                }
+                Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
+                Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
+                Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
+                _ => Binding::from_key_press(kp),
+            }
+        })
+        .style(theme::editor(accent));
+    let attach = tooltip(
+        button(text("\u{1F4CE}").font(EMOJI).size(20))
+            .padding([8, 10])
+            .on_press(Msg::AttachPick)
+            .style(theme::secondary),
+        container(text("Attach files").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        tooltip::Position::Top,
+    )
+    .gap(4);
+    col = col.push(
+        row![editor, crate::view_expressions::composer_button(app), attach]
+            .spacing(8)
+            .align_y(Alignment::End),
+    );
+    let wait = chat.slow_remaining(channel, app.now);
+    let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
+    let hint = if wait > 0 {
+        text(format!("Slow mode: you can send again in {wait} s."))
+            .size(11)
+            .color(theme::t().danger)
+    } else if slow > 0 {
+        muted(format!("Slow mode: one message every {slow} s.")).size(11)
+    } else {
+        muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11)
+    };
+    col = col.push(container(hint).padding([2, 4]));
+    let base = container(col.width(Length::Fill)).padding(Padding {
+        bottom: 8.0,
+        ..Padding::ZERO
+    });
+    base.into()
+}
+
+/// The @mention suggestions, floating over the bottom of the timeline just above the composer.
+/// They are a stack layer over the whole conversation column, not a child of the composer: the
+/// composer is too short to hold them, and changing the column's children made the editor lose
+/// its focus.
+pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let suggestions: El<'a> = if let Some(pop) = &app.mention {
+        let mut list = Column::new().spacing(2);
+        for (i, c) in pop.candidates.iter().enumerate() {
+            let line = match &c.kind {
+                MentionKind::User(id) => row![
+                    face(app, chat, id, &c.name, 22.0, None),
+                    text(c.name.as_str()).size(13),
+                    text(id.0.as_str()).size(11).color(theme::t().text_faint),
+                ],
+                MentionKind::Role(_) => {
+                    let (fg, _) = theme::role_mention(c.color, theme::t().text_link);
+                    row![
+                        container(space::horizontal())
+                            .width(14)
+                            .height(14)
+                            .style(theme::bg(
+                                c.color.map_or(theme::t().text_faint, |[r, g, b]| {
+                                    Color::from_rgb8(r, g, b)
+                                })
+                            )),
+                        text(c.name.as_str()).size(13).color(fg),
+                        text("Role").size(11).color(theme::t().text_faint),
+                    ]
+                }
+                MentionKind::Everyone => row![
+                    text("@everyone").size(13),
+                    text("Notify everyone here")
+                        .size(11)
+                        .color(theme::t().text_faint),
+                ],
+            };
+            list = list.push(
+                button(line.spacing(8).align_y(Alignment::Center))
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .on_press(Msg::MentionPick(i))
+                    .style(theme::flat(i == pop.selected, 6.0)),
+            );
+        }
+        container(list)
+            .padding(4)
+            .width(320)
+            .style(theme::card)
+            .into()
+    } else {
+        space::vertical().height(0).into()
+    };
+    container(suggestions)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            left: 16.0,
+            bottom: 112.0,
+            ..Padding::ZERO
+        })
+        .into()
+}

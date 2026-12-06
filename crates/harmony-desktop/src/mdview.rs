@@ -477,7 +477,16 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
             out.push(chip(format!("@{}", ctx.chat.user_name(&id)), mine));
         }
         Inline::Everyone => out.push(chip("@everyone".to_owned(), true)),
-        Inline::Role(_) => out.push(chip("@role".to_owned(), false)),
+        Inline::Role(id) => {
+            let role = ctx.chat.role(&crate::backend::RoleId::new(id.clone()));
+            let label = role.map_or_else(|| "@deleted-role".to_owned(), |r| format!("@{}", r.name));
+            let (fg, bg) = theme::role_mention(role.and_then(|r| r.color), ctx.accent);
+            let mut s = chip(label, false);
+            if style.hidden.is_none() {
+                s = s.color(fg).background(iced::Background::Color(bg));
+            }
+            out.push(s);
+        }
         Inline::Channel(id) => {
             let name = ctx
                 .chat
@@ -640,6 +649,7 @@ mod tests {
             "",
             "plain 👍 text",
             "**b** *i* __u__ ~~s~~ `c` ||spoiler|| <@u-me> @everyone <#c1> <@&r1> <:x1:id>",
+            "role <@&r1> and ||<@&gone>||",
             "# h1\n## h2\n### h3\n> quote\n> > nested\n- a\n  - b\n1. x\n2. y",
             "```rust\nfn main() { println!(\"hi\"); }\n```\n```\nplain\n```\n```nolang-xyz\nz\n```",
             "[label](https://example.org/a) https://example.org/b [x](https://x.org)",

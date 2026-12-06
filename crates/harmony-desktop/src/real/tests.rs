@@ -351,6 +351,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             reply_to: None,
             attachments: vec![],
             mentions: vec![],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -371,6 +372,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             reply_to: Some(got.id.clone()),
             attachments: vec![],
             mentions: vec![],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -446,6 +448,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             reply_to: None,
             attachments: vec![file],
             mentions: vec![],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -580,6 +583,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             reply_to: None,
             attachments: vec![],
             mentions: vec![],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -666,6 +670,7 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
             reply_to: None,
             attachments: vec![],
             mentions: vec![],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -847,6 +852,7 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
             reply_to: None,
             attachments: vec![file],
             mentions: vec![UserId::new(&bob_fid)],
+            roles: vec![],
             everyone: false,
         })
         .await
@@ -1197,6 +1203,7 @@ fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
         reply_to: None,
         attachments: vec![],
         mentions: vec![],
+        roles: vec![],
         everyone: false,
     }
 }
@@ -1607,6 +1614,102 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
             .await
             .is_err()
     );
+}
+
+/// A role mention sent through the backend: the host counts it for members of a mentionable
+/// role, and the sender's permission decides what the UI offers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_mention_is_counted_for_its_members_and_offered_by_permission() {
+    use crate::backend::RolePatch;
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let channel = general(&detail);
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let crew = alice
+        .backend
+        .create_role(club.id.clone(), "Crew".into())
+        .await
+        .unwrap();
+    alice
+        .backend
+        .save_role(
+            club.id.clone(),
+            crew.clone(),
+            RolePatch {
+                name: "Crew".into(),
+                color: Some([255, 128, 0]),
+                permissions: 1 << 1,
+                hoist: false,
+                mentionable: true,
+            },
+        )
+        .await
+        .unwrap();
+    alice
+        .backend
+        .set_member_roles(club.id.clone(), UserId::new(&bob_fid), vec![crew.clone()])
+        .await
+        .unwrap();
+    // The role arrives as mentionable; the owner may mention everyone, the member may not.
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let role = detail.roles.iter().find(|r| r.id == crew).unwrap();
+    assert!(role.mentionable);
+    assert!(detail.perms.mention_everyone);
+    assert!(
+        !bob.backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .perms
+            .mention_everyone
+    );
+
+    let text = format!("hello <@&{}>", crew.0);
+    alice
+        .backend
+        .send_message(OutgoingMessage {
+            roles: vec![crew.clone()],
+            content: text.clone(),
+            ..outgoing(&channel, &text, 1)
+        })
+        .await
+        .unwrap();
+    let got = bob.expect_message(&text).await;
+    assert_eq!(got.content, text);
+    let states = bob
+        .backend
+        .live()
+        .unwrap()
+        .client
+        .list_read_states()
+        .await
+        .unwrap();
+    let state = states
+        .iter()
+        .find(|s| s.channel_id == channel.0)
+        .expect("a read state");
+    assert_eq!(state.mention_count, 1, "the host counted the role hint");
 }
 
 /// Custom emoji, stickers and pins through the backend trait: the owner makes them, a member

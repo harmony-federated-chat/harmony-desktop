@@ -202,6 +202,18 @@ pub fn readable(color: Color, on: Color) -> Color {
     c
 }
 
+/// Text and background colours of a role mention: tinted with the role colour (kept legible),
+/// or the normal mention style when the role has none.
+pub fn role_mention(color: Option<[u8; 3]>, accent: Color) -> (Color, Color) {
+    match color {
+        Some([r, g, b]) => {
+            let c = Color::from_rgb8(r, g, b);
+            (readable(c, t().bg_main), with_alpha(c, 0.25))
+        }
+        None => (accent, with_alpha(accent, 0.2)),
+    }
+}
+
 pub fn with_alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }

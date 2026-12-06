@@ -147,6 +147,8 @@ pub struct Role {
     pub rank: u32,
     /// Whether members with this role get their own group in the member list.
     pub hoisted: bool,
+    /// Whether anyone may mention the role (spec §2.3); otherwise it takes `MENTION_EVERYONE`.
+    pub mentionable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +255,8 @@ pub struct ModPerms {
     pub manage_expressions: bool,
     /// May pin and unpin messages (in a DM everybody may).
     pub pin_messages: bool,
+    /// May mention `@everyone` and roles that are not mentionable (`MENTION_EVERYONE`).
+    pub mention_everyone: bool,
 }
 
 impl ModPerms {
@@ -278,6 +282,7 @@ impl ModPerms {
             bypass_slowmode: true,
             manage_expressions: true,
             pin_messages: true,
+            mention_everyone: true,
         }
     }
 }
@@ -600,6 +605,8 @@ pub struct OutgoingMessage {
     pub attachments: Vec<Attachment>,
     /// Users the text mentions with `<@fid>` (sent as cleartext hints too, spec §2.9.2).
     pub mentions: Vec<UserId>,
+    /// Roles the text mentions with `<@&id>`.
+    pub roles: Vec<RoleId>,
     /// Whether the text has `@everyone`.
     pub everyone: bool,
 }

@@ -1,0 +1,918 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Elm-style shell: application state, messages and `update`. Anything with real logic
+//! lives in [`crate::state`]; this module wires it to the backend and to iced.
+
+// Every area file shares the names of its parent (`use super::*`), so a moved function keeps
+// working without a list of imports to maintain.
+#![allow(clippy::wildcard_imports)]
+
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::futures::StreamExt;
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{scrollable, text_editor};
+use iced::{Subscription, Task, event, window};
+
+use crate::backend::{
+    Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
+    DmChannel, DmInvite, Event, FolderId, Invite, InviteInfo, Joined, LoginStatus,
+    Message as ChatMessage, MessageId, MessagePage, Millis, Presence, RailEntry, SecurityInfo,
+    SessionId, SessionInfo, User, UserId, now_ms,
+};
+use crate::files::Files;
+use crate::images::{Decoded, ImageCache};
+use crate::picker::{ChosenImage, FilePicker, PickError, Picked};
+use crate::rail::RailItem;
+use crate::richtext::Mentionable;
+use crate::state::{Chat, Nav};
+
+mod attachments;
+mod composer;
+mod dialogs;
+mod dms;
+mod login;
+mod navigation;
+mod profile;
+mod rail;
+mod settings;
+mod timeline;
+
+pub const TIMELINE: &str = "timeline";
+pub const PAGE_SIZE: usize = 40;
+const TOAST_MS: Millis = 6_000;
+
+type Res<T> = Result<T, BackendError>;
+
+#[derive(Debug, Clone)]
+pub struct Initial {
+    pub communities: Vec<Community>,
+    pub details: Vec<CommunityDetail>,
+    pub dms: Vec<DmChannel>,
+    pub rail: Vec<RailEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub enum DialogOk {
+    Community(Community),
+    /// Joined with an invite: a community, or the DM of a personal link.
+    Joined(Joined),
+    Channel(CommunityId),
+    Invite(Invite),
+    /// Finished; the text is shown as a notice.
+    Note(String),
+    /// The persona of a DM changed: show the lists again.
+    DmsChanged,
+    /// A recovery code, to be shown once.
+    Code(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    // startup, sign-in and sign-out
+    LoginChecked(Res<LoginStatus>),
+    ServerInput(String),
+    ToggleServerField,
+    SignIn,
+    LoggedIn(Res<User>),
+    LoginInviteToggle,
+    LoginInviteInput(String),
+    LoginInviteCheck,
+    LoginInviteChecked(Res<InviteInfo>),
+    /// Opens the invite's page in the browser, where the account is created.
+    LoginInviteSignup,
+    LoginCodeToggle,
+    LoginCodeInput(String),
+    /// Opens the one-time link in the browser.
+    LoginCodeOpen,
+    LoginCodeOpened(Res<()>),
+    /// The browser shows the user is signed in: run the normal login.
+    LoginCodeContinue,
+    /// After signing in with a code: add a passkey on this device (or not).
+    PasskeyOfferAccept,
+    SignOut,
+    SignedOut,
+    // navigation: communities, channels, conversations
+    /// The invite pending since sign-in was joined (or not).
+    InviteJoined(Res<Joined>),
+    Initial(Res<Initial>),
+    GoHome,
+    SelectCommunity(CommunityId),
+    SelectChannel(CommunityId, ChannelId),
+    SelectDm(ChannelId),
+    ToggleCategory(crate::backend::CategoryId),
+    ToggleMembers,
+    DetailLoaded(Res<CommunityDetail>, bool),
+    DmsLoaded(Res<Vec<DmChannel>>),
+    Jump(Nav),
+    OpenDm(UserId),
+    DmOpened(Res<DmChannel>),
+    // direct messages: requests, personal invite links, privacy
+    DmInvitesLoaded(Res<Vec<DmInvite>>),
+    DmInviteNew,
+    RequestsLoaded(Res<Vec<crate::backend::DmRequestInfo>>),
+    RequestAccept(String),
+    RequestIgnore(String, bool),
+    RequestBlock(String, bool),
+    RequestDone(Res<()>),
+    PrivacyLoaded(Res<crate::backend::DmPrivacy>),
+    SetDmFrom(String),
+    SetCommunityDms(CommunityId, Option<bool>),
+    DmInviteRevoke(String),
+    // the server rail: folders, dragging, menus
+    /// The mouse went down on a rail item: a click, or the start of a drag.
+    RailPress(RailItem),
+    /// The pointer entered a rail item.
+    RailEnter(RailItem),
+    /// The mouse went up over a rail item: ends a click or a drag.
+    RailRelease(RailItem),
+    /// The mouse went up over the empty space of the rail: drops the dragged item last.
+    RailReleaseEnd,
+    /// The mouse went up somewhere else.
+    RailCancelDrag,
+    /// Right click on a rail item; the number is where the menu goes (pixels from the top).
+    RailMenu(RailItem, f32),
+    CloseRailMenu,
+    RailAction(RailAction),
+    RailLoaded(Res<Vec<RailEntry>>),
+    RailSaved(Res<()>),
+    // the timeline: pages, events, hovering, reactions, read receipts
+    Page {
+        channel: ChannelId,
+        older: bool,
+        result: Res<MessagePage>,
+    },
+    /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
+    ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
+    ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
+    SetReceipts(bool),
+    /// The DM's own choice: `None` follows the setting.
+    SetDmReceipts(ChannelId, Option<bool>),
+    /// Everyone who read up to this message, in a dialog.
+    ShowReaders(MessageId),
+    Scrolled(scrollable::Viewport),
+    Event(Event),
+    Tick,
+    Hover(Option<MessageId>),
+    /// A link in a message was clicked (only valid targets are opened).
+    OpenLink(String),
+    /// A spoiler (its number in the message) was clicked.
+    RevealSpoiler(MessageId, usize),
+    /// The pointer left this message. Ignored if another message is hovered by now: moving up,
+    /// the next message's enter arrives before this one's exit.
+    Unhover(MessageId),
+    /// The pointer is over a reaction: fetch who reacted if that is not known yet.
+    ReactionHover(MessageId, String),
+    ReactorsLoaded {
+        channel: ChannelId,
+        id: MessageId,
+        emoji: String,
+        result: Res<Vec<User>>,
+    },
+    CaughtUp {
+        channel: ChannelId,
+        result: Res<MessagePage>,
+    },
+    // attachments and images
+    ImageLoaded(String, Result<Decoded, String>),
+    PreviewLoaded(String, Res<Vec<u8>>),
+    ViewImage(Attachment),
+    SaveFile(Attachment),
+    /// Where the save dialog put the file (`Ok(None)`: cancelled).
+    SavePathChosen(Attachment, Result<Option<PathBuf>, PickError>),
+    Saved(String, Res<std::path::PathBuf>),
+    OpenFile(std::path::PathBuf),
+    FileDropped(PathBuf),
+    /// The paperclip: ask for files to attach.
+    AttachPick,
+    AttachPicked(Result<Picked, PickError>),
+    Uploaded(Res<Attachment>),
+    RemoveAttachment(usize),
+    // composing, sending and message actions
+    Composer(text_editor::Action),
+    Submit,
+    SendDone {
+        channel: ChannelId,
+        client_id: MessageId,
+        result: Res<ChatMessage>,
+    },
+    Retry(MessageId),
+    /// A formatting shortcut of the composer.
+    Format(crate::compose_keys::Fmt),
+    MentionPick(usize),
+    Reply(MessageId),
+    Edit(MessageId),
+    Delete(MessageId),
+    React(MessageId, String),
+    CancelCompose,
+    /// A typing notice was sent. Typing is best effort, so a failure shows no error.
+    TypingSent(Res<()>),
+    // dialogs
+    /// The "Choose a picture" button of the avatar and icon dialogs.
+    PickImage,
+    /// A picture chosen or dropped for the avatar or icon (`Ok(None)`: cancelled).
+    ImagePicked(Result<Option<ChosenImage>, PickError>),
+    OpenDialog(Dialog),
+    DialogInput(usize, String),
+    DialogSubmit,
+    DialogDone(Res<DialogOk>),
+    CloseDialog,
+    CopyText(String),
+    SwitcherQuery(String),
+    SwitcherMove(i32),
+    /// The reason chosen in the report dialog.
+    ReportReason(usize),
+    // settings and account
+    OpenSettings,
+    CloseSettings,
+    SettingsTab(SettingsTab),
+    /// Account self-service and administration.
+    Account(crate::account::AccountMsg),
+    /// Bots, approving sign-ins and signing in with another device.
+    Automation(crate::automation::AutomationMsg),
+    /// The moderation screen of a community.
+    Moderation(crate::moderation::ModMsg),
+    /// Custom emoji, stickers and pins.
+    Expr(crate::expressions::ExprMsg),
+    /// The role checklist on a profile.
+    MemberRoles(crate::roles::MemberRolesMsg),
+    /// Device approval: new-sign-in notices, the waiting screen.
+    Approval(crate::approval::ApprovalMsg),
+    SessionsLoaded(Res<Vec<SessionInfo>>),
+    SecurityLoaded(Res<SecurityInfo>),
+    Revoke(SessionId),
+    Revoked(SessionId, Res<()>),
+    SetPresence(Presence),
+    SetAccent(usize),
+    SetThemeMode(crate::theme::ThemeMode),
+    // profiles and personas
+    /// A test hook (`HARMONY_DESKTOP_SHOT`): open a profile page, then save a screenshot.
+    Shot(u8),
+    ShotTaken(iced::window::Screenshot),
+    /// Opens the profile page of somebody (from a name, an avatar or the member list).
+    OpenProfile(UserId),
+    ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
+    /// Asks which identity to use, if the account has personas.
+    AskPersona(PersonaFor),
+    PersonasFor(PersonaFor, Res<Vec<crate::backend::PersonaInfo>>),
+    PickPersona(Option<String>),
+    /// Opens the bio editor with the current bio.
+    EditBio,
+    BioLoaded(Res<crate::backend::MyProfile>),
+    /// An edit in the bio dialog.
+    BioEdit(text_editor::Action),
+    // misc
+    /// A test hook (`HARMONY_DESKTOP_SCREENSHOT`): the window as a picture.
+    Screenshot(iced::window::Screenshot),
+    Escape,
+    DismissToast,
+    Ignored(Res<()>),
+}
+
+/// What the context menu of the rail can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RailAction {
+    NewFolder(CommunityId),
+    AddTo(CommunityId, FolderId),
+    RemoveFromFolder(CommunityId),
+    Move(RailItem, i32),
+    Rename(FolderId),
+    Color(FolderId, Option<[u8; 3]>),
+    Dissolve(FolderId),
+}
+
+/// The open context menu of the rail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailMenuState {
+    pub item: RailItem,
+    /// Pixels from the top of the window.
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Account,
+    Sessions,
+    Security,
+    Appearance,
+    /// The person's automated actors.
+    Bots,
+    /// Approve the sign-in of another device by its code.
+    Approve,
+    /// Server administrators only.
+    Admin,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Form {
+    pub a: String,
+    pub b: String,
+    /// The picture chosen in the avatar and icon dialogs, shown before it is uploaded.
+    pub preview: Option<iced::widget::image::Handle>,
+    /// No file dialog could be shown, so the dialog asks for a typed path.
+    pub typed_path: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// Create dialog: the community goes to another server (its domain is `b`).
+    pub other: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Dialog {
+    Add,
+    /// Who read up to a message, with the times (read receipts).
+    Readers(MessageId),
+    Create(Form),
+    Join(Form),
+    NewChannel(CommunityId, Form),
+    Invite(CommunityId, Option<String>),
+    /// The user's personal invite links (`None` while loading) and the last error.
+    DmInvites(Option<Vec<DmInvite>>, Option<String>),
+    /// The message requests (harmony-chat §3.3.1) and the last error.
+    DmRequests,
+    /// Who may message the user without a request (`None` while loading) and the last error.
+    DmPrivacy(Option<crate::backend::DmPrivacy>, Option<String>),
+    Switcher {
+        query: String,
+        selected: usize,
+    },
+    /// An image at full size.
+    Image(Attachment),
+    /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
+    Avatar(Form),
+    /// Community settings: the icon (`a` is the image's path).
+    CommunitySettings(CommunityId, Form),
+    /// Report a message: the reason (index into [`REPORT_REASONS`]) and a comment (`b`).
+    Report {
+        channel: ChannelId,
+        id: MessageId,
+        reason: usize,
+        form: Form,
+    },
+    /// Asks before a sensitive action; the browser confirms it afterwards.
+    Confirm(Confirm, Form),
+    /// Name a folder (`a` is the name).
+    FolderName(FolderId, Form),
+    /// The recovery code, shown once (`None` while it is being made).
+    Recovery(Option<String>, Form),
+    /// A new persona (`a` is its ID, `b` its display name); afterwards its secret, shown once.
+    NewPersona(Option<String>, Form),
+    /// Asks before a persona is deleted.
+    DeletePersona(String, Form),
+    /// Offered once after signing in with a code: add a passkey on this device.
+    PasskeyOffer,
+    /// "Move my account" (`false`) or "Finish a move" to this account (`true`); the state is
+    /// in [`crate::account::AccountState::mv`].
+    MoveAccount(bool),
+    /// A profile page (harmony-chat §2.11.2).
+    Profile(Box<ProfilePage>),
+    /// Which identity to use: the root or one of the personas.
+    ChoosePersona {
+        purpose: PersonaFor,
+        personas: Vec<crate::backend::PersonaInfo>,
+        selected: Option<String>,
+        form: Form,
+    },
+    /// Edit the account's bio (`a`).
+    Bio(Form),
+    /// Choose the account's banner (`a` is the image's path).
+    Banner(Form),
+    /// Choose a community's banner.
+    CommunityBanner(CommunityId, Form),
+    /// Edit a persona: its ID, the name (`a`) and the bio (`b`).
+    EditPersona(String, Form),
+    /// Choose a persona's avatar (`false`) or banner (`true`).
+    PersonaPicture(String, bool, Form),
+}
+
+/// A profile page being shown: what is known at once, and the full view once loaded.
+#[derive(Debug, Clone)]
+pub struct ProfilePage {
+    pub user: UserId,
+    /// Where it was opened (the pointer, in window coordinates): it opens there as a card.
+    /// `None` opens it in the middle.
+    pub at: Option<iced::Point>,
+    pub scope: crate::backend::ProfileScope,
+    pub view: Option<crate::backend::ProfileView>,
+    pub error: Option<String>,
+    /// The role checklist, while it is open.
+    pub roles: Option<crate::roles::MemberRoles>,
+}
+
+/// What a persona choice is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonaFor {
+    /// Joining with this invite code.
+    Join(String),
+    /// Creating a community (name, other server).
+    Create(String, Option<String>),
+    /// Opening a DM with these people.
+    OpenDm(Vec<UserId>),
+    /// Changing the persona of a community.
+    Community(CommunityId),
+    /// Changing the persona of a DM.
+    Dm(ChannelId),
+}
+
+/// What a [`Dialog::Confirm`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    SignOutOthers,
+    DeleteBackup,
+}
+
+/// The reasons of a report, as the server names them, with the words shown.
+pub const REPORT_REASONS: [(&str, &str); 5] = [
+    ("spam", "Spam"),
+    ("harassment", "Harassment"),
+    ("illegal", "Illegal content"),
+    ("self_harm", "Self harm"),
+    ("other", "Something else"),
+];
+
+/// The suggestions shown above the composer while the user types `@name`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MentionPopup {
+    pub query: String,
+    pub candidates: Vec<Mentionable>,
+    pub selected: usize,
+}
+
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Login {
+    pub server: String,
+    pub show_server: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The "Join with an invite" box is open.
+    pub invite_open: bool,
+    pub invite_input: String,
+    pub invite_busy: bool,
+    /// What the pasted invite is for.
+    pub invite: Option<InviteInfo>,
+    /// A line of guidance, for example after the browser was opened for the signup.
+    pub note: Option<String>,
+    /// The invite to join right after signing in.
+    pub pending: Option<String>,
+    /// "Sign in with a code from another device".
+    pub code_step: CodeStep,
+    pub code_input: String,
+    /// The login in progress follows a code, so a passkey is offered afterwards.
+    pub via_code: bool,
+}
+
+/// Where "Sign in with a code from another device" is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CodeStep {
+    #[default]
+    Closed,
+    /// The code or link is typed.
+    Entering,
+    /// The link is being opened.
+    Opening,
+    /// The browser has the link. The user presses Continue once it shows they are signed in.
+    Opened,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub enum Screen {
+    Boot,
+    Login(Login),
+    Main,
+}
+
+pub struct Settings {
+    pub tab: SettingsTab,
+    pub sessions: Option<Vec<SessionInfo>>,
+    pub security: Option<SecurityInfo>,
+}
+
+pub struct App {
+    pub backend: Arc<dyn Backend>,
+    pub(crate) picker: Arc<dyn FilePicker>,
+    pub screen: Screen,
+    pub chat: Option<Chat>,
+    pub now: Millis,
+    pub tz_offset_min: i32,
+    pub composer: text_editor::Content,
+    /// The text of the bio dialog (several lines).
+    pub bio_editor: text_editor::Content,
+    pub reply_to: Option<MessageId>,
+    pub editing: Option<MessageId>,
+    pub attachments: Vec<Attachment>,
+    pub uploading: usize,
+    pub files: Files,
+    pub mention: Option<MentionPopup>,
+    /// Reactions whose users are being fetched.
+    asking: std::collections::HashSet<(MessageId, String)>,
+    pub hovered: Option<MessageId>,
+    /// The spoilers the user clicked open: the message and the spoiler's number in it.
+    pub revealed: std::collections::HashSet<(MessageId, usize)>,
+    pub dialog: Option<Dialog>,
+    /// The message requests, newest last.
+    pub dm_requests: Vec<crate::backend::DmRequestInfo>,
+    pub settings: Option<Settings>,
+    pub account: crate::account::AccountState,
+    pub automation: crate::automation::AutomationState,
+    pub moderation: Option<crate::moderation::ModState>,
+    /// The emoji picker, when open.
+    pub emoji_picker: Option<crate::expressions::Picker>,
+    /// Whether the panel of pinned messages is open.
+    pub pins_open: bool,
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
+    /// the first community once, for screenshots in a virtual display.
+    demo_moderation: Option<crate::moderation::ModTab>,
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MEMBER_ROLES=<user id>`): open that member's profile
+    /// in the open community once, with the role checklist.
+    demo_member_roles: Option<UserId>,
+    pub approval: crate::approval::ApprovalUi,
+    pub show_members: bool,
+    pub accent: usize,
+    pub theme_mode: crate::theme::ThemeMode,
+    pub toast: Option<(String, Millis)>,
+    /// An invite pasted on the sign-in screen, joined once the lists are loaded.
+    pending_join: Option<String>,
+    /// Pictures of avatars and icons by id.
+    pub images: ImageCache,
+    /// The rail item being dragged.
+    pub drag: Option<RailItem>,
+    /// The rail item the pointer is over while dragging.
+    pub drag_over: Option<RailItem>,
+    pub rail_menu: Option<RailMenuState>,
+    /// A save of the rail is under way; changes made meanwhile are saved after it.
+    rail_saving: bool,
+    rail_dirty: bool,
+    /// Where the test hook saves its screenshot.
+    profile_shot: Option<PathBuf>,
+}
+
+/// Identifies the event subscription; one per backend instance.
+struct EventSource(Arc<dyn Backend>);
+
+impl Hash for EventSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.0).cast::<()>() as usize).hash(state);
+    }
+}
+
+fn local_offset_minutes() -> i32 {
+    let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
+        return 0;
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    let s = s.trim();
+    let (sign, digits) = match s.as_bytes().first() {
+        Some(b'-') => (-1, &s[1..]),
+        Some(b'+') => (1, &s[1..]),
+        _ => return 0,
+    };
+    let (Some(h), Some(m)) = (digits.get(0..2), digits.get(2..4)) else {
+        return 0;
+    };
+    sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
+}
+
+impl App {
+    pub fn boot(backend: Arc<dyn Backend>, picker: Arc<dyn FilePicker>) -> (Self, Task<Msg>) {
+        let saved = crate::prefs::load();
+        let theme_mode = std::env::var("HARMONY_DESKTOP_THEME")
+            .ok()
+            .and_then(|v| crate::theme::ThemeMode::parse(&v))
+            .unwrap_or(saved.theme);
+        crate::theme::set_mode(theme_mode);
+        let app = Self {
+            backend: Arc::clone(&backend),
+            picker,
+            screen: Screen::Boot,
+            chat: None,
+            now: now_ms(),
+            tz_offset_min: local_offset_minutes(),
+            composer: text_editor::Content::new(),
+            bio_editor: text_editor::Content::new(),
+            reply_to: None,
+            editing: None,
+            attachments: vec![],
+            uploading: 0,
+            files: Files::default(),
+            mention: None,
+            asking: std::collections::HashSet::new(),
+            hovered: None,
+            revealed: std::collections::HashSet::new(),
+            dialog: None,
+            dm_requests: Vec::new(),
+            settings: None,
+            account: crate::account::AccountState::default(),
+            automation: crate::automation::AutomationState::default(),
+            moderation: None,
+            emoji_picker: None,
+            pins_open: false,
+            demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
+                .ok()
+                .and_then(|v| match v.as_str() {
+                    "reports" => Some(crate::moderation::ModTab::Reports),
+                    "audit" => Some(crate::moderation::ModTab::Audit),
+                    "rules" => Some(crate::moderation::ModTab::Rules),
+                    "roles" => Some(crate::moderation::ModTab::Roles),
+                    "expressions" => Some(crate::moderation::ModTab::Expressions),
+                    _ => None,
+                }),
+            demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
+                .ok()
+                .map(UserId::new),
+            approval: crate::approval::ApprovalUi::default(),
+            show_members: true,
+            accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
+            // A test hook (`HARMONY_DESKTOP_THEME`) wins over the saved choice.
+            theme_mode,
+            toast: None,
+            profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
+            pending_join: None,
+            images: ImageCache::default(),
+            drag: None,
+            drag_over: None,
+            rail_menu: None,
+            rail_saving: false,
+            rail_dirty: false,
+        };
+        let task = Task::perform(
+            async move { backend.login_status().await },
+            Msg::LoginChecked,
+        );
+        (app, task)
+    }
+
+    pub fn title(&self) -> String {
+        match self.backend.profile_name() {
+            Some(p) => format!("Harmony ({p})"),
+            None => "Harmony".to_owned(),
+        }
+    }
+
+    pub fn theme(&self) -> iced::Theme {
+        crate::theme::app_theme(self.accent)
+    }
+
+    pub fn subscription(&self) -> Subscription<Msg> {
+        let mut subs = vec![
+            iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
+            event::listen_with(|event, status, _id| match event {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                    match key.as_ref() {
+                        Key::Named(Named::Escape) => Some(Msg::Escape),
+                        Key::Named(Named::ArrowDown) => Some(Msg::SwitcherMove(1)),
+                        Key::Named(Named::ArrowUp) => Some(Msg::SwitcherMove(-1)),
+                        Key::Character("k") if modifiers.control() => {
+                            Some(Msg::OpenDialog(Dialog::Switcher {
+                                query: String::new(),
+                                selected: 0,
+                            }))
+                        }
+                        _ => None,
+                    }
+                }
+                // A release that no rail item took ends a drag.
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) if status == event::Status::Ignored => Some(Msg::RailCancelDrag),
+                // Remembered without a message, so moving the pointer redraws nothing.
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    crate::pointer::moved(position);
+                    None
+                }
+                iced::Event::Window(window::Event::Resized(size)) => {
+                    crate::pointer::resized(size);
+                    None
+                }
+                iced::Event::Window(window::Event::FileDropped(path)) => {
+                    Some(Msg::FileDropped(path))
+                }
+                _ => None,
+            }),
+        ];
+        if self.chat.is_some() {
+            subs.push(Subscription::run_with(
+                EventSource(Arc::clone(&self.backend)),
+                |src| src.0.events().map(Msg::Event).boxed(),
+            ));
+        }
+        Subscription::batch(subs)
+    }
+
+    pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.update_msg(msg);
+        Task::batch([task, self.fetch_images()])
+    }
+
+    fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::LoginChecked(..)
+            | Msg::ServerInput(..)
+            | Msg::ToggleServerField
+            | Msg::SignIn
+            | Msg::LoggedIn(..)
+            | Msg::LoginInviteToggle
+            | Msg::LoginInviteInput(..)
+            | Msg::LoginInviteCheck
+            | Msg::LoginInviteChecked(..)
+            | Msg::LoginInviteSignup
+            | Msg::LoginCodeToggle
+            | Msg::LoginCodeInput(..)
+            | Msg::LoginCodeOpen
+            | Msg::LoginCodeOpened(..)
+            | Msg::LoginCodeContinue
+            | Msg::PasskeyOfferAccept
+            | Msg::SignOut
+            | Msg::SignedOut => self.update_login(msg),
+            Msg::InviteJoined(..)
+            | Msg::Initial(..)
+            | Msg::GoHome
+            | Msg::SelectCommunity(..)
+            | Msg::SelectChannel(..)
+            | Msg::SelectDm(..)
+            | Msg::ToggleCategory(..)
+            | Msg::ToggleMembers
+            | Msg::DetailLoaded(..)
+            | Msg::DmsLoaded(..)
+            | Msg::Jump(..)
+            | Msg::OpenDm(..)
+            | Msg::DmOpened(..) => self.update_navigation(msg),
+            Msg::DmInvitesLoaded(..)
+            | Msg::DmInviteNew
+            | Msg::RequestsLoaded(..)
+            | Msg::RequestAccept(..)
+            | Msg::RequestIgnore(..)
+            | Msg::RequestBlock(..)
+            | Msg::RequestDone(..)
+            | Msg::PrivacyLoaded(..)
+            | Msg::SetDmFrom(..)
+            | Msg::SetCommunityDms(..)
+            | Msg::DmInviteRevoke(..) => self.update_dms(msg),
+            Msg::RailPress(..)
+            | Msg::RailEnter(..)
+            | Msg::RailRelease(..)
+            | Msg::RailReleaseEnd
+            | Msg::RailCancelDrag
+            | Msg::RailMenu(..)
+            | Msg::CloseRailMenu
+            | Msg::RailAction(..)
+            | Msg::RailLoaded(..)
+            | Msg::RailSaved(..) => self.update_rail(msg),
+            Msg::Page { .. }
+            | Msg::ReceiptsLoaded(..)
+            | Msg::ReceiptSettingsLoaded(..)
+            | Msg::SetReceipts(..)
+            | Msg::SetDmReceipts(..)
+            | Msg::ShowReaders(..)
+            | Msg::Scrolled(..)
+            | Msg::Event(..)
+            | Msg::Tick
+            | Msg::Hover(..)
+            | Msg::OpenLink(..)
+            | Msg::RevealSpoiler(..)
+            | Msg::Unhover(..)
+            | Msg::ReactionHover(..)
+            | Msg::ReactorsLoaded { .. }
+            | Msg::CaughtUp { .. } => self.update_timeline(msg),
+            Msg::ImageLoaded(..)
+            | Msg::PreviewLoaded(..)
+            | Msg::ViewImage(..)
+            | Msg::SaveFile(..)
+            | Msg::SavePathChosen(..)
+            | Msg::Saved(..)
+            | Msg::OpenFile(..)
+            | Msg::FileDropped(..)
+            | Msg::AttachPick
+            | Msg::AttachPicked(..)
+            | Msg::Uploaded(..)
+            | Msg::RemoveAttachment(..) => self.update_attachments(msg),
+            Msg::Composer(..)
+            | Msg::Submit
+            | Msg::SendDone { .. }
+            | Msg::Retry(..)
+            | Msg::Format(..)
+            | Msg::MentionPick(..)
+            | Msg::Reply(..)
+            | Msg::Edit(..)
+            | Msg::Delete(..)
+            | Msg::React(..)
+            | Msg::CancelCompose
+            | Msg::TypingSent(..) => self.update_composer(msg),
+            Msg::PickImage
+            | Msg::ImagePicked(..)
+            | Msg::OpenDialog(..)
+            | Msg::DialogInput(..)
+            | Msg::DialogSubmit
+            | Msg::DialogDone(..)
+            | Msg::CloseDialog
+            | Msg::CopyText(..)
+            | Msg::SwitcherQuery(..)
+            | Msg::SwitcherMove(..)
+            | Msg::ReportReason(..) => self.update_dialogs(msg),
+            Msg::OpenSettings
+            | Msg::CloseSettings
+            | Msg::SettingsTab(..)
+            | Msg::Account(..)
+            | Msg::Automation(..)
+            | Msg::Moderation(..)
+            | Msg::MemberRoles(..)
+            | Msg::Approval(..)
+            | Msg::SessionsLoaded(..)
+            | Msg::SecurityLoaded(..)
+            | Msg::Revoke(..)
+            | Msg::Revoked(..)
+            | Msg::SetPresence(..)
+            | Msg::SetAccent(..)
+            | Msg::SetThemeMode(..) => self.update_settings(msg),
+            Msg::Expr(m) => self.update_expr(m),
+            Msg::Shot(..)
+            | Msg::ShotTaken(..)
+            | Msg::OpenProfile(..)
+            | Msg::ProfileLoaded(..)
+            | Msg::AskPersona(..)
+            | Msg::PersonasFor(..)
+            | Msg::PickPersona(..)
+            | Msg::EditBio
+            | Msg::BioLoaded(..)
+            | Msg::BioEdit(..) => self.update_profile(msg),
+            Msg::Screenshot(..) | Msg::Escape | Msg::DismissToast | Msg::Ignored(..) => {
+                self.update_misc(msg)
+            }
+        }
+    }
+
+    // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
+    // like the inner `if` as a guard.
+    #[allow(clippy::collapsible_match)]
+    fn update_misc(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Screenshot(shot) => {
+                // Only asked for by the hook below, which names the file.
+                if let Some(path) = std::env::var_os("HARMONY_DESKTOP_SCREENSHOT") {
+                    let size = shot.size;
+                    if let Some(img) =
+                        image::RgbaImage::from_raw(size.width, size.height, shot.rgba.to_vec())
+                    {
+                        let _ = img.save(path);
+                    }
+                }
+                return iced::exit();
+            }
+            Msg::Escape => {
+                if self.mention.is_some() {
+                    self.mention = None;
+                } else if self.emoji_picker.take().is_some() {
+                } else if self.rail_menu.take().is_some() {
+                } else if self.dialog.is_some() {
+                    self.dialog = None;
+                } else if self.moderation.take().is_some() {
+                } else if self.settings.is_some() {
+                    self.settings = None;
+                } else if self.chat.as_mut().is_some_and(|c| c.rail.close()) {
+                } else {
+                    return self.update(Msg::CancelCompose);
+                }
+            }
+            Msg::DismissToast => self.toast = None,
+            Msg::Ignored(r) => {
+                if let Err(e) = r {
+                    self.toast(e.0);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// A test hook: with `HARMONY_DESKTOP_SCREENSHOT=<file.png>` the window is saved as a picture after
+/// `HARMONY_DESKTOP_SCREENSHOT_DELAY_MS` (default 6000), then the app exits. Screenshots run in a
+/// virtual display, never on the user's session.
+pub fn screenshot_task() -> Task<Msg> {
+    if std::env::var_os("HARMONY_DESKTOP_SCREENSHOT").is_none() {
+        return Task::none();
+    }
+    let delay = std::env::var("HARMONY_DESKTOP_SCREENSHOT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6000);
+    Task::future(tokio::time::sleep(std::time::Duration::from_millis(delay)))
+        .then(|()| iced::window::latest())
+        .and_then(iced::window::screenshot)
+        .map(Msg::Screenshot)
+}
+
+pub fn initials(name: &str) -> String {
+    let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
+    let first = it.next();
+    let second = it.next();
+    first
+        .into_iter()
+        .chain(second)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
