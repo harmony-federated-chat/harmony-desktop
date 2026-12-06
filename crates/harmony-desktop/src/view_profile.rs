@@ -104,7 +104,17 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         col = col.push(muted(s.clone()));
     }
     if let Some(bio) = v.and_then(|v| v.bio.as_ref()).filter(|b| !b.is_empty()) {
-        col = col.push(text(bio.clone()).size(14));
+        // Markdown, like a message (chat spec §2.11.1); spoilers reveal per profile.
+        let key = crate::backend::MessageId::new(format!("bio:{}", user.id.0));
+        let ctx = crate::mdview::Ctx {
+            chat,
+            message: &key,
+            revealed: &app.revealed,
+            size: 14.0,
+            color: theme::t().text,
+            accent,
+        };
+        col = col.push(crate::mdview::render(&ctx, bio));
     }
     if let Some(v) = v {
         col = col.push(muted(format!("Server: {}", v.server)));
@@ -305,12 +315,25 @@ pub fn edit<'a>(app: &'a App, d: &'a Dialog) -> Option<El<'a>> {
         i
     };
     let (title, hint, f, fields): (String, &str, &crate::app::Form, Vec<El<'a>>) = match d {
-        Dialog::Bio(f) => (
-            "Your bio".into(),
-            "Shown on your profile page, up to a few lines.",
-            f,
-            vec![field("Tell people about yourself", &f.a, 0, true).into()],
-        ),
+        Dialog::Bio(f) => {
+            let used = app.bio_editor.text().trim_end().chars().count();
+            let editor = iced::widget::text_editor(&app.bio_editor)
+                .id("dialog-input")
+                .placeholder("Tell people about yourself")
+                .on_action(Msg::BioEdit)
+                .height(140)
+                .padding(10)
+                .style(theme::editor(accent));
+            (
+                "Your bio".into(),
+                "Shown on your profile. Enter starts a new line; Markdown works (**bold**, *italic*, links).",
+                f,
+                vec![
+                    editor.into(),
+                    muted(format!("{used} / 256")).size(11).into(),
+                ],
+            )
+        }
         Dialog::EditPersona(pid, f) => (
             format!("Edit persona {pid}"),
             "Places that show this persona get the change.",

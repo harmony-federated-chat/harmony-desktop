@@ -157,6 +157,8 @@ pub enum Msg {
     Tick,
     // composer and messages
     Composer(text_editor::Action),
+    /// An edit in the bio dialog.
+    BioEdit(text_editor::Action),
     Submit,
     SendDone {
         channel: ChannelId,
@@ -485,6 +487,8 @@ pub struct App {
     pub now: Millis,
     pub tz_offset_min: i32,
     pub composer: text_editor::Content,
+    /// The text of the bio dialog (several lines).
+    pub bio_editor: text_editor::Content,
     pub reply_to: Option<MessageId>,
     pub editing: Option<MessageId>,
     pub attachments: Vec<Attachment>,
@@ -572,6 +576,7 @@ impl App {
             now: now_ms(),
             tz_offset_min: local_offset_minutes(),
             composer: text_editor::Content::new(),
+            bio_editor: text_editor::Content::new(),
             reply_to: None,
             editing: None,
             attachments: vec![],
@@ -1780,6 +1785,7 @@ impl App {
                 }
             }
 
+            Msg::BioEdit(action) => self.bio_editor.perform(action),
             Msg::Composer(action) => {
                 let is_edit = action.is_edit();
                 self.composer.perform(action);
@@ -2229,10 +2235,8 @@ impl App {
                 let bio = result
                     .map(|p| p.bio.unwrap_or_default())
                     .unwrap_or_default();
-                self.dialog = Some(Dialog::Bio(Form {
-                    a: bio,
-                    ..Form::default()
-                }));
+                self.bio_editor = text_editor::Content::with_text(&bio);
+                self.dialog = Some(Dialog::Bio(Form::default()));
                 return operation::focus("dialog-input");
             }
             Msg::DialogSubmit => return self.dialog_submit(),
@@ -2535,7 +2539,7 @@ impl App {
             }
             Some(Dialog::Bio(f)) if !f.busy => {
                 f.busy = true;
-                let bio = f.a.clone();
+                let bio = bio_text(&self.bio_editor.text());
                 self.call(
                     move |b| Box::pin(async move { b.set_bio(bio).await }),
                     |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Bio saved.".into()))),
@@ -3329,5 +3333,22 @@ mod markdown_tests {
             let _ = app.update(Msg::OpenLink(bad.to_owned()));
             assert!(app.toast.is_none(), "{bad}");
         }
+    }
+}
+
+/// The bio as typed, ready to save: trailing blank lines and spaces go (the editor keeps a final
+/// newline), the rest stays as written.
+pub fn bio_text(typed: &str) -> String {
+    typed.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod bio_tests {
+    use super::bio_text;
+
+    #[test]
+    fn a_bio_keeps_its_lines_but_not_the_trailing_newline() {
+        assert_eq!(bio_text("Hi\n\n**me**\n"), "Hi\n\n**me**");
+        assert_eq!(bio_text("  \n"), "");
     }
 }
