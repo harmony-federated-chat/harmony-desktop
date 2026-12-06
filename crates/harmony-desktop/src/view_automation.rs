@@ -10,7 +10,7 @@ use iced::{Alignment, Color, ContentFit, Length};
 use crate::app::{App, Msg};
 use crate::automation::{APPROVE_WARNING, AutomationMsg as M, DeviceSignIn};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
 fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content)
@@ -67,7 +67,7 @@ pub fn bots_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let b = &app.automation.bots;
     let mut col = column![
-        text("Bots").size(22).font(BOLD),
+        text("Bots").size(22).font(SERIF),
         muted(
             "A bot is an account that a program signs in to with a key. It can join communities with an invite and send messages, like any member. Whoever holds its key can act as the bot, so keep keys secret."
         ),
@@ -170,7 +170,7 @@ pub fn approve_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let a = &app.automation.approve;
     let mut col = column![
-        text("Approve a sign-in").size(22).font(BOLD),
+        text("Approve a sign-in").size(22).font(SERIF),
         muted(
             "Another device that is not signed in shows a code. Enter it here to sign that device in to your account."
         ),
@@ -243,7 +243,7 @@ pub fn other_device_button<'a>(busy: bool) -> El<'a> {
 /// The code and QR code the new device shows while it waits for an approval.
 pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     let mut col = column![
-        text("Sign in with another device").size(22).font(BOLD),
+        text("Sign in with another device").size(22).font(SERIF),
         muted(
             "On a device where you are already signed in, open Settings, then Approve a sign-in, and enter this code."
         ),

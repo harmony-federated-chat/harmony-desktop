@@ -13,7 +13,7 @@ use crate::app::{App, Msg};
 use crate::backend::{AdminUser, Millis};
 use crate::state::format_ago;
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, avatar, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, avatar, muted};
 
 fn field<'a>(
     label: &'a str,
@@ -325,7 +325,7 @@ pub fn admin_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let ad = &app.account.admin;
     let mut col = column![
-        text("Administration").size(22).font(BOLD),
+        text("Administration").size(22).font(SERIF),
         muted("People, sign-in links and server settings. Only server administrators see this."),
     ]
     .spacing(12);

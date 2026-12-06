@@ -12,7 +12,7 @@ use crate::approval::{ApprovalMsg as M, FRESH_WARNING};
 use crate::backend::SignInNotice;
 use crate::state::format_ago;
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
 /// `471902` as `471 902`, easier to compare.
 fn spaced(code: &str) -> String {
@@ -68,7 +68,10 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
         info = info.push(
             row![
                 text("Check that your new device shows").color(theme::t().text),
-                text(spaced(code)).size(20).font(BOLD).color(theme::t().text),
+                text(spaced(code))
+                    .size(20)
+                    .font(BOLD)
+                    .color(theme::t().text),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -135,7 +138,7 @@ pub fn waiting(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let ui = &app.approval;
     let mut col = column![
-        text("Waiting for approval").size(24).font(BOLD),
+        text("Waiting for approval").size(26).font(SERIF),
         text(
             "To keep your messages private, a device you are already signed in on must approve \
              this one. Open Harmony there: it shows \"New sign-in\" with an Approve button."

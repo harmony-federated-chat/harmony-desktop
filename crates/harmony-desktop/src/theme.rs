@@ -78,9 +78,9 @@ pub(crate) const fn c(rgb: u32) -> Color {
 /// `rgb` with an alpha of 0 to 255.
 pub(crate) const fn ca(rgb: u32, alpha: u8) -> Color {
     Color {
-        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
-        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
-        b: (rgb & 0xff) as f32 / 255.0,
+        r: ((rgb >> 16) & 0xff) as u8 as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as u8 as f32 / 255.0,
+        b: (rgb & 0xff) as u8 as f32 / 255.0,
         a: alpha as f32 / 255.0,
     }
 }
@@ -88,7 +88,9 @@ pub(crate) const fn ca(rgb: u32, alpha: u8) -> Color {
 /// Defines [`Tokens`] and its role listing from `field "css-role-name"` pairs.
 macro_rules! tokens {
     ($($field:ident $role:literal),* $(,)?) => {
-        /// Every role of one theme (the CSS `--h-<role>` of the design system).
+        /// Every role of one theme (the CSS `--h-<role>` of the design system). Some roles wait for
+        /// the screens that use them.
+        #[allow(dead_code)]
         #[derive(Debug, Clone, Copy)]
         pub struct Tokens {
             $(pub $field: Color,)*
@@ -440,7 +442,10 @@ mod tests {
 
     /// A palette name or `#rrggbb[aa]` literal as a colour.
     fn resolve(tokens: &Value, v: &str) -> Color {
-        let hex = tokens["palette"][v].as_str().unwrap_or(v).trim_start_matches('#');
+        let hex = tokens["palette"][v]
+            .as_str()
+            .unwrap_or(v)
+            .trim_start_matches('#');
         let n = |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
         Color {
             r: n(0),
@@ -469,7 +474,10 @@ mod tests {
             }
             for (role, v) in tokens["rail"].as_object().unwrap() {
                 if role != "note" {
-                    want.push((format!("rail.{role}"), resolve(&tokens, v.as_str().unwrap())));
+                    want.push((
+                        format!("rail.{role}"),
+                        resolve(&tokens, v.as_str().unwrap()),
+                    ));
                 }
             }
             assert_eq!(want.len(), ours.len(), "{name}: a role is missing or extra");
@@ -491,12 +499,18 @@ mod tests {
         for (name, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
             for (i, a) in accents.iter().enumerate() {
                 assert_eq!(a["name"].as_str().unwrap(), ACCENT_NAMES[i]);
-                assert!(same(mode.tokens().accents[i], resolve(&tokens, a[name].as_str().unwrap())));
+                assert!(same(
+                    mode.tokens().accents[i],
+                    resolve(&tokens, a[name].as_str().unwrap())
+                ));
             }
             let avatars = tokens["avatar"].as_array().unwrap();
             assert_eq!(avatars.len(), mode.tokens().avatars.len());
             for (i, a) in avatars.iter().enumerate() {
-                assert!(same(mode.tokens().avatars[i], resolve(&tokens, a.as_str().unwrap())));
+                assert!(same(
+                    mode.tokens().avatars[i],
+                    resolve(&tokens, a.as_str().unwrap())
+                ));
             }
         }
     }

@@ -11,14 +11,19 @@ use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
 use crate::backend::{PersonaInfo, ProfileView};
 use crate::state::{Chat, civil_from_days, day_number};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, avatar, modal, muted};
+use crate::view::{El, SEMI, SERIF, avatar, modal, muted};
 
 /// A small label next to a name: `BOT`, or the persona's ID.
 pub fn chip<'a>(label: impl text::IntoFragment<'a>, accent: Color) -> El<'a> {
-    container(text(label).size(10).font(SEMI).color(theme::t().text_on_accent))
-        .padding([1, 5])
-        .style(theme::round(accent, 4.0))
-        .into()
+    container(
+        text(label)
+            .size(10)
+            .font(SEMI)
+            .color(theme::t().text_on_accent),
+    )
+    .padding([1, 5])
+    .style(theme::round(accent, 4.0))
+    .into()
 }
 
 fn date(ms: i64, offset: i32) -> String {
@@ -53,7 +58,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             .into(),
     };
     let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
-    let mut name_row = row![text(user.name.clone()).size(20).font(BOLD)]
+    let mut name_row = row![text(user.name.clone()).size(20).font(SERIF)]
         .spacing(8)
         .align_y(Alignment::Center);
     if user.bot {
@@ -219,7 +224,7 @@ pub fn choose<'a>(
         ok = ok.on_press(Msg::DialogSubmit);
     }
     let mut c = column![
-        text(title).size(20).font(BOLD),
+        text(title).size(20).font(SERIF),
         muted("People see the identity you choose here. The others stay unseen."),
         list,
     ]
@@ -279,7 +284,7 @@ pub fn edit<'a>(app: &'a App, d: &'a Dialog) -> Option<El<'a>> {
     if !f.busy {
         ok = ok.on_press(Msg::DialogSubmit);
     }
-    let mut c = column![text(title).size(20).font(BOLD), muted(hint)].spacing(12);
+    let mut c = column![text(title).size(20).font(SERIF), muted(hint)].spacing(12);
     for x in fields {
         c = c.push(x);
     }
