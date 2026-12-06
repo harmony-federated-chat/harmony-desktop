@@ -935,6 +935,17 @@ impl Live {
                 channel: ChannelId::new(channel_id),
                 user: UserId::new(fid),
             }],
+            E::ReadReceipt {
+                channel_id,
+                fid,
+                last_read_id,
+                read_at,
+            } if fid != me => vec![Event::ReadReceipt {
+                channel: ChannelId::new(channel_id),
+                user: UserId::new(fid),
+                up_to: last_read_id.map(MessageId::new),
+                at: read_at.and_then(|t| i64::try_from(t).ok()),
+            }],
             E::Presence(p) => {
                 let presence = map::presence_from(&p.status);
                 lock(&self.cache)

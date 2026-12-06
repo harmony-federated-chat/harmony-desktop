@@ -1091,12 +1091,18 @@ fn opening_a_channel_asks_for_its_read_receipts() {
 fn a_reader_sits_under_the_message_they_stopped_at_and_moves_down() {
     let mut chat = chat_with_messages();
     chat.on_event(receipt("c1", "bob", Some("m2")), T0);
-    assert_eq!(under(&chat, "c1"), [("m2".to_owned(), vec!["bob".to_owned()])]);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
     chat.on_event(receipt("c1", "bob", Some("m4")), T0);
     // m4 is bob's own message: his own position never shows under it.
     assert!(under(&chat, "c1").is_empty());
     chat.on_event(receipt("c1", "bob", Some("m3")), T0);
-    assert_eq!(under(&chat, "c1"), [("m3".to_owned(), vec!["bob".to_owned()])]);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m3".to_owned(), vec!["bob".to_owned()])]
+    );
 }
 
 #[test]
@@ -1120,7 +1126,10 @@ fn a_position_on_a_missing_message_snaps_to_the_latest_older_one() {
     let mut chat = chat_with_messages();
     // m2a does not exist (deleted): ids order like ULIDs, so it sits between m2 and m3.
     chat.on_event(receipt("c1", "bob", Some("m2a")), T0);
-    assert_eq!(under(&chat, "c1"), [("m2".to_owned(), vec!["bob".to_owned()])]);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
     // Older than everything loaded: not shown.
     chat.on_event(receipt("c1", "ada", Some("m0")), T0);
     assert_eq!(under(&chat, "c1").len(), 1);
@@ -1139,7 +1148,10 @@ fn loaded_receipts_replace_the_old_ones_and_events_for_other_channels_stay_apart
             at: Some(T0),
         }],
     );
-    assert_eq!(under(&chat, "c1"), [("m1".to_owned(), vec!["bob".to_owned()])]);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m1".to_owned(), vec!["bob".to_owned()])]
+    );
     assert!(under(&chat, "c2").is_empty(), "c2 has no timeline loaded");
 }
 

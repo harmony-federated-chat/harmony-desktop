@@ -467,6 +467,20 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
         .mark_read(channel.clone(), with_file.id.clone())
         .await
         .unwrap();
+    // The read receipt reaches Alice, who looks at the community, and loads with the channel.
+    alice
+        .expect("read receipt", |e| {
+            matches!(e, Event::ReadReceipt { user, up_to: Some(id), .. }
+                if user.0 == bob_fid && *id == with_file.id)
+            .then_some(())
+        })
+        .await;
+    let receipts = alice.backend.load_read_receipts(channel.clone()).await.unwrap();
+    assert!(receipts.iter().any(|r| r.user.0 == bob_fid && r.up_to == with_file.id));
+    // The setting round-trips through the host.
+    bob.backend.set_receipts(false).await.unwrap();
+    assert!(!bob.backend.receipt_settings().await.unwrap().send);
+    bob.backend.set_receipts(true).await.unwrap();
     bob.backend.set_presence(Presence::Dnd).await.unwrap();
     alice
         .expect("presence", |e| {

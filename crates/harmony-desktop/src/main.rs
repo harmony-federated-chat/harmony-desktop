@@ -35,6 +35,7 @@ mod picker;
 mod qr;
 mod rail;
 mod real;
+mod receipts;
 mod richtext;
 mod state;
 mod theme;
@@ -42,6 +43,7 @@ mod view;
 mod view_account;
 mod view_approval;
 mod view_automation;
+mod view_receipts;
 
 use std::sync::Arc;
 

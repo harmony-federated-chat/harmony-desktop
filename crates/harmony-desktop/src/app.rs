@@ -120,6 +120,14 @@ pub enum Msg {
     },
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
+    /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
+    ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
+    ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
+    SetReceipts(bool),
+    /// The DM's own choice: `None` follows the setting.
+    SetDmReceipts(ChannelId, Option<bool>),
+    /// Everyone who read up to this message, in a dialog.
+    ShowReaders(MessageId),
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
@@ -262,6 +270,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Who read up to a message, with the times (read receipts).
+    Readers(MessageId),
     Create(Form),
     Join(Form),
     NewChannel(CommunityId, Form),
@@ -606,6 +616,19 @@ impl App {
                 |b| Box::pin(async move { b.list_dms().await }),
                 Msg::DmsLoaded,
             ),
+            Effect::LoadReceipts { channel } => Task::batch([
+                self.call(
+                    {
+                        let channel = channel.clone();
+                        move |b| Box::pin(async move { b.load_read_receipts(channel).await })
+                    },
+                    move |r| Msg::ReceiptsLoaded(channel.clone(), r),
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.receipt_settings().await }),
+                    Msg::ReceiptSettingsLoaded,
+                ),
+            ]),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -1186,6 +1209,37 @@ impl App {
                 }
             }
             Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
+            Msg::ReceiptsLoaded(channel, Ok(list)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipts(&channel, list);
+                }
+            }
+            // Receipts are a nicety: a failure shows nothing.
+            Msg::ReceiptsLoaded(_, Err(_)) | Msg::ReceiptSettingsLoaded(Err(_)) => {}
+            Msg::ReceiptSettingsLoaded(Ok(settings)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipt_settings(settings);
+                }
+            }
+            Msg::SetReceipts(send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.send = send;
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_receipts(send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::SetDmReceipts(channel, send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.set_choice(&channel, send);
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_receipts(channel, send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::ShowReaders(id) => self.dialog = Some(Dialog::Readers(id)),
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {
