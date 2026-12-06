@@ -1765,6 +1765,22 @@ fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
 // ---- composer ----
 
 fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Color) -> El<'a> {
+    if let Nav::Dm(c) = &chat.nav
+        && let Some(d) = chat.dm(c)
+        && d.status.locked()
+    {
+        return container(
+            text(format!(
+                "Request sent. Waiting for {} to accept before you can send more.",
+                d.title()
+            ))
+            .size(13)
+            .color(theme::TEXT_MUTED),
+        )
+        .padding([14, 16])
+        .width(Length::Fill)
+        .into();
+    }
     let mut col = Column::new().spacing(6).padding([0, 16]);
     let names = chat.typing_names(channel, app.now);
     col = col.push(
@@ -1850,6 +1866,18 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
             "Message #{}",
             chat.channel(c).map_or("", |c| c.name.as_str())
         ),
+        Nav::Dm(c)
+            if chat
+                .dm(c)
+                .is_some_and(|d| d.status == crate::backend::DmStatus::Draft) =>
+        {
+            format!(
+                "Write your first message to {}. They can accept or ignore it.",
+                chat.dm(c)
+                    .map(crate::backend::DmChannel::title)
+                    .unwrap_or_default()
+            )
+        }
         Nav::Dm(c) => format!(
             "Message {}",
             chat.dm(c)

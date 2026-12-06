@@ -102,8 +102,12 @@ async fn bob_on_b_joins_alices_community_on_a() {
         .open_dm(vec![UserId::new(&b_me.handle)])
         .await
         .unwrap();
-    alice
-        .send_message(out(&dm.id, "f3", "A direct message to server B"))
+    assert_eq!(dm.status, crate::backend::DmStatus::Draft);
+    let dm = alice
+        .send_first_message(
+            UserId::new(&b_me.handle),
+            "A direct message to server B".into(),
+        )
         .await
         .unwrap();
     // It arrives as a message request: bob accepts it first (spec §3.3.1).

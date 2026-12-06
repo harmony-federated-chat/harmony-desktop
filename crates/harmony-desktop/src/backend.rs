@@ -162,7 +162,31 @@ pub struct DmChannel {
     pub name: Option<String>,
     pub unread: u32,
     pub last_activity: Millis,
+    /// Whether this is a conversation, a draft with someone new or a request waiting for an
+    /// answer (harmony-chat §3.3.1).
+    pub status: DmStatus,
 }
+
+/// Where a direct conversation stands (harmony-chat §3.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DmStatus {
+    #[default]
+    Open,
+    /// Not created yet: the first message creates it as a request.
+    Draft,
+    /// The request was sent; nothing more can be sent until the other person accepts.
+    Waiting,
+}
+
+impl DmStatus {
+    /// Whether the composer is closed.
+    pub fn locked(self) -> bool {
+        self == Self::Waiting
+    }
+}
+
+/// The id prefix of a draft conversation (`draft:<address>`).
+pub const DRAFT_PREFIX: &str = "draft:";
 
 impl DmChannel {
     pub fn is_group(&self) -> bool {
@@ -950,7 +974,14 @@ pub trait Backend: Send + Sync + 'static {
     fn list_communities(&self) -> Fut<'_, Vec<Community>>;
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail>;
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>>;
+    /// Opens the DM with `users`. With one person who is not in a DM with the user yet, this is
+    /// a draft ([`DmStatus::Draft`]): nothing is created until the first message.
     fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel>;
+    /// Sends the first message to someone new: the DM starts as a message request and the
+    /// message is sealed into it (harmony-chat §3.3.1). Returns the waiting conversation.
+    fn send_first_message(&self, _to: UserId, _content: String) -> Fut<'_, DmChannel> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
 
     // Messages
     fn load_messages(

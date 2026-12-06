@@ -86,6 +86,7 @@ fn chat() -> Chat {
         name: None,
         unread: 0,
         last_activity: T0,
+        status: crate::backend::DmStatus::Open,
     }]);
     chat
 }
@@ -707,6 +708,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         name: None,
         unread: 1,
         last_activity: T0,
+        status: crate::backend::DmStatus::Open,
     });
     c.set_dms(dms);
     assert_eq!(c.dms.len(), before + 1);

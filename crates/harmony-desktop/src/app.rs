@@ -1989,6 +1989,33 @@ impl App {
         if self.uploading > 0 {
             return Task::none();
         }
+        // A DM with someone new is a draft: its first message starts it as a request.
+        if let Nav::Dm(id) = &chat.nav
+            && let Some(dm) = chat.dm(id)
+        {
+            if dm.status.locked() {
+                return Task::none();
+            }
+            if dm.status == crate::backend::DmStatus::Draft {
+                let content = chat.resolve_mentions(text.trim()).text;
+                if !self.attachments.is_empty() {
+                    self.toast("No attachments until they accept your message.".to_owned());
+                    return Task::none();
+                }
+                let Some(to) = dm.participants.first().map(|u| u.id.clone()) else {
+                    return Task::none();
+                };
+                if content.is_empty() {
+                    return Task::none();
+                }
+                self.composer = text_editor::Content::new();
+                self.mention = None;
+                return self.call(
+                    move |b| Box::pin(async move { b.send_first_message(to, content).await }),
+                    Msg::DmOpened,
+                );
+            }
+        }
         let attachments = std::mem::take(&mut self.attachments);
         let Some(out) = chat.send(&text, self.reply_to.take(), attachments.clone(), now_ms())
         else {
@@ -2532,6 +2559,87 @@ mod markdown_tests {
             Arc::new(crate::picker::FixedPicker::default()),
         )
         .0
+    }
+
+    /// Opens a draft DM with someone who has no 1:1 DM yet (the mock's farid).
+    fn draft_app() -> App {
+        let mut app = app();
+        let backend = Arc::clone(&app.backend);
+        let me = crate::backend::User {
+            id: UserId::new("u-me"),
+            name: "Me".into(),
+            handle: "me@harmony.example".into(),
+            presence: crate::backend::Presence::Online,
+            status: None,
+            avatar: None,
+        };
+        app.chat = Some(Chat::new(me));
+        app.screen = Screen::Main;
+        let dm = futures_lite_block(backend.open_dm(vec![UserId::new("u-farid")])).unwrap();
+        let _ = app.update(Msg::DmOpened(Ok(dm)));
+        app
+    }
+
+    fn futures_lite_block<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn opening_a_dm_with_someone_new_shows_an_empty_draft() {
+        let app = draft_app();
+        let chat = app.chat.as_ref().unwrap();
+        let Nav::Dm(id) = &chat.nav else {
+            panic!("not in a DM")
+        };
+        assert_eq!(chat.dm(id).unwrap().status, crate::backend::DmStatus::Draft);
+    }
+
+    #[test]
+    fn a_first_message_with_an_attachment_is_refused_with_a_note() {
+        let mut app = draft_app();
+        app.composer = text_editor::Content::with_text("hello");
+        app.attachments = vec![Attachment {
+            id: String::new(),
+            name: "a.png".into(),
+            size: 1,
+            mime: "image/png".into(),
+        }];
+        let _ = app.submit();
+        assert!(app.toast.as_ref().is_some_and(|(t, _)| t.contains("until")));
+        assert_eq!(app.composer.text().trim_end(), "hello", "the text is kept");
+    }
+
+    #[test]
+    fn the_first_message_opens_a_waiting_conversation_that_takes_no_more() {
+        let mut app = draft_app();
+        app.composer = text_editor::Content::with_text("hello farid");
+        let _ = app.submit();
+        assert!(app.composer.text().trim().is_empty());
+        let backend = Arc::clone(&app.backend);
+        let dm = futures_lite_block(
+            backend.send_first_message(UserId::new("u-farid"), "hello farid".into()),
+        )
+        .unwrap();
+        assert_eq!(dm.status, crate::backend::DmStatus::Waiting);
+        let _ = app.update(Msg::DmOpened(Ok(dm)));
+        let chat = app.chat.as_ref().unwrap();
+        assert!(
+            chat.dms
+                .iter()
+                .all(|d| d.status != crate::backend::DmStatus::Draft),
+            "the draft is replaced"
+        );
+        let Nav::Dm(id) = &chat.nav else { panic!() };
+        assert_eq!(
+            chat.dm(id).unwrap().status,
+            crate::backend::DmStatus::Waiting
+        );
+        // The waiting DM takes no more messages.
+        assert!(chat.dm(id).unwrap().status.locked());
     }
 
     #[test]

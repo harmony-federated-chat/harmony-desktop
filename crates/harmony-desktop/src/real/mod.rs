@@ -1301,9 +1301,31 @@ impl Backend for RealBackend {
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
             // One person: the DM may live on their server, or need an inbox item (spec §3.3).
             let channel = match recipients.as_slice() {
-                [peer] => sdk(live.client.start_dm(peer).await)?,
+                [peer] => match sdk(live.client.find_dm(peer).await)? {
+                    Some(found) => found,
+                    // Someone new: nothing is created until the first message (a request).
+                    None => {
+                        let who = live.user_named(peer).await;
+                        return Ok(DmChannel {
+                            id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
+                            participants: vec![who],
+                            name: None,
+                            unread: 0,
+                            last_activity: crate::backend::now_ms(),
+                            status: crate::backend::DmStatus::Draft,
+                        });
+                    }
+                },
                 _ => sdk(live.client.create_dm(&recipients, None).await)?,
             };
+            live.dm_from(&channel).await
+        })
+    }
+
+    fn send_first_message(&self, to: UserId, content: String) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let channel = sdk(live.client.start_dm_with(&to.0, Some(&content)).await)?;
             live.dm_from(&channel).await
         })
     }
@@ -1315,6 +1337,12 @@ impl Backend for RealBackend {
         limit: usize,
     ) -> Fut<'_, MessagePage> {
         Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(MessagePage {
+                    messages: vec![],
+                    has_more: false,
+                });
+            }
             let live = self.live()?;
             let query = MessageQuery {
                 before: before.map(|b| b.0),
@@ -1450,7 +1478,12 @@ impl Backend for RealBackend {
     }
 
     fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.typing(&channel.0).await) })
+        Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(());
+            }
+            sdk(self.live()?.client.typing(&channel.0).await)
+        })
     }
 
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()> {
@@ -1462,6 +1495,9 @@ impl Backend for RealBackend {
 
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(());
+            }
             let live = self.live()?;
             sdk(live.client.mark_read(&channel.0, &up_to.0).await)?;
             live.cleared(&channel.0);

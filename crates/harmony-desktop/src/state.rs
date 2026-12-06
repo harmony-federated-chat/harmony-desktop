@@ -575,6 +575,14 @@ impl Chat {
         for u in &dm.participants {
             self.users.insert(u.id.clone(), u.clone());
         }
+        // The first message turned a draft into the real conversation.
+        if dm.status != crate::backend::DmStatus::Draft {
+            let with: Vec<_> = dm.participants.iter().map(|u| u.id.clone()).collect();
+            self.dms.retain(|d| {
+                d.status != crate::backend::DmStatus::Draft
+                    || !d.participants.iter().all(|p| with.contains(&p.id))
+            });
+        }
         if !self.dms.iter().any(|d| d.id == dm.id) {
             self.dms.insert(0, dm);
         }

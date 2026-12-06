@@ -387,6 +387,7 @@ impl Backend for MockBackend {
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
+                status: crate::backend::DmStatus::Open,
             };
             s.dms.push(dm.clone());
             Ok(dm)
@@ -911,13 +912,58 @@ impl Backend for MockBackend {
             }) {
                 return Ok(d.clone());
             }
+            if let [only] = participants.as_slice() {
+                // Someone new: a draft, created by the first message (a request).
+                return Ok(DmChannel {
+                    id: ChannelId::new(format!("{}{}", crate::backend::DRAFT_PREFIX, only.id.0)),
+                    participants,
+                    name: None,
+                    unread: 0,
+                    last_activity: now_ms(),
+                    status: crate::backend::DmStatus::Draft,
+                });
+            }
             let dm = DmChannel {
                 id: ChannelId::new(s.id("dm")),
                 participants,
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
+                status: crate::backend::DmStatus::Open,
             };
+            s.dms.push(dm.clone());
+            Ok(dm)
+        })
+    }
+
+    fn send_first_message(&self, to: UserId, content: String) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let who = s.user(&to.0);
+            let dm = DmChannel {
+                id: ChannelId::new(s.id("dm")),
+                participants: vec![who],
+                name: None,
+                unread: 0,
+                last_activity: now_ms(),
+                status: crate::backend::DmStatus::Waiting,
+            };
+            let me = s.me.id.clone();
+            let id = s.id("m");
+            let at = now_ms();
+            s.messages.entry(dm.id.clone()).or_default().push(Message {
+                id: MessageId::new(id),
+                channel: dm.id.clone(),
+                author: me,
+                content,
+                timestamp: at,
+                edited: false,
+                reply_to: None,
+                reactions: vec![],
+                attachments: vec![],
+                delivery: Delivery::Sent,
+            });
             s.dms.push(dm.clone());
             Ok(dm)
         })
@@ -1682,6 +1728,7 @@ fn seed(now: Millis) -> State {
         name: name.map(str::to_owned),
         unread,
         last_activity: now - ago,
+        status: crate::backend::DmStatus::Open,
     };
     s.dms = vec![
         dm("dm-ada", &["ada"], None, 2, 12 * MIN),
