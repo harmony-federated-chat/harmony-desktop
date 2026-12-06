@@ -548,7 +548,7 @@ impl Backend for MockBackend {
                 "resolved"
             };
             if let Some(r) = s.reports.iter_mut().find(|r| r.id == report.id) {
-                r.status = status.to_owned();
+                status.clone_into(&mut r.status);
             }
             let id = s.id("a");
             let me = s.me.id.clone();

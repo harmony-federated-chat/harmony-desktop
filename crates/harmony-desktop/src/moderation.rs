@@ -27,6 +27,7 @@ pub enum ModTab {
     Channels,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct ModState {
     pub community: CommunityId,
     pub tab: ModTab,

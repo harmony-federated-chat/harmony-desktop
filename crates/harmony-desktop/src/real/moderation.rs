@@ -140,8 +140,8 @@ impl Live {
         let Some(rules) = self.compiled(channel).await else {
             return Ok(());
         };
-        let roles = self.my_roles(channel);
-        match rules.blocking_match(text, &roles) {
+        let mine = self.my_roles(channel);
+        match rules.blocking_match(text, &mine) {
             Some(rule) => fail(format!(
                 "Blocked by the community rule \"{}\". Change the message and send it again.",
                 rule.name
@@ -163,8 +163,8 @@ impl Live {
         let Some(rules) = self.compiled(&m.channel_id).await else {
             return;
         };
-        let roles: Vec<String> = Vec::new();
-        if let Some(rule) = rules.matches(text, &roles).into_iter().find(|r| r.flags()) {
+        let none: Vec<String> = Vec::new();
+        if let Some(rule) = rules.matches(text, &none).into_iter().find(|r| r.flags()) {
             let _ = self
                 .client
                 .report_automod_match(&m.channel_id, &m.id, &rule.name)

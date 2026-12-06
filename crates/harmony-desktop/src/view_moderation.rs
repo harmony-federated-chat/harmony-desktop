@@ -219,7 +219,7 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
         if perms.kick && r.author.is_some() {
             harsh = harsh
                 .push(small("Time out 1 h", M::Act(ReportAction::Timeout(3600))))
-                .push(small(&"Kick", M::Act(ReportAction::Kick)));
+                .push(small("Kick", M::Act(ReportAction::Kick)));
         }
         if perms.ban && r.author.is_some() {
             harsh = harsh.push(

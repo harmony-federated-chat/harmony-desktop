@@ -315,6 +315,7 @@ impl Live {
         c.home.iter().chain(c.foreign.iter()).cloned().collect()
     }
 
+    #[allow(clippy::option_option)]
     pub(super) fn cached_rules(&self, channel: &str) -> Option<Option<Arc<sdk::CompiledRules>>> {
         lock(&self.cache).rules.get(channel).cloned()
     }
