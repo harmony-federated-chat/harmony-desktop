@@ -80,7 +80,7 @@ struct State {
     rail: Vec<RailEntry>,
     next_ambient: Millis,
     /// `HARMONY_MOCK_CONTINUITY=1`: show the continuity notes once, for screenshots.
-    demo_continuity: bool,
+    demo_continuity: Option<crate::backend::HostMode>,
     next_id: u64,
     rng: Rng,
 }
@@ -174,10 +174,10 @@ impl State {
     /// Advances the simulation; returns events that became due.
     fn tick(&mut self, now: Millis) -> Vec<Event> {
         let mut events = vec![];
-        if std::mem::take(&mut self.demo_continuity) {
+        if let Some(mode) = self.demo_continuity.take() {
             events.push(Event::HostStatus {
                 host: "a.example".into(),
-                mode: crate::backend::HostMode::Availability,
+                mode,
             });
             if let Some((_, channel)) = self.all_channels().first().cloned() {
                 if let Some(last) = self.messages.get_mut(&channel).and_then(|m| m.last_mut()) {
@@ -1390,7 +1390,9 @@ fn seed(now: Millis) -> State {
         invites: HashMap::new(),
         scheduled: vec![],
         next_ambient: now + 6_000,
-        demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY").is_ok_and(|v| v == "1"),
+        demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY")
+            .is_ok_and(|v| v == "1")
+            .then_some(crate::backend::HostMode::Availability),
         next_id: 1000,
         rng: Rng(0x9e37_79b9_7f4a_7c15),
     };
