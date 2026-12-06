@@ -1042,3 +1042,138 @@ fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
     chat.on_event(Event::MessageReplaced(m), T0);
     assert!(chat.status_notes().is_empty());
 }
+
+// ---- read receipts ----
+
+fn receipt(channel: &str, user: &str, up_to: Option<&str>) -> Event {
+    Event::ReadReceipt {
+        channel: ChannelId::new(channel),
+        user: uid(user),
+        up_to: up_to.map(MessageId::new),
+        at: up_to.map(|_| T0 + MIN),
+    }
+}
+
+/// c1 with messages m1 (ada), m2 (me), m3 (ada), m4 (bob).
+fn chat_with_messages() -> Chat {
+    let mut chat = chat();
+    open(&mut chat, "g1", "c1");
+    for (id, author) in [("m1", "ada"), ("m2", "me"), ("m3", "ada"), ("m4", "bob")] {
+        chat.on_event(Event::MessageNew(msg(id, author, T0)), T0);
+    }
+    chat
+}
+
+fn under(chat: &Chat, channel: &str) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<_> = chat
+        .readers_under(&ChannelId::new(channel))
+        .into_iter()
+        .map(|(m, rs)| (m.0, rs.into_iter().map(|r| r.user.0).collect::<Vec<_>>()))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn opening_a_channel_asks_for_its_read_receipts() {
+    let mut chat = chat();
+    let fx = chat.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("c1")
+    }));
+    let fx = chat.select_dm(&ChannelId::new("d1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("d1")
+    }));
+}
+
+#[test]
+fn a_reader_sits_under_the_message_they_stopped_at_and_moves_down() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    assert_eq!(under(&chat, "c1"), [("m2".to_owned(), vec!["bob".to_owned()])]);
+    chat.on_event(receipt("c1", "bob", Some("m4")), T0);
+    // m4 is bob's own message: his own position never shows under it.
+    assert!(under(&chat, "c1").is_empty());
+    chat.on_event(receipt("c1", "bob", Some("m3")), T0);
+    assert_eq!(under(&chat, "c1"), [("m3".to_owned(), vec!["bob".to_owned()])]);
+}
+
+#[test]
+fn receipts_stack_and_exclude_me_and_retractions_remove_them() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    chat.on_event(receipt("c1", "me", Some("m2")), T0);
+    let got = under(&chat, "c1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "m2");
+    let mut who = got[0].1.clone();
+    who.sort();
+    assert_eq!(who, ["ada", "bob"], "never me");
+    chat.on_event(receipt("c1", "ada", None), T0);
+    assert_eq!(under(&chat, "c1")[0].1, ["bob"]);
+}
+
+#[test]
+fn a_position_on_a_missing_message_snaps_to_the_latest_older_one() {
+    let mut chat = chat_with_messages();
+    // m2a does not exist (deleted): ids order like ULIDs, so it sits between m2 and m3.
+    chat.on_event(receipt("c1", "bob", Some("m2a")), T0);
+    assert_eq!(under(&chat, "c1"), [("m2".to_owned(), vec!["bob".to_owned()])]);
+    // Older than everything loaded: not shown.
+    chat.on_event(receipt("c1", "ada", Some("m0")), T0);
+    assert_eq!(under(&chat, "c1").len(), 1);
+}
+
+#[test]
+fn loaded_receipts_replace_the_old_ones_and_events_for_other_channels_stay_apart() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c2", "ada", Some("m1")), T0);
+    chat.set_receipts(
+        &ChannelId::new("c1"),
+        vec![ReadReceipt {
+            user: uid("bob"),
+            up_to: MessageId::new("m1"),
+            at: Some(T0),
+        }],
+    );
+    assert_eq!(under(&chat, "c1"), [("m1".to_owned(), vec!["bob".to_owned()])]);
+    assert!(under(&chat, "c2").is_empty(), "c2 has no timeline loaded");
+}
+
+#[test]
+fn readers_carry_the_read_time_for_the_hover_and_split_for_big_channels() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    let readers = &chat.readers_under(&ChannelId::new("c1"))[&MessageId::new("m2")];
+    assert_eq!(readers[0].at, Some(T0 + MIN));
+    let many: Vec<crate::receipts::Reader> = (0..8)
+        .map(|i| crate::receipts::Reader {
+            user: uid(&format!("u{i}")),
+            at: None,
+        })
+        .collect();
+    let (shown, more) = crate::receipts::split(&many, true);
+    assert_eq!((shown.len(), more), (5, 3));
+    let (shown, more) = crate::receipts::split(&many, false);
+    assert_eq!((shown.len(), more), (8, 0), "DMs show everyone");
+    let (shown, more) = crate::receipts::split(&many[..5], true);
+    assert_eq!((shown.len(), more), (5, 0));
+}
+
+#[test]
+fn the_receipt_settings_are_remembered_per_dm() {
+    let mut chat = chat();
+    assert!(chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), None);
+    chat.set_receipt_settings(crate::backend::ReceiptSettings {
+        send: false,
+        overrides: [(ChannelId::new("d1"), true)].into(),
+    });
+    assert!(!chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), Some(true));
+    assert!(chat.sends_receipts_in(&ChannelId::new("d1")));
+    assert!(!chat.sends_receipts_in(&ChannelId::new("c1")));
+}
