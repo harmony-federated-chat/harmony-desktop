@@ -109,6 +109,12 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
                 date(j, app.tz_offset_min)
             )));
         }
+        if let Some(c) = v.created {
+            col = col.push(muted(format!(
+                "Account made on {}",
+                date(c, app.tz_offset_min)
+            )));
+        }
         if !v.roles.is_empty() {
             let mut roles = Column::new().spacing(2);
             roles = roles.push(text("Roles").font(SEMI).size(13));

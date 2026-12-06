@@ -464,6 +464,9 @@ pub struct ProfileView {
     pub roles: Vec<Role>,
     /// When the actor joined that community.
     pub joined: Option<Millis>,
+    /// When the account was made on its server. Only for the root profile: a persona never
+    /// shows it, which would date the account behind it.
+    pub created: Option<Millis>,
     /// Said when the actor's own server could not be asked, so part of the page is missing.
     pub note: Option<String>,
 }
@@ -859,6 +862,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Changes a persona's name and bio, and gives the new profile to every community and DM
     /// where it is presented.
     fn edit_persona(&self, _pid: String, _display_name: String, _bio: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as a persona's avatar, or its banner (`banner`), and gives the
+    /// new profile to every community and DM where it is presented.
+    fn set_persona_picture(&self, _pid: String, _banner: bool, _path: PathBuf) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Presents persona `pid` in a community (`None`: the root identity).

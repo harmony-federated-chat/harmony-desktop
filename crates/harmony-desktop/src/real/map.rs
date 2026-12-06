@@ -64,7 +64,12 @@ pub fn as_persona(user: User, shown: Option<&PersonaShown>) -> User {
 /// The member's nickname in this community, if set, replaces whatever name would show: it wins
 /// over a persona's name (harmony-chat §2.6) and over the profile name.
 fn with_nick(user: User, member: &sdk::Member) -> User {
-    match member.nick.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+    match member
+        .nick
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
         Some(n) => User {
             name: n.to_owned(),
             ..user
@@ -570,7 +575,8 @@ mod tests {
         ada.nick = Some("Countess".into());
         let mut bob = member("bob@x.org", &[]);
         bob.nick = Some("  ".into());
-        let personas = Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
+        let personas =
+            Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
         let d = detail_as(&view(), &[ada, bob], &people, &Counts::new(), "", &personas);
         assert_eq!(d.users[0].name, "Countess");
         // The persona is still marked, so the page can say what it is.

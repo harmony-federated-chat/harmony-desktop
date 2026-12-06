@@ -809,6 +809,7 @@ impl Backend for MockBackend {
                 mutual,
                 roles,
                 joined,
+                created: Some(now_ms() - 400 * 24 * 3_600_000),
                 note: None,
                 user: found,
             })

@@ -333,6 +333,8 @@ pub enum Dialog {
     CommunityBanner(CommunityId, Form),
     /// Edit a persona: its ID, the name (`a`) and the bio (`b`).
     EditPersona(String, Form),
+    /// Choose a persona's avatar (`false`) or banner (`true`).
+    PersonaPicture(String, bool, Form),
 }
 
 /// A profile page being shown: what is known at once, and the full view once loaded.
@@ -773,6 +775,7 @@ impl App {
                 Dialog::Avatar(f)
                 | Dialog::CommunitySettings(_, f)
                 | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
                 | Dialog::CommunityBanner(_, f),
             ) => Some(f),
             _ => None,
@@ -1782,7 +1785,11 @@ impl App {
             Msg::DmOpened(Err(e)) | Msg::InviteJoined(Err(e)) => self.toast(e.0),
             Msg::Shot(0) => {
                 let who = std::env::var("HARMONY_DESKTOP_SHOT_USER").unwrap_or("u-ada".into());
-                let open = self.update(Msg::OpenProfile(UserId::new(who)));
+                let open = if who == "none" {
+                    Task::none()
+                } else {
+                    self.update(Msg::OpenProfile(UserId::new(who)))
+                };
                 let wait = Task::perform(tokio::time::sleep(Duration::from_secs(3)), |()| {
                     Msg::Shot(1)
                 });
@@ -2216,6 +2223,7 @@ impl App {
                 Dialog::Avatar(f)
                 | Dialog::CommunitySettings(_, f)
                 | Dialog::Banner(f)
+                | Dialog::PersonaPicture(_, _, f)
                 | Dialog::CommunityBanner(_, f),
             ) if !f.busy && f.a.trim().is_empty() => {
                 f.error = Some("Choose a picture first.".into());
@@ -2227,6 +2235,20 @@ impl App {
                 self.call(
                     move |b| Box::pin(async move { b.set_avatar(path).await }),
                     |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Avatar changed.".into()))),
+                )
+            }
+            Some(Dialog::PersonaPicture(pid, banner, f)) if !f.busy => {
+                f.busy = true;
+                let (pid, banner, path) = (pid.clone(), *banner, PathBuf::from(f.a.trim()));
+                self.call(
+                    move |b| {
+                        Box::pin(async move { b.set_persona_picture(pid, banner, path).await })
+                    },
+                    |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::Note("Persona picture changed.".into())),
+                        )
+                    },
                 )
             }
             Some(Dialog::Banner(f)) if !f.busy => {
@@ -2352,6 +2374,7 @@ impl App {
                         Dialog::Confirm(..)
                             | Dialog::Avatar(_)
                             | Dialog::Banner(_)
+                            | Dialog::PersonaPicture(..)
                             | Dialog::Bio(_)
                             | Dialog::EditPersona(..)
                             | Dialog::CommunitySettings(..)
@@ -2401,6 +2424,7 @@ impl App {
                         | Dialog::DeletePersona(_, f)
                         | Dialog::Bio(f)
                         | Dialog::Banner(f)
+                        | Dialog::PersonaPicture(_, _, f)
                         | Dialog::CommunityBanner(_, f)
                         | Dialog::EditPersona(_, f)
                         | Dialog::ChoosePersona { form: f, .. }

@@ -1263,6 +1263,21 @@ impl Backend for RealBackend {
         })
     }
 
+    fn set_persona_picture(&self, pid: String, banner: bool, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            let field = if banner { "banner" } else { "avatar" };
+            Self::personas_client(&live)?
+                .update(&pid, &serde_json::json!({ field: id }))
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            live.reissue_personas(Some(&pid)).await;
+            Ok(())
+        })
+    }
+
     fn set_community_persona(
         &self,
         community: CommunityId,
@@ -1698,7 +1713,8 @@ impl Backend for RealBackend {
                 // A personal link opens a DM that exists at once: the persona follows.
                 let dm = live.accept_dm(target).await?;
                 if let Some(p) = &persona {
-                    live.present(live::profiles::Place::Dm(&dm.id.0), Some(p)).await?;
+                    live.present(live::profiles::Place::Dm(&dm.id.0), Some(p))
+                        .await?;
                 }
                 Ok(Joined::Dm(dm))
             } else {

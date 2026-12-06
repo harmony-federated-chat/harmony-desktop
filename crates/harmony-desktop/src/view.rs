@@ -2403,6 +2403,23 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::PersonaPicture(pid, banner, f) => modal(
+            column![
+                text(if *banner {
+                    format!("Banner of persona {pid}")
+                } else {
+                    format!("Picture of persona {pid}")
+                })
+                .size(20)
+                .font(BOLD),
+                muted("PNG, JPEG or WebP, up to 2 MB. Only places that show this persona see it."),
+            ]
+            .extend(picture_chooser(f, "/path/to/picture.png", accent))
+            .extend(err(f).map(Element::from))
+            .push(buttons("Use this picture", f.busy))
+            .spacing(14)
+            .into(),
+        ),
         Dialog::CommunityBanner(_, f) => modal(
             column![
                 text("Community banner").size(20).font(BOLD),
@@ -3066,6 +3083,22 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                         muted(format!("@{}", persona.pid)),
                                     ]
                                     .width(Length::Fill),
+                                    button(text("Picture").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
+                                            persona.pid.clone(),
+                                            false,
+                                            Form::default()
+                                        )))
+                                        .style(theme::secondary),
+                                    button(text("Banner").size(13))
+                                        .padding([6, 12])
+                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
+                                            persona.pid.clone(),
+                                            true,
+                                            Form::default()
+                                        )))
+                                        .style(theme::secondary),
                                     button(text("Edit").size(13))
                                         .padding([6, 12])
                                         .on_press(Msg::OpenDialog(Dialog::EditPersona(
