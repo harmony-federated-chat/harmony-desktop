@@ -627,7 +627,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
     let role = |id: &str, rank, hoisted| Role {
         id: RoleId::new(id),
         name: id.to_owned(),
-        color: [1, 2, 3],
+        color: Some([1, 2, 3]),
         rank,
         hoisted,
     };
@@ -645,19 +645,19 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         members: vec![
             Member {
                 user: uid("zed"),
-                role: "admin".into(),
+                roles: vec!["admin".into()],
             },
             Member {
                 user: uid("amy"),
-                role: "member".into(),
+                roles: vec!["member".into()],
             },
             Member {
                 user: uid("bo"),
-                role: "admin".into(),
+                roles: vec!["admin".into()],
             },
             Member {
                 user: uid("cy"),
-                role: "admin".into(),
+                roles: vec!["admin".into()],
             },
         ],
         users,
@@ -682,6 +682,72 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             ("Offline".to_owned(), vec!["cy".to_owned()]),
         ]
     );
+}
+
+#[test]
+fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_one() {
+    let mut c = Chat::new(user("me"));
+    let role = |id: &str, rank, hoisted, color| Role {
+        id: RoleId::new(id),
+        name: id.to_owned(),
+        color,
+        rank,
+        hoisted,
+    };
+    c.set_detail(CommunityDetail {
+        community: Community {
+            id: "g1".into(),
+            name: "One".into(),
+            icon: None,
+            banner: None,
+        },
+        categories: vec![],
+        roles: vec![
+            // "vip" is the highest role but is not shown separately and has no colour.
+            role("vip", 5, false, None),
+            role("staff", 3, true, Some([10, 20, 30])),
+            role("helper", 2, false, Some([40, 50, 60])),
+        ],
+        members: vec![
+            Member {
+                user: uid("amy"),
+                roles: vec!["vip".into(), "staff".into()],
+            },
+            Member {
+                user: uid("bo"),
+                roles: vec!["helper".into()],
+            },
+            Member {
+                user: uid("cy"),
+                roles: vec![],
+            },
+        ],
+        users: vec![user("amy"), user("bo"), user("cy")],
+        perms: ModPerms::default(),
+        my_persona: None,
+    });
+    let g: CommunityId = "g1".into();
+    let shape: Vec<(String, Vec<String>)> = c
+        .member_groups(&g)
+        .iter()
+        .map(|g| {
+            (
+                g.title.clone(),
+                g.members.iter().map(|u| u.0.clone()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("staff".to_owned(), vec!["amy".to_owned()]),
+            ("Online".to_owned(), vec!["bo".to_owned(), "cy".to_owned()]),
+        ]
+    );
+    // Names take the colour of the highest role that has one, hoisted or not.
+    assert_eq!(c.role_color(&g, &uid("amy")), Some([10, 20, 30]));
+    assert_eq!(c.role_color(&g, &uid("bo")), Some([40, 50, 60]));
+    assert_eq!(c.role_color(&g, &uid("cy")), None);
 }
 
 #[test]
