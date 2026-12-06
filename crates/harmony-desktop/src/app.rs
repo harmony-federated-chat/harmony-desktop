@@ -1168,7 +1168,10 @@ impl App {
                     }
                 }
             }
-            Msg::RailLoaded(Err(_)) => {}
+            // Receipts are a nicety: a failure shows nothing.
+            Msg::RailLoaded(Err(_))
+            | Msg::ReceiptsLoaded(_, Err(_))
+            | Msg::ReceiptSettingsLoaded(Err(_)) => {}
             Msg::RailSaved(result) => {
                 self.rail_saving = false;
                 if let Err(e) = result {
@@ -1223,8 +1226,6 @@ impl App {
                     chat.set_receipts(&channel, list);
                 }
             }
-            // Receipts are a nicety: a failure shows nothing.
-            Msg::ReceiptsLoaded(_, Err(_)) | Msg::ReceiptSettingsLoaded(Err(_)) => {}
             Msg::ReceiptSettingsLoaded(Ok(settings)) => {
                 if let Some(chat) = &mut self.chat {
                     chat.set_receipt_settings(settings);
