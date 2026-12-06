@@ -1309,7 +1309,7 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let timeline_col = timeline_col
         .push(timeline(app, chat, channel, accent))
         .push(composer(app, chat, channel, accent));
-    let mut body = row![timeline_col];
+    let mut body = row![stack![timeline_col, mention_layer(app, chat)].width(Length::Fill)];
     if app.show_members && !is_dm {
         if let Some(g) = chat.current_community() {
             body = body.push(members(app, chat, g));
@@ -1957,35 +1957,6 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         ),
         Nav::Home => String::new(),
     };
-    // The suggestions float over the timeline (a stack layer, not a column child): changing the
-    // column's children made the editor lose its focus.
-    let suggestions: El<'a> = if let Some(pop) = &app.mention {
-        let mut list = Column::new().spacing(2);
-        for (i, c) in pop.candidates.iter().enumerate() {
-            list = list.push(
-                button(
-                    row![
-                        face(app, chat, &c.id, &c.name, 22.0, None),
-                        text(c.name.as_str()).size(13),
-                        text(c.id.0.as_str()).size(11).color(theme::TEXT_FAINT),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .on_press(Msg::MentionPick(i))
-                .style(theme::flat(i == pop.selected, 6.0)),
-            );
-        }
-        container(list)
-            .padding(4)
-            .width(320)
-            .style(theme::card)
-            .into()
-    } else {
-        space::vertical().height(0).into()
-    };
     let popup_open = app.mention.as_ref().map(|p| p.selected);
     let editor = text_editor(&app.composer)
         .id("composer")
@@ -2051,7 +2022,42 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         bottom: 8.0,
         ..Padding::ZERO
     });
-    let layer = container(suggestions)
+    base.into()
+}
+
+/// The @mention suggestions, floating over the bottom of the timeline just above the composer.
+/// They are a stack layer over the whole conversation column, not a child of the composer: the
+/// composer is too short to hold them, and changing the column's children made the editor lose
+/// its focus.
+fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let suggestions: El<'a> = if let Some(pop) = &app.mention {
+        let mut list = Column::new().spacing(2);
+        for (i, c) in pop.candidates.iter().enumerate() {
+            list = list.push(
+                button(
+                    row![
+                        face(app, chat, &c.id, &c.name, 22.0, None),
+                        text(c.name.as_str()).size(13),
+                        text(c.id.0.as_str()).size(11).color(theme::TEXT_FAINT),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press(Msg::MentionPick(i))
+                .style(theme::flat(i == pop.selected, 6.0)),
+            );
+        }
+        container(list)
+            .padding(4)
+            .width(320)
+            .style(theme::card)
+            .into()
+    } else {
+        space::vertical().height(0).into()
+    };
+    container(suggestions)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End)
@@ -2059,8 +2065,8 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
             left: 16.0,
             bottom: 112.0,
             ..Padding::ZERO
-        });
-    stack![base, layer].into()
+        })
+        .into()
 }
 
 // ---- members ----
