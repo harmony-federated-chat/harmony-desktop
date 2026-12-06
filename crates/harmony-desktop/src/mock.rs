@@ -388,6 +388,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Open,
+                my_persona: None,
             };
             s.dms.push(dm.clone());
             Ok(dm)
@@ -817,8 +818,73 @@ impl Backend for MockBackend {
             s.personas.push(PersonaInfo {
                 pid,
                 display_name: (!display_name.is_empty()).then_some(display_name),
+                bio: None,
+                avatar: None,
+                banner: None,
             });
             Ok("mock-persona-secret-0123456789abcdefghijklmnop".to_owned())
+        })
+    }
+
+    fn personas(&self) -> Fut<'_, Vec<PersonaInfo>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().personas.clone())
+        })
+    }
+
+    fn profile_of(
+        &self,
+        user: UserId,
+        scope: crate::backend::ProfileScope,
+    ) -> Fut<'_, crate::backend::ProfileView> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let found = s
+                .communities
+                .iter()
+                .flat_map(|d| d.users.iter())
+                .chain(s.dms.iter().flat_map(|d| d.participants.iter()))
+                .chain(std::iter::once(&s.me))
+                .find(|u| u.id == user)
+                .cloned()
+                .ok_or_else(|| BackendError("Nobody with that address.".into()))?;
+            let detail = scope
+                .community
+                .as_ref()
+                .and_then(|g| s.communities.iter().find(|d| &d.community.id == g));
+            let (roles, joined) = detail
+                .and_then(|d| {
+                    let m = d.members.iter().find(|m| m.user == user)?;
+                    let role = d.roles.iter().find(|r| r.id == m.role)?.clone();
+                    Some((vec![role], Some(now_ms() - 40 * 24 * 3_600_000)))
+                })
+                .unwrap_or_default();
+            let mutual = s
+                .communities
+                .iter()
+                .filter(|d| d.members.iter().any(|m| m.user == user))
+                .map(|d| d.community.clone())
+                .collect();
+            let server = found
+                .handle
+                .rsplit_once('@')
+                .map_or("", |(_, h)| h)
+                .to_owned();
+            Ok(crate::backend::ProfileView {
+                root: found.handle.clone(),
+                server,
+                banner: Some(format!("banner-{}", user.0)),
+                bio: Some("Writes code in the morning and bad puns after lunch.\nAsk me about the ferry timetable.".into()),
+                custom_status: None,
+                mutual,
+                roles,
+                joined,
+                created: Some(now_ms() - 400 * 24 * 3_600_000),
+                note: None,
+                user: found,
+            })
         })
     }
 
@@ -921,6 +987,7 @@ impl Backend for MockBackend {
                     unread: 0,
                     last_activity: now_ms(),
                     status: crate::backend::DmStatus::Draft,
+                    my_persona: None,
                 });
             }
             let dm = DmChannel {
@@ -930,13 +997,19 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Open,
+                my_persona: None,
             };
             s.dms.push(dm.clone());
             Ok(dm)
         })
     }
 
-    fn send_first_message(&self, to: UserId, content: String) -> Fut<'_, DmChannel> {
+    fn send_first_message(
+        &self,
+        to: UserId,
+        content: String,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
@@ -948,6 +1021,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Waiting,
+                my_persona: persona,
             };
             let me = s.me.id.clone();
             let id = s.id("m");
@@ -1187,6 +1261,32 @@ impl Backend for MockBackend {
         })
     }
 
+    /// Demo receipts: the other members stopped at different messages near the end.
+    fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let s = self.lock();
+            let all = s.messages.get(&channel).map_or(&[][..], Vec::as_slice);
+            let members: Vec<UserId> = s
+                .members_of(&channel)
+                .into_iter()
+                .filter(|u| *u != s.me.id)
+                .collect();
+            let mut out = Vec::new();
+            for (i, user) in members.into_iter().take(9).enumerate() {
+                // Most stopped at the second to last message, a few are further ahead or behind.
+                let back = [2, 1, 1, 1, 1, 1, 1, 0, 2][i];
+                if let Some(m) = all.len().checked_sub(back + 1).and_then(|k| all.get(k)) {
+                    out.push(crate::backend::ReadReceipt {
+                        user,
+                        up_to: m.id.clone(),
+                        at: Some(m.timestamp + 20_000 * (i64::try_from(i).unwrap_or(0) + 1)),
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn mark_read(&self, channel: ChannelId, _up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
@@ -1212,6 +1312,7 @@ impl Backend for MockBackend {
                 id: CommunityId::new(s.id("g")),
                 name,
                 icon: None,
+                banner: None,
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -1234,6 +1335,7 @@ impl Backend for MockBackend {
                     role: RoleId::new(format!("{}-admin", community.id)),
                 }],
                 users: vec![me],
+                my_persona: None,
             };
             s.communities.push(detail);
             Ok(community)
@@ -1431,6 +1533,9 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
         status: status.map(str::to_owned),
         // A few people have a picture, the rest show letters.
         avatar: matches!(id, "ada" | "carol" | "sam").then(|| format!("av-{id}")),
+        // One of them is a bot.
+        bot: id == "robot",
+        persona: None,
     }
 }
 
@@ -1681,6 +1786,7 @@ fn seed(now: Millis) -> State {
                 id: CommunityId::new(spec.id),
                 name: spec.name.to_owned(),
                 icon: (spec.id == "g-hq").then(|| "icon-hq".to_owned()),
+                banner: (spec.id == "g-hq").then(|| "banner-hq".to_owned()),
             },
             categories,
             roles: roles(spec.id),
@@ -1693,6 +1799,7 @@ fn seed(now: Millis) -> State {
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
+            my_persona: None,
         }
     };
     for spec in &specs {
@@ -1729,6 +1836,7 @@ fn seed(now: Millis) -> State {
         unread,
         last_activity: now - ago,
         status: crate::backend::DmStatus::Open,
+        my_persona: None,
     };
     s.dms = vec![
         dm("dm-ada", &["ada"], None, 2, 12 * MIN),
@@ -2089,6 +2197,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(p.communities.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_draft_opened_as_a_persona_carries_it_into_the_first_message() {
+        let backend = MockBackend::new();
+        let draft = backend
+            .open_dm_as(vec![UserId::new("u-farid")], Some("play".into()))
+            .await
+            .unwrap();
+        assert_eq!(draft.status, crate::backend::DmStatus::Draft);
+        assert_eq!(draft.my_persona.as_deref(), Some("play"));
+        let dm = backend
+            .send_first_message(UserId::new("u-farid"), "hi".into(), draft.my_persona)
+            .await
+            .unwrap();
+        assert_eq!(dm.status, crate::backend::DmStatus::Waiting);
+        assert_eq!(dm.my_persona.as_deref(), Some("play"));
     }
 
     #[tokio::test]

@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The profile page and the persona choice (harmony-chat §2.11). State and messages are in
+//! [`crate::app`]; the pictures come from the image cache like every other avatar.
+
+use iced::widget::{Column, button, column, container, image, row, space, text};
+use iced::{Alignment, Color, ContentFit, Length};
+
+use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
+use crate::backend::{PersonaInfo, ProfileView};
+use crate::state::{Chat, civil_from_days, day_number};
+use crate::theme;
+use crate::view::{BOLD, El, SEMI, avatar, modal, muted};
+
+/// A small label next to a name: `BOT`, or the persona's ID.
+pub fn chip<'a>(label: impl text::IntoFragment<'a>, accent: Color) -> El<'a> {
+    container(text(label).size(10).font(SEMI).color(Color::WHITE))
+        .padding([1, 5])
+        .style(theme::round(accent, 4.0))
+        .into()
+}
+
+fn date(ms: i64, offset: i32) -> String {
+    let (y, m, d) = civil_from_days(day_number(ms, offset));
+    format!("{y}-{m:02}-{d:02}")
+}
+
+pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let known = page
+        .view
+        .as_ref()
+        .map(|v| v.user.clone())
+        .or_else(|| chat.user(&page.user).cloned());
+    let Some(user) = known else {
+        return modal(muted("Loading...").into());
+    };
+    let v: Option<&ProfileView> = page.view.as_ref();
+    let banner: El<'_> = match v
+        .and_then(|v| v.banner.as_ref())
+        .and_then(|id| app.images.get(id))
+    {
+        Some(h) => image(h.clone())
+            .width(Length::Fill)
+            .height(110)
+            .content_fit(ContentFit::Cover)
+            .into(),
+        None => container(space::horizontal())
+            .width(Length::Fill)
+            .height(110)
+            .style(theme::round(theme::avatar_color(&user.handle), 8.0))
+            .into(),
+    };
+    let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
+    let mut name_row = row![text(user.name.clone()).size(20).font(BOLD)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    if user.bot {
+        name_row = name_row.push(chip("BOT", accent));
+    }
+    if let Some(p) = &user.persona {
+        name_row = name_row.push(chip(format!("persona {}", p.pid), accent));
+    }
+    let mut col = Column::new().spacing(10);
+    col = col.push(banner);
+    col = col.push(
+        row![
+            avatar(
+                pic,
+                &user.name,
+                &user.handle,
+                64.0,
+                Some(chat.presence_of(&user.id))
+            ),
+            column![name_row, muted(user.handle.clone()),].spacing(2),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    );
+    if let Some(p) = &user.persona {
+        col = col.push(
+            container(
+                column![
+                    text("A persona").font(SEMI).size(13),
+                    muted(format!(
+                        "Here this is a persona of {} (the account {}).",
+                        p.root_name, user.handle
+                    )),
+                ]
+                .spacing(2),
+            )
+            .padding(10)
+            .width(Length::Fill)
+            .style(theme::chip),
+        );
+    }
+    if let Some(s) = user.status.as_ref().filter(|s| !s.is_empty()) {
+        col = col.push(muted(s.clone()));
+    }
+    if let Some(bio) = v.and_then(|v| v.bio.as_ref()).filter(|b| !b.is_empty()) {
+        col = col.push(text(bio.clone()).size(14));
+    }
+    if let Some(v) = v {
+        col = col.push(muted(format!("Server: {}", v.server)));
+        if let Some(j) = v.joined {
+            col = col.push(muted(format!(
+                "Joined this community on {}",
+                date(j, app.tz_offset_min)
+            )));
+        }
+        if let Some(c) = v.created {
+            col = col.push(muted(format!(
+                "Account made on {}",
+                date(c, app.tz_offset_min)
+            )));
+        }
+        if !v.roles.is_empty() {
+            let mut roles = Column::new().spacing(2);
+            roles = roles.push(text("Roles").font(SEMI).size(13));
+            let mut line = iced::widget::Row::new().spacing(6);
+            for r in &v.roles {
+                let [rr, gg, bb] = r.color;
+                line = line.push(chip(r.name.clone(), Color::from_rgb8(rr, gg, bb)));
+            }
+            col = col.push(roles.push(line.wrap()));
+        }
+        if !v.mutual.is_empty() {
+            let names: Vec<String> = v.mutual.iter().map(|c| c.name.clone()).collect();
+            col = col.push(
+                column![
+                    text(format!("Communities in common ({})", names.len()))
+                        .font(SEMI)
+                        .size(13),
+                    muted(names.join(", ")),
+                ]
+                .spacing(2),
+            );
+        }
+        if let Some(n) = &v.note {
+            col = col.push(text(n.clone()).size(12).color(theme::WARNING));
+        }
+    } else if let Some(e) = &page.error {
+        col = col.push(text(e.clone()).size(13).color(theme::DANGER));
+    } else {
+        col = col.push(muted("Loading the full profile..."));
+    }
+    let mut actions = row![space::horizontal()].spacing(8);
+    if chat.me.id == page.user {
+        actions = actions.push(
+            button(text("Edit bio"))
+                .padding([8, 14])
+                .on_press(Msg::EditBio)
+                .style(theme::secondary),
+        );
+    } else {
+        actions = actions.push(
+            button(text("Message").font(SEMI))
+                .padding([8, 18])
+                .on_press(Msg::OpenDm(page.user.clone()))
+                .style(theme::primary(accent)),
+        );
+    }
+    actions = actions.push(
+        button(text("Close"))
+            .padding([8, 14])
+            .on_press(Msg::CloseDialog)
+            .style(theme::flat(false, 8.0)),
+    );
+    modal(col.push(actions).into())
+}
+
+/// "Which identity?": the root and each persona, as a list to choose from.
+pub fn choose<'a>(
+    app: &'a App,
+    purpose: &'a PersonaFor,
+    personas: &'a [PersonaInfo],
+    selected: Option<&'a str>,
+    form: &'a crate::app::Form,
+) -> El<'a> {
+    let accent = theme::accent(app.accent);
+    let (title, label) = match purpose {
+        PersonaFor::Join(_) => ("Join as", "Join"),
+        PersonaFor::Create(..) => ("Create as", "Create"),
+        PersonaFor::OpenDm(_) => ("Message as", "Open"),
+        PersonaFor::Community(_) | PersonaFor::Dm(_) => ("Show as", "Use"),
+    };
+    let option = |pid: Option<&'a str>, name: String, sub: String| {
+        let on = pid == selected;
+        button(
+            row![
+                text(if on { "●" } else { "○" }).color(accent),
+                column![text(name), muted(sub)].spacing(1),
+            ]
+            .spacing(10),
+        )
+        .width(Length::Fill)
+        .padding([6, 10])
+        .on_press(Msg::PickPersona(pid.map(str::to_owned)))
+        .style(theme::flat(on, 6.0))
+    };
+    let mut list = Column::new().spacing(4);
+    list = list.push(option(
+        None,
+        "Your account".to_owned(),
+        "Your own name and picture".to_owned(),
+    ));
+    for p in personas {
+        list = list.push(option(
+            Some(p.pid.as_str()),
+            p.display_name.clone().unwrap_or_else(|| p.pid.clone()),
+            format!("persona {}", p.pid),
+        ));
+    }
+    let mut ok = button(text(if form.busy { "Working..." } else { label }).font(SEMI))
+        .padding([8, 18])
+        .style(theme::primary(accent));
+    if !form.busy {
+        ok = ok.on_press(Msg::DialogSubmit);
+    }
+    let mut c = column![
+        text(title).size(20).font(BOLD),
+        muted("People see the identity you choose here. The others stay unseen."),
+        list,
+    ]
+    .spacing(12);
+    if let Some(e) = &form.error {
+        c = c.push(text(e.clone()).size(13).color(theme::DANGER));
+    }
+    c = c.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel"))
+                .padding([8, 14])
+                .on_press(Msg::CloseDialog)
+                .style(theme::flat(false, 8.0)),
+            ok
+        ]
+        .spacing(8),
+    );
+    modal(c.into())
+}
+
+/// The editor of the bio, or of a persona's name and bio.
+pub fn edit<'a>(app: &'a App, d: &'a Dialog) -> Option<El<'a>> {
+    let accent = theme::accent(app.accent);
+    let field = |ph: &'a str, v: &'a str, n: usize, main: bool| {
+        let mut i = iced::widget::text_input(ph, v)
+            .on_input(move |s| Msg::DialogInput(n, s))
+            .on_submit(Msg::DialogSubmit)
+            .padding(10)
+            .style(theme::input(accent));
+        if main {
+            i = i.id("dialog-input");
+        }
+        i
+    };
+    let (title, hint, f, fields): (String, &str, &crate::app::Form, Vec<El<'a>>) = match d {
+        Dialog::Bio(f) => (
+            "Your bio".into(),
+            "Shown on your profile page, up to a few lines.",
+            f,
+            vec![field("Tell people about yourself", &f.a, 0, true).into()],
+        ),
+        Dialog::EditPersona(pid, f) => (
+            format!("Edit persona {pid}"),
+            "Places that show this persona get the change.",
+            f,
+            vec![
+                field("Display name", &f.a, 0, true).into(),
+                field("Bio", &f.b, 1, false).into(),
+            ],
+        ),
+        _ => return None,
+    };
+    let mut ok = button(text(if f.busy { "Working..." } else { "Save" }).font(SEMI))
+        .padding([8, 18])
+        .style(theme::primary(accent));
+    if !f.busy {
+        ok = ok.on_press(Msg::DialogSubmit);
+    }
+    let mut c = column![text(title).size(20).font(BOLD), muted(hint)].spacing(12);
+    for x in fields {
+        c = c.push(x);
+    }
+    if let Some(e) = &f.error {
+        c = c.push(text(e.clone()).size(13).color(theme::DANGER));
+    }
+    c = c.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel"))
+                .padding([8, 14])
+                .on_press(Msg::CloseDialog)
+                .style(theme::flat(false, 8.0)),
+            ok
+        ]
+        .spacing(8),
+    );
+    Some(modal(c.into()))
+}

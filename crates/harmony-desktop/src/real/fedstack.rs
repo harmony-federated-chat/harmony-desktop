@@ -107,6 +107,7 @@ async fn bob_on_b_joins_alices_community_on_a() {
         .send_first_message(
             UserId::new(&b_me.handle),
             "A direct message to server B".into(),
+            None,
         )
         .await
         .unwrap();

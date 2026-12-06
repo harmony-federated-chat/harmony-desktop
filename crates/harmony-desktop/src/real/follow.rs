@@ -54,6 +54,11 @@ async fn run(backend: &RealBackend, chat: &mut Chat, fx: Effect) {
                 chat.on_caught_up(&channel, page);
             }
         }
+        Effect::LoadReceipts { channel } => {
+            if let Ok(list) = backend.load_read_receipts(channel.clone()).await {
+                chat.set_receipts(&channel, list);
+            }
+        }
         Effect::LoadDms | Effect::LoadMessages { .. } | Effect::MarkRead { .. } => {}
     }
 }

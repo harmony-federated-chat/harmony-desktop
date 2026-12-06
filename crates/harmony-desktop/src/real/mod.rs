@@ -59,6 +59,16 @@ const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 
 type Client = ChatClient<FileStore>;
 
+fn persona_info(p: harmony_client::personas::Persona) -> crate::backend::PersonaInfo {
+    crate::backend::PersonaInfo {
+        pid: p.pid,
+        display_name: p.display_name,
+        bio: p.bio,
+        avatar: p.avatar,
+        banner: p.banner,
+    }
+}
+
 fn fail<T>(text: impl Into<String>) -> Result<T> {
     Err(BackendError(text.into()))
 }
@@ -1146,10 +1156,7 @@ impl Backend for RealBackend {
                         .await
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|p| crate::backend::PersonaInfo {
-                            pid: p.pid,
-                            display_name: p.display_name,
-                        })
+                        .map(persona_info)
                         .collect(),
                     Err(_) => Vec::new(),
                 },
@@ -1162,7 +1169,7 @@ impl Backend for RealBackend {
             let client = Self::personas_client(&*self.live()?)?;
             let name = (!display_name.is_empty()).then_some(display_name.as_str());
             let made = client
-                .create(&pid, name, None, None)
+                .create(&pid, name, None, None, None)
                 .await
                 .map_err(|e| BackendError(e.to_string()))?;
             made.secret
@@ -1172,10 +1179,125 @@ impl Backend for RealBackend {
 
     fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
         Box::pin(async move {
+            // Places that show it go back to the root identity first.
+            self.live()?.reissue_personas(Some(&pid)).await;
             Self::personas_client(&*self.live()?)?
                 .delete(&pid)
                 .await
                 .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn personas(&self) -> Fut<'_, Vec<crate::backend::PersonaInfo>> {
+        Box::pin(async move {
+            let client = Self::personas_client(&*self.live()?)?;
+            Ok(client
+                .list()
+                .await
+                .map_err(|e| BackendError(e.to_string()))?
+                .into_iter()
+                .map(persona_info)
+                .collect())
+        })
+    }
+
+    fn profile_of(
+        &self,
+        user: UserId,
+        scope: crate::backend::ProfileScope,
+    ) -> Fut<'_, crate::backend::ProfileView> {
+        Box::pin(async move { self.live()?.profile_view(&user.0, &scope).await })
+    }
+
+    fn my_profile(&self) -> Fut<'_, crate::backend::MyProfile> {
+        Box::pin(async move { self.live()?.my_profile().await })
+    }
+
+    fn set_bio(&self, bio: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .set_bio(Some(bio.trim()).filter(|b| !b.is_empty()))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn set_banner(&self, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live.client.set_banner(Some(&id)).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_community_banner(&self, community: CommunityId, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live
+                .client
+                .set_community_banner(&community.0, Some(&id))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn edit_persona(&self, pid: String, display_name: String, bio: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let fields = serde_json::json!({
+                "display_name": Some(display_name.trim()).filter(|n| !n.is_empty()),
+                "bio": Some(bio.trim()).filter(|b| !b.is_empty()),
+            });
+            Self::personas_client(&live)?
+                .update(&pid, &fields)
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            live.reissue_personas(Some(&pid)).await;
+            Ok(())
+        })
+    }
+
+    fn set_persona_picture(&self, pid: String, banner: bool, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            let field = if banner { "banner" } else { "avatar" };
+            Self::personas_client(&live)?
+                .update(&pid, &serde_json::json!({ field: id }))
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            live.reissue_personas(Some(&pid)).await;
+            Ok(())
+        })
+    }
+
+    fn set_community_persona(
+        &self,
+        community: CommunityId,
+        persona: Option<String>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .present(
+                    live::profiles::Place::Community(&community.0),
+                    persona.as_deref(),
+                )
+                .await
+        })
+    }
+
+    fn set_dm_persona(&self, channel: ChannelId, persona: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .present(live::profiles::Place::Dm(&channel.0), persona.as_deref())
+                .await
         })
     }
 
@@ -1277,8 +1399,12 @@ impl Backend for RealBackend {
 
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
         Box::pin(async move {
-            self.live()?
-                .image(community.as_ref().map(|c| c.0.as_str()), &id)
+            let live = self.live()?;
+            // `@fid`: a picture of that actor, kept by the actor's own server.
+            if let Some(actor) = community.as_ref().and_then(|c| c.0.strip_prefix('@')) {
+                return live.actor_image(actor, &id).await;
+            }
+            live.image(community.as_ref().map(|c| c.0.as_str()), &id)
                 .await
         })
     }
@@ -1293,6 +1419,41 @@ impl Backend for RealBackend {
 
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>> {
         Box::pin(async move { self.live()?.dms().await })
+    }
+
+    fn open_dm_as(&self, users: Vec<UserId>, persona: Option<String>) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let Some(pid) = persona else {
+                return self.open_dm(users).await;
+            };
+            let signer = live.persona_signer(&pid).await?;
+            let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
+            // The persona goes in with a DM created now; one that exists gets it afterwards.
+            let channel = match recipients.as_slice() {
+                [peer] => {
+                    // Someone new: a draft whose first message carries the persona.
+                    if sdk(live.client.find_dm(peer).await)?.is_none() {
+                        let mut draft = self.open_dm(users).await?;
+                        draft.my_persona = Some(pid);
+                        return Ok(draft);
+                    }
+                    sdk(live.client.start_dm_with(peer, Some(&signer), None).await)?
+                }
+                _ => sdk(live.client.create_dm_as(&recipients, None, &signer).await)?,
+            };
+            let mine = channel
+                .personas
+                .get(&live.saved.fid)
+                .map(|c| c.statement().pid().to_string());
+            if mine.as_deref() != Some(pid.as_str()) {
+                live.present(live::profiles::Place::Dm(&channel.id), Some(&pid))
+                    .await?;
+            }
+            let mut dm = live.dm_from(&channel).await?;
+            dm.my_persona = Some(pid);
+            Ok(dm)
+        })
     }
 
     fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel> {
@@ -1313,6 +1474,7 @@ impl Backend for RealBackend {
                         unread: 0,
                         last_activity: crate::backend::now_ms(),
                         status: crate::backend::DmStatus::Draft,
+                        my_persona: None,
                     });
                 }
             } else {
@@ -1322,11 +1484,27 @@ impl Backend for RealBackend {
         })
     }
 
-    fn send_first_message(&self, to: UserId, content: String) -> Fut<'_, DmChannel> {
+    fn send_first_message(
+        &self,
+        to: UserId,
+        content: String,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
         Box::pin(async move {
             let live = self.live()?;
-            let channel = sdk(live.client.start_dm_with(&to.0, Some(&content)).await)?;
-            live.dm_from(&channel).await
+            let signer = match &persona {
+                Some(pid) => Some(live.persona_signer(pid).await?),
+                None => None,
+            };
+            let channel = sdk(live
+                .client
+                .start_dm_with(&to.0, signer.as_ref().map(|s| s as _), Some(&content))
+                .await)?;
+            let mut dm = live.dm_from(&channel).await?;
+            if persona.is_some() {
+                dm.my_persona = persona;
+            }
+            Ok(dm)
         })
     }
 
@@ -1505,6 +1683,52 @@ impl Backend for RealBackend {
         })
     }
 
+    fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let list = sdk(self.live()?.client.read_positions(&channel.0, 200).await)?;
+            Ok(list
+                .into_iter()
+                .map(|p| crate::backend::ReadReceipt {
+                    user: UserId::new(p.fid),
+                    up_to: MessageId::new(p.last_read_id),
+                    at: p.read_at.and_then(|t| i64::try_from(t).ok()),
+                })
+                .collect())
+        })
+    }
+
+    fn receipt_settings(&self) -> Fut<'_, crate::backend::ReceiptSettings> {
+        Box::pin(async move {
+            let prefs = sdk(self.live()?.client.read_receipt_prefs().await)?;
+            Ok(crate::backend::ReceiptSettings {
+                send: prefs.send,
+                overrides: prefs
+                    .overrides
+                    .into_iter()
+                    .map(|(k, v)| (ChannelId::new(k), v))
+                    .collect(),
+            })
+        })
+    }
+
+    fn set_receipts(&self, send: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self.live()?.client.set_read_receipts(send).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_dm_receipts(&self, channel: ChannelId, send: Option<bool>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .set_dm_read_receipts(&channel.0, send)
+                .await)?;
+            Ok(())
+        })
+    }
+
     fn create_community(&self, name: String) -> Fut<'_, Community> {
         Box::pin(async move {
             let live = self.live()?;
@@ -1564,7 +1788,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let hosts = [live.domain.as_str(), live.server_host.as_str()];
             let target = parse_invite(&code, &hosts).map_err(BackendError)?;
-            live.accept(target).await
+            live.accept(target, None).await
         })
     }
 
@@ -1577,6 +1801,10 @@ impl Backend for RealBackend {
     }
 
     fn join_invite(&self, code: String) -> Fut<'_, Joined> {
+        self.join_invite_as(code, None)
+    }
+
+    fn join_invite_as(&self, code: String, persona: Option<String>) -> Fut<'_, Joined> {
         Box::pin(async move {
             let live = self.live()?;
             let hosts = [live.domain.as_str(), live.server_host.as_str()];
@@ -1589,9 +1817,17 @@ impl Backend for RealBackend {
             };
             let preview = fetch_preview(&server_url, &bare).await?;
             if preview.is_dm() {
-                live.accept_dm(target).await.map(Joined::Dm)
+                // A personal link opens a DM that exists at once: the persona follows.
+                let dm = live.accept_dm(target).await?;
+                if let Some(p) = &persona {
+                    live.present(live::profiles::Place::Dm(&dm.id.0), Some(p))
+                        .await?;
+                }
+                Ok(Joined::Dm(dm))
             } else {
-                live.accept(target).await.map(Joined::Community)
+                live.accept(target, persona.as_deref())
+                    .await
+                    .map(Joined::Community)
             }
         })
     }

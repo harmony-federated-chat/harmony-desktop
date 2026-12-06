@@ -21,6 +21,8 @@ fn user(id: &str) -> User {
         presence: Presence::Online,
         status: None,
         avatar: None,
+        bot: false,
+        persona: None,
     }
 }
 
@@ -56,11 +58,13 @@ fn chat() -> Chat {
             id: CommunityId::new("g1"),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         Community {
             id: CommunityId::new("g2"),
             name: "Two".into(),
             icon: None,
+            banner: None,
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -69,6 +73,7 @@ fn chat() -> Chat {
                 id: CommunityId::new(g),
                 name: g.into(),
                 icon: None,
+                banner: None,
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -78,6 +83,7 @@ fn chat() -> Chat {
             roles: vec![],
             members: vec![],
             users: vec![user("ada"), user("bob")],
+            my_persona: None,
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -87,6 +93,7 @@ fn chat() -> Chat {
         unread: 0,
         last_activity: T0,
         status: crate::backend::DmStatus::Open,
+        my_persona: None,
     }]);
     chat
 }
@@ -629,6 +636,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             id: "g1".into(),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -651,6 +659,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             },
         ],
         users,
+        my_persona: None,
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -709,6 +718,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         unread: 1,
         last_activity: T0,
         status: crate::backend::DmStatus::Open,
+        my_persona: None,
     });
     c.set_dms(dms);
     assert_eq!(c.dms.len(), before + 1);
@@ -1063,6 +1073,162 @@ fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
     assert!(chat.status_notes().is_empty());
 }
 
+// ---- read receipts ----
+
+fn receipt(channel: &str, user: &str, up_to: Option<&str>) -> Event {
+    Event::ReadReceipt {
+        channel: ChannelId::new(channel),
+        user: uid(user),
+        up_to: up_to.map(MessageId::new),
+        at: up_to.map(|_| T0 + MIN),
+    }
+}
+
+/// c1 with messages m1 (ada), m2 (me), m3 (ada), m4 (bob).
+fn chat_with_messages() -> Chat {
+    let mut chat = chat();
+    open(&mut chat, "g1", "c1");
+    for (id, author) in [("m1", "ada"), ("m2", "me"), ("m3", "ada"), ("m4", "bob")] {
+        chat.on_event(Event::MessageNew(msg(id, author, T0)), T0);
+    }
+    chat
+}
+
+fn under(chat: &Chat, channel: &str) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<_> = chat
+        .readers_under(&ChannelId::new(channel))
+        .into_iter()
+        .map(|(m, rs)| (m.0, rs.into_iter().map(|r| r.user.0).collect::<Vec<_>>()))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn opening_a_channel_asks_for_its_read_receipts() {
+    let mut chat = chat();
+    let fx = chat.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("c1")
+    }));
+    let fx = chat.select_dm(&ChannelId::new("d1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("d1")
+    }));
+}
+
+#[test]
+fn a_reader_sits_under_the_message_they_stopped_at_and_moves_down() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
+    chat.on_event(receipt("c1", "bob", Some("m4")), T0);
+    // m4 is bob's own message: his own position never shows under it.
+    assert!(under(&chat, "c1").is_empty());
+    // Positions never move back: a late older update changes nothing.
+    chat.on_event(receipt("c1", "bob", Some("m3")), T0);
+    assert!(under(&chat, "c1").is_empty());
+    // A reader further up moves down.
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["ada".to_owned()])]
+    );
+    chat.on_event(receipt("c1", "ada", Some("m4")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m4".to_owned(), vec!["ada".to_owned()])]
+    );
+}
+
+#[test]
+fn receipts_stack_and_exclude_me_and_retractions_remove_them() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    chat.on_event(receipt("c1", "me", Some("m2")), T0);
+    let got = under(&chat, "c1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "m2");
+    let mut who = got[0].1.clone();
+    who.sort();
+    assert_eq!(who, ["ada", "bob"], "never me");
+    chat.on_event(receipt("c1", "ada", None), T0);
+    assert_eq!(under(&chat, "c1")[0].1, ["bob"]);
+}
+
+#[test]
+fn a_position_on_a_missing_message_snaps_to_the_latest_older_one() {
+    let mut chat = chat_with_messages();
+    // m2a does not exist (deleted): ids order like ULIDs, so it sits between m2 and m3.
+    chat.on_event(receipt("c1", "bob", Some("m2a")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
+    // Older than everything loaded: not shown.
+    chat.on_event(receipt("c1", "ada", Some("m0")), T0);
+    assert_eq!(under(&chat, "c1").len(), 1);
+}
+
+#[test]
+fn loaded_receipts_replace_the_old_ones_and_events_for_other_channels_stay_apart() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c2", "ada", Some("m1")), T0);
+    chat.set_receipts(
+        &ChannelId::new("c1"),
+        vec![ReadReceipt {
+            user: uid("bob"),
+            up_to: MessageId::new("m1"),
+            at: Some(T0),
+        }],
+    );
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m1".to_owned(), vec!["bob".to_owned()])]
+    );
+    assert!(under(&chat, "c2").is_empty(), "c2 has no timeline loaded");
+}
+
+#[test]
+fn readers_carry_the_read_time_for_the_hover_and_split_for_big_channels() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    let readers = &chat.readers_under(&ChannelId::new("c1"))[&MessageId::new("m2")];
+    assert_eq!(readers[0].at, Some(T0 + MIN));
+    let many: Vec<crate::receipts::Reader> = (0..8)
+        .map(|i| crate::receipts::Reader {
+            user: uid(&format!("u{i}")),
+            at: None,
+        })
+        .collect();
+    let (shown, more) = crate::receipts::split(&many, true);
+    assert_eq!((shown.len(), more), (5, 3));
+    let (shown, more) = crate::receipts::split(&many, false);
+    assert_eq!((shown.len(), more), (8, 0), "DMs show everyone");
+    let (shown, more) = crate::receipts::split(&many[..5], true);
+    assert_eq!((shown.len(), more), (5, 0));
+}
+
+#[test]
+fn the_receipt_settings_are_remembered_per_dm() {
+    let mut chat = chat();
+    assert!(chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), None);
+    chat.set_receipt_settings(crate::backend::ReceiptSettings {
+        send: false,
+        overrides: [(ChannelId::new("d1"), true)].into(),
+    });
+    assert!(!chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), Some(true));
+    assert!(chat.sends_receipts_in(&ChannelId::new("d1")));
+    assert!(!chat.sends_receipts_in(&ChannelId::new("c1")));
+}
+
 #[test]
 fn snippets_strip_the_formatting() {
     use crate::state::{snippet, snippet_with};
@@ -1080,4 +1246,110 @@ fn snippets_strip_the_formatting() {
     assert_eq!(snippet(&long).chars().count(), 83);
     let name = |f: &str| (f == "u-ada").then(|| "Ada".to_owned());
     assert_eq!(snippet_with("hi <@u-ada> <@u-x>", &name), "hi @Ada @u-x");
+}
+
+// ---- personas and profiles (harmony-chat §2.11) ----
+
+fn as_persona(mut u: User, pid: &str, name: &str, avatar: &str) -> User {
+    u.persona = Some(crate::backend::PersonaMark {
+        pid: pid.into(),
+        root_name: u.name.clone(),
+        root_avatar: u.avatar.clone(),
+    });
+    u.name = name.into();
+    u.avatar = Some(avatar.into());
+    u
+}
+
+#[test]
+fn a_persona_shows_only_in_the_community_that_presents_it() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.users = vec![
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+        user("bob"),
+    ];
+    chat.set_detail(detail);
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("ada")), "Ada (work)");
+    assert_eq!(chat.avatar_of(&uid("ada")), Some("pic-work"));
+    assert_eq!(chat.user_name(&uid("bob")), "bob");
+    // In another community, and at home, the account's own name shows.
+    open(&mut chat, "g2", "c3");
+    assert_eq!(chat.user_name(&uid("ada")), "ada");
+    assert_eq!(chat.avatar_of(&uid("ada")), None);
+}
+
+#[test]
+fn a_persona_shows_in_the_dm_that_presents_it() {
+    let mut chat = chat();
+    let dm = DmChannel {
+        id: ChannelId::new("d2"),
+        participants: vec![as_persona(user("cy"), "play", "Cy the bard", "pic-play")],
+        name: None,
+        unread: 0,
+        last_activity: T0,
+        my_persona: None,
+        status: crate::backend::DmStatus::Open,
+    };
+    chat.add_dm(dm);
+    chat.select_dm(&ChannelId::new("d2"));
+    assert_eq!(chat.user_name(&uid("cy")), "Cy the bard");
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.user_name(&uid("cy")), "cy");
+}
+
+#[test]
+fn pictures_of_other_servers_are_asked_of_their_own_server() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    let mut far = user("zoe");
+    far.handle = "zoe@b.test:8443".into();
+    far.avatar = Some("far-pic".into());
+    detail.users = vec![
+        far,
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+    ];
+    chat.set_detail(detail);
+    let wanted = chat.wanted_images();
+    assert!(
+        wanted.contains(&(
+            Some(CommunityId::new("@zoe@b.test:8443")),
+            "far-pic".to_owned()
+        )),
+        "{wanted:?}"
+    );
+    assert!(
+        wanted.contains(&(None, "pic-work".to_owned())),
+        "a persona picture of an account of this server: {wanted:?}"
+    );
+}
+
+#[test]
+fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
+    for status in [
+        crate::backend::DmStatus::Draft,
+        crate::backend::DmStatus::Waiting,
+    ] {
+        let mut c = chat();
+        c.add_dm(DmChannel {
+            id: ChannelId::new("d-req"),
+            participants: vec![user("newcomer")],
+            name: None,
+            unread: 0,
+            last_activity: T0,
+            status,
+            my_persona: None,
+        });
+        let fx = c.select_dm(&ChannelId::new("d-req"));
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::LoadReceipts { .. })),
+            "{status:?}: {fx:?}"
+        );
+        assert!(c.readers_under(&ChannelId::new("d-req")).is_empty());
+    }
+    // An ordinary DM still loads them.
+    let mut c = chat();
+    let fx = c.select_dm(&ChannelId::new("d1"));
+    assert!(fx.iter().any(|e| matches!(e, Effect::LoadReceipts { .. })));
 }

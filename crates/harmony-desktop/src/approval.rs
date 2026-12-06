@@ -280,6 +280,8 @@ mod tests {
             presence: Presence::Online,
             status: None,
             avatar: None,
+            bot: false,
+            persona: None,
         })));
         app
     }
