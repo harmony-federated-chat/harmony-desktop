@@ -89,7 +89,13 @@ impl Live {
     ) -> Arc<Self> {
         let server_host = reqwest::Url::parse(&saved.server)
             .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
+            .and_then(|u| {
+                // `host:port` when the URL has a port: a ported server is named with it.
+                u.host_str().map(|h| {
+                    u.port()
+                        .map_or_else(|| h.to_owned(), |p| format!("{h}:{p}"))
+                })
+            })
             .unwrap_or_default();
         let live = Arc::new(Self {
             client,

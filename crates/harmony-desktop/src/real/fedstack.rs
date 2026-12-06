@@ -60,14 +60,24 @@ async fn bob_on_b_joins_alices_community_on_a() {
     let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
     let (alice, a_me) = desktop(&root, "alice", &server_a).await;
     let (bob, b_me) = desktop(&root, "bob", &server_b).await;
-    assert!(a_me.handle.ends_with("@a.localhost"), "{}", a_me.handle);
-    assert!(b_me.handle.ends_with("@b.localhost"), "{}", b_me.handle);
+    // The servers are named with their port when the stack runs without host port 443.
+    let host = |url: &str| url.split_once("://").map_or(url, |(_, h)| h).to_owned();
+    assert!(
+        a_me.handle.ends_with(&format!("@{}", host(&server_a))),
+        "{}",
+        a_me.handle
+    );
+    assert!(
+        b_me.handle.ends_with(&format!("@{}", host(&server_b))),
+        "{}",
+        b_me.handle
+    );
 
     let club = alice.create_community("Federated".into()).await.unwrap();
     let detail = alice.community_detail(club.id.clone()).await.unwrap();
     let channel = detail.categories[0].channels[0].id.clone();
     let link = alice.create_invite(club.id.clone()).await.unwrap().code;
-    assert!(link.starts_with("https://a.localhost/invite/"), "{link}");
+    assert!(link.starts_with(&format!("{server_a}/invite/")), "{link}");
     let joined = bob.accept_invite(link).await.unwrap();
     assert_eq!(joined.id, club.id);
     let b_detail = bob.community_detail(club.id.clone()).await.unwrap();
