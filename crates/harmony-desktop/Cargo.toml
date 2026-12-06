@@ -14,7 +14,7 @@ publish.workspace = true
 # No linux-theme-detection (pulls in D-Bus); the app has its own dark theme.
 iced = { version = "0.14", default-features = false, features = [
     "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
-    "image-without-codecs", "advanced",
+    "image-without-codecs", "advanced", "highlighter",
 ] }
 # The codecs for image previews in the timeline; iced's `image` feature would add all of them.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -23,6 +23,8 @@ tokio = { version = "1", features = ["time", "sync", "rt", "rt-multi-thread", "f
 harmony-client = { path = "../harmony-client" }
 harmony-core = { path = "../harmony-core" }
 harmony-e2ee = { path = "../harmony-e2ee" }
+# The Markdown subset of messages (chat spec §2.9.6), shared with the web client.
+harmony-markdown = { path = "../harmony-markdown" }
 reqwest = { version = "0.12", default-features = false }
 # Opens files and addresses with the system's handler (xdg-open, ShellExecute, `open`).
 open = "5"

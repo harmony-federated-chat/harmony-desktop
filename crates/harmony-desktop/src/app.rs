@@ -143,6 +143,14 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// A test hook (`HARMONY_DESKTOP_SCREENSHOT`): the window as a picture.
+    Screenshot(iced::window::Screenshot),
+    /// A link in a message was clicked (only valid targets are opened).
+    OpenLink(String),
+    /// A spoiler (its number in the message) was clicked.
+    RevealSpoiler(MessageId, usize),
+    /// A formatting shortcut of the composer.
+    Format(crate::compose_keys::Fmt),
     /// The pointer left this message. Ignored if another message is hovered by now: moving up,
     /// the next message's enter arrives before this one's exit.
     Unhover(MessageId),
@@ -219,6 +227,8 @@ pub enum Msg {
     Escape,
     DismissToast,
     Ignored(Res<()>),
+    /// A typing notice was sent. Typing is best effort, so a failure shows no error.
+    TypingSent(Res<()>),
 }
 
 /// What the context menu of the rail can do.
@@ -408,6 +418,8 @@ pub struct App {
     /// Reactions whose users are being fetched.
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
+    /// The spoilers the user clicked open: the message and the spoiler's number in it.
+    pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
@@ -478,6 +490,7 @@ impl App {
             mention: None,
             asking: std::collections::HashSet::new(),
             hovered: None,
+            revealed: std::collections::HashSet::new(),
             dialog: None,
             settings: None,
             account: crate::account::AccountState::default(),
@@ -1487,7 +1500,7 @@ impl App {
                             {
                                 return self.call(
                                     move |b| Box::pin(async move { b.send_typing(ch).await }),
-                                    Msg::Ignored,
+                                    Msg::TypingSent,
                                 );
                             }
                         }
@@ -1517,6 +1530,30 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::Screenshot(shot) => {
+                // Only asked for by the hook below, which names the file.
+                if let Some(path) = std::env::var_os("HARMONY_DESKTOP_SCREENSHOT") {
+                    let size = shot.size;
+                    if let Some(img) =
+                        image::RgbaImage::from_raw(size.width, size.height, shot.rgba.to_vec())
+                    {
+                        let _ = img.save(path);
+                    }
+                }
+                return iced::exit();
+            }
+            Msg::OpenLink(url) => {
+                if !harmony_markdown::is_valid_target(&url) {
+                    return Task::none();
+                }
+                if let Err(e) = files::open_url(&url) {
+                    self.toast(e);
+                }
+            }
+            Msg::RevealSpoiler(id, i) => {
+                self.revealed.insert((id, i));
+            }
+            Msg::Format(fmt) => crate::compose_keys::apply(&mut self.composer, fmt),
             Msg::Unhover(id) => unhover(&mut self.hovered, &id),
             Msg::Reply(id) => {
                 self.reply_to = Some(id);
@@ -1903,6 +1940,11 @@ impl App {
                 }
             }
             Msg::DismissToast => self.toast = None,
+            Msg::TypingSent(r) => {
+                if let Err(e) = r {
+                    eprintln!("typing notice not sent: {}", e.0);
+                }
+            }
             Msg::Ignored(r) => {
                 if let Err(e) = r {
                     self.toast(e.0);
@@ -2197,6 +2239,23 @@ impl App {
     }
 }
 
+/// A test hook: with `HARMONY_DESKTOP_SCREENSHOT=<file.png>` the window is saved as a picture after
+/// `HARMONY_DESKTOP_SCREENSHOT_DELAY_MS` (default 6000), then the app exits. Screenshots run in a
+/// virtual display, never on the user's session.
+pub fn screenshot_task() -> Task<Msg> {
+    if std::env::var_os("HARMONY_DESKTOP_SCREENSHOT").is_none() {
+        return Task::none();
+    }
+    let delay = std::env::var("HARMONY_DESKTOP_SCREENSHOT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6000);
+    Task::future(tokio::time::sleep(std::time::Duration::from_millis(delay)))
+        .then(|()| iced::window::latest())
+        .and_then(iced::window::screenshot)
+        .map(Msg::Screenshot)
+}
+
 pub fn initials(name: &str) -> String {
     let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
     let first = it.next();
@@ -2458,5 +2517,68 @@ mod hover_tests {
         assert_eq!(hovered, Some(b.clone()));
         unhover(&mut hovered, &b);
         assert_eq!(hovered, None);
+    }
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::*;
+    use crate::compose_keys::Fmt;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        )
+        .0
+    }
+
+    #[test]
+    fn a_failed_typing_notice_shows_no_error() {
+        let mut app = app();
+        let _ = app.update(Msg::TypingSent(Err(crate::backend::BackendError(
+            "rate limited".into(),
+        ))));
+        assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn clicking_a_spoiler_reveals_only_that_one() {
+        let mut app = app();
+        let _ = app.update(Msg::RevealSpoiler(MessageId::new("m1"), 1));
+        assert!(app.revealed.contains(&(MessageId::new("m1"), 1)));
+        assert!(!app.revealed.contains(&(MessageId::new("m1"), 0)));
+        assert!(!app.revealed.contains(&(MessageId::new("m2"), 1)));
+    }
+
+    #[test]
+    fn a_shortcut_wraps_the_selected_text() {
+        let mut app = app();
+        app.composer = text_editor::Content::with_text("say hello");
+        app.composer
+            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        for _ in 0..5 {
+            app.composer
+                .perform(text_editor::Action::Select(text_editor::Motion::Left));
+        }
+        let _ = app.update(Msg::Format(Fmt::Italic));
+        assert_eq!(app.composer.text().trim_end(), "say *hello*");
+    }
+
+    #[test]
+    fn links_to_other_schemes_are_never_opened() {
+        // The parser makes no link of them, and the handler double-checks.
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "/relative",
+            "mailto:a@b.c",
+        ] {
+            assert!(!harmony_markdown::is_valid_target(bad), "{bad}");
+            let mut app = app();
+            let _ = app.update(Msg::OpenLink(bad.to_owned()));
+            assert!(app.toast.is_none(), "{bad}");
+        }
     }
 }
