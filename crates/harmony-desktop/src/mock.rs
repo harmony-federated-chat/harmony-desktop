@@ -79,6 +79,8 @@ struct State {
     /// The arrangement of the rail, as the user left it.
     rail: Vec<RailEntry>,
     next_ambient: Millis,
+    /// `HARMONY_MOCK_CONTINUITY=1`: show the continuity notes once, for screenshots.
+    demo_continuity: Option<crate::backend::HostMode>,
     next_id: u64,
     rng: Rng,
 }
@@ -172,6 +174,18 @@ impl State {
     /// Advances the simulation; returns events that became due.
     fn tick(&mut self, now: Millis) -> Vec<Event> {
         let mut events = vec![];
+        if let Some(mode) = self.demo_continuity.take() {
+            events.push(Event::HostStatus {
+                host: "a.example".into(),
+                mode,
+            });
+            if let Some((_, channel)) = self.all_channels().first().cloned() {
+                if let Some(last) = self.messages.get_mut(&channel).and_then(|m| m.last_mut()) {
+                    last.delivery = Delivery::Unverified;
+                    events.push(Event::MessageReplaced(last.clone()));
+                }
+            }
+        }
         // Ambient chatter in a random community channel.
         if now >= self.next_ambient {
             self.next_ambient = now + 7_000 + self.rng.below(9_000) as Millis;
@@ -1388,6 +1402,9 @@ fn seed(now: Millis) -> State {
         invites: HashMap::new(),
         scheduled: vec![],
         next_ambient: now + 6_000,
+        demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY")
+            .is_ok_and(|v| v == "1")
+            .then_some(crate::backend::HostMode::Availability),
         next_id: 1000,
         rng: Rng(0x9e37_79b9_7f4a_7c15),
     };

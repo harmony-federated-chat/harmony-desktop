@@ -225,6 +225,22 @@ pub enum Delivery {
     Failed(String),
     /// The message could not be decrypted or its sender could not be verified.
     Problem(String),
+    /// The host accepted it while the author's home server could not be reached (core §11.4);
+    /// it becomes `Sent` by itself once the home server confirms it.
+    Unverified,
+}
+
+/// What a host allows this account while its home server cannot be reached (core §11.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMode {
+    /// Everything works.
+    Normal,
+    /// Read-only (restricted profile).
+    Restricted,
+    /// Messages can be sent but stay unverified for now (availability profile).
+    Availability,
+    /// Only moving messages away is possible (baseline profile).
+    Baseline,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -558,6 +574,11 @@ pub enum Event {
     },
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
+    /// A host changed what it allows this account because the home server cannot be reached.
+    HostStatus {
+        host: String,
+        mode: HostMode,
+    },
     /// Something to tell the user, for example a refused command or a lost connection.
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.

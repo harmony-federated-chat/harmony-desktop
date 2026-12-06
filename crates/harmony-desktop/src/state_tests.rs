@@ -990,3 +990,55 @@ fn a_changed_icon_or_avatar_is_picked_up() {
     assert_eq!(chat.avatar_of(&UserId::new("ada")), Some("av-1"));
     assert!(chat.wanted_images().contains(&(None, "av-1".to_owned())));
 }
+
+// ---- continuity (core §11) ----
+
+#[test]
+fn a_host_that_limits_the_account_is_explained_calmly_and_the_note_goes_with_it() {
+    let mut chat = chat();
+    assert!(chat.status_notes().is_empty());
+    chat.on_event(
+        Event::HostStatus {
+            host: "a.example".into(),
+            mode: HostMode::Restricted,
+        },
+        T0,
+    );
+    let notes = chat.status_notes();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].starts_with("a.example is read-only right now"),
+        "{notes:?}"
+    );
+    // A later state replaces the earlier one; normal removes it.
+    chat.on_event(
+        Event::HostStatus {
+            host: "a.example".into(),
+            mode: HostMode::Availability,
+        },
+        T0,
+    );
+    assert!(chat.status_notes()[0].contains("unverified"));
+    chat.on_event(
+        Event::HostStatus {
+            host: "a.example".into(),
+            mode: HostMode::Normal,
+        },
+        T0,
+    );
+    assert!(chat.status_notes().is_empty());
+}
+
+#[test]
+fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
+    let mut chat = chat();
+    open(&mut chat, "g1", "c1");
+    let mut m = msg("m1", "ada", T0);
+    m.delivery = Delivery::Unverified;
+    chat.on_event(Event::MessageNew(m.clone()), T0);
+    assert_eq!(chat.status_notes().len(), 1);
+    assert!(chat.status_notes()[0].starts_with("Can't verify some messages yet"));
+    m.delivery = Delivery::Sent;
+    chat.on_event(Event::MessageReplaced(m), T0);
+    assert!(chat.status_notes().is_empty());
+}

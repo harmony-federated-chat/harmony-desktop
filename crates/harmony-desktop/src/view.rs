@@ -1231,11 +1231,14 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         .height(52)
         .align_y(Alignment::Center);
 
-    let timeline_col = column![
-        timeline(app, chat, channel, accent),
-        composer(app, chat, channel, accent)
-    ]
-    .width(Length::Fill);
+    let mut timeline_col = column![].width(Length::Fill);
+    let notes = chat.status_notes();
+    if !notes.is_empty() {
+        timeline_col = timeline_col.push(status_banner(&notes));
+    }
+    let timeline_col = timeline_col
+        .push(timeline(app, chat, channel, accent))
+        .push(composer(app, chat, channel, accent));
     let mut body = row![timeline_col];
     if app.show_members && !is_dm {
         if let Some(g) = chat.current_community() {
@@ -1244,6 +1247,30 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     }
     column![header, rule::horizontal(1), body.height(Length::Fill)]
         .width(Length::Fill)
+        .into()
+}
+
+/// A calm strip above the conversation: what is limited right now and why (core §11).
+fn status_banner<'a>(notes: &[String]) -> El<'a> {
+    let mut col = column![].spacing(2);
+    for note in notes {
+        col = col.push(text(note.clone()).size(13).color(theme::TEXT));
+    }
+    container(col)
+        .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(iced::Color {
+                a: 0.18,
+                ..theme::WARNING
+            })),
+            border: iced::Border {
+                color: theme::WARNING,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
         .into()
 }
 
@@ -1380,6 +1407,9 @@ fn message<'a>(
             body = body.push(line);
         }
         _ => {}
+    }
+    if m.delivery == Delivery::Unverified {
+        body = body.push(text("unverified for now").size(11).color(theme::WARNING));
     }
     if let Delivery::Failed(reason) = &m.delivery {
         body = body.push(
