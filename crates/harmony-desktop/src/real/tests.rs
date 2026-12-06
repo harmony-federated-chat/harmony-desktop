@@ -1161,6 +1161,8 @@ async fn a_new_device_restores_the_key_backup_with_the_recovery_code() {
         .unwrap_err();
     assert!(err.to_string().contains("no key backup"), "{err}");
     assert!(!one.backend.security_info().await.unwrap().backup_exists);
+    // Something to back up: a community has keys of its own.
+    one.backend.create_community("Club".into()).await.unwrap();
     let code = one.backend.create_recovery_code().await.unwrap();
     assert!(one.backend.security_info().await.unwrap().backup_exists);
     let err = two
