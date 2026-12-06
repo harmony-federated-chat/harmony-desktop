@@ -14,6 +14,9 @@ use iced::futures::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+#[path = "live_profiles.rs"]
+pub mod profiles;
+
 use super::invite::InviteTarget;
 use super::map::{self, Counts, People};
 use super::profile::{Profile, SavedSession};
@@ -132,6 +135,16 @@ impl Live {
                 }
             }));
         }
+        // Persona certificates end after 14 days: give them new ones when half is spent (chat
+        // spec §2.11.4), a little after start and then every hour.
+        let for_personas = Arc::clone(&live);
+        tasks.push(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            loop {
+                for_personas.reissue_personas(None).await;
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        }));
         *lock(&live.tasks) = tasks;
         live
     }
@@ -387,12 +400,16 @@ impl Live {
                 .as_ref()
                 .and_then(|p| p.display_name.clone())
                 .unwrap_or_default();
-            (f.clone(), name, profile.and_then(|p| p.avatar))
+            let bot = profile.as_ref().is_some_and(|p| p.bot);
+            (f.clone(), name, profile.and_then(|p| p.avatar), bot)
         }))
         .await;
         let mut c = lock(&self.cache);
-        for (fid, name, avatar) in found {
+        for (fid, name, avatar, bot) in found {
             c.people.names.insert(fid.clone(), name);
+            if bot {
+                c.people.bots.insert(fid.clone());
+            }
             if let Some(a) = avatar {
                 c.people.avatars.insert(fid, a);
             }
@@ -422,18 +439,34 @@ impl Live {
         self.learn_names(members.iter().map(|m| m.fid.clone()).collect())
             .await;
         self.remember_view(view.clone());
+        let personas = self.member_personas(id, &members).await;
         let c = lock(&self.cache);
-        Ok(map::detail(&view, &members, &c.people, &c.counts))
+        Ok(map::detail_as(
+            &view,
+            &members,
+            &c.people,
+            &c.counts,
+            &self.saved.fid,
+            &personas,
+        ))
     }
 
     pub async fn dm_from(&self, channel: &sdk::Channel) -> Result<DmChannel> {
         self.learn_names(channel.recipients.clone().unwrap_or_default())
             .await;
+        let personas = self.dm_personas(channel).await;
         let mut c = lock(&self.cache);
-        if !c.dms.iter().any(|d| d.id == channel.id) {
-            c.dms.push(channel.clone());
+        match c.dms.iter_mut().find(|d| d.id == channel.id) {
+            Some(known) => known.clone_from(channel),
+            None => c.dms.push(channel.clone()),
         }
-        Ok(map::dm(channel, &self.saved.fid, &c.people, &c.counts))
+        Ok(map::dm_as(
+            channel,
+            &self.saved.fid,
+            &c.people,
+            &c.counts,
+            &personas,
+        ))
     }
 
     pub async fn dms(&self) -> Result<Vec<DmChannel>> {
@@ -444,11 +477,16 @@ impl Live {
                 .collect(),
         )
         .await;
+        let mut personas = Vec::with_capacity(list.len());
+        for d in &list {
+            personas.push(self.dm_personas(d).await);
+        }
         let mut c = lock(&self.cache);
         c.dms.clone_from(&list);
         let mut out: Vec<DmChannel> = list
             .iter()
-            .map(|d| map::dm(d, &self.saved.fid, &c.people, &c.counts))
+            .zip(&personas)
+            .map(|(d, p)| map::dm_as(d, &self.saved.fid, &c.people, &c.counts, p))
             .collect();
         out.sort_by_key(|d| std::cmp::Reverse(d.last_activity));
         Ok(out)
@@ -514,10 +552,15 @@ impl Live {
         self.dm_from(&channel).await
     }
 
-    pub async fn accept(&self, target: InviteTarget) -> Result<Community> {
+    pub async fn accept(&self, target: InviteTarget, persona: Option<&str>) -> Result<Community> {
+        let signer = match persona {
+            Some(p) => Some(self.persona_signer(p).await?),
+            None => None,
+        };
+        let sign: Option<harmony_client::chat::PersonaSigner<'_>> = signer.as_ref().map(|f| f as _);
         let joined = match target {
             InviteTarget::Home { code } => {
-                let joined = call(self.client.accept_invite(&code).await)?;
+                let joined = call(self.client.accept_invite_as(None, &code, sign).await)?;
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);
                 }
@@ -529,7 +572,11 @@ impl Live {
                 code,
             } => {
                 self.learn_server(&domain, server_url);
-                let joined = call(self.client.accept_invite_on(&domain, &code).await)?;
+                let joined = call(
+                    self.client
+                        .accept_invite_as(Some(&domain), &code, sign)
+                        .await,
+                )?;
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);
                 }

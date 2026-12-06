@@ -80,6 +80,34 @@ pub struct User {
     pub status: Option<String>,
     /// The id of the profile picture, if there is one (see [`Backend::load_image`]).
     pub avatar: Option<String>,
+    /// An automated actor (a bot): shown with a marker.
+    pub bot: bool,
+    /// Set when this is a persona's face (the name and picture above are the persona's, as the
+    /// reader verified them), not the root identity's.
+    pub persona: Option<PersonaMark>,
+}
+
+/// The persona a [`User`] is shown as, and what the root identity looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaMark {
+    /// The persona ID.
+    pub pid: String,
+    /// The root identity's name and picture, which the persona replaces in this place.
+    pub root_name: String,
+    pub root_avatar: Option<String>,
+}
+
+impl User {
+    /// The root identity: what is known of the actor outside the place its persona is shown.
+    #[must_use]
+    pub fn as_root(&self) -> Self {
+        let mut u = self.clone();
+        if let Some(p) = u.persona.take() {
+            u.name = p.root_name;
+            u.avatar = p.root_avatar;
+        }
+        u
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +116,8 @@ pub struct Community {
     pub name: String,
     /// The id of the icon, if there is one (see [`Backend::load_image`]).
     pub icon: Option<String>,
+    /// The id of the banner shown above the channel list, if there is one.
+    pub banner: Option<String>,
 }
 
 /// A folder in the server rail: a name and colour (both optional) around some communities.
@@ -148,8 +178,10 @@ pub struct CommunityDetail {
     pub categories: Vec<Category>,
     pub roles: Vec<Role>,
     pub members: Vec<Member>,
-    /// Users referenced by `members`.
+    /// Users referenced by `members`. A member who presents a persona here appears as it.
     pub users: Vec<User>,
+    /// The persona (its ID) the signed-in user presents in this community.
+    pub my_persona: Option<String>,
 }
 
 /// A direct or group conversation.
@@ -162,6 +194,8 @@ pub struct DmChannel {
     pub name: Option<String>,
     pub unread: u32,
     pub last_activity: Millis,
+    /// The persona (its ID) the signed-in user presents in this DM.
+    pub my_persona: Option<String>,
 }
 
 impl DmChannel {
@@ -396,6 +430,52 @@ pub struct PersonaInfo {
     pub pid: String,
     /// Its display name.
     pub display_name: Option<String>,
+    /// Its bio.
+    pub bio: Option<String>,
+    /// Its avatar and banner (images of the account's chat provider).
+    pub avatar: Option<String>,
+    pub banner: Option<String>,
+}
+
+/// Where a profile page is opened: which community's roles and join date it shows, and the DM
+/// whose persona choices apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileScope {
+    pub community: Option<CommunityId>,
+    pub dm: Option<ChannelId>,
+}
+
+/// Everything a profile page shows (harmony-chat §2.11.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileView {
+    /// As shown in the place the page was opened from: the persona, if one is presented there.
+    pub user: User,
+    /// The root identity's address, always visible.
+    pub root: String,
+    /// The actor's server (`Fid::host()`, with the port if there is one).
+    pub server: String,
+    pub banner: Option<String>,
+    pub bio: Option<String>,
+    /// The status line the actor set, if the client has it.
+    pub custom_status: Option<String>,
+    /// The signed-in user's communities the actor is in too.
+    pub mutual: Vec<Community>,
+    /// The actor's roles in the community the page was opened from.
+    pub roles: Vec<Role>,
+    /// When the actor joined that community.
+    pub joined: Option<Millis>,
+    /// When the account was made on its server. Only for the root profile: a persona never
+    /// shows it, which would date the account behind it.
+    pub created: Option<Millis>,
+    /// Said when the actor's own server could not be asked, so part of the page is missing.
+    pub note: Option<String>,
+}
+
+/// The signed-in user's own profile fields beyond the name and avatar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MyProfile {
+    pub bio: Option<String>,
+    pub banner: Option<String>,
 }
 
 /// One entry of the account's service table (core §7.2).
@@ -784,6 +864,94 @@ pub trait Backend: Send + Sync + 'static {
     /// Deletes a persona; its ID can be used again.
     fn delete_persona(&self, _pid: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+
+    // Profiles and personas (harmony-chat §2.11)
+    /// The account's personas, to choose from when joining, creating or opening a DM.
+    fn personas(&self) -> Fut<'_, Vec<PersonaInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// The profile page of `user`, opened from `scope`.
+    fn profile_of(&self, _user: UserId, _scope: ProfileScope) -> Fut<'_, ProfileView> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The signed-in user's bio and banner.
+    fn my_profile(&self) -> Fut<'_, MyProfile> {
+        Box::pin(async { Ok(MyProfile::default()) })
+    }
+    /// Sets the bio (empty clears it).
+    fn set_bio(&self, _bio: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as the account's banner.
+    fn set_banner(&self, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as the community's banner.
+    fn set_community_banner(&self, _community: CommunityId, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Changes a persona's name and bio, and gives the new profile to every community and DM
+    /// where it is presented.
+    fn edit_persona(&self, _pid: String, _display_name: String, _bio: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uses the image at `path` as a persona's avatar, or its banner (`banner`), and gives the
+    /// new profile to every community and DM where it is presented.
+    fn set_persona_picture(&self, _pid: String, _banner: bool, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Presents persona `pid` in a community (`None`: the root identity).
+    fn set_community_persona(
+        &self,
+        _community: CommunityId,
+        _persona: Option<String>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Presents persona `pid` in a DM (`None`: the root identity).
+    fn set_dm_persona(&self, _channel: ChannelId, _persona: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Joins with an invite and presents `persona` there.
+    fn join_invite_as(&self, code: String, persona: Option<String>) -> Fut<'_, Joined> {
+        Box::pin(async move {
+            let joined = self.join_invite(code).await?;
+            if let (Some(p), Joined::Community(c)) = (persona, &joined) {
+                self.set_community_persona(c.id.clone(), Some(p)).await?;
+            }
+            Ok(joined)
+        })
+    }
+    /// Creates a community (on `host`, or the home server) and presents `persona` there.
+    fn create_community_as(
+        &self,
+        name: String,
+        host: Option<String>,
+        persona: Option<String>,
+    ) -> Fut<'_, Community> {
+        Box::pin(async move {
+            let community = self.create_community_on(name, host).await?;
+            if let Some(p) = persona {
+                self.set_community_persona(community.id.clone(), Some(p))
+                    .await?;
+            }
+            Ok(community)
+        })
+    }
+    /// Opens a DM and presents `persona` in it.
+    fn open_dm_as(&self, users: Vec<UserId>, persona: Option<String>) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let dm = self.open_dm(users).await?;
+            if let Some(p) = persona {
+                self.set_dm_persona(dm.id.clone(), Some(p.clone())).await?;
+                return Ok(DmChannel {
+                    my_persona: Some(p),
+                    ..dm
+                });
+            }
+            Ok(dm)
+        })
     }
 
     // Own account and administration (defaults: not available, for backends without a server)

@@ -3,14 +3,14 @@
 
 //! Pure mappings from the SDK's types to the UI's. No I/O here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use harmony_client::chat as sdk;
 
 use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, Presence, Reaction, ReplyRef, Role,
-    RoleId, User, UserId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, PersonaMark, Presence, Reaction,
+    ReplyRef, Role, RoleId, User, UserId,
 };
 
 /// The role every member has, when the server sent none for a member.
@@ -30,6 +30,52 @@ pub struct People {
     pub presence: HashMap<String, Presence>,
     /// The picture ids of people who have one.
     pub avatars: HashMap<String, String>,
+    /// The automated actors (bots).
+    pub bots: HashSet<String>,
+}
+
+/// A persona a reader verified (chat spec §2.11.4): what to show in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaShown {
+    pub pid: String,
+    pub display_name: Option<String>,
+    pub avatar: Option<String>,
+}
+
+/// The verified personas of a place (a community or a DM), by the FID of who presents them.
+pub type Personas = HashMap<String, PersonaShown>;
+
+/// `user` as it appears where `shown` is presented: the persona's name (its ID when it has no
+/// name: nothing is borrowed from the root profile) and picture. The root's stay in the mark.
+pub fn as_persona(user: User, shown: Option<&PersonaShown>) -> User {
+    let Some(p) = shown else { return user };
+    User {
+        name: p.display_name.clone().unwrap_or_else(|| p.pid.clone()),
+        avatar: p.avatar.clone(),
+        persona: Some(PersonaMark {
+            pid: p.pid.clone(),
+            root_name: user.name.clone(),
+            root_avatar: user.avatar.clone(),
+        }),
+        ..user
+    }
+}
+
+/// The member's nickname in this community, if set, replaces whatever name would show: it wins
+/// over a persona's name (harmony-chat §2.6) and over the profile name.
+fn with_nick(user: User, member: &sdk::Member) -> User {
+    match member
+        .nick
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(n) => User {
+            name: n.to_owned(),
+            ..user
+        },
+        None => user,
+    }
 }
 
 impl People {
@@ -46,6 +92,8 @@ impl People {
             presence: self.presence.get(fid).copied().unwrap_or(Presence::Offline),
             status: None,
             avatar: self.avatars.get(fid).cloned(),
+            bot: self.bots.contains(fid),
+            persona: None,
         }
     }
 }
@@ -109,10 +157,11 @@ pub fn community(c: &sdk::Community) -> Community {
         id: CommunityId::new(&c.id),
         name: c.name.clone(),
         icon: c.icon.clone(),
+        banner: c.banner.clone(),
     }
 }
 
-fn role(r: &sdk::Role) -> Role {
+pub fn role(r: &sdk::Role) -> Role {
     Role {
         id: RoleId::new(&r.id),
         name: r.name.clone(),
@@ -175,12 +224,26 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
     out
 }
 
-/// Everything the UI shows of one community.
+/// Everything the UI shows of one community, with nobody presenting a persona.
+#[cfg(test)]
 pub fn detail(
     view: &sdk::CommunityView,
     members: &[sdk::Member],
     people: &People,
     counts: &Counts,
+) -> CommunityDetail {
+    detail_as(view, members, people, counts, "", &Personas::new())
+}
+
+/// Everything the UI shows of one community. `personas` are the verified ones of its members;
+/// `me` is the signed-in user.
+pub fn detail_as(
+    view: &sdk::CommunityView,
+    members: &[sdk::Member],
+    people: &People,
+    counts: &Counts,
+    me: &str,
+    personas: &Personas,
 ) -> CommunityDetail {
     let mut roles: Vec<Role> = view.roles.iter().map(role).collect();
     roles.sort_by_key(|r| std::cmp::Reverse(r.rank));
@@ -210,13 +273,33 @@ pub fn detail(
         community: community(&view.community),
         categories: categories(&view.channels, counts),
         roles,
-        users: members.iter().map(|m| people.user(&m.fid)).collect(),
+        users: members
+            .iter()
+            .map(|m| with_nick(as_persona(people.user(&m.fid), personas.get(&m.fid)), m))
+            .collect(),
         members: ui_members,
+        my_persona: members
+            .iter()
+            .find(|m| m.fid == me)
+            .and_then(|m| m.persona.as_ref())
+            .map(|c| c.statement().pid().to_string()),
     }
 }
 
 /// A DM as the UI lists it. `me` is left out of the participants.
+#[cfg(test)]
 pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) -> DmChannel {
+    dm_as(channel, me, people, counts, &Personas::new())
+}
+
+/// A DM with the verified personas of its participants.
+pub fn dm_as(
+    channel: &sdk::Channel,
+    me: &str,
+    people: &People,
+    counts: &Counts,
+    personas: &Personas,
+) -> DmChannel {
     DmChannel {
         id: ChannelId::new(&channel.id),
         participants: channel
@@ -224,11 +307,15 @@ pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) ->
             .iter()
             .flatten()
             .filter(|f| f.as_str() != me)
-            .map(|f| people.user(f))
+            .map(|f| as_persona(people.user(f), personas.get(f.as_str())))
             .collect(),
         name: channel.name.clone().filter(|n| !n.trim().is_empty()),
         unread: counts.get(&channel.id).map_or(0, |c| c.0),
         last_activity: millis(channel.created_at),
+        my_persona: channel
+            .personas
+            .get(me)
+            .map(|c| c.statement().pid().to_string()),
     }
 }
 
@@ -404,8 +491,8 @@ mod tests {
     fn members_get_their_highest_role_and_a_fallback_role() {
         let people = People {
             names: HashMap::from([("ada@x.org".to_owned(), "Ada L".to_owned())]),
-            avatars: HashMap::new(),
             presence: HashMap::from([("ada@x.org".to_owned(), Presence::Online)]),
+            ..People::default()
         };
         let d = detail(
             &view(),
@@ -423,6 +510,135 @@ mod tests {
         assert_eq!(d.users[0].presence, Presence::Online);
         assert_eq!(d.users[1].name, "bob", "falls back to the local part");
         assert_eq!(d.users[1].handle, "bob@x.org");
+    }
+
+    fn shown(pid: &str, name: Option<&str>) -> PersonaShown {
+        PersonaShown {
+            pid: pid.to_owned(),
+            display_name: name.map(str::to_owned),
+            avatar: Some(format!("{pid}-pic")),
+        }
+    }
+
+    #[test]
+    fn a_persona_replaces_the_name_and_picture_where_it_is_presented() {
+        let people = People {
+            names: HashMap::from([("ada@x.org".to_owned(), "Ada L".to_owned())]),
+            avatars: HashMap::from([("ada@x.org".to_owned(), "root-pic".to_owned())]),
+            bots: HashSet::from(["bob@x.org".to_owned()]),
+            ..People::default()
+        };
+        let personas =
+            Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
+        let d = detail_as(
+            &view(),
+            &[member("ada@x.org", &[]), member("bob@x.org", &[])],
+            &people,
+            &Counts::new(),
+            "bob@x.org",
+            &personas,
+        );
+        let ada = &d.users[0];
+        assert_eq!(ada.name, "Ada (work)");
+        assert_eq!(ada.avatar.as_deref(), Some("work-pic"));
+        assert_eq!(ada.handle, "ada@x.org", "the root FID stays");
+        let mark = ada.persona.as_ref().unwrap();
+        assert_eq!(
+            (
+                mark.pid.as_str(),
+                mark.root_name.as_str(),
+                mark.root_avatar.as_deref()
+            ),
+            ("work", "Ada L", Some("root-pic"))
+        );
+        // The root view is recoverable, and the bot flag comes from the profile.
+        assert_eq!(ada.as_root().name, "Ada L");
+        assert!(ada.as_root().persona.is_none());
+        assert!(d.users[1].bot && d.users[1].persona.is_none());
+        assert!(!ada.bot);
+        assert_eq!(d.my_persona, None);
+        // Without a name the persona shows its ID, never the root's name.
+        let nameless = as_persona(people.user("ada@x.org"), Some(&shown("side", None)));
+        assert_eq!(nameless.name, "side");
+    }
+
+    #[test]
+    fn a_nickname_wins_over_a_persona_name_and_the_profile_name() {
+        let people = People {
+            names: HashMap::from([
+                ("ada@x.org".to_owned(), "Ada L".to_owned()),
+                ("bob@x.org".to_owned(), "Bob B".to_owned()),
+            ]),
+            ..People::default()
+        };
+        let mut ada = member("ada@x.org", &[]);
+        ada.nick = Some("Countess".into());
+        let mut bob = member("bob@x.org", &[]);
+        bob.nick = Some("  ".into());
+        let personas =
+            Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
+        let d = detail_as(&view(), &[ada, bob], &people, &Counts::new(), "", &personas);
+        assert_eq!(d.users[0].name, "Countess");
+        // The persona is still marked, so the page can say what it is.
+        assert_eq!(d.users[0].persona.as_ref().unwrap().pid, "work");
+        assert_eq!(d.users[1].name, "Bob B", "a blank nickname counts as none");
+    }
+
+    #[test]
+    fn my_own_persona_is_reported_for_communities_and_dms() {
+        let cert = |scope: &str| -> serde_json::Value {
+            let w = harmony_core::test_utils::home_server_with_key(
+                harmony_core::keys::SigningKey::from_test_seed([1; 32]),
+                "x.org",
+            );
+            let mut w = w;
+            let ada = w.issue_actor_with_key(
+                harmony_core::keys::SigningKey::from_test_seed([2; 32]),
+                "ada@x.org",
+                "laptop",
+            );
+            let st = harmony_core::persona::PersonaStatement::new(
+                "ada@x.org".parse().unwrap(),
+                "work".parse().unwrap(),
+                "laptop".parse().unwrap(),
+                ada.cert.serial(),
+                scope,
+                harmony_core::persona::PersonaProfile::default(),
+                1_000,
+                2_000,
+            )
+            .unwrap();
+            serde_json::to_value(harmony_core::persona::PersonaCert::sign(&ada.key, st).unwrap())
+                .unwrap()
+        };
+        let mut m = serde_json::json!({ "community_id": "c1", "fid": "ada@x.org" });
+        m["persona"] = cert("chat:c1");
+        let member: sdk::Member = serde_json::from_value(m).unwrap();
+        let d = detail_as(
+            &view(),
+            &[member],
+            &People::default(),
+            &Counts::new(),
+            "ada@x.org",
+            &Personas::new(),
+        );
+        assert_eq!(d.my_persona.as_deref(), Some("work"));
+        let c: sdk::Channel = serde_json::from_value(serde_json::json!({
+            "id": "d1", "type": "dm", "recipients": ["ada@x.org", "bob@y.org"],
+            "personas": { "ada@x.org": cert("dm:d1") }
+        }))
+        .unwrap();
+        let personas = Personas::from([("bob@y.org".to_owned(), shown("play", Some("Bobby")))]);
+        let d = dm_as(
+            &c,
+            "ada@x.org",
+            &People::default(),
+            &Counts::new(),
+            &personas,
+        );
+        assert_eq!(d.my_persona.as_deref(), Some("work"));
+        assert_eq!(d.participants[0].name, "Bobby");
+        assert_eq!(d.participants[0].persona.as_ref().unwrap().root_name, "bob");
     }
 
     #[test]

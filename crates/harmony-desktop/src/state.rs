@@ -394,9 +394,17 @@ pub struct SwitcherHit {
     pub target: Nav,
 }
 
+/// The server part of an address: `ada@b.test:8443` is `b.test:8443`.
+fn host_of(handle: &str) -> &str {
+    handle.rsplit_once('@').map_or("", |(_, h)| h)
+}
+
 pub struct Chat {
     pub me: User,
     users: HashMap<UserId, User>,
+    /// Who shows as a persona in which community (harmony-chat §2.11): the persona's name and
+    /// picture, where `users` has the root identity. Only members that present a persona.
+    persona_users: HashMap<CommunityId, HashMap<UserId, User>>,
     pub communities: Vec<Community>,
     /// How the rail is arranged: communities and folders, and the folder that is open.
     pub rail: Rail,
@@ -421,6 +429,7 @@ impl Chat {
         Self {
             me,
             users,
+            persona_users: HashMap::new(),
             communities: vec![],
             rail: Rail::default(),
             details: HashMap::new(),
@@ -475,9 +484,16 @@ impl Chat {
         }
     }
 
-    /// The picture of a user, if there is one.
+    /// The picture of a user, if there is one: the persona's where one is presented.
     pub fn avatar_of(&self, user: &UserId) -> Option<&str> {
-        self.users.get(user).and_then(|u| u.avatar.as_deref())
+        self.user(user).and_then(|u| u.avatar.as_deref())
+    }
+
+    /// Where the pictures of `user` are kept: `None` for the home server, else a scope naming
+    /// the actor (`@address`), because an actor's pictures live on its own server.
+    fn picture_scope(&self, user: &User) -> Option<CommunityId> {
+        (host_of(&user.handle) != host_of(&self.me.handle))
+            .then(|| CommunityId::new(format!("@{}", user.handle)))
     }
 
     /// The pictures to show right now: community icons (with the community that keeps them)
@@ -495,10 +511,18 @@ impl Chat {
             }
         }
         let mut people: Vec<&User> = self.users.values().collect();
-        people.sort_by(|a, b| a.id.cmp(&b.id));
+        // Persona pictures: in the places that show them (communities and DMs).
+        people.extend(self.persona_users.values().flat_map(HashMap::values));
+        people.extend(
+            self.dms
+                .iter()
+                .flat_map(|d| d.participants.iter())
+                .filter(|u| u.persona.is_some()),
+        );
+        people.sort_by(|a, b| (&a.id, &a.avatar).cmp(&(&b.id, &b.avatar)));
         for u in people {
             if let Some(a) = &u.avatar {
-                add(None, a);
+                add(self.picture_scope(u), a);
             }
         }
         out
@@ -540,7 +564,19 @@ impl Chat {
 
     pub fn set_detail(&mut self, detail: CommunityDetail) {
         for u in &detail.users {
-            self.users.insert(u.id.clone(), u.clone());
+            self.users.insert(u.id.clone(), u.as_root());
+        }
+        let personas: HashMap<UserId, User> = detail
+            .users
+            .iter()
+            .filter(|u| u.persona.is_some())
+            .map(|u| (u.id.clone(), u.clone()))
+            .collect();
+        if personas.is_empty() {
+            self.persona_users.remove(&detail.community.id);
+        } else {
+            self.persona_users
+                .insert(detail.community.id.clone(), personas);
         }
         // Unread counters are local state once loaded; keep them across refreshes.
         let old = self.details.get(&detail.community.id);
@@ -574,14 +610,14 @@ impl Chat {
 
     pub fn set_dms(&mut self, dms: Vec<DmChannel>) {
         for u in dms.iter().flat_map(|d| d.participants.iter()) {
-            self.users.insert(u.id.clone(), u.clone());
+            self.users.insert(u.id.clone(), u.as_root());
         }
         self.dms = dms;
     }
 
     pub fn add_dm(&mut self, dm: DmChannel) {
         for u in &dm.participants {
-            self.users.insert(u.id.clone(), u.clone());
+            self.users.insert(u.id.clone(), u.as_root());
         }
         if !self.dms.iter().any(|d| d.id == dm.id) {
             self.dms.insert(0, dm);
@@ -669,7 +705,7 @@ impl Chat {
 
     /// Message text for editing: `<@fid>` shown as `@Name`.
     pub fn mention_text(&self, content: &str) -> String {
-        richtext::to_display(content, |u| self.users.get(u).map(|x| x.name.clone()))
+        richtext::to_display(content, |u| self.user(u).map(|x| x.name.clone()))
     }
 
     /// Turns what was typed into the text to send and who it mentions.
@@ -679,13 +715,22 @@ impl Chat {
 
     // -- lookups --
 
+    /// The user as shown where the user is looking: a member who presents a persona in the
+    /// community in view (or the participant of the DM in view) appears as it.
     pub fn user(&self, id: &UserId) -> Option<&User> {
-        self.users.get(id)
+        let scoped = match &self.nav {
+            Nav::Channel(g, _) => self.persona_users.get(g).and_then(|m| m.get(id)),
+            Nav::Dm(c) => self
+                .dm(c)
+                .and_then(|d| d.participants.iter().find(|u| &u.id == id))
+                .filter(|u| u.persona.is_some()),
+            Nav::Home => None,
+        };
+        scoped.or_else(|| self.users.get(id))
     }
 
     pub fn user_name(&self, id: &UserId) -> String {
-        self.users
-            .get(id)
+        self.user(id)
             .map_or_else(|| "Unknown user".to_owned(), |u| u.name.clone())
     }
 
