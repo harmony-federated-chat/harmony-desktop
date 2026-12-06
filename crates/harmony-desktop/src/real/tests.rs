@@ -1430,7 +1430,7 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     // Assign roles to Bob and see them on the profile and in the member list.
     alice
         .backend
-        .set_member_roles(club.id.clone(), bob_user.clone(), vec!std::slice::from_ref(&helpers))
+        .set_member_roles(club.id.clone(), bob_user.clone(), vec![helpers.clone()])
         .await
         .unwrap();
     let view = alice
