@@ -56,7 +56,12 @@ pub const GROUPS: &[PermGroup] = &[
     PermGroup {
         title: "Channels and messages",
         perms: &[
-            p(0, "View channels", "See channels and read what is posted.", false),
+            p(
+                0,
+                "View channels",
+                "See channels and read what is posted.",
+                false,
+            ),
             p(1, "Send messages", "Write messages.", false),
             p(
                 2,
@@ -64,9 +69,19 @@ pub const GROUPS: &[PermGroup] = &[
                 "Read what was posted before they joined.",
                 false,
             ),
-            p(3, "Add reactions", "Start new reactions with an emoji.", false),
+            p(
+                3,
+                "Add reactions",
+                "Start new reactions with an emoji.",
+                false,
+            ),
             p(4, "Attach files", "Upload files and pictures.", false),
-            p(5, "Embed links", "Show link previews in their messages.", false),
+            p(
+                5,
+                "Embed links",
+                "Show link previews in their messages.",
+                false,
+            ),
             p(
                 6,
                 "Mention everyone",
@@ -80,8 +95,18 @@ pub const GROUPS: &[PermGroup] = &[
         perms: &[
             p(10, "Create invites", "Make invite links.", false),
             p(14, "Change nickname", "Change their own nickname.", false),
-            p(15, "Manage nicknames", "Change other people's nicknames.", false),
-            p(12, "Kick members", "Remove people. They can join again.", true),
+            p(
+                15,
+                "Manage nicknames",
+                "Change other people's nicknames.",
+                false,
+            ),
+            p(
+                12,
+                "Kick members",
+                "Remove people. They can join again.",
+                true,
+            ),
             p(13, "Ban members", "Remove people for good.", true),
         ],
     },
@@ -101,7 +126,12 @@ pub const GROUPS: &[PermGroup] = &[
     PermGroup {
         title: "The community",
         perms: &[
-            p(8, "Manage channels", "Create, edit, order and delete channels.", false),
+            p(
+                8,
+                "Manage channels",
+                "Create, edit, order and delete channels.",
+                false,
+            ),
             p(
                 9,
                 "Manage roles",
@@ -239,7 +269,11 @@ pub struct RolesTab {
 
 impl RolesTab {
     fn new(set: RoleSet) -> Self {
-        let selected = set.roles.iter().find(|r| set.can_edit(r)).map(|r| r.id.clone());
+        let selected = set
+            .roles
+            .iter()
+            .find(|r| set.can_edit(r))
+            .map(|r| r.id.clone());
         Self {
             set,
             selected,
@@ -367,10 +401,8 @@ impl App {
                         if t.selected.as_ref().is_none_or(|id| set.get(id).is_none()) {
                             t.selected = RolesTab::new(set.clone()).selected;
                         }
-                        t.confirm_delete = t
-                            .confirm_delete
-                            .take()
-                            .filter(|id| set.get(id).is_some());
+                        t.confirm_delete =
+                            t.confirm_delete.take().filter(|id| set.get(id).is_some());
                         t.set = set;
                         t
                     }
@@ -522,7 +554,10 @@ impl App {
                 let Some(t) = &m.roles else {
                     return Task::none();
                 };
-                let Some(id) = t.confirm_delete.clone().filter(|id| t.selected.as_ref() == Some(id))
+                let Some(id) = t
+                    .confirm_delete
+                    .clone()
+                    .filter(|id| t.selected.as_ref() == Some(id))
                 else {
                     return Task::none();
                 };
@@ -599,8 +634,7 @@ impl App {
                             .map(|r| r.id.clone())
                             .collect();
                         let highest = view.roles.iter().map(|r| r.rank).max().unwrap_or(0);
-                        state.locked =
-                            !set.owner && i64::from(highest) >= i64::from(set.position);
+                        state.locked = !set.owner && i64::from(highest) >= i64::from(set.position);
                         state.note = if state.locked {
                             Some(
                                 "Their highest role is at or above yours, so you can't change their roles."
@@ -647,7 +681,9 @@ impl App {
                 state.note = None;
                 let who = user.clone();
                 return self.call(
-                    move |b| Box::pin(async move { b.set_member_roles(community, user, roles).await }),
+                    move |b| {
+                        Box::pin(async move { b.set_member_roles(community, user, roles).await })
+                    },
                     move |r| Msg::MemberRoles(MemberRolesMsg::Saved(who.clone(), r)),
                 );
             }
@@ -787,12 +823,20 @@ mod tests {
             s.moved(&rid("fans"), false),
             Some(vec![(rid("fans"), 1), (rid("new"), 2)])
         );
-        assert_eq!(s.moved(&rid("new"), false), None, "nothing below but @everyone");
+        assert_eq!(
+            s.moved(&rid("new"), false),
+            None,
+            "nothing below but @everyone"
+        );
         assert_eq!(
             s.moved(&rid("new"), true),
             Some(vec![(rid("new"), 2), (rid("fans"), 1)])
         );
-        assert_eq!(s.moved(&rid("fans"), true), None, "Mods is the user's own role");
+        assert_eq!(
+            s.moved(&rid("fans"), true),
+            None,
+            "Mods is the user's own role"
+        );
         assert_eq!(s.moved(&rid("admin"), false), None, "above the user");
         assert_eq!(s.moved(&rid("g"), true), None);
         assert_eq!(s.moved(&rid("missing"), true), None);
@@ -813,7 +857,10 @@ mod tests {
         d = RoleDraft::of(&r);
         d.color = "nope".into();
         assert!(d.patch().is_err());
-        assert!(d.differs(&r), "a bad colour is a change to fix, not to hide");
+        assert!(
+            d.differs(&r),
+            "a bad colour is a change to fix, not to hide"
+        );
         d.color = "#010203".into();
         assert!(!d.differs(&r), "the same colour typed again is no change");
         d.permissions |= BAN;

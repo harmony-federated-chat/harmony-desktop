@@ -1350,8 +1350,23 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     // The owner starts with @everyone and sees all of it.
     let set = alice.backend.roles(club.id.clone()).await.unwrap();
     assert!(set.owner && set.roles.len() == 1 && set.is_everyone(&set.roles[0]));
-    assert!(alice.backend.community_detail(club.id.clone()).await.unwrap().perms.manage_roles);
-    assert!(!bob.backend.community_detail(club.id.clone()).await.unwrap().perms.manage_roles);
+    assert!(
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .perms
+            .manage_roles
+    );
+    assert!(
+        !bob.backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .perms
+            .manage_roles
+    );
 
     // Make two roles; the newer one sits at the bottom.
     let helpers = alice
@@ -1378,7 +1393,10 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     assert_eq!(names, ["Helpers", "Mods", "@everyone"], "{names:?}");
     let h = set.get(&helpers).unwrap();
     assert_eq!(h.permissions, SEND | MANAGE_MESSAGES);
-    assert_eq!((h.color, h.hoist, h.mentionable), (Some([255, 128, 0]), true, true));
+    assert_eq!(
+        (h.color, h.hoist, h.mentionable),
+        (Some([255, 128, 0]), true, true)
+    );
     // @everyone's name stays, its permissions can change.
     let everyone = RoleId::new(club.id.0.clone());
     alice
@@ -1387,7 +1405,14 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .await
         .unwrap();
     assert_eq!(
-        alice.backend.roles(club.id.clone()).await.unwrap().get(&everyone).unwrap().permissions,
+        alice
+            .backend
+            .roles(club.id.clone())
+            .await
+            .unwrap()
+            .get(&everyone)
+            .unwrap()
+            .permissions,
         SEND
     );
 
@@ -1423,9 +1448,18 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         view.roles.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
         [helpers.clone()]
     );
-    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     assert_eq!(
-        detail.members.iter().find(|m| m.user == bob_id).unwrap().roles,
+        detail
+            .members
+            .iter()
+            .find(|m| m.user == bob_id)
+            .unwrap()
+            .roles,
         [helpers.clone()]
     );
 
@@ -1437,7 +1471,11 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .unwrap();
     alice
         .backend
-        .save_role(club.id.clone(), boss.clone(), patch("Boss", SEND | MANAGE_ROLES))
+        .save_role(
+            club.id.clone(),
+            boss.clone(),
+            patch("Boss", SEND | MANAGE_ROLES),
+        )
         .await
         .unwrap();
     let top = alice.backend.roles(club.id.clone()).await.unwrap();
@@ -1445,19 +1483,30 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     let mut set = top;
     for _ in 0..2 {
         let step = set.moved(&boss, true).unwrap();
-        alice.backend.move_roles(club.id.clone(), step).await.unwrap();
+        alice
+            .backend
+            .move_roles(club.id.clone(), step)
+            .await
+            .unwrap();
         set = alice.backend.roles(club.id.clone()).await.unwrap();
     }
     assert_eq!(set.roles[0].id, boss);
     alice
         .backend
-        .set_member_roles(club.id.clone(), bob_id.clone(), vec![boss.clone(), helpers.clone()])
+        .set_member_roles(
+            club.id.clone(),
+            bob_id.clone(),
+            vec![boss.clone(), helpers.clone()],
+        )
         .await
         .unwrap();
     let bset = bob.backend.roles(club.id.clone()).await.unwrap();
     assert!(!bset.owner && bset.position == set.get(&boss).unwrap().position);
     assert!(bset.can_edit(bset.get(&helpers).unwrap()));
-    assert!(!bset.can_edit(bset.get(&boss).unwrap()), "their own highest role");
+    assert!(
+        !bset.can_edit(bset.get(&boss).unwrap()),
+        "their own highest role"
+    );
     assert!(!bset.can_grant(BAN));
     // The host refuses what the UI greys out: the manager's own role, and permissions they lack.
     assert!(
@@ -1468,7 +1517,11 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     );
     assert!(
         bob.backend
-            .save_role(club.id.clone(), helpers.clone(), patch("Helpers", SEND | BAN))
+            .save_role(
+                club.id.clone(),
+                helpers.clone(),
+                patch("Helpers", SEND | BAN)
+            )
             .await
             .is_err()
     );
@@ -1486,11 +1539,26 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .delete_role(club.id.clone(), helpers.clone())
         .await
         .unwrap();
-    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     assert!(!detail.roles.iter().any(|r| r.id == helpers));
     assert_eq!(
-        detail.members.iter().find(|m| m.user == bob_id).unwrap().roles,
+        detail
+            .members
+            .iter()
+            .find(|m| m.user == bob_id)
+            .unwrap()
+            .roles,
         [boss.clone()]
     );
-    assert!(alice.backend.delete_role(club.id.clone(), everyone).await.is_err());
+    assert!(
+        alice
+            .backend
+            .delete_role(club.id.clone(), everyone)
+            .await
+            .is_err()
+    );
 }

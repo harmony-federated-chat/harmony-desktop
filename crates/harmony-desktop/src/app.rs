@@ -499,9 +499,12 @@ pub struct App {
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
     pub moderation: Option<crate::moderation::ModState>,
-    /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules`): open that tab of
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
     /// the first community once, for screenshots in a virtual display.
     demo_moderation: Option<crate::moderation::ModTab>,
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MEMBER_ROLES=<user id>`): open that member's profile
+    /// in the open community once, with the role checklist.
+    demo_member_roles: Option<UserId>,
     pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
@@ -579,8 +582,12 @@ impl App {
                     "reports" => Some(crate::moderation::ModTab::Reports),
                     "audit" => Some(crate::moderation::ModTab::Audit),
                     "rules" => Some(crate::moderation::ModTab::Rules),
+                    "roles" => Some(crate::moderation::ModTab::Roles),
                     _ => None,
                 }),
+            demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
+                .ok()
+                .map(UserId::new),
             approval: crate::approval::ApprovalUi::default(),
             show_members: true,
             accent: 0,
@@ -1671,6 +1678,21 @@ impl App {
             }
             Msg::Tick => {
                 self.now = now_ms();
+                if let Some(user) = self.demo_member_roles.clone() {
+                    match &self.dialog {
+                        Some(Dialog::Profile(p)) if p.view.is_some() => {
+                            self.demo_member_roles = None;
+                            return self.update_member_roles(crate::roles::MemberRolesMsg::Open);
+                        }
+                        None if self.chat.as_ref().is_some_and(|c| {
+                            matches!(c.nav, Nav::Channel(..)) && c.current_channel().is_some()
+                        }) =>
+                        {
+                            return self.update(Msg::OpenProfile(user));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(tab) = self.demo_moderation {
                     let first = self
                         .chat

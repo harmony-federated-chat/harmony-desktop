@@ -807,8 +807,7 @@ impl Backend for MockBackend {
             if set.is_everyone(info) && patch.name != info.name {
                 return err("@everyone can't be renamed.");
             }
-            s.role_extra
-                .insert(role.clone(), (bits, patch.mentionable));
+            s.role_extra.insert(role.clone(), (bits, patch.mentionable));
             if let Some(r) = s
                 .communities
                 .iter_mut()
@@ -868,17 +867,15 @@ impl Backend for MockBackend {
         })
     }
 
-    fn set_member_roles(
-        &self,
-        c: CommunityId,
-        user: UserId,
-        roles: Vec<RoleId>,
-    ) -> Fut<'_, ()> {
+    fn set_member_roles(&self, c: CommunityId, user: UserId, roles: Vec<RoleId>) -> Fut<'_, ()> {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
             let set = s.role_set(&c)?;
-            if roles.iter().any(|id| !set.get(id).is_some_and(|r| set.can_assign(r))) {
+            if roles
+                .iter()
+                .any(|id| !set.get(id).is_some_and(|r| set.can_assign(r)))
+            {
                 // Roles above the user stay as they were; only a change is refused.
                 let d = s.communities.iter().find(|d| d.community.id == c);
                 let had = d

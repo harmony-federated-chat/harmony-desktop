@@ -76,7 +76,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ModTab::Audit => audit(app, chat, m),
         ModTab::Rules => rules(m),
         ModTab::Channels => channels(chat, m),
-        ModTab::Roles => crate::view_roles::tab(chat, m),
+        ModTab::Roles => crate::view_roles::tab(app, m),
     };
     let mut content = Column::new().spacing(14);
     if let Some(n) = &m.notice {
