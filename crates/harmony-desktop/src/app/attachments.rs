@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Attachments and images: previews, saving, uploads and the image cache.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::Task;
+
+use crate::backend::{Attachment, BackendError};
+use crate::files::{self};
+use crate::images::{self};
+use crate::picker::{self, PickError};
+use crate::state::Effect;
+
+use super::*;
+
+impl App {
+    /// Uploads files for the message being written; the limits were checked by the caller for
+    /// picked files, and here for dropped ones.
+    pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            self.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                Msg::Uploaded,
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Turns state-machine effects into backend calls.
+    pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
+        Task::batch(effects.into_iter().map(|fx| match fx {
+            Effect::LoadMessages { channel, before } => {
+                let older = before.is_some();
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.load_messages(ch, before, PAGE_SIZE).await }),
+                    move |result| Msg::Page {
+                        channel: channel.clone(),
+                        older,
+                        result,
+                    },
+                )
+            }
+            Effect::CatchUp { channel } => {
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.load_messages(ch, None, PAGE_SIZE).await }),
+                    move |result| Msg::CaughtUp {
+                        channel: channel.clone(),
+                        result,
+                    },
+                )
+            }
+            Effect::LoadCommunity(id) => self.call(
+                move |b| Box::pin(async move { b.community_detail(id).await }),
+                |r| Msg::DetailLoaded(r, false),
+            ),
+            Effect::LoadDms => Task::batch([
+                self.call(
+                    |b| Box::pin(async move { b.list_dms().await }),
+                    Msg::DmsLoaded,
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.list_dm_requests().await }),
+                    Msg::RequestsLoaded,
+                ),
+            ]),
+            Effect::LoadReceipts { channel } => Task::batch([
+                self.call(
+                    {
+                        let channel = channel.clone();
+                        move |b| Box::pin(async move { b.load_read_receipts(channel).await })
+                    },
+                    move |r| Msg::ReceiptsLoaded(channel.clone(), r),
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.receipt_settings().await }),
+                    Msg::ReceiptSettingsLoaded,
+                ),
+            ]),
+            Effect::MarkRead { channel, up_to } => self.call(
+                move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
+                Msg::Ignored,
+            ),
+        }))
+    }
+
+    /// Starts fetching the images in the open channel that have no preview yet.
+    pub(super) fn fetch_previews(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let Some(tl) = chat.current_channel().and_then(|c| chat.timeline(c)) else {
+            return Task::none();
+        };
+        let wanted = self.files.start_previews(&tl.messages);
+        Task::batch(wanted.into_iter().map(|a| self.fetch_image(a)))
+    }
+
+    pub(super) fn fetch_image(&self, a: Attachment) -> Task<Msg> {
+        let id = a.id.clone();
+        self.call(
+            move |b| Box::pin(async move { b.download_attachment(a).await }),
+            move |r| Msg::PreviewLoaded(id.clone(), r),
+        )
+    }
+
+    /// Starts fetching the pictures in view that are not loaded yet.
+    pub(super) fn fetch_images(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let mut wanted = chat.wanted_images();
+        wanted.extend(self.profile_images());
+        if let Some(Dialog::Profile(page)) = &self.dialog
+            && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
+            && let Some(id) = chat.detail(g).and_then(|d| d.community.banner.clone())
+        {
+            let _ = v;
+            wanted.push((Some(g.clone()), id));
+        }
+        let mut tasks = vec![];
+        for (scope, id) in wanted {
+            if !self.images.request(&id) {
+                continue;
+            }
+            let backend = Arc::clone(&self.backend);
+            let key = id.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let bytes = backend.load_image(scope, id).await.map_err(|e| e.0)?;
+                    tokio::task::spawn_blocking(move || images::decode(&bytes))
+                        .await
+                        .map_err(|e| e.to_string())?
+                },
+                move |r| Msg::ImageLoaded(key.clone(), r),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
+    // like the inner `if` as a guard.
+    #[allow(clippy::collapsible_match)]
+    pub(super) fn update_attachments(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::ImageLoaded(id, result) => {
+                if let Err(e) = &result {
+                    eprintln!("harmony-desktop: picture {id} could not be loaded: {e}");
+                }
+                self.images.loaded(&id, result);
+            }
+
+            Msg::PreviewLoaded(id, result) => {
+                self.files.preview_done(&id, result.map_err(|e| e.0));
+            }
+            Msg::ViewImage(a) => {
+                let fetch = self.files.start_one(&a);
+                let task = if fetch {
+                    self.fetch_image(a.clone())
+                } else {
+                    Task::none()
+                };
+                self.dialog = Some(Dialog::Image(a));
+                return task;
+            }
+            Msg::SaveFile(a) => {
+                if self.files.begin_save(&a.id) {
+                    let picker = Arc::clone(&self.picker);
+                    let name = a.name.clone();
+                    return Task::perform(
+                        async move {
+                            picker::choose_save_path(&*picker, files::downloads_dir(), &name).await
+                        },
+                        move |r| Msg::SavePathChosen(a.clone(), r),
+                    );
+                }
+            }
+            Msg::SavePathChosen(a, chosen) => {
+                let id = a.id.clone();
+                let target = match chosen {
+                    Ok(Some(path)) => Some(path),
+                    Ok(None) => {
+                        // Cancelled: back to the Save button.
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                    // No portal: save into Downloads as before, and say why nothing opened.
+                    Err(PickError::Unavailable(why)) => {
+                        self.toast(format!("{why} Saving to the Downloads folder."));
+                        None
+                    }
+                    Err(e) => {
+                        self.toast(format!("Could not save the file: {e}"));
+                        self.files.cancel_save(&id);
+                        return Task::none();
+                    }
+                };
+                let name = a.name.clone();
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            let bytes = b.download_attachment(a).await?;
+                            match target {
+                                Some(path) => tokio::fs::write(&path, &bytes)
+                                    .await
+                                    .map(|()| path)
+                                    .map_err(|e| format!("Cannot save the file: {e}")),
+                                None => {
+                                    files::write_new(&files::downloads_dir(), &name, &bytes).await
+                                }
+                            }
+                            .map_err(BackendError)
+                        })
+                    },
+                    move |r| Msg::Saved(id.clone(), r),
+                );
+            }
+            Msg::Saved(id, result) => {
+                match &result {
+                    Ok(path) => self.toast(format!("Saved to {}", path.display())),
+                    Err(e) => self.toast(format!("Could not save the file: {e}")),
+                }
+                self.files.save_done(&id, result.map_err(|e| e.0));
+            }
+            Msg::OpenFile(path) => {
+                if let Err(e) = files::open_file(&path) {
+                    self.toast(e);
+                }
+            }
+            Msg::FileDropped(path) => {
+                if let Some(f) = self.picture_form() {
+                    // A picture dropped on the avatar or icon dialog is the choice.
+                    f.error = None;
+                    return Task::perform(
+                        async move { picker::load_image(path).await.map(Some) },
+                        Msg::ImagePicked,
+                    );
+                }
+                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    return self.attach_paths(vec![path]);
+                }
+            }
+            Msg::AttachPick => {
+                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    let picker = Arc::clone(&self.picker);
+                    let (attached, uploading) = (self.attachments.len(), self.uploading);
+                    return Task::perform(
+                        async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                        Msg::AttachPicked,
+                    );
+                }
+            }
+            Msg::AttachPicked(result) => match result {
+                Ok(picked) => {
+                    for problem in picked.problems {
+                        self.toast(problem);
+                    }
+                    return self.attach_paths(picked.accepted);
+                }
+                Err(e) => self.toast(e.to_string()),
+            },
+            Msg::Uploaded(r) => {
+                self.uploading = self.uploading.saturating_sub(1);
+                match r {
+                    Ok(a) => self.attachments.push(a),
+                    Err(e) => self.toast(format!("Upload failed: {e}")),
+                }
+            }
+            Msg::RemoveAttachment(i) => {
+                if i < self.attachments.len() {
+                    self.attachments.remove(i);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

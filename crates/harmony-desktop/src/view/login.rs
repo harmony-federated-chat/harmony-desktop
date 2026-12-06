@@ -1,0 +1,238 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The sign-in screen: server, invite and code flows.
+
+use iced::widget::{button, center, column, container, space, svg, text, text_input};
+use iced::{Alignment, Color, Length};
+
+use crate::app::{CodeStep, Login, Msg};
+use crate::theme::{self, ThemeMode};
+
+use super::*;
+
+/// The logo with the wordmark, in the colours of the theme in use.
+pub(super) fn lockup<'a>() -> El<'a> {
+    let art: &'static [u8] = match theme::mode() {
+        ThemeMode::Dark => include_bytes!("../../../../assets/brand/lockup.svg"),
+        ThemeMode::Light => include_bytes!("../../../../assets/brand/lockup-light.svg"),
+    };
+    svg(svg::Handle::from_memory(art)).width(240).into()
+}
+
+pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
+    let mut form = column![
+        lockup(),
+        text("Sign in to start chatting.").color(theme::t().text_muted),
+        space::vertical().height(8),
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
+    let mut sign_in = button(center(
+        text(if l.busy {
+            "Waiting for your browser..."
+        } else {
+            "Sign in"
+        })
+        .font(SEMI),
+    ))
+    .width(Length::Fill)
+    .height(42)
+    .style(theme::primary(accent));
+    if !l.busy {
+        sign_in = sign_in.on_press(Msg::SignIn);
+    }
+    if l.show_server {
+        form = form.push(
+            text_input("https://chat.example.org", &l.server)
+                .on_input(Msg::ServerInput)
+                .on_submit(Msg::SignIn)
+                .padding(10)
+                .style(theme::input(accent)),
+        );
+    }
+    form = form.push(sign_in);
+    form = form.push(
+        button(
+            text(if l.show_server {
+                "Use the default server"
+            } else {
+                "Use a different server"
+            })
+            .size(13),
+        )
+        .on_press(Msg::ToggleServerField)
+        .style(theme::flat(false, 6.0)),
+    );
+    if let Some(e) = &l.error {
+        form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
+    }
+    if l.busy {
+        form = form.push(muted(
+            "Finish signing in with your browser, then come back here.",
+        ));
+    }
+    form = form.push(crate::view_automation::other_device_button(l.busy));
+    form = form.push(login_invite(l, accent));
+    form = form.push(login_code(l, accent));
+    center(
+        container(form.spacing(12).width(340))
+            .padding(32)
+            .style(theme::card),
+    )
+    .into()
+}
+
+/// "Sign in with a code from another device": the code or link made in Settings → Account of a
+/// signed-in device. The browser opens the link first, then the user continues here.
+pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
+    let open = l.code_step != CodeStep::Closed;
+    let toggle = button(
+        text(if open {
+            "Hide the code box"
+        } else {
+            "Sign in with a code from another device"
+        })
+        .size(13),
+    )
+    .on_press(Msg::LoginCodeToggle)
+    .style(theme::flat(open, 6.0));
+    let mut col = column![toggle].spacing(10).align_x(Alignment::Center);
+    if !open {
+        return col.into();
+    }
+    col = col.push(muted(
+        "On a device where you are signed in, open Settings, Account, Add another device, and show the code. Enter the code or paste the link here.",
+    ));
+    let mut field = text_input("Code or https://.../lc/...", &l.code_input)
+        .padding(10)
+        .style(theme::input(accent));
+    if l.code_step != CodeStep::Opening {
+        field = field
+            .on_input(Msg::LoginCodeInput)
+            .on_submit(Msg::LoginCodeOpen);
+    }
+    col = col.push(field);
+    if l.code_step == CodeStep::Opened {
+        col = col.push(muted(
+            "Your browser opened the link. When it shows you are signed in, press Continue.",
+        ));
+        let mut go = button(center(
+            text(if l.busy {
+                "Waiting for your browser..."
+            } else {
+                "Continue"
+            })
+            .font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::primary(accent));
+        if !l.busy {
+            go = go.on_press(Msg::LoginCodeContinue);
+        }
+        col = col.push(go);
+    } else {
+        let mut open_link = button(center(
+            text(if l.code_step == CodeStep::Opening {
+                "Opening..."
+            } else {
+                "Open the sign-in link"
+            })
+            .font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::secondary);
+        if l.code_step == CodeStep::Entering && !l.code_input.trim().is_empty() {
+            open_link = open_link.on_press(Msg::LoginCodeOpen);
+        }
+        col = col.push(open_link);
+    }
+    col.into()
+}
+
+/// "Join with an invite" below the sign-in button: paste a link, see what it is for, then
+/// sign in (and join), or create an account first where the server allows it.
+pub(super) fn login_invite(l: &Login, accent: Color) -> El<'_> {
+    let toggle = button(
+        text(if l.invite_open {
+            "Hide the invite"
+        } else {
+            "Join with an invite"
+        })
+        .size(13),
+    )
+    .on_press(Msg::LoginInviteToggle)
+    .style(theme::flat(l.invite_open, 6.0));
+    let mut col = column![toggle].spacing(10).align_x(Alignment::Center);
+    if !l.invite_open {
+        return col.into();
+    }
+    col = col.push(muted("Paste an invite link or code."));
+    col = col.push(
+        text_input("https://chat.example.org/invite/...", &l.invite_input)
+            .on_input(Msg::LoginInviteInput)
+            .on_submit(Msg::LoginInviteCheck)
+            .padding(10)
+            .style(theme::input(accent)),
+    );
+    let Some(info) = &l.invite else {
+        let mut check = button(center(
+            text(if l.invite_busy {
+                "Looking..."
+            } else {
+                "Look at the invite"
+            })
+            .font(SEMI),
+        ))
+        .width(Length::Fill)
+        .height(38)
+        .style(theme::secondary);
+        if !l.invite_busy && !l.invite_input.trim().is_empty() {
+            check = check.on_press(Msg::LoginInviteCheck);
+        }
+        return col.push(check).into();
+    };
+    col = col.push(
+        container(
+            column![
+                text(if info.dm { "Chat with" } else { "Join" })
+                    .size(12)
+                    .color(theme::t().text_muted),
+                text(info.title.as_str()).size(18).font(BOLD),
+                muted(info.detail.as_str()),
+            ]
+            .spacing(2),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::chip),
+    );
+    if info.signup_available {
+        col = col
+            .push(
+                button(center(text("Create an account").font(SEMI)))
+                    .width(Length::Fill)
+                    .height(38)
+                    .on_press(Msg::LoginInviteSignup)
+                    .style(theme::secondary),
+            )
+            .push(muted(
+                "No account on this server yet? Create one in your browser first.",
+            ));
+    }
+    if let Some(note) = &l.note {
+        col = col.push(text(note.as_str()).size(13));
+    }
+    if !l.busy {
+        col = col.push(
+            button(center(text("Sign in and join").font(SEMI)))
+                .width(Length::Fill)
+                .height(42)
+                .on_press(Msg::SignIn)
+                .style(theme::primary(accent)),
+        );
+    }
+    col.into()
+}

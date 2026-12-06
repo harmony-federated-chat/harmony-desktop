@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The server rail: folders, dragging, the context menu and saving the layout.
+
+use iced::Task;
+use iced::widget::operation;
+
+use crate::rail::RailItem;
+
+use super::*;
+
+impl App {
+    /// Saves the arrangement of the rail; one save at a time.
+    pub(super) fn save_rail(&mut self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        if self.rail_saving {
+            self.rail_dirty = true;
+            return Task::none();
+        }
+        self.rail_saving = true;
+        let layout = chat.rail.layout();
+        self.call(
+            move |b| Box::pin(async move { b.save_rail(layout).await }),
+            Msg::RailSaved,
+        )
+    }
+
+    pub(super) fn rail_action(&mut self, action: RailAction) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        let changed = match action {
+            RailAction::NewFolder(c) => chat.rail.new_folder(&c).is_some(),
+            RailAction::AddTo(c, f) => chat.rail.add_to_folder(&c, &f, None),
+            RailAction::RemoveFromFolder(c) => chat.rail.remove_from_folder(&c),
+            RailAction::Move(item, delta) => chat.rail.move_item(&item, delta),
+            RailAction::Color(f, color) => chat.rail.recolor(&f, color),
+            RailAction::Dissolve(f) => chat.rail.dissolve(&f),
+            RailAction::Rename(f) => {
+                let name = chat.rail.folder(&f).and_then(|f| f.name.clone());
+                self.dialog = Some(Dialog::FolderName(
+                    f,
+                    Form {
+                        a: name.unwrap_or_default(),
+                        ..Form::default()
+                    },
+                ));
+                return operation::focus("dialog-input");
+            }
+        };
+        if changed {
+            return self.save_rail();
+        }
+        Task::none()
+    }
+
+    pub(super) fn update_rail(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::RailPress(item) => {
+                self.rail_menu = None;
+                self.drag_over = None;
+                self.drag = Some(item);
+            }
+            Msg::RailEnter(item) => {
+                if self.drag.is_some() {
+                    self.drag_over = Some(item);
+                }
+            }
+            Msg::RailRelease(item) => {
+                self.drag_over = None;
+                let Some(from) = self.drag.take() else {
+                    return Task::none();
+                };
+                if from == item {
+                    // No drag: a click.
+                    return match item {
+                        RailItem::Community(c) => self.update_msg(Msg::SelectCommunity(c)),
+                        RailItem::Folder(f) => {
+                            if let Some(chat) = &mut self.chat {
+                                chat.rail.toggle_open(&f);
+                            }
+                            Task::none()
+                        }
+                    };
+                }
+                let dropped = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|chat| chat.rail.drop_on(&from, &item));
+                if dropped {
+                    return self.save_rail();
+                }
+            }
+            Msg::RailReleaseEnd => {
+                self.drag_over = None;
+                let Some(from) = self.drag.take() else {
+                    return Task::none();
+                };
+                let dropped = self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|chat| chat.rail.drop_at_end(&from));
+                if dropped {
+                    return self.save_rail();
+                }
+            }
+            Msg::RailCancelDrag => {
+                self.drag = None;
+                self.drag_over = None;
+            }
+            Msg::RailMenu(item, y) => {
+                self.drag = None;
+                self.drag_over = None;
+                self.rail_menu = Some(RailMenuState { item, y });
+            }
+            Msg::CloseRailMenu => self.rail_menu = None,
+            Msg::RailAction(action) => {
+                self.rail_menu = None;
+                return self.rail_action(action);
+            }
+            Msg::RailLoaded(Ok(layout)) => {
+                if let Some(chat) = &mut self.chat {
+                    if !self.rail_saving {
+                        chat.set_rail_layout(layout);
+                    }
+                }
+            }
+            Msg::RailSaved(result) => {
+                self.rail_saving = false;
+                if let Err(e) = result {
+                    self.toast(format!("Could not save the folders: {e}"));
+                }
+                if std::mem::take(&mut self.rail_dirty) {
+                    return self.save_rail();
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
