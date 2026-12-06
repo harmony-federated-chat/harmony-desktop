@@ -96,7 +96,9 @@ pub fn expand_shortcodes(text: &str, emoji: &[CustomEmoji]) -> String {
     while i < chars.len() {
         // An existing token: copy up to its `>`.
         if chars[i] == '<'
-            && let Some(end) = chars[i..].iter().position(|&c| c == '>' || c.is_whitespace())
+            && let Some(end) = chars[i..]
+                .iter()
+                .position(|&c| c == '>' || c.is_whitespace())
             && chars[i + end] == '>'
         {
             out.extend(&chars[i..=i + end]);
@@ -104,7 +106,10 @@ pub fn expand_shortcodes(text: &str, emoji: &[CustomEmoji]) -> String {
             continue;
         }
         if chars[i] == ':' && (i == 0 || !chars[i - 1].is_alphanumeric()) {
-            let len = chars[i + 1..].iter().take_while(|&&c| is_name_char(c)).count();
+            let len = chars[i + 1..]
+                .iter()
+                .take_while(|&&c| is_name_char(c))
+                .count();
             let closes = chars.get(i + 1 + len) == Some(&':');
             if closes && (NAME_MIN..=NAME_MAX).contains(&len) {
                 let name: String = chars[i + 1..i + 1 + len].iter().collect();
@@ -160,7 +165,10 @@ pub fn emoji_label(emoji: &str) -> String {
 
 /// `(name, id)` of a `<:name:id>` token.
 pub fn parse_token(text: &str) -> Option<(&str, &str)> {
-    let (name, id) = text.strip_prefix("<:")?.strip_suffix('>')?.split_once(':')?;
+    let (name, id) = text
+        .strip_prefix("<:")?
+        .strip_suffix('>')?
+        .split_once(':')?;
     (!name.is_empty() && !id.is_empty() && !id.contains(':')).then_some((name, id))
 }
 
@@ -278,7 +286,10 @@ impl From<ExprMsg> for Msg {
 }
 
 /// The emoji and stickers of the community the moderation screen shows.
-fn open_expressions<'a>(app: &'a App, community: &CommunityId) -> Option<&'a crate::backend::Expressions> {
+fn open_expressions<'a>(
+    app: &'a App,
+    community: &CommunityId,
+) -> Option<&'a crate::backend::Expressions> {
     app.chat.as_ref()?.detail(community).map(|d| &d.expressions)
 }
 
@@ -294,7 +305,12 @@ impl App {
             && let Some(d) = chat.detail(g)
         {
             let scope = Some(g.clone());
-            out.extend(d.expressions.emoji.iter().map(|e| (scope.clone(), e.id.clone())));
+            out.extend(
+                d.expressions
+                    .emoji
+                    .iter()
+                    .map(|e| (scope.clone(), e.id.clone())),
+            );
             if let Some(t) = chat.timeline(c) {
                 out.extend(
                     t.messages
@@ -308,7 +324,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|p| p.tab == PickTab::Stickers)
             {
-                out.extend(d.expressions.stickers.iter().map(|s| (scope.clone(), s.id.clone())));
+                out.extend(
+                    d.expressions
+                        .stickers
+                        .iter()
+                        .map(|s| (scope.clone(), s.id.clone())),
+                );
             }
             if self.pins_open {
                 out.extend(
@@ -335,7 +356,11 @@ impl App {
         match msg {
             E::OpenPicker(target) => {
                 // The same button again closes it.
-                if self.emoji_picker.as_ref().is_some_and(|p| p.target == target) {
+                if self
+                    .emoji_picker
+                    .as_ref()
+                    .is_some_and(|p| p.target == target)
+                {
                     self.emoji_picker = None;
                     return Task::none();
                 }
@@ -369,9 +394,10 @@ impl App {
                         } else {
                             text
                         };
-                        self.composer.perform(text_editor::Action::Edit(
-                            text_editor::Edit::Paste(Arc::new(text)),
-                        ));
+                        self.composer
+                            .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                                Arc::new(text),
+                            )));
                         return operation::focus("composer");
                     }
                     PickTarget::React(id) => return self.update(Msg::React(id, text)),
@@ -382,7 +408,10 @@ impl App {
                 self.pins_open = !self.pins_open;
                 self.emoji_picker = None;
                 if self.pins_open
-                    && let Some(c) = self.chat.as_ref().and_then(|c| c.current_channel().cloned())
+                    && let Some(c) = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.current_channel().cloned())
                 {
                     return self.run_effects(vec![Effect::LoadPins(c)]);
                 }
@@ -480,16 +509,23 @@ impl App {
             E::ChoosePicture => {
                 t.notice = None;
                 let picker = Arc::clone(&self.picker);
-                let limit = if t.kind == Kind::Emoji { EMOJI_BYTES } else { STICKER_BYTES };
-                return Task::perform(
-                    async move { choose_picture(&*picker, limit).await },
-                    |r| ExprMsg::Chosen(r).into(),
-                );
+                let limit = if t.kind == Kind::Emoji {
+                    EMOJI_BYTES
+                } else {
+                    STICKER_BYTES
+                };
+                return Task::perform(async move { choose_picture(&*picker, limit).await }, |r| {
+                    ExprMsg::Chosen(r).into()
+                });
             }
             E::PathText(s) => t.path_text = s,
             E::UsePath => {
                 let path = PathBuf::from(t.path_text.trim());
-                let limit = if t.kind == Kind::Emoji { EMOJI_BYTES } else { STICKER_BYTES };
+                let limit = if t.kind == Kind::Emoji {
+                    EMOJI_BYTES
+                } else {
+                    STICKER_BYTES
+                };
                 return Task::perform(
                     async move { load_picture(path, limit).await.map(Some) },
                     |r| ExprMsg::Chosen(r).into(),
@@ -530,7 +566,9 @@ impl App {
                     return Task::none();
                 };
                 if t.description.chars().count() > DESCRIPTION_MAX {
-                    t.notice = Some(format!("A description is at most {DESCRIPTION_MAX} characters."));
+                    t.notice = Some(format!(
+                        "A description is at most {DESCRIPTION_MAX} characters."
+                    ));
                     return Task::none();
                 }
                 let (kind, description) = (t.kind, t.description.trim().to_owned());
@@ -547,7 +585,9 @@ impl App {
                 // The host says no too; this saves the upload.
                 if let Some((statics, animated, stickers)) = counts {
                     let full = match kind {
-                        Kind::Emoji => statics >= MAX_STATIC_EMOJI && animated >= MAX_ANIMATED_EMOJI,
+                        Kind::Emoji => {
+                            statics >= MAX_STATIC_EMOJI && animated >= MAX_ANIMATED_EMOJI
+                        }
                         Kind::Sticker => stickers >= MAX_STICKERS,
                     };
                     if full {
@@ -578,21 +618,19 @@ impl App {
             }
             E::StartEdit(id) => {
                 t.confirm_delete = None;
-                let found = open_expressions(self, &community).and_then(|e| match self
-                    .moderation
-                    .as_ref()
-                    .map(|m| m.expr.kind)
-                {
-                    Some(Kind::Emoji) => e.emoji.iter().find(|x| x.id == id).map(|x| Editing {
-                        id: id.clone(),
-                        name: x.name.clone(),
-                        description: String::new(),
-                    }),
-                    _ => e.stickers.iter().find(|x| x.id == id).map(|x| Editing {
-                        id: id.clone(),
-                        name: x.name.clone(),
-                        description: x.description.clone(),
-                    }),
+                let found = open_expressions(self, &community).and_then(|e| {
+                    match self.moderation.as_ref().map(|m| m.expr.kind) {
+                        Some(Kind::Emoji) => e.emoji.iter().find(|x| x.id == id).map(|x| Editing {
+                            id: id.clone(),
+                            name: x.name.clone(),
+                            description: String::new(),
+                        }),
+                        _ => e.stickers.iter().find(|x| x.id == id).map(|x| Editing {
+                            id: id.clone(),
+                            name: x.name.clone(),
+                            description: x.description.clone(),
+                        }),
+                    }
                 });
                 if let Some(m) = &mut self.moderation {
                     m.expr.editing = found;
@@ -652,8 +690,13 @@ impl App {
                     move |b| {
                         Box::pin(async move {
                             match kind {
-                                Kind::Emoji => b.delete_emoji(c, id).await.map(|()| "Deleted.".to_owned()),
-                                Kind::Sticker => b.delete_sticker(c, id).await.map(|()| "Deleted.".to_owned()),
+                                Kind::Emoji => {
+                                    b.delete_emoji(c, id).await.map(|()| "Deleted.".to_owned())
+                                }
+                                Kind::Sticker => b
+                                    .delete_sticker(c, id)
+                                    .await
+                                    .map(|()| "Deleted.".to_owned()),
                             }
                         })
                     },
@@ -706,15 +749,22 @@ impl App {
             }
             "expressions" => {
                 let c = self.chat.as_ref()?.current_community()?.clone();
-                return Some(self.update(Msg::Moderation(ModMsg::Open(c))).chain(
-                    Task::done(Msg::Moderation(ModMsg::Tab(ModTab::Expressions))),
-                ));
+                return Some(
+                    self.update(Msg::Moderation(ModMsg::Open(c)))
+                        .chain(Task::done(Msg::Moderation(ModMsg::Tab(
+                            ModTab::Expressions,
+                        )))),
+                );
             }
             _ => return None,
         };
         self.emoji_picker = Some(Picker {
             target,
-            tab: if name == "stickers" { PickTab::Stickers } else { PickTab::Emoji },
+            tab: if name == "stickers" {
+                PickTab::Stickers
+            } else {
+                PickTab::Emoji
+            },
             query: String::new(),
         });
         Some(Task::none())

@@ -36,7 +36,11 @@ pub fn expressions(emoji_list: &[sdk::CustomEmoji], stickers: &[sdk::Sticker]) -
 }
 
 /// Reads the picture of an emoji or sticker: PNG, GIF or WebP up to `limit` bytes.
-pub async fn read_picture(path: &Path, limit: usize, what: &str) -> Result<(Vec<u8>, &'static str)> {
+pub async fn read_picture(
+    path: &Path,
+    limit: usize,
+    what: &str,
+) -> Result<(Vec<u8>, &'static str)> {
     let name = path.display().to_string();
     let mime = mime_of(&name);
     if !matches!(mime, "image/png" | "image/gif" | "image/webp") {

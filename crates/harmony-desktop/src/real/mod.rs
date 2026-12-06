@@ -10,6 +10,7 @@ mod automation;
 mod expressions;
 #[cfg(test)]
 mod fedstack;
+#[cfg(test)]
 mod follow;
 mod invite;
 mod keychain;
@@ -1695,9 +1696,7 @@ impl Backend for RealBackend {
     }
 
     fn delete_emoji(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
-        Box::pin(async move {
-            sdk(self.live()?.client.delete_emoji(&community.0, &id).await)
-        })
+        Box::pin(async move { sdk(self.live()?.client.delete_emoji(&community.0, &id).await) })
     }
 
     fn create_sticker(
@@ -1739,9 +1738,7 @@ impl Backend for RealBackend {
     }
 
     fn delete_sticker(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
-        Box::pin(async move {
-            sdk(self.live()?.client.delete_sticker(&community.0, &id).await)
-        })
+        Box::pin(async move { sdk(self.live()?.client.delete_sticker(&community.0, &id).await) })
     }
 
     fn send_sticker(

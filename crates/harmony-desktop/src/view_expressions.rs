@@ -34,12 +34,16 @@ pub fn picture<'a>(app: &App, id: &str, label: &str, size: f32) -> El<'a> {
             .height(size)
             .content_fit(ContentFit::Contain)
             .into(),
-        None => container(text(label.to_owned()).size((size * 0.35).max(9.0)).color(theme::t().text_faint))
-            .width(size)
-            .height(size)
-            .center_x(size)
-            .center_y(size)
-            .into(),
+        None => container(
+            text(label.to_owned())
+                .size((size * 0.35).max(9.0))
+                .color(theme::t().text_faint),
+        )
+        .width(size)
+        .height(size)
+        .center_x(size)
+        .center_y(size)
+        .into(),
     }
 }
 
@@ -83,15 +87,15 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         );
     }
     let tabs = tabs
-    .push(space::horizontal())
-    .push(
-        button(text("x").size(12))
-            .padding([3, 8])
-            .on_press(msg(E::ClosePicker))
-            .style(theme::flat(false, 6.0)),
-    )
-    .spacing(4)
-    .align_y(Alignment::Center);
+        .push(space::horizontal())
+        .push(
+            button(text("x").size(12))
+                .padding([3, 8])
+                .on_press(msg(E::ClosePicker))
+                .style(theme::flat(false, 6.0)),
+        )
+        .spacing(4)
+        .align_y(Alignment::Center);
     let search = text_input(
         match p.tab {
             PickTab::Emoji => "Search emoji",
@@ -110,7 +114,7 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     };
     let card = container(column![tabs, search, body].spacing(8))
         .padding(10)
-        .width(CELL * COLUMNS as f32 + 52.0)
+        .width(CELL * 9.0 + 52.0)
         .style(theme::card);
     container(card)
         .width(Length::Fill)
@@ -137,12 +141,15 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
     let (custom, unicode): (Vec<&Pick>, Vec<&Pick>) =
         picks.iter().partition(|p| matches!(p, Pick::Custom(_)));
     if !custom.is_empty() {
-        col = col.push(section(chat.current_community().map_or("This community", |g| {
-            chat.communities
-                .iter()
-                .find(|c| &c.id == g)
-                .map_or("This community", |c| c.name.as_str())
-        })));
+        col = col.push(section(chat.current_community().map_or(
+            "This community",
+            |g| {
+                chat.communities
+                    .iter()
+                    .find(|c| &c.id == g)
+                    .map_or("This community", |c| c.name.as_str())
+            },
+        )));
         col = push_rows(app, col, &custom);
     }
     if !unicode.is_empty() {
@@ -158,9 +165,14 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
 }
 
 fn section<'a>(title: &str) -> El<'a> {
-    container(text(title.to_owned()).size(11).font(BOLD).color(theme::t().text_faint))
-        .padding([6, 4])
-        .into()
+    container(
+        text(title.to_owned())
+            .size(11)
+            .font(BOLD)
+            .color(theme::t().text_faint),
+    )
+    .padding([6, 4])
+    .into()
 }
 
 fn push_rows<'a>(app: &'a App, mut col: Column<'a, Msg>, picks: &[&Pick]) -> Column<'a, Msg> {
@@ -186,7 +198,9 @@ fn push_rows<'a>(app: &'a App, mut col: Column<'a, Msg>, picks: &[&Pick]) -> Col
             r = r.push(
                 tooltip(
                     b,
-                    container(text(tip).size(12)).padding([4, 8]).style(theme::card),
+                    container(text(tip).size(12))
+                        .padding([4, 8])
+                        .style(theme::card),
                     tooltip::Position::Top,
                 )
                 .gap(2),
@@ -233,7 +247,9 @@ fn sticker_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
             r = r.push(
                 tooltip(
                     b,
-                    container(text(tip).size(12)).padding([4, 8]).style(theme::card),
+                    container(text(tip).size(12))
+                        .padding([4, 8])
+                        .style(theme::card),
                     tooltip::Position::Top,
                 )
                 .gap(2),
@@ -272,7 +288,12 @@ pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> 
     button(
         row![
             text("\u{1F4CC}").font(EMOJI).size(12),
-            text(if n > 0 { format!("Pins {n}") } else { "Pins".to_owned() }).size(12)
+            text(if n > 0 {
+                format!("Pins {n}")
+            } else {
+                "Pins".to_owned()
+            })
+            .size(12)
         ]
         .spacing(4)
         .align_y(Alignment::Center),
@@ -420,7 +441,11 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         .as_ref()
         .and_then(|(p, _)| p.file_name())
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let limit = if emoji_kind { EMOJI_BYTES } else { STICKER_BYTES } / 1024;
+    let limit = if emoji_kind {
+        EMOJI_BYTES
+    } else {
+        STICKER_BYTES
+    } / 1024;
     let mut upload = Column::new().spacing(8).push(
         row![
             preview,
@@ -453,7 +478,11 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
     }
     upload = upload.push(
         text_input(
-            if emoji_kind { "Name, like party_parrot" } else { "Name, like wave" },
+            if emoji_kind {
+                "Name, like party_parrot"
+            } else {
+                "Name, like wave"
+            },
             &t.name,
         )
         .on_input(|s| msg(E::Name(s)))
@@ -512,7 +541,11 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
             list = list.push(entry(app, m, &s.id, &s.name, s.animated, &s.description));
         }
     }
-    let mut out = Column::new().spacing(16).push(head).push(kinds).push(upload);
+    let mut out = Column::new()
+        .spacing(16)
+        .push(head)
+        .push(kinds)
+        .push(upload);
     if let Some(n) = &t.notice {
         out = out.push(text(n.clone()).size(13).color(theme::t().text_muted));
     }
@@ -570,12 +603,22 @@ fn entry<'a>(
     if animated {
         r = r.push(muted("animated").size(11));
     }
-    r = r.push(button_small("Rename", Some(msg(E::StartEdit(id.to_owned())))));
+    r = r.push(button_small(
+        "Rename",
+        Some(msg(E::StartEdit(id.to_owned()))),
+    ));
     r = r.push(
-        button(text(if confirming { "Really delete?" } else { "Delete" }).size(13))
-            .padding([6, 12])
-            .on_press(msg(E::Delete(id.to_owned())))
-            .style(theme::danger),
+        button(
+            text(if confirming {
+                "Really delete?"
+            } else {
+                "Delete"
+            })
+            .size(13),
+        )
+        .padding([6, 12])
+        .on_press(msg(E::Delete(id.to_owned())))
+        .style(theme::danger),
     );
     container(r).padding(8).style(theme::card).into()
 }

@@ -1644,7 +1644,10 @@ fn a_sticker_goes_out_as_a_message_without_text() {
         tl.get(&MessageId::new("m9")).unwrap().sticker.as_deref(),
         Some("S1")
     );
-    assert_eq!(c.snippet_of(tl.get(&MessageId::new("m9")).unwrap()), "[sticker]");
+    assert_eq!(
+        c.snippet_of(tl.get(&MessageId::new("m9")).unwrap()),
+        "[sticker]"
+    );
 }
 
 #[test]
@@ -1689,13 +1692,23 @@ fn pins_follow_permissions_events_and_deleted_messages() {
 
 #[test]
 fn the_picker_lists_custom_emoji_first_and_searches_by_name() {
-    let custom = vec![party(), CustomEmoji { id: "E2".into(), name: "sad_cat".into(), animated: true }];
+    let custom = vec![
+        party(),
+        CustomEmoji {
+            id: "E2".into(),
+            name: "sad_cat".into(),
+            animated: true,
+        },
+    ];
     let all = crate::expressions::search_emoji("", &custom);
     assert!(matches!(&all[0], crate::expressions::Pick::Custom(e) if e.name == "party"));
     assert!(all.len() > 100, "the Unicode emoji follow");
     let cat = crate::expressions::search_emoji("cat", &custom);
     assert!(matches!(&cat[0], crate::expressions::Pick::Custom(e) if e.name == "sad_cat"));
-    assert!(cat.iter().any(|p| matches!(p, crate::expressions::Pick::Unicode(g, _) if *g == "🐱")));
+    assert!(
+        cat.iter()
+            .any(|p| matches!(p, crate::expressions::Pick::Unicode(g, _) if *g == "🐱"))
+    );
     assert!(crate::expressions::search_emoji("zzzzqx", &custom).is_empty());
     // Case and colons do not matter.
     assert_eq!(

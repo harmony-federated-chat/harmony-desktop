@@ -193,9 +193,13 @@ pub(super) fn composer<'a>(
     )
     .gap(4);
     col = col.push(
-        row![editor, crate::view_expressions::composer_button(app), attach]
-            .spacing(8)
-            .align_y(Alignment::End),
+        row![
+            editor,
+            crate::view_expressions::composer_button(app),
+            attach
+        ]
+        .spacing(8)
+        .align_y(Alignment::End),
     );
     let wait = chat.slow_remaining(channel, app.now);
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);

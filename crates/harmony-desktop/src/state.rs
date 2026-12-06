@@ -1552,7 +1552,10 @@ impl Chat {
 
     /// A custom emoji of the open community by id.
     pub fn custom_emoji(&self, id: &str) -> Option<&CustomEmoji> {
-        self.current_expressions()?.emoji.iter().find(|e| e.id == id)
+        self.current_expressions()?
+            .emoji
+            .iter()
+            .find(|e| e.id == id)
     }
 
     /// A sticker of the open community by id.

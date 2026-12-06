@@ -1524,7 +1524,11 @@ impl Backend for MockBackend {
             if d.expressions.emoji.iter().any(|e| e.name == name) {
                 return Err(BackendError("That name is already in use.".into()));
             }
-            let e = crate::backend::CustomEmoji { id, name, animated: false };
+            let e = crate::backend::CustomEmoji {
+                id,
+                name,
+                animated: false,
+            };
             d.expressions.emoji.push(e.clone());
             Ok(e)
         })
@@ -1533,7 +1537,10 @@ impl Backend for MockBackend {
     fn rename_emoji(&self, community: CommunityId, id: String, name: String) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
-            let d = s.communities.iter_mut().find(|d| d.community.id == community);
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community);
             if let Some(e) = d.and_then(|d| d.expressions.emoji.iter_mut().find(|e| e.id == id)) {
                 e.name = name;
             }
@@ -1544,7 +1551,11 @@ impl Backend for MockBackend {
     fn delete_emoji(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
-            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
                 d.expressions.emoji.retain(|e| e.id != id);
             }
             Ok(())
@@ -1568,7 +1579,12 @@ impl Backend for MockBackend {
                 .iter_mut()
                 .find(|d| d.community.id == community)
                 .ok_or_else(|| BackendError("Community not found".into()))?;
-            let st = crate::backend::Sticker { id, name, description, animated: false };
+            let st = crate::backend::Sticker {
+                id,
+                name,
+                description,
+                animated: false,
+            };
             d.expressions.stickers.push(st.clone());
             Ok(st)
         })
@@ -1583,8 +1599,12 @@ impl Backend for MockBackend {
     ) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
-            let d = s.communities.iter_mut().find(|d| d.community.id == community);
-            if let Some(x) = d.and_then(|d| d.expressions.stickers.iter_mut().find(|e| e.id == id)) {
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community);
+            if let Some(x) = d.and_then(|d| d.expressions.stickers.iter_mut().find(|e| e.id == id))
+            {
                 x.name = name;
                 x.description = description;
             }
@@ -1595,7 +1615,11 @@ impl Backend for MockBackend {
     fn delete_sticker(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
-            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
                 d.expressions.stickers.retain(|e| e.id != id);
             }
             Ok(())
@@ -1645,7 +1669,14 @@ impl Backend for MockBackend {
             let list = s.pins.entry(channel).or_default();
             list.retain(|p| p.message.id != id);
             if let (true, Some(message)) = (pinned, found) {
-                list.insert(0, crate::backend::Pin { message, pinned_by: me, pinned_at: now_ms() });
+                list.insert(
+                    0,
+                    crate::backend::Pin {
+                        message,
+                        pinned_by: me,
+                        pinned_at: now_ms(),
+                    },
+                );
             }
             Ok(())
         })
@@ -2610,13 +2641,35 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
     use crate::backend::{CustomEmoji, Pin, Sticker};
     if let Some(d) = s.communities.first_mut() {
         d.expressions.emoji = vec![
-            CustomEmoji { id: "emojiparty".into(), name: "party_parrot".into(), animated: true },
-            CustomEmoji { id: "emojicat".into(), name: "blob_cat".into(), animated: false },
-            CustomEmoji { id: "emojiship".into(), name: "ship_it".into(), animated: false },
+            CustomEmoji {
+                id: "emojiparty".into(),
+                name: "party_parrot".into(),
+                animated: true,
+            },
+            CustomEmoji {
+                id: "emojicat".into(),
+                name: "blob_cat".into(),
+                animated: false,
+            },
+            CustomEmoji {
+                id: "emojiship".into(),
+                name: "ship_it".into(),
+                animated: false,
+            },
         ];
         d.expressions.stickers = vec![
-            Sticker { id: "sticker-wave".into(), name: "wave".into(), description: "A friendly wave".into(), animated: false },
-            Sticker { id: "sticker-cheers".into(), name: "cheers".into(), description: "Raising a glass".into(), animated: false },
+            Sticker {
+                id: "sticker-wave".into(),
+                name: "wave".into(),
+                description: "A friendly wave".into(),
+                animated: false,
+            },
+            Sticker {
+                id: "sticker-cheers".into(),
+                name: "cheers".into(),
+                description: "Raising a glass".into(),
+                animated: false,
+            },
         ];
     }
     let mk = |i: usize, author: &str, content: &str| Message {
@@ -2632,12 +2685,20 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         delivery: Delivery::Sent,
         sticker: None,
     };
-    let mut a = mk(0, "u-ada", "Shipped it <:ship_it:emojiship> and the cat approves <:blob_cat:emojicat>, see the notes above");
+    let mut a = mk(
+        0,
+        "u-ada",
+        "Shipped it <:ship_it:emojiship> and the cat approves <:blob_cat:emojicat>, see the notes above",
+    );
     a.reactions = vec![Reaction {
         emoji: "<:party_parrot:emojiparty>".to_owned(),
         users: vec![UserId::new("u-bob"), UserId::new("u-grace")],
     }];
-    let b = mk(1, "u-bob", "<:party_parrot:emojiparty> <:party_parrot:emojiparty> <:blob_cat:emojicat>");
+    let b = mk(
+        1,
+        "u-bob",
+        "<:party_parrot:emojiparty> <:party_parrot:emojiparty> <:blob_cat:emojicat>",
+    );
     let mut c = mk(2, "u-grace", "");
     c.sticker = Some("sticker-wave".into());
     let pins = [&a, &c]

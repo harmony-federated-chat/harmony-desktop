@@ -1724,8 +1724,19 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
     alice.sign_in().await;
     bob.sign_in().await;
     let club = alice.backend.create_community("Club".into()).await.unwrap();
-    let channel = general(&alice.backend.community_detail(club.id.clone()).await.unwrap());
-    let link = alice.backend.create_invite(club.id.clone()).await.unwrap().code;
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
     bob.backend.accept_invite(link).await.unwrap();
 
     let dir = tempfile::tempdir().unwrap();
@@ -1733,7 +1744,11 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
     let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([200, 20, 20, 255]));
     img.save(&path).unwrap();
 
-    let a = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let a = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     assert!(a.perms.manage_expressions && a.perms.pin_messages);
     let b = bob.backend.community_detail(club.id.clone()).await.unwrap();
     assert!(!b.perms.manage_expressions && !b.perms.pin_messages);
@@ -1777,7 +1792,11 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
         .unwrap();
     let st = alice
         .backend
-        .send_sticker(channel.clone(), MessageId::new("local-2"), sticker.id.clone())
+        .send_sticker(
+            channel.clone(),
+            MessageId::new("local-2"),
+            sticker.id.clone(),
+        )
         .await
         .unwrap();
     assert_eq!(st.sticker.as_deref(), Some(sticker.id.as_str()));

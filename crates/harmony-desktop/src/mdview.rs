@@ -286,10 +286,7 @@ fn emoji_picture(ctx: &Ctx<'_>, id: &str, size: f32) -> El<'static> {
             .height(px)
             .content_fit(iced::ContentFit::Contain)
             .into(),
-        None => container(text("").size(size))
-            .width(px)
-            .height(px)
-            .into(),
+        None => container(text("").size(size)).width(px).height(px).into(),
     }
 }
 

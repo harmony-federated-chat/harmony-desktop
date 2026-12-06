@@ -492,6 +492,7 @@ pub struct Settings {
     pub security: Option<SecurityInfo>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct App {
     pub backend: Arc<dyn Backend>,
     pub(crate) picker: Arc<dyn FilePicker>,
@@ -865,8 +866,7 @@ impl App {
             Msg::Escape => {
                 if self.mention.is_some() {
                     self.mention = None;
-                } else if self.emoji_picker.take().is_some() {
-                } else if self.rail_menu.take().is_some() {
+                } else if self.emoji_picker.take().is_some() || self.rail_menu.take().is_some() {
                 } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.moderation.take().is_some() {

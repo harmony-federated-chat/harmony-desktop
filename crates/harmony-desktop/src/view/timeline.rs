@@ -4,8 +4,8 @@
 //! The main area: the channel header, the timeline and a message with its toolbar.
 
 use iced::widget::{
-    Column, Row, button, center, column, container, mouse_area, row, rule, scrollable,
-    space, stack, text, tooltip,
+    Column, Row, button, center, column, container, mouse_area, row, rule, scrollable, space,
+    stack, text, tooltip,
 };
 use iced::{Alignment, Color, Length, Padding};
 
@@ -606,8 +606,13 @@ pub(super) fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
 /// The small pin that marks a pinned message.
 fn pin_mark<'a>() -> El<'a> {
     tooltip(
-        text("\u{1F4CC}").font(EMOJI).size(11).color(theme::t().text_faint),
-        container(text("Pinned").size(12)).padding([4, 8]).style(theme::card),
+        text("\u{1F4CC}")
+            .font(EMOJI)
+            .size(11)
+            .color(theme::t().text_faint),
+        container(text("Pinned").size(12))
+            .padding([4, 8])
+            .style(theme::card),
         tooltip::Position::Top,
     )
     .gap(2)

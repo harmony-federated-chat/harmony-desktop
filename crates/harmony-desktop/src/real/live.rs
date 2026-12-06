@@ -929,7 +929,13 @@ impl Live {
             | E::RoleUpdated(sdk::Role { community_id, .. })
             | E::RoleDeleted { community_id, .. }
             | E::MemberJoined(sdk::Member { community_id, .. })
-            | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
+            | E::MemberRemoved { community_id, .. }
+            | E::EmojiCreated(sdk::CustomEmoji { community_id, .. })
+            | E::EmojiUpdated(sdk::CustomEmoji { community_id, .. })
+            | E::EmojiDeleted { community_id, .. }
+            | E::StickerCreated(sdk::Sticker { community_id, .. })
+            | E::StickerUpdated(sdk::Sticker { community_id, .. })
+            | E::StickerDeleted { community_id, .. } => self.community_of(Some(&community_id)),
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
             E::DmRequest(_) => vec![Event::DmRequestsChanged],
             E::ContinuityChanged { host, state } => vec![Event::HostStatus {
@@ -958,12 +964,6 @@ impl Live {
                 self.flag_incoming(&m).await;
                 vec![Event::MessageNew(self.ui_message(&m).await)]
             }
-            E::EmojiCreated(sdk::CustomEmoji { community_id, .. })
-            | E::EmojiUpdated(sdk::CustomEmoji { community_id, .. })
-            | E::EmojiDeleted { community_id, .. }
-            | E::StickerCreated(sdk::Sticker { community_id, .. })
-            | E::StickerUpdated(sdk::Sticker { community_id, .. })
-            | E::StickerDeleted { community_id, .. } => self.community_of(Some(&community_id)),
             E::PinAdded(sdk::PinRef { channel_id, .. }) | E::PinRemoved { channel_id, .. } => {
                 vec![Event::PinsChanged(ChannelId::new(channel_id))]
             }
