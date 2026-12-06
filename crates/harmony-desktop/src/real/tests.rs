@@ -1338,7 +1338,7 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .unwrap()
         .code;
     bob.backend.accept_invite(link).await.unwrap();
-    let bob_id = UserId::new(&bob_fid);
+    let bob_user = UserId::new(&bob_fid);
     let patch = |name: &str, permissions: u64| RolePatch {
         name: name.into(),
         color: Some([255, 128, 0]),
@@ -1374,7 +1374,7 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .create_role(club.id.clone(), "Helpers".into())
         .await
         .unwrap();
-    let mods = alice
+    alice
         .backend
         .create_role(club.id.clone(), "Mods".into())
         .await
@@ -1430,13 +1430,13 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
     // Assign roles to Bob and see them on the profile and in the member list.
     alice
         .backend
-        .set_member_roles(club.id.clone(), bob_id.clone(), vec![helpers.clone()])
+        .set_member_roles(club.id.clone(), bob_user.clone(), vec!std::slice::from_ref(&helpers))
         .await
         .unwrap();
     let view = alice
         .backend
         .profile_of(
-            bob_id.clone(),
+            bob_user.clone(),
             ProfileScope {
                 community: Some(club.id.clone()),
                 dm: None,
@@ -1446,7 +1446,7 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .unwrap();
     assert_eq!(
         view.roles.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
-        [helpers.clone()]
+        std::slice::from_ref(&helpers)
     );
     let detail = alice
         .backend
@@ -1457,10 +1457,10 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         detail
             .members
             .iter()
-            .find(|m| m.user == bob_id)
+            .find(|m| m.user == bob_user)
             .unwrap()
             .roles,
-        [helpers.clone()]
+        std::slice::from_ref(&helpers)
     );
 
     // A manager below the owner: Bob gets MANAGE_ROLES through a role that sits above Helpers.
@@ -1495,7 +1495,7 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         .backend
         .set_member_roles(
             club.id.clone(),
-            bob_id.clone(),
+            bob_user.clone(),
             vec![boss.clone(), helpers.clone()],
         )
         .await
@@ -1549,10 +1549,10 @@ async fn roles_are_made_edited_ordered_assigned_and_deleted_through_the_backend(
         detail
             .members
             .iter()
-            .find(|m| m.user == bob_id)
+            .find(|m| m.user == bob_user)
             .unwrap()
             .roles,
-        [boss.clone()]
+        std::slice::from_ref(&boss)
     );
     assert!(
         alice

@@ -1103,7 +1103,7 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     // Roles
-    /// The roles of a community with the user's place among them (needs MANAGE_ROLES).
+    /// The roles of a community with the user's place among them (needs `MANAGE_ROLES`).
     fn roles(&self, _community: CommunityId) -> Fut<'_, RoleSet> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

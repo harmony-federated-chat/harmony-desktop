@@ -351,6 +351,7 @@ pub enum MemberRolesMsg {
 
 /// Turns a draft edit on the selected role into the draft, or into nothing when it matches the
 /// saved role again. Roles the user may not touch, and a busy tab, take no edits.
+#[allow(clippy::many_single_char_names)]
 fn edit_draft(m: &mut ModState, f: impl FnOnce(&mut RoleDraft, &RoleSet, &RoleInfo)) {
     if m.busy {
         return;
@@ -386,6 +387,7 @@ impl App {
         Task::batch([reload, refresh])
     }
 
+    #[allow(clippy::many_single_char_names)]
     pub(crate) fn update_roles_tab(&mut self, msg: RolesMsg) -> Task<Msg> {
         use RolesMsg as R;
         let Some(m) = &mut self.moderation else {
@@ -695,9 +697,10 @@ impl App {
                     return Task::none();
                 };
                 state.busy = false;
-                match r {
-                    Err(e) => state.note = Some(e.0),
-                    Ok(()) => {
+                {
+                    if let Err(e) = r {
+                        state.note = Some(e.0);
+                    } else {
                         page.roles = None;
                         let scope = page.scope.clone();
                         let reload = self.call(
@@ -744,7 +747,7 @@ mod tests {
     }
 
     /// Admin (3), Mods (2), Fans (1) and `@everyone`; the user is a Mods member who holds
-    /// MANAGE_ROLES and SEND_MESSAGES.
+    /// `MANAGE_ROLES` and `SEND_MESSAGES`.
     fn set() -> RoleSet {
         RoleSet {
             community: crate::backend::CommunityId::new("g"),
