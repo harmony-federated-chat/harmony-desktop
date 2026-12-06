@@ -1161,6 +1161,32 @@ impl Backend for MockBackend {
         })
     }
 
+    /// Demo receipts: the other members stopped at different messages near the end.
+    fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let s = self.lock();
+            let all = s.messages.get(&channel).map_or(&[][..], Vec::as_slice);
+            let members: Vec<UserId> = s
+                .members_of(&channel)
+                .into_iter()
+                .filter(|u| *u != s.me.id)
+                .collect();
+            let mut out = Vec::new();
+            for (i, user) in members.into_iter().take(9).enumerate() {
+                // Most stopped at the second to last message, a few are further ahead or behind.
+                let back = [2, 1, 1, 1, 1, 1, 1, 0, 2][i];
+                if let Some(m) = all.len().checked_sub(back + 1).and_then(|k| all.get(k)) {
+                    out.push(crate::backend::ReadReceipt {
+                        user,
+                        up_to: m.id.clone(),
+                        at: Some(m.timestamp + 20_000 * (i64::try_from(i).unwrap_or(0) + 1)),
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn mark_read(&self, channel: ChannelId, _up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
@@ -1851,6 +1877,7 @@ fn demo_png(w: u32, h: u32, seed: u32) -> Vec<u8> {
 
 /// Messages that show what the app can render: emoji, a reaction with several people, a
 /// mention, an image and a file.
+#[allow(clippy::many_single_char_names)]
 fn showcase(s: &mut State, now: Millis) {
     let Some(ch) = s
         .communities
@@ -1907,7 +1934,24 @@ fn showcase(s: &mut State, now: Millis) {
         size: 48_213,
         mime: "application/pdf".to_owned(),
     }];
-    s.messages.entry(ch).or_default().extend([a, b, c]);
+    let parts = [
+        "# Release notes\n**Bold**, *italic*, __underline__, ~~strike~~, `inline code` and ||a spoiler||.",
+        "> Quoted by Ada: the **quote** has a bar",
+        "- first item\n  - nested item\n- second item\n1. one\n2. two",
+        "```rust\nfn main() {\n    println!(\"hello\"); // greeting\n}\n```",
+        "See [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389}",
+    ];
+    let mut notes = vec![];
+    for (i, t) in parts.iter().enumerate() {
+        let mut m = mk(3 + i, "u-bob", t);
+        m.timestamp += 5 * MIN + i as Millis * 1000;
+        notes.push(m);
+    }
+    let mut thanks = mk(9, "u-ada", "Nice, thanks for the notes!");
+    thanks.timestamp = notes[4].timestamp + MIN;
+    s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
+    s.messages.entry(ch.clone()).or_default().extend(notes);
+    s.messages.entry(ch).or_default().push(thanks);
 }
 
 /// Generates a few days of history for a channel, oldest first.

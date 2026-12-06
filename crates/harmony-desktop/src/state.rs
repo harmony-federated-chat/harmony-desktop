@@ -9,17 +9,20 @@ use std::collections::{HashMap, HashSet};
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, HostMode, Message, MessageId, MessagePage, Millis,
-    ModPerms, OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
+    ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef, Role,
+    User, UserId, is_placeholder,
 };
 use crate::rail::Rail;
+use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
 pub const GROUP_WINDOW_MS: Millis = 7 * 60_000;
-/// How long a "typing" notice stays visible without a refresh.
-pub const TYPING_TTL_MS: Millis = 6_000;
-/// Minimum gap between our own typing notices.
-pub const TYPING_SEND_INTERVAL_MS: Millis = 3_000;
+/// How long a "typing" notice stays visible without a refresh (valid 8 s, chat spec §2.10).
+pub const TYPING_TTL_MS: Millis = 8_000;
+/// Minimum gap between our own typing notices. The host allows one per 5 s per channel (chat spec
+/// §7); the extra half second keeps network jitter from tripping that limit.
+pub const TYPING_SEND_INTERVAL_MS: Millis = 5_500;
 const DAY_MS: Millis = 86_400_000;
 
 // ---- dates ----
@@ -371,6 +374,10 @@ pub enum Effect {
         channel: ChannelId,
         up_to: MessageId,
     },
+    /// Ask the host where the others stopped reading (read receipts).
+    LoadReceipts {
+        channel: ChannelId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -400,6 +407,7 @@ pub struct Chat {
     last_channel: HashMap<CommunityId, ChannelId>,
     collapsed: HashSet<CategoryId>,
     typing: Typing,
+    pub receipts: Receipts,
     last_typing_sent: Option<Millis>,
     next_local: u64,
     /// Hosts that limit this account because its home server cannot be reached.
@@ -424,6 +432,7 @@ impl Chat {
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             typing: Typing::default(),
+            receipts: Receipts::new(),
             last_typing_sent: None,
             next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
@@ -866,6 +875,9 @@ impl Chat {
                 before: None,
             });
         }
+        fx.push(Effect::LoadReceipts {
+            channel: channel.clone(),
+        });
         fx
     }
 
@@ -941,7 +953,7 @@ impl Chat {
             Some(ReplyRef {
                 id: id.clone(),
                 author: m.author.clone(),
-                snippet: snippet(&m.content),
+                snippet: self.snippet(&m.content),
             })
         });
         let local = Message {
@@ -1036,6 +1048,33 @@ impl Chat {
             .toggle_reaction(id, emoji, &me)
     }
 
+    // -- read receipts --
+
+    /// What the host said about `channel` on open.
+    pub fn set_receipts(&mut self, channel: &ChannelId, list: Vec<ReadReceipt>) {
+        self.receipts.set(channel, list);
+    }
+
+    pub fn set_receipt_settings(&mut self, s: ReceiptSettings) {
+        self.receipts.set_settings(s);
+    }
+
+    /// The DM's own choice about sharing, if it has one.
+    pub fn receipt_choice(&self, channel: &ChannelId) -> Option<bool> {
+        self.receipts.choice(channel)
+    }
+
+    pub fn sends_receipts_in(&self, channel: &ChannelId) -> bool {
+        self.receipts.sends_in(channel)
+    }
+
+    /// The people to draw under each message of the open timeline of `channel`.
+    pub fn readers_under(&self, channel: &ChannelId) -> HashMap<MessageId, Vec<Reader>> {
+        self.timelines.get(channel).map_or_else(HashMap::new, |t| {
+            self.receipts.under(channel, &t.messages, &self.me.id)
+        })
+    }
+
     // -- typing --
 
     pub fn should_send_typing(&mut self, now: Millis) -> bool {
@@ -1103,6 +1142,15 @@ impl Chat {
             }
             Event::Typing { channel, user } => {
                 self.typing.seen.insert((channel, user), now);
+                vec![]
+            }
+            Event::ReadReceipt {
+                channel,
+                user,
+                up_to,
+                at,
+            } => {
+                self.receipts.apply(&channel, user, up_to, at);
                 vec![]
             }
             Event::PresenceChanged { user, presence } => {
@@ -1364,20 +1412,34 @@ impl Chat {
             .map(|r| r.color)
     }
 
+    /// A one-line preview of message text with the names of mentioned users.
+    pub fn snippet(&self, content: &str) -> String {
+        snippet_with(content, &|fid| {
+            self.users.get(&UserId::new(fid)).map(|u| u.name.clone())
+        })
+    }
+
     pub fn presence_of(&self, id: &UserId) -> Presence {
         self.users.get(id).map_or(Presence::Offline, |u| u.presence)
     }
 }
 
-/// One-line preview of a message for reply references.
+/// One-line preview of a message (reply references, the reply bar): the formatting is stripped
+/// (chat spec §2.9.6.6), spoilers are hidden and mentions show as `@fid`.
 pub fn snippet(content: &str) -> String {
-    let line = content.lines().next().unwrap_or("");
+    snippet_with(content, &|_| None)
+}
+
+/// Like [`snippet`], with the display names of mentioned users.
+pub fn snippet_with(content: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let plain = harmony_markdown::parse(content).to_plain_text_with(name_of);
+    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 80 {
         let mut s: String = line.chars().take(80).collect();
         s.push_str("...");
         s
     } else {
-        line.to_owned()
+        line
     }
 }
 

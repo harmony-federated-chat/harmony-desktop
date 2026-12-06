@@ -134,8 +134,18 @@ fn everyone_at(chars: &[char]) -> bool {
             .is_none_or(|c| !c.is_alphanumeric() && *c != '_')
 }
 
+/// Splits `text` into plain text and emoji only, in order. Used on the text runs of a parsed
+/// Markdown message, where mentions are already nodes of their own.
+pub fn split_emoji(text: &str) -> Vec<Token> {
+    tokenize_with(text, false)
+}
+
 /// Splits `text` into plain text, emoji and mentions, in order.
 pub fn tokenize(text: &str) -> Vec<Token> {
+    tokenize_with(text, true)
+}
+
+fn tokenize_with(text: &str, mentions: bool) -> Vec<Token> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = vec![];
     let mut plain = String::new();
@@ -152,11 +162,11 @@ pub fn tokenize(text: &str) -> Vec<Token> {
             flush(&mut plain, &mut out);
             out.push(Token::Emoji(rest[..n].iter().collect()));
             i += n;
-        } else if let Some((fid, n)) = mention_at(rest) {
+        } else if let Some((fid, n)) = mention_at(rest).filter(|_| mentions) {
             flush(&mut plain, &mut out);
             out.push(Token::Mention(UserId::new(fid)));
             i += n;
-        } else if everyone_at(rest) {
+        } else if mentions && everyone_at(rest) {
             flush(&mut plain, &mut out);
             out.push(Token::Everyone);
             i += "@everyone".len();
@@ -258,12 +268,18 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
     let mut by_len: Vec<&Mentionable> = members.iter().filter(|m| !m.name.is_empty()).collect();
     by_len.sort_by_key(|m| std::cmp::Reverse(m.name.chars().count()));
     let chars: Vec<char> = text.chars().collect();
+    // Code is literal (chat spec §2.9.6.3): no mentions are made inside it.
+    let code = harmony_markdown::code_ranges(text);
+    let in_code: Vec<bool> = text
+        .char_indices()
+        .map(|(at, _)| code.iter().any(|r| r.contains(&at)))
+        .collect();
     let mut out = Resolved::default();
     let mut i = 0;
     while i < chars.len() {
         let at_word_start =
             i == 0 || chars[i - 1].is_whitespace() || "([{\"'".contains(chars[i - 1]);
-        if chars[i] == '@' && at_word_start {
+        if chars[i] == '@' && at_word_start && !in_code[i] {
             if everyone_at(&chars[i..]) {
                 out.everyone = true;
                 out.text.push_str("@everyone");
@@ -312,25 +328,14 @@ pub fn to_display(text: &str, name_of: impl Fn(&UserId) -> Option<String>) -> St
 
 /// Whether `text` mentions `me` (by `<@fid>`, or `@everyone` when `everyone` counts).
 pub fn mentions_user(text: &str, me: &UserId) -> bool {
-    tokenize(text).iter().any(|t| match t {
-        Token::Mention(u) => u == me,
-        Token::Everyone => true,
-        _ => false,
-    })
+    let m = harmony_markdown::parse(text).mentions();
+    m.everyone || m.users.contains(&me.0)
 }
 
 /// The users and `@everyone` a text already mentions with `<@fid>`.
 pub fn mentions_in(text: &str) -> (Vec<UserId>, bool) {
-    let mut users = vec![];
-    let mut everyone = false;
-    for t in tokenize(text) {
-        match t {
-            Token::Mention(u) if !users.contains(&u) => users.push(u),
-            Token::Everyone => everyone = true,
-            _ => {}
-        }
-    }
-    (users, everyone)
+    let m = harmony_markdown::parse(text).mentions();
+    (m.users.into_iter().map(UserId::new).collect(), m.everyone)
 }
 
 #[cfg(test)]
@@ -447,6 +452,34 @@ mod tests {
         assert_eq!(s, ["Ada", "Adam Smith"]);
         assert_eq!(suggestions("", &p, 2).len(), 2);
         assert!(suggestions("zzz", &p, 5).is_empty());
+    }
+
+    #[test]
+    fn code_is_not_a_mention() {
+        let me = UserId::new("ada@x.org");
+        assert!(!mentions_user("`<@ada@x.org>`", &me));
+        assert!(!mentions_user("```\n@everyone\n```", &me));
+        assert_eq!(
+            mentions_in("a `<@b@x.org>` <@c@x.org>").0,
+            [UserId::new("c@x.org")]
+        );
+        let r = resolve("`@Ada` and @Ada\n```\n@Bob\n```\n@Bob", &people());
+        assert_eq!(
+            r.text,
+            "`@Ada` and <@ada@x.org>\n```\n@Bob\n```\n<@bob@x.org>"
+        );
+        assert_eq!(
+            r.users,
+            vec![UserId::new("ada@x.org"), UserId::new("bob@x.org")]
+        );
+    }
+
+    #[test]
+    fn split_emoji_leaves_mention_syntax_alone() {
+        assert_eq!(
+            split_emoji("<@a@x.org> 👍"),
+            vec![Token::Text("<@a@x.org> ".into()), Token::Emoji("👍".into())]
+        );
     }
 
     #[test]

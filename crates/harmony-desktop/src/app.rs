@@ -120,9 +120,19 @@ pub enum Msg {
     },
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
+    /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
+    ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
+    ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
+    SetReceipts(bool),
+    /// The DM's own choice: `None` follows the setting.
+    SetDmReceipts(ChannelId, Option<bool>),
+    /// Everyone who read up to this message, in a dialog.
+    ShowReaders(MessageId),
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
+    /// `HARMONY_DESKTOP_SCREENSHOT`: the window as an image (a test hook).
+    Shot(window::Screenshot),
     // composer and messages
     Composer(text_editor::Action),
     Submit,
@@ -133,6 +143,14 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// A test hook (`HARMONY_DESKTOP_SCREENSHOT`): the window as a picture.
+    Screenshot(iced::window::Screenshot),
+    /// A link in a message was clicked (only valid targets are opened).
+    OpenLink(String),
+    /// A spoiler (its number in the message) was clicked.
+    RevealSpoiler(MessageId, usize),
+    /// A formatting shortcut of the composer.
+    Format(crate::compose_keys::Fmt),
     /// The pointer left this message. Ignored if another message is hovered by now: moving up,
     /// the next message's enter arrives before this one's exit.
     Unhover(MessageId),
@@ -211,6 +229,8 @@ pub enum Msg {
     Escape,
     DismissToast,
     Ignored(Res<()>),
+    /// A typing notice was sent. Typing is best effort, so a failure shows no error.
+    TypingSent(Res<()>),
 }
 
 /// What the context menu of the rail can do.
@@ -264,6 +284,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Who read up to a message, with the times (read receipts).
+    Readers(MessageId),
     Create(Form),
     Join(Form),
     NewChannel(CommunityId, Form),
@@ -379,6 +401,9 @@ pub struct Settings {
 }
 
 pub struct App {
+    /// Test hook: where to save a screenshot of the window after a few seconds, and the ticks
+    /// so far. The app exits after saving it.
+    shot: Option<(PathBuf, u32)>,
     pub backend: Arc<dyn Backend>,
     picker: Arc<dyn FilePicker>,
     pub screen: Screen,
@@ -395,6 +420,8 @@ pub struct App {
     /// Reactions whose users are being fetched.
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
+    /// The spoilers the user clicked open: the message and the spoiler's number in it.
+    pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
@@ -452,6 +479,10 @@ impl App {
         let app = Self {
             backend: Arc::clone(&backend),
             picker,
+            shot: std::env::var("HARMONY_DESKTOP_SCREENSHOT")
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| (PathBuf::from(p), 0)),
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
@@ -465,6 +496,7 @@ impl App {
             mention: None,
             asking: std::collections::HashSet::new(),
             hovered: None,
+            revealed: std::collections::HashSet::new(),
             dialog: None,
             settings: None,
             account: crate::account::AccountState::default(),
@@ -621,6 +653,19 @@ impl App {
                 |b| Box::pin(async move { b.list_dms().await }),
                 Msg::DmsLoaded,
             ),
+            Effect::LoadReceipts { channel } => Task::batch([
+                self.call(
+                    {
+                        let channel = channel.clone();
+                        move |b| Box::pin(async move { b.load_read_receipts(channel).await })
+                    },
+                    move |r| Msg::ReceiptsLoaded(channel.clone(), r),
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.receipt_settings().await }),
+                    Msg::ReceiptSettingsLoaded,
+                ),
+            ]),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -1151,7 +1196,10 @@ impl App {
                     }
                 }
             }
-            Msg::RailLoaded(Err(_)) => {}
+            // Receipts are a nicety: a failure shows nothing.
+            Msg::RailLoaded(Err(_))
+            | Msg::ReceiptsLoaded(_, Err(_))
+            | Msg::ReceiptSettingsLoaded(Err(_)) => {}
             Msg::RailSaved(result) => {
                 self.rail_saving = false;
                 if let Err(e) = result {
@@ -1201,6 +1249,35 @@ impl App {
                 }
             }
             Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
+            Msg::ReceiptsLoaded(channel, Ok(list)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipts(&channel, list);
+                }
+            }
+            Msg::ReceiptSettingsLoaded(Ok(settings)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_receipt_settings(settings);
+                }
+            }
+            Msg::SetReceipts(send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.send = send;
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_receipts(send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::SetDmReceipts(channel, send) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.receipts.set_choice(&channel, send);
+                }
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_receipts(channel, send).await }),
+                    Msg::Ignored,
+                );
+            }
+            Msg::ShowReaders(id) => self.dialog = Some(Dialog::Readers(id)),
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {
@@ -1390,8 +1467,38 @@ impl App {
                     )));
                 return operation::focus("composer");
             }
+            Msg::Shot(shot) => {
+                if let Some((path, _)) = self.shot.take() {
+                    let ok = image::save_buffer(
+                        &path,
+                        &shot.rgba,
+                        shot.size.width,
+                        shot.size.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .is_ok();
+                    std::process::exit(i32::from(!ok));
+                }
+            }
             Msg::Tick => {
                 self.now = now_ms();
+                if let Some((_, ticks)) = &mut self.shot {
+                    *ticks += 1;
+                    let ticks = *ticks;
+                    if ticks == 2 && std::env::var_os("HARMONY_DESKTOP_SCREENSHOT_DM").is_some() {
+                        let dm = self
+                            .chat
+                            .as_ref()
+                            .and_then(|c| c.dms.first())
+                            .map(|d| d.id.clone());
+                        if let Some(dm) = dm {
+                            return self.update(Msg::Jump(Nav::Dm(dm)));
+                        }
+                    }
+                    if ticks == 5 {
+                        return window::latest().and_then(window::screenshot).map(Msg::Shot);
+                    }
+                }
                 if let Some(tab) = self.demo_moderation {
                     let first = self
                         .chat
@@ -1430,7 +1537,7 @@ impl App {
                             {
                                 return self.call(
                                     move |b| Box::pin(async move { b.send_typing(ch).await }),
-                                    Msg::Ignored,
+                                    Msg::TypingSent,
                                 );
                             }
                         }
@@ -1464,6 +1571,30 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::Screenshot(shot) => {
+                // Only asked for by the hook below, which names the file.
+                if let Some(path) = std::env::var_os("HARMONY_DESKTOP_SCREENSHOT") {
+                    let size = shot.size;
+                    if let Some(img) =
+                        image::RgbaImage::from_raw(size.width, size.height, shot.rgba.to_vec())
+                    {
+                        let _ = img.save(path);
+                    }
+                }
+                return iced::exit();
+            }
+            Msg::OpenLink(url) => {
+                if !harmony_markdown::is_valid_target(&url) {
+                    return Task::none();
+                }
+                if let Err(e) = files::open_url(&url) {
+                    self.toast(e);
+                }
+            }
+            Msg::RevealSpoiler(id, i) => {
+                self.revealed.insert((id, i));
+            }
+            Msg::Format(fmt) => crate::compose_keys::apply(&mut self.composer, fmt),
             Msg::Unhover(id) => unhover(&mut self.hovered, &id),
             Msg::Reply(id) => {
                 self.reply_to = Some(id);
@@ -1852,6 +1983,11 @@ impl App {
                 }
             }
             Msg::DismissToast => self.toast = None,
+            Msg::TypingSent(r) => {
+                if let Err(e) = r {
+                    eprintln!("typing notice not sent: {}", e.0);
+                }
+            }
             Msg::Ignored(r) => {
                 if let Err(e) = r {
                     self.toast(e.0);
@@ -2153,6 +2289,23 @@ impl App {
     }
 }
 
+/// A test hook: with `HARMONY_DESKTOP_SCREENSHOT=<file.png>` the window is saved as a picture after
+/// `HARMONY_DESKTOP_SCREENSHOT_DELAY_MS` (default 6000), then the app exits. Screenshots run in a
+/// virtual display, never on the user's session.
+pub fn screenshot_task() -> Task<Msg> {
+    if std::env::var_os("HARMONY_DESKTOP_SCREENSHOT").is_none() {
+        return Task::none();
+    }
+    let delay = std::env::var("HARMONY_DESKTOP_SCREENSHOT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6000);
+    Task::future(tokio::time::sleep(std::time::Duration::from_millis(delay)))
+        .then(|()| iced::window::latest())
+        .and_then(iced::window::screenshot)
+        .map(Msg::Screenshot)
+}
+
 pub fn initials(name: &str) -> String {
     let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
     let first = it.next();
@@ -2414,5 +2567,68 @@ mod hover_tests {
         assert_eq!(hovered, Some(b.clone()));
         unhover(&mut hovered, &b);
         assert_eq!(hovered, None);
+    }
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::*;
+    use crate::compose_keys::Fmt;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        )
+        .0
+    }
+
+    #[test]
+    fn a_failed_typing_notice_shows_no_error() {
+        let mut app = app();
+        let _ = app.update(Msg::TypingSent(Err(crate::backend::BackendError(
+            "rate limited".into(),
+        ))));
+        assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn clicking_a_spoiler_reveals_only_that_one() {
+        let mut app = app();
+        let _ = app.update(Msg::RevealSpoiler(MessageId::new("m1"), 1));
+        assert!(app.revealed.contains(&(MessageId::new("m1"), 1)));
+        assert!(!app.revealed.contains(&(MessageId::new("m1"), 0)));
+        assert!(!app.revealed.contains(&(MessageId::new("m2"), 1)));
+    }
+
+    #[test]
+    fn a_shortcut_wraps_the_selected_text() {
+        let mut app = app();
+        app.composer = text_editor::Content::with_text("say hello");
+        app.composer
+            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        for _ in 0..5 {
+            app.composer
+                .perform(text_editor::Action::Select(text_editor::Motion::Left));
+        }
+        let _ = app.update(Msg::Format(Fmt::Italic));
+        assert_eq!(app.composer.text().trim_end(), "say *hello*");
+    }
+
+    #[test]
+    fn links_to_other_schemes_are_never_opened() {
+        // The parser makes no link of them, and the handler double-checks.
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "/relative",
+            "mailto:a@b.c",
+        ] {
+            assert!(!harmony_markdown::is_valid_target(bad), "{bad}");
+            let mut app = app();
+            let _ = app.update(Msg::OpenLink(bad.to_owned()));
+            assert!(app.toast.is_none(), "{bad}");
+        }
     }
 }

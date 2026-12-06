@@ -1512,6 +1512,52 @@ impl Backend for RealBackend {
         })
     }
 
+    fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let list = sdk(self.live()?.client.read_positions(&channel.0, 200).await)?;
+            Ok(list
+                .into_iter()
+                .map(|p| crate::backend::ReadReceipt {
+                    user: UserId::new(p.fid),
+                    up_to: MessageId::new(p.last_read_id),
+                    at: p.read_at.and_then(|t| i64::try_from(t).ok()),
+                })
+                .collect())
+        })
+    }
+
+    fn receipt_settings(&self) -> Fut<'_, crate::backend::ReceiptSettings> {
+        Box::pin(async move {
+            let prefs = sdk(self.live()?.client.read_receipt_prefs().await)?;
+            Ok(crate::backend::ReceiptSettings {
+                send: prefs.send,
+                overrides: prefs
+                    .overrides
+                    .into_iter()
+                    .map(|(k, v)| (ChannelId::new(k), v))
+                    .collect(),
+            })
+        })
+    }
+
+    fn set_receipts(&self, send: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self.live()?.client.set_read_receipts(send).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_dm_receipts(&self, channel: ChannelId, send: Option<bool>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .set_dm_read_receipts(&channel.0, send)
+                .await)?;
+            Ok(())
+        })
+    }
+
     fn create_community(&self, name: String) -> Fut<'_, Community> {
         Box::pin(async move {
             let live = self.live()?;

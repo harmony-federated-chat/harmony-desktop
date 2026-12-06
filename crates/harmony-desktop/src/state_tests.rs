@@ -556,7 +556,16 @@ fn own_typing_is_throttled() {
     let mut c = chat();
     assert!(c.should_send_typing(T0));
     assert!(!c.should_send_typing(T0 + 1_000));
-    assert!(c.should_send_typing(T0 + 4_000));
+    // The host allows one typing notice per 5 s per channel (chat spec §7); stay clear of it.
+    assert!(!c.should_send_typing(T0 + 5_000));
+    assert!(c.should_send_typing(T0 + 5_500));
+}
+
+#[test]
+fn a_typing_notice_stays_visible_until_the_next_one_arrives() {
+    // Notices are valid 8 s (chat spec §2.10) and come every 5.5 s, so the indicator doesn't flicker.
+    const { assert!(TYPING_TTL_MS >= 8_000) };
+    const { assert!(TYPING_SEND_INTERVAL_MS + 2_000 <= TYPING_TTL_MS) };
 }
 
 #[test]
@@ -1094,4 +1103,179 @@ fn a_refused_send_sets_the_wait_the_host_named() {
     // Unrelated errors change nothing.
     c.note_refused(&ChannelId::new("c2"), "boom", T0);
     assert_eq!(c.slow_remaining(&ChannelId::new("c2"), T0), 0);
+}
+
+// ---- read receipts ----
+
+fn receipt(channel: &str, user: &str, up_to: Option<&str>) -> Event {
+    Event::ReadReceipt {
+        channel: ChannelId::new(channel),
+        user: uid(user),
+        up_to: up_to.map(MessageId::new),
+        at: up_to.map(|_| T0 + MIN),
+    }
+}
+
+/// c1 with messages m1 (ada), m2 (me), m3 (ada), m4 (bob).
+fn chat_with_messages() -> Chat {
+    let mut chat = chat();
+    open(&mut chat, "g1", "c1");
+    for (id, author) in [("m1", "ada"), ("m2", "me"), ("m3", "ada"), ("m4", "bob")] {
+        chat.on_event(Event::MessageNew(msg(id, author, T0)), T0);
+    }
+    chat
+}
+
+fn under(chat: &Chat, channel: &str) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<_> = chat
+        .readers_under(&ChannelId::new(channel))
+        .into_iter()
+        .map(|(m, rs)| (m.0, rs.into_iter().map(|r| r.user.0).collect::<Vec<_>>()))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn opening_a_channel_asks_for_its_read_receipts() {
+    let mut chat = chat();
+    let fx = chat.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("c1")
+    }));
+    let fx = chat.select_dm(&ChannelId::new("d1"));
+    assert!(fx.contains(&Effect::LoadReceipts {
+        channel: ChannelId::new("d1")
+    }));
+}
+
+#[test]
+fn a_reader_sits_under_the_message_they_stopped_at_and_moves_down() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
+    chat.on_event(receipt("c1", "bob", Some("m4")), T0);
+    // m4 is bob's own message: his own position never shows under it.
+    assert!(under(&chat, "c1").is_empty());
+    // Positions never move back: a late older update changes nothing.
+    chat.on_event(receipt("c1", "bob", Some("m3")), T0);
+    assert!(under(&chat, "c1").is_empty());
+    // A reader further up moves down.
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["ada".to_owned()])]
+    );
+    chat.on_event(receipt("c1", "ada", Some("m4")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m4".to_owned(), vec!["ada".to_owned()])]
+    );
+}
+
+#[test]
+fn receipts_stack_and_exclude_me_and_retractions_remove_them() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c1", "bob", Some("m2")), T0);
+    chat.on_event(receipt("c1", "me", Some("m2")), T0);
+    let got = under(&chat, "c1");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "m2");
+    let mut who = got[0].1.clone();
+    who.sort();
+    assert_eq!(who, ["ada", "bob"], "never me");
+    chat.on_event(receipt("c1", "ada", None), T0);
+    assert_eq!(under(&chat, "c1")[0].1, ["bob"]);
+}
+
+#[test]
+fn a_position_on_a_missing_message_snaps_to_the_latest_older_one() {
+    let mut chat = chat_with_messages();
+    // m2a does not exist (deleted): ids order like ULIDs, so it sits between m2 and m3.
+    chat.on_event(receipt("c1", "bob", Some("m2a")), T0);
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m2".to_owned(), vec!["bob".to_owned()])]
+    );
+    // Older than everything loaded: not shown.
+    chat.on_event(receipt("c1", "ada", Some("m0")), T0);
+    assert_eq!(under(&chat, "c1").len(), 1);
+}
+
+#[test]
+fn loaded_receipts_replace_the_old_ones_and_events_for_other_channels_stay_apart() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    chat.on_event(receipt("c2", "ada", Some("m1")), T0);
+    chat.set_receipts(
+        &ChannelId::new("c1"),
+        vec![ReadReceipt {
+            user: uid("bob"),
+            up_to: MessageId::new("m1"),
+            at: Some(T0),
+        }],
+    );
+    assert_eq!(
+        under(&chat, "c1"),
+        [("m1".to_owned(), vec!["bob".to_owned()])]
+    );
+    assert!(under(&chat, "c2").is_empty(), "c2 has no timeline loaded");
+}
+
+#[test]
+fn readers_carry_the_read_time_for_the_hover_and_split_for_big_channels() {
+    let mut chat = chat_with_messages();
+    chat.on_event(receipt("c1", "ada", Some("m2")), T0);
+    let readers = &chat.readers_under(&ChannelId::new("c1"))[&MessageId::new("m2")];
+    assert_eq!(readers[0].at, Some(T0 + MIN));
+    let many: Vec<crate::receipts::Reader> = (0..8)
+        .map(|i| crate::receipts::Reader {
+            user: uid(&format!("u{i}")),
+            at: None,
+        })
+        .collect();
+    let (shown, more) = crate::receipts::split(&many, true);
+    assert_eq!((shown.len(), more), (5, 3));
+    let (shown, more) = crate::receipts::split(&many, false);
+    assert_eq!((shown.len(), more), (8, 0), "DMs show everyone");
+    let (shown, more) = crate::receipts::split(&many[..5], true);
+    assert_eq!((shown.len(), more), (5, 0));
+}
+
+#[test]
+fn the_receipt_settings_are_remembered_per_dm() {
+    let mut chat = chat();
+    assert!(chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), None);
+    chat.set_receipt_settings(crate::backend::ReceiptSettings {
+        send: false,
+        overrides: [(ChannelId::new("d1"), true)].into(),
+    });
+    assert!(!chat.receipts.send);
+    assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), Some(true));
+    assert!(chat.sends_receipts_in(&ChannelId::new("d1")));
+    assert!(!chat.sends_receipts_in(&ChannelId::new("c1")));
+}
+
+#[test]
+fn snippets_strip_the_formatting() {
+    use crate::state::{snippet, snippet_with};
+    assert_eq!(snippet("**bold** _it_ ~~x~~ `code`"), "bold it x code");
+    assert_eq!(snippet("a ||secret|| b"), "a ▮▮▮ b");
+    assert_eq!(snippet("# Title\nsecond line"), "Title second line");
+    assert_eq!(
+        snippet("[docs](https://example.org/d)"),
+        "docs (https://example.org/d)"
+    );
+    assert_eq!(snippet("```rust\nlet x = 1;\n```"), "let x = 1;");
+    assert_eq!(snippet("- a\n- b"), "• a • b");
+    let long = "word ".repeat(40);
+    assert!(snippet(&long).ends_with("..."));
+    assert_eq!(snippet(&long).chars().count(), 83);
+    let name = |f: &str| (f == "u-ada").then(|| "Ada".to_owned());
+    assert_eq!(snippet_with("hi <@u-ada> <@u-x>", &name), "hi @Ada @u-x");
 }

@@ -156,7 +156,7 @@ impl Highlighter for EmojiHighlighter {
 // ---- small pieces ----
 
 /// The picture of `user` (letters until it is loaded, or when there is none).
-fn face<'a>(
+pub(crate) fn face<'a>(
     app: &App,
     chat: &Chat,
     user: &UserId,
@@ -1227,6 +1227,9 @@ fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             }))
             .style(theme::secondary),
     );
+    if let Nav::Dm(c) = &chat.nav {
+        head = head.push(crate::view_receipts::dm_button(chat, c));
+    }
     if !is_dm {
         head = head.push(
             button(
@@ -1329,6 +1332,7 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
         );
     }
     let today = crate::state::day_number(app.now, app.tz_offset_min);
+    let readers = chat.readers_under(channel);
     for item in group_messages(&tl.messages, app.tz_offset_min) {
         match item {
             Item::Day(d) => {
@@ -1349,7 +1353,15 @@ fn timeline<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 );
             }
             Item::Message { index, header } => {
-                col = col.push(message(app, chat, &tl.messages[index], header, accent));
+                let m = &tl.messages[index];
+                col = col.push(message(
+                    app,
+                    chat,
+                    m,
+                    header,
+                    accent,
+                    readers.get(&m.id).map(Vec::as_slice),
+                ));
             }
         }
     }
@@ -1368,6 +1380,7 @@ fn message<'a>(
     m: &'a Message,
     header: bool,
     accent: Color,
+    readers: Option<&[crate::receipts::Reader]>,
 ) -> El<'a> {
     let hovered = app.hovered.as_ref() == Some(&m.id);
     let gutter = 56.0;
@@ -1417,7 +1430,15 @@ fn message<'a>(
             } else {
                 theme::TEXT
             };
-            let mut line = row![rich(chat, &m.content, 14.0, color, accent)];
+            let ctx = crate::mdview::Ctx {
+                chat,
+                message: &m.id,
+                revealed: &app.revealed,
+                size: 14.0,
+                color,
+                accent,
+            };
+            let mut line = row![crate::mdview::render(&ctx, &m.content)];
             if m.edited && !header {
                 line = line.push(text(" (edited)").size(11).color(theme::TEXT_FAINT));
             }
@@ -1514,6 +1535,9 @@ fn message<'a>(
             );
         }
         body = body.push(rs.wrap());
+    }
+    if let Some(readers) = readers {
+        body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
     }
 
     let left: El<'a> = if header {
@@ -1762,7 +1786,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                         text(format!("Replying to {}", chat.user_name(&m.author)))
                             .size(12)
                             .color(theme::TEXT_MUTED),
-                        text(crate::state::snippet(&m.content))
+                        text(chat.snippet(&m.content))
                             .size(12)
                             .color(theme::TEXT_FAINT)
                             .width(Length::Fill),
@@ -1889,6 +1913,12 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 Key::Named(Named::ArrowUp | Named::ArrowDown) if popup_open.is_some() => {
                     Some(Binding::Sequence(vec![]))
                 }
+                Key::Character(c) if kp.modifiers.command() => {
+                    match crate::compose_keys::Fmt::from_key(c) {
+                        Some(f) => Some(Binding::Custom(Msg::Format(f))),
+                        None => Binding::from_key_press(kp),
+                    }
+                }
                 Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
                 Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
                 Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
@@ -1917,7 +1947,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
     } else if slow > 0 {
         muted(format!("Slow mode: one message every {slow} s.")).size(11)
     } else {
-        muted("Enter to send, Shift+Enter for a new line. Attach files with the paperclip or drop them here.").size(11)
+        muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11)
     };
     col = col.push(container(hint).padding([2, 4]));
     let base = container(col.width(Length::Fill)).padding(Padding {
@@ -2000,7 +2030,7 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
 
 // ---- dialogs ----
 
-fn modal<'a>(content: El<'a>) -> El<'a> {
+pub(crate) fn modal<'a>(content: El<'a>) -> El<'a> {
     let card = container(content).padding(24).width(420).style(theme::card);
     opaque(
         mouse_area(
@@ -2238,6 +2268,7 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
         Dialog::NewChannel(g, f) => {
             let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
             modal(
@@ -2821,6 +2852,7 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .spacing(8),
                 text("Status").font(BOLD),
                 presence.wrap(),
+                crate::view_receipts::setting(chat),
                 crate::view_account::account_extras(app),
             ]
             .spacing(14)

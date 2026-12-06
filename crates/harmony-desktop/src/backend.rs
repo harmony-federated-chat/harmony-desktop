@@ -687,6 +687,31 @@ pub enum LoginStatus {
     SignedIn(User),
 }
 
+/// Where another person stopped reading a channel (harmony-chat §2.10.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadReceipt {
+    pub user: UserId,
+    pub up_to: MessageId,
+    /// When the position last moved forward.
+    pub at: Option<Millis>,
+}
+
+/// Whether this person's own reading is shared (default on), and the per-DM exceptions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptSettings {
+    pub send: bool,
+    pub overrides: std::collections::BTreeMap<ChannelId, bool>,
+}
+
+impl Default for ReceiptSettings {
+    fn default() -> Self {
+        Self {
+            send: true,
+            overrides: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
 /// Live updates pushed by the backend. The mock only produces some of these; the rest are
 /// emitted by the real backend.
 #[allow(dead_code, reason = "emitted by the real backend, handled by the UI")]
@@ -716,6 +741,13 @@ pub enum Event {
     PresenceChanged {
         user: UserId,
         presence: Presence,
+    },
+    /// Someone else read up to a message (`up_to: None`: they stopped sharing, drop theirs).
+    ReadReceipt {
+        channel: ChannelId,
+        user: UserId,
+        up_to: Option<MessageId>,
+        at: Option<Millis>,
     },
     DeliveryChanged {
         channel: ChannelId,
@@ -1107,6 +1139,21 @@ pub trait Backend: Send + Sync + 'static {
     fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()>;
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()>;
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()>;
+    /// Where the others stopped reading in a channel (the host leaves out people who opted out).
+    fn load_read_receipts(&self, _channel: ChannelId) -> Fut<'_, Vec<ReadReceipt>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn receipt_settings(&self) -> Fut<'_, ReceiptSettings> {
+        Box::pin(async { Ok(ReceiptSettings::default()) })
+    }
+    /// Turns sharing of the user's own reading on or off.
+    fn set_receipts(&self, _send: bool) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Overrides the setting for one DM (`None` removes the override).
+    fn set_dm_receipts(&self, _channel: ChannelId, _send: Option<bool>) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     // Communities
     fn create_community(&self, name: String) -> Fut<'_, Community>;
