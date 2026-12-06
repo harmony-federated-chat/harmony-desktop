@@ -19,8 +19,8 @@ use super::map::{self, Counts, People};
 use super::profile::{Profile, SavedSession};
 use super::{Client, sdk as call};
 use crate::backend::{
-    ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, Message, MessageId,
-    Presence, RailEntry, ReplyRef, Result, User, UserId,
+    ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, HostMode, Message,
+    MessageId, Presence, RailEntry, ReplyRef, Result, User, UserId,
 };
 
 #[derive(Default)]
@@ -823,6 +823,28 @@ impl Live {
             | E::MemberJoined(sdk::Member { community_id, .. })
             | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
+            E::ContinuityChanged { host, state } => vec![Event::HostStatus {
+                host,
+                mode: match state.profile() {
+                    None => HostMode::Normal,
+                    Some(harmony_core::gateway::ContinuityProfile::Restricted) => {
+                        HostMode::Restricted
+                    }
+                    Some(harmony_core::gateway::ContinuityProfile::Availability) => {
+                        HostMode::Availability
+                    }
+                    Some(harmony_core::gateway::ContinuityProfile::Baseline) => HostMode::Baseline,
+                },
+            }],
+            // The host resolved a message it had accepted as degraded: show it as it is now.
+            E::MessageVerified {
+                channel_id,
+                message_id,
+                ..
+            } => match self.client.get_message(&channel_id, &message_id).await {
+                Ok(m) => vec![Event::MessageReplaced(self.ui_message(&m).await)],
+                Err(_) => vec![],
+            },
             E::MessageCreated(m) => vec![Event::MessageNew(self.ui_message(&m).await)],
             E::MessageDecrypted(m) => vec![Event::MessageReplaced(self.ui_message(&m).await)],
             E::MessageUpdated {
