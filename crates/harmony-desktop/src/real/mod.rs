@@ -843,19 +843,14 @@ impl Backend for RealBackend {
                     .await
             } else {
                 // The old server knows this account only as a guest: prove the key (core §6.8).
-                let url = format!("https://{}", source.domain());
+                // Reached at its host, `domain` or `domain:port` (core §3.1).
+                let host = source.host();
+                let url = format!("https://{host}");
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 let guest = harmony_client::federation::FederationClient::new(live.http.clone())
-                    .acquire_fsat(
-                        &url,
-                        source.domain(),
-                        &me,
-                        creds.cert.serial(),
-                        &creds.key,
-                        now,
-                    )
+                    .acquire_fsat(&url, &host, &me, creds.cert.serial(), &creds.key, now)
                     .await
                     .map_err(account::bad)?;
                 harmony_client::migration::MigrationClient::new(
