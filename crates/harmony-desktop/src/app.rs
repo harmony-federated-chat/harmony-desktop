@@ -1259,7 +1259,7 @@ impl App {
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`,
-                // `create-community` or `security`.
+                // `create-community`, `security` or `settings`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
@@ -1280,6 +1280,13 @@ impl App {
                         self.composer
                             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         self.refresh_mention();
+                    }
+                    Ok("settings") => {
+                        self.settings = Some(Settings {
+                            tab: SettingsTab::Account,
+                            sessions: None,
+                            security: None,
+                        });
                     }
                     _ => {}
                 }
