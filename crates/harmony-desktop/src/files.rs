@@ -192,6 +192,11 @@ pub fn open_file(path: &Path) -> Result<(), String> {
     open::that_detached(path).map_err(|e| format!("Cannot open the file ({e})."))
 }
 
+/// Opens a link with the system's browser (or handler of the scheme). Never waits for it.
+pub fn open_url(url: &str) -> Result<(), String> {
+    open::that_detached(url).map_err(|e| format!("Cannot open the link ({e})."))
+}
+
 /// Writes `bytes` to a new file in `dir` and returns its path.
 pub async fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     tokio::fs::create_dir_all(dir)

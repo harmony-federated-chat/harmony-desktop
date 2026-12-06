@@ -889,7 +889,7 @@ impl Chat {
             Some(ReplyRef {
                 id: id.clone(),
                 author: m.author.clone(),
-                snippet: snippet(&m.content),
+                snippet: self.snippet(&m.content),
             })
         });
         let local = Message {
@@ -1311,20 +1311,34 @@ impl Chat {
             .map(|r| r.color)
     }
 
+    /// A one-line preview of message text with the names of mentioned users.
+    pub fn snippet(&self, content: &str) -> String {
+        snippet_with(content, &|fid| {
+            self.users.get(&UserId::new(fid)).map(|u| u.name.clone())
+        })
+    }
+
     pub fn presence_of(&self, id: &UserId) -> Presence {
         self.users.get(id).map_or(Presence::Offline, |u| u.presence)
     }
 }
 
-/// One-line preview of a message for reply references.
+/// One-line preview of a message (reply references, the reply bar): the formatting is stripped
+/// (chat spec §2.9.6.6), spoilers are hidden and mentions show as `@fid`.
 pub fn snippet(content: &str) -> String {
-    let line = content.lines().next().unwrap_or("");
+    snippet_with(content, &|_| None)
+}
+
+/// Like [`snippet`], with the display names of mentioned users.
+pub fn snippet_with(content: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let plain = harmony_markdown::parse(content).to_plain_text_with(name_of);
+    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 80 {
         let mut s: String = line.chars().take(80).collect();
         s.push_str("...");
         s
     } else {
-        line.to_owned()
+        line
     }
 }
 

@@ -1042,3 +1042,22 @@ fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
     chat.on_event(Event::MessageReplaced(m), T0);
     assert!(chat.status_notes().is_empty());
 }
+
+#[test]
+fn snippets_strip_the_formatting() {
+    use crate::state::{snippet, snippet_with};
+    assert_eq!(snippet("**bold** _it_ ~~x~~ `code`"), "bold it x code");
+    assert_eq!(snippet("a ||secret|| b"), "a ▮▮▮ b");
+    assert_eq!(snippet("# Title\nsecond line"), "Title second line");
+    assert_eq!(
+        snippet("[docs](https://example.org/d)"),
+        "docs (https://example.org/d)"
+    );
+    assert_eq!(snippet("```rust\nlet x = 1;\n```"), "let x = 1;");
+    assert_eq!(snippet("- a\n- b"), "• a • b");
+    let long = "word ".repeat(40);
+    assert!(snippet(&long).ends_with("..."));
+    assert_eq!(snippet(&long).chars().count(), 83);
+    let name = |f: &str| (f == "u-ada").then(|| "Ada".to_owned());
+    assert_eq!(snippet_with("hi <@u-ada> <@u-x>", &name), "hi @Ada @u-x");
+}

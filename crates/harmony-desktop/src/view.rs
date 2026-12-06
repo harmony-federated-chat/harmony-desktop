@@ -1408,7 +1408,15 @@ fn message<'a>(
             } else {
                 theme::TEXT
             };
-            let mut line = row![rich(chat, &m.content, 14.0, color, accent)];
+            let ctx = crate::mdview::Ctx {
+                chat,
+                message: &m.id,
+                revealed: &app.revealed,
+                size: 14.0,
+                color,
+                accent,
+            };
+            let mut line = row![crate::mdview::render(&ctx, &m.content)];
             if m.edited && !header {
                 line = line.push(text(" (edited)").size(11).color(theme::TEXT_FAINT));
             }
@@ -1753,7 +1761,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                         text(format!("Replying to {}", chat.user_name(&m.author)))
                             .size(12)
                             .color(theme::TEXT_MUTED),
-                        text(crate::state::snippet(&m.content))
+                        text(chat.snippet(&m.content))
                             .size(12)
                             .color(theme::TEXT_FAINT)
                             .width(Length::Fill),
@@ -1880,6 +1888,12 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
                 Key::Named(Named::ArrowUp | Named::ArrowDown) if popup_open.is_some() => {
                     Some(Binding::Sequence(vec![]))
                 }
+                Key::Character(c) if kp.modifiers.command() => {
+                    match crate::compose_keys::Fmt::from_key(c) {
+                        Some(f) => Some(Binding::Custom(Msg::Format(f))),
+                        None => Binding::from_key_press(kp),
+                    }
+                }
                 Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
                 Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
                 Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
@@ -1901,7 +1915,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
     col = col.push(row![editor, attach].spacing(8).align_y(Alignment::End));
     col = col.push(
         container(
-            muted("Enter to send, Shift+Enter for a new line. Attach files with the paperclip or drop them here.").size(11),
+            muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11),
         )
         .padding([2, 4]),
     );

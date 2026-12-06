@@ -133,6 +133,12 @@ pub enum Msg {
     },
     Retry(MessageId),
     Hover(Option<MessageId>),
+    /// A link in a message was clicked (only valid targets are opened).
+    OpenLink(String),
+    /// A spoiler (its number in the message) was clicked.
+    RevealSpoiler(MessageId, usize),
+    /// A formatting shortcut of the composer.
+    Format(crate::compose_keys::Fmt),
     /// The pointer left this message. Ignored if another message is hovered by now: moving up,
     /// the next message's enter arrives before this one's exit.
     Unhover(MessageId),
@@ -393,6 +399,8 @@ pub struct App {
     /// Reactions whose users are being fetched.
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
+    /// The spoilers the user clicked open: the message and the spoiler's number in it.
+    pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
@@ -459,6 +467,7 @@ impl App {
             mention: None,
             asking: std::collections::HashSet::new(),
             hovered: None,
+            revealed: std::collections::HashSet::new(),
             dialog: None,
             settings: None,
             account: crate::account::AccountState::default(),
@@ -1423,6 +1432,18 @@ impl App {
                 }
             }
             Msg::Hover(id) => self.hovered = id,
+            Msg::OpenLink(url) => {
+                if !harmony_markdown::is_valid_target(&url) {
+                    return Task::none();
+                }
+                if let Err(e) = files::open_url(&url) {
+                    self.toast(e);
+                }
+            }
+            Msg::RevealSpoiler(id, i) => {
+                self.revealed.insert((id, i));
+            }
+            Msg::Format(fmt) => crate::compose_keys::apply(&mut self.composer, fmt),
             Msg::Unhover(id) => unhover(&mut self.hovered, &id),
             Msg::Reply(id) => {
                 self.reply_to = Some(id);
@@ -2364,5 +2385,59 @@ mod hover_tests {
         assert_eq!(hovered, Some(b.clone()));
         unhover(&mut hovered, &b);
         assert_eq!(hovered, None);
+    }
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::*;
+    use crate::compose_keys::Fmt;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        )
+        .0
+    }
+
+    #[test]
+    fn clicking_a_spoiler_reveals_only_that_one() {
+        let mut app = app();
+        let _ = app.update(Msg::RevealSpoiler(MessageId::new("m1"), 1));
+        assert!(app.revealed.contains(&(MessageId::new("m1"), 1)));
+        assert!(!app.revealed.contains(&(MessageId::new("m1"), 0)));
+        assert!(!app.revealed.contains(&(MessageId::new("m2"), 1)));
+    }
+
+    #[test]
+    fn a_shortcut_wraps_the_selected_text() {
+        let mut app = app();
+        app.composer = text_editor::Content::with_text("say hello");
+        app.composer
+            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        for _ in 0..5 {
+            app.composer
+                .perform(text_editor::Action::Select(text_editor::Motion::Left));
+        }
+        let _ = app.update(Msg::Format(Fmt::Italic));
+        assert_eq!(app.composer.text().trim_end(), "say *hello*");
+    }
+
+    #[test]
+    fn links_to_other_schemes_are_never_opened() {
+        // The parser makes no link of them, and the handler double-checks.
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "/relative",
+            "mailto:a@b.c",
+        ] {
+            assert!(!harmony_markdown::is_valid_target(bad), "{bad}");
+            let mut app = app();
+            let _ = app.update(Msg::OpenLink(bad.to_owned()));
+            assert!(app.toast.is_none(), "{bad}");
+        }
     }
 }
