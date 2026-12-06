@@ -1809,13 +1809,24 @@ fn showcase(s: &mut State, now: Millis) {
         size: 48_213,
         mime: "application/pdf".to_owned(),
     }];
-    let mut d = mk(
-        3,
-        "u-bob",
-        "# Release notes\n**Bold**, *italic*, __underline__, ~~strike~~, `inline code` and ||a spoiler||.\n> Quoted by Ada: the **quote** has a bar\n- first item\n  - nested item\n- second item\n1. one\n2. two\n```rust\nfn main() {\n    println!(\"hello\"); // greeting\n}\n```\nSee [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389}",
-    );
-    d.timestamp += 5 * MIN;
-    s.messages.entry(ch).or_default().extend([a, b, c, d]);
+    let parts = [
+        "# Release notes\n**Bold**, *italic*, __underline__, ~~strike~~, `inline code` and ||a spoiler||.",
+        "> Quoted by Ada: the **quote** has a bar",
+        "- first item\n  - nested item\n- second item\n1. one\n2. two",
+        "```rust\nfn main() {\n    println!(\"hello\"); // greeting\n}\n```",
+        "See [the docs](https://example.org/docs) or https://example.org/x. cc <@u-ada> \u{1F389}",
+    ];
+    let mut d = vec![];
+    for (i, t) in parts.iter().enumerate() {
+        let mut m = mk(3 + i, "u-bob", t);
+        m.timestamp += 5 * MIN + i as Millis * 1000;
+        d.push(m);
+    }
+    let mut e = mk(9, "u-ada", "Nice, thanks for the notes!");
+    e.timestamp = d[4].timestamp + MIN;
+    s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
+    s.messages.entry(ch.clone()).or_default().extend(d);
+    s.messages.entry(ch).or_default().push(e);
 }
 
 /// Generates a few days of history for a channel, oldest first.

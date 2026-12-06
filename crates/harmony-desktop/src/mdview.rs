@@ -11,7 +11,7 @@ use std::sync::{LazyLock, Mutex};
 
 use harmony_markdown::{Block, Inline, ListItem};
 use iced::widget::text::Span;
-use iced::widget::{Column, button, column, container, rich_text, row, space, span, text};
+use iced::widget::{Column, button, column, container, rich_text, row, span, text};
 use iced::{Color, Font, Length, Padding, font};
 
 use crate::app::Msg;
@@ -109,12 +109,24 @@ fn block(ctx: &Ctx<'_>, b: &Block, spoilers: &mut usize, size: f32) -> El<'stati
             paragraph(ctx, content, spoilers, size, true)
         }
         Block::Quote(inner) => {
-            let bar = container(space::horizontal())
-                .width(3)
-                .height(Length::Fill)
-                .style(theme::round(theme::with_alpha(ctx.accent, 0.7), 1.5));
-            row![bar, blocks(ctx, inner, spoilers, size)]
-                .spacing(10)
+            // A left bar from a hard-edged gradient: a bar widget that fills the height collapses
+            // inside the scrollable timeline.
+            let bar = theme::with_alpha(ctx.accent, 0.8);
+            let none = Color::TRANSPARENT;
+            let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                .add_stop(0.0, bar)
+                .add_stop(0.012, bar)
+                .add_stop(0.012, none)
+                .add_stop(1.0, none);
+            container(blocks(ctx, inner, spoilers, size))
+                .padding(Padding {
+                    left: 14.0,
+                    ..Padding::ZERO
+                })
+                .style(move |_| container::Style {
+                    background: Some(iced::Background::Gradient(grad.into())),
+                    ..container::Style::default()
+                })
                 .into()
         }
         Block::CodeBlock { lang, text } => code_block(lang.as_deref(), text, size),
