@@ -1206,6 +1206,7 @@ fn the_receipt_settings_are_remembered_per_dm() {
     assert_eq!(chat.receipt_choice(&ChannelId::new("d1")), Some(true));
     assert!(chat.sends_receipts_in(&ChannelId::new("d1")));
     assert!(!chat.sends_receipts_in(&ChannelId::new("c1")));
+}
 
 #[test]
 fn snippets_strip_the_formatting() {
