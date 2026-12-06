@@ -278,7 +278,10 @@ pub fn reactions(list: &[sdk::Reaction], me: &str) -> Vec<Reaction> {
 }
 
 pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Message {
-    let (text, delivery) = content(&m.content);
+    let (text, mut delivery) = content(&m.content);
+    if delivery == Delivery::Sent && m.host_verification == sdk::HostVerification::Degraded {
+        delivery = Delivery::Unverified;
+    }
     let attachments = match &m.content {
         sdk::MessageContent::Ready(b) => b.attachments.iter().map(attachment).collect(),
         _ => Vec::new(),

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, Delivery, DmChannel, Event, Message, MessageId, MessagePage, Millis,
+    CommunityId, Delivery, DmChannel, Event, HostMode, Message, MessageId, MessagePage, Millis,
     OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
 };
 use crate::rail::Rail;
@@ -402,6 +402,8 @@ pub struct Chat {
     typing: Typing,
     last_typing_sent: Option<Millis>,
     next_local: u64,
+    /// Hosts that limit this account because its home server cannot be reached.
+    host_modes: std::collections::BTreeMap<String, HostMode>,
 }
 
 impl Chat {
@@ -422,6 +424,7 @@ impl Chat {
             typing: Typing::default(),
             last_typing_sent: None,
             next_local: 1,
+            host_modes: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1079,6 +1082,14 @@ impl Chat {
                 self.set_avatar(&user, avatar);
                 vec![]
             }
+            Event::HostStatus { host, mode } => {
+                if mode == HostMode::Normal {
+                    self.host_modes.remove(&host);
+                } else {
+                    self.host_modes.insert(host, mode);
+                }
+                vec![]
+            }
             Event::Resync => self.resync(),
             Event::DmsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
@@ -1088,6 +1099,39 @@ impl Chat {
             | Event::SignInApproved(_)
             | Event::ApprovalChanged(_) => vec![],
         }
+    }
+
+    /// Calm one-line notes about hosts that limit this account because its home server cannot be
+    /// reached (core §11), and about messages that cannot be verified yet (§11.4). Empty when
+    /// everything is normal.
+    pub fn status_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (host, mode) in &self.host_modes {
+            notes.push(match mode {
+                HostMode::Normal => continue,
+                HostMode::Restricted => format!(
+                    "{host} is read-only right now, because your home server can't be reached from there."
+                ),
+                HostMode::Availability => format!(
+                    "Your home server can't be reached. Messages you send on {host} show as unverified until it is back."
+                ),
+                HostMode::Baseline => format!(
+                    "{host} can't confirm your session right now. You can still move your messages."
+                ),
+            });
+        }
+        let unverified = self
+            .current_channel()
+            .and_then(|c| self.timelines.get(c))
+            .is_some_and(|t| {
+                t.messages
+                    .iter()
+                    .any(|m| m.delivery == Delivery::Unverified)
+            });
+        if unverified {
+            notes.push("Can't verify some messages yet. They are checked automatically once the sender's server is back.".to_owned());
+        }
+        notes
     }
 
     /// After a reconnect: list the open channel and every channel already loaded again.
