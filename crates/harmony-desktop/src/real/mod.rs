@@ -1583,6 +1583,66 @@ impl Backend for RealBackend {
         })
     }
 
+    fn list_dm_requests(&self) -> Fut<'_, Vec<crate::backend::DmRequestInfo>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let list = sdk(live.client.list_dm_requests().await)?;
+            Ok(list.iter().map(map::dm_request).collect())
+        })
+    }
+
+    fn accept_dm_request(&self, id: String) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let channel = sdk(live.client.accept_dm_request(&id).await)?;
+            live.dm_from(&channel).await
+        })
+    }
+
+    fn ignore_dm_request(&self, id: String, ignored: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.ignore_dm_request(&id, ignored).await)
+        })
+    }
+
+    fn block_dm_request(&self, id: String, report: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .block_dm_request(&id, report.then_some(""))
+                .await)
+        })
+    }
+
+    fn dm_privacy(&self) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(live.client.dm_settings().await)?))
+        })
+    }
+
+    fn set_dm_from(&self, value: String) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(live.client.set_dm_from(&value).await)?))
+        })
+    }
+
+    fn set_community_dms(
+        &self,
+        id: CommunityId,
+        allow: Option<bool>,
+    ) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(
+                live.client.set_community_dms(&id.0, allow).await,
+            )?))
+        })
+    }
+
     fn open_url(&self, url: String) {
         open_in_browser(&url);
     }

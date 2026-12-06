@@ -309,6 +309,31 @@ pub enum Joined {
     Dm(DmChannel),
 }
 
+/// A message request: somebody wants to start a conversation (harmony-chat §3.3.1). Nothing
+/// of it is loaded from the sender's server, and the text is plain and unverified.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmRequestInfo {
+    pub id: String,
+    /// Who asks: the name they show and their address. Not checked until accepted.
+    pub from: User,
+    pub channel: ChannelId,
+    /// Whether it is a group DM.
+    pub group: bool,
+    /// The first message; `None` when the sender's client could not seal one (no preview).
+    pub text: Option<String>,
+    pub ignored: bool,
+    pub created_at: Millis,
+}
+
+/// Who may message the user without a request (harmony-chat §5.6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DmPrivacy {
+    /// `nobody` (everyone sends a request), `community` or `anyone`.
+    pub dm_from: String,
+    /// The community toggles that were set explicitly.
+    pub communities: Vec<(CommunityId, bool)>,
+}
+
 /// A personal invite link of the signed-in user.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DmInvite {
@@ -622,6 +647,8 @@ pub enum Event {
     },
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
+    /// A message request arrived or was answered elsewhere.
+    DmRequestsChanged,
     /// A host changed what it allows this account because the home server cannot be reached.
     HostStatus {
         host: String,
@@ -1008,6 +1035,32 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn revoke_dm_invite(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The message requests (harmony-chat §3.3.1), newest last.
+    fn list_dm_requests(&self) -> Fut<'_, Vec<DmRequestInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Accepts a request: the conversation opens.
+    fn accept_dm_request(&self, _id: String) -> Fut<'_, DmChannel> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Ignores a request: it stays listed, silently.
+    fn ignore_dm_request(&self, _id: String, _ignored: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Blocks the sender, and reports the request if `report`.
+    fn block_dm_request(&self, _id: String, _report: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn dm_privacy(&self) -> Fut<'_, DmPrivacy> {
+        Box::pin(async { Ok(DmPrivacy::default()) })
+    }
+    fn set_dm_from(&self, _value: String) -> Fut<'_, DmPrivacy> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Whether members of a community may message the user without a request.
+    fn set_community_dms(&self, _id: CommunityId, _allow: Option<bool>) -> Fut<'_, DmPrivacy> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Opens an address in the system browser.

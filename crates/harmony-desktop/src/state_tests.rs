@@ -679,6 +679,15 @@ fn a_changed_dm_list_asks_for_a_reload_and_notices_change_no_chat_state() {
 }
 
 #[test]
+fn a_message_request_asks_for_a_reload_of_the_lists() {
+    let mut c = chat();
+    assert_eq!(
+        c.on_event(Event::DmRequestsChanged, T0),
+        vec![Effect::LoadDms]
+    );
+}
+
+#[test]
 fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
     let mut c = chat();
     let before = c.dms.len();

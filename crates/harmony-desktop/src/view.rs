@@ -965,6 +965,21 @@ fn section_title<'a>(s: &str) -> El<'a> {
 
 fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
     let mut col = Column::new().spacing(2).padding([0, 8]);
+    if !app.dm_requests.is_empty() {
+        let waiting = app.dm_requests.iter().filter(|r| !r.ignored).count();
+        let mut label = row![text("Message requests").size(14).font(BOLD).width(Length::Fill)]
+            .align_y(Alignment::Center);
+        if waiting > 0 {
+            label = label.push(pill(u32::try_from(waiting).unwrap_or(u32::MAX), theme::DANGER));
+        }
+        col = col.push(
+            button(label)
+                .width(Length::Fill)
+                .padding([8, 10])
+                .on_press(Msg::OpenDialog(Dialog::DmRequests))
+                .style(theme::secondary),
+        );
+    }
     col = col.push(container(section_title("Direct messages")).padding([6, 8]));
     for d in &chat.dms {
         let selected = chat.nav == Nav::Dm(d.id.clone());
@@ -2270,6 +2285,143 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
             .spacing(14)
             .into(),
         ),
+        Dialog::DmRequests => {
+            let mut col = column![
+                text("Message requests").size(20).font(BOLD),
+                muted(
+                    "People who are not in your messages yet. They are not told whether you read \
+                     this, and nothing from them is loaded until you accept."
+                ),
+            ]
+            .spacing(10);
+            if app.dm_requests.is_empty() {
+                col = col.push(muted("No requests."));
+            }
+            for r in app.dm_requests.iter().rev() {
+                let who = column![
+                    text(r.from.name.as_str()).size(14).font(BOLD),
+                    muted(format!(
+                        "{}{}",
+                        r.from.handle,
+                        if r.group { " - adds you to a group" } else { "" }
+                    )),
+                ]
+                .spacing(1);
+                let body: El<'_> = match &r.text {
+                    Some(t) => column![
+                        text(t.as_str()).size(14),
+                        text("Unverified until you accept")
+                            .size(11)
+                            .color(theme::TEXT_FAINT),
+                    ]
+                    .spacing(2)
+                    .into(),
+                    None => muted("wants to message you").into(),
+                };
+                let id = r.id.clone();
+                let actions = row![
+                    button(text("Accept").size(13))
+                        .padding([4, 12])
+                        .on_press(Msg::RequestAccept(id.clone()))
+                        .style(theme::primary(accent)),
+                    button(text(if r.ignored { "Stop ignoring" } else { "Ignore" }).size(13))
+                        .padding([4, 12])
+                        .on_press(Msg::RequestIgnore(id.clone(), !r.ignored))
+                        .style(theme::secondary),
+                    button(text("Block").size(13))
+                        .padding([4, 12])
+                        .on_press(Msg::RequestBlock(id.clone(), false))
+                        .style(theme::danger),
+                    button(text("Block and report").size(13))
+                        .padding([4, 12])
+                        .on_press(Msg::RequestBlock(id, true))
+                        .style(theme::danger),
+                ]
+                .spacing(8);
+                col = col.push(
+                    container(column![who, body, actions].spacing(6))
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(theme::chip),
+                );
+            }
+            modal(
+                col.push(
+                    row![
+                        space::horizontal(),
+                        button(text("Done"))
+                            .padding([8, 18])
+                            .on_press(Msg::CloseDialog)
+                            .style(theme::primary(accent)),
+                    ]
+                    .spacing(8),
+                )
+                .into(),
+            )
+        }
+        Dialog::DmPrivacy(privacy, error) => {
+            let mut col = column![
+                text("Who can message me").size(20).font(BOLD),
+                muted("Everyone else sends a request first. You decide whether to accept it."),
+            ]
+            .spacing(10);
+            match privacy {
+                None => col = col.push(muted("Loading...")),
+                Some(p) => {
+                    for (value, label) in [
+                        ("nobody", "Only people I accepted"),
+                        ("community", "People who share a community with me"),
+                        ("anyone", "Anyone"),
+                    ] {
+                        let on = p.dm_from == value;
+                        col = col.push(
+                            button(text(format!("{} {label}", if on { "(x)" } else { "( )" })).size(14))
+                                .width(Length::Fill)
+                                .padding([6, 10])
+                                .on_press(Msg::SetDmFrom(value.to_owned()))
+                                .style(theme::flat(on, 6.0)),
+                        );
+                    }
+                    {
+                        col = col.push(section_title("Communities"));
+                        for c in &chat.communities {
+                            let set = p.communities.iter().find(|(id, _)| *id == c.id).map(|(_, a)| *a);
+                            let allowed = set.unwrap_or(p.dm_from == "community");
+                            col = col.push(
+                                button(
+                                    text(format!(
+                                        "{} Members of {} may message me",
+                                        if allowed { "[x]" } else { "[ ]" },
+                                        c.name
+                                    ))
+                                    .size(13),
+                                )
+                                .width(Length::Fill)
+                                .padding([4, 10])
+                                .on_press(Msg::SetCommunityDms(c.id.clone(), Some(!allowed)))
+                                .style(theme::flat(false, 6.0)),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(e) = error {
+                col = col.push(text(e.as_str()).size(13).color(theme::DANGER));
+            }
+            modal(
+                col.push(
+                    row![
+                        space::horizontal(),
+                        button(text("Done"))
+                            .padding([8, 18])
+                            .on_press(Msg::CloseDialog)
+                            .style(theme::primary(accent)),
+                    ]
+                    .spacing(8),
+                )
+                .into(),
+            )
+        }
         Dialog::DmInvites(links, error) => {
             let mut col = column![
                 text("Invite to DM").size(20).font(BOLD),
@@ -2801,6 +2953,10 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     button(text("Invite to DM").size(13))
                         .padding([6, 12])
                         .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
+                        .style(theme::secondary),
+                    button(text("Who can message me").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenDialog(Dialog::DmPrivacy(None, None)))
                         .style(theme::secondary),
                 ]
                 .spacing(8),

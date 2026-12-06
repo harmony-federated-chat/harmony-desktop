@@ -85,6 +85,14 @@ pub enum Msg {
     // personal invite links (DM)
     DmInvitesLoaded(Res<Vec<DmInvite>>),
     DmInviteNew,
+    RequestsLoaded(Res<Vec<crate::backend::DmRequestInfo>>),
+    RequestAccept(String),
+    RequestIgnore(String, bool),
+    RequestBlock(String, bool),
+    RequestDone(Res<()>),
+    PrivacyLoaded(Res<crate::backend::DmPrivacy>),
+    SetDmFrom(String),
+    SetCommunityDms(CommunityId, Option<bool>),
     DmInviteRevoke(String),
     Initial(Res<Initial>),
     // navigation
@@ -268,6 +276,10 @@ pub enum Dialog {
     Invite(CommunityId, Option<String>),
     /// The user's personal invite links (`None` while loading) and the last error.
     DmInvites(Option<Vec<DmInvite>>, Option<String>),
+    /// The message requests (harmony-chat §3.3.1) and the last error.
+    DmRequests,
+    /// Who may message the user without a request (`None` while loading) and the last error.
+    DmPrivacy(Option<crate::backend::DmPrivacy>, Option<String>),
     Switcher {
         query: String,
         selected: usize,
@@ -394,6 +406,8 @@ pub struct App {
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
     pub dialog: Option<Dialog>,
+    /// The message requests, newest last.
+    pub dm_requests: Vec<crate::backend::DmRequestInfo>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
@@ -460,6 +474,7 @@ impl App {
             asking: std::collections::HashSet::new(),
             hovered: None,
             dialog: None,
+            dm_requests: Vec::new(),
             settings: None,
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
@@ -602,10 +617,16 @@ impl App {
                 move |b| Box::pin(async move { b.community_detail(id).await }),
                 |r| Msg::DetailLoaded(r, false),
             ),
-            Effect::LoadDms => self.call(
-                |b| Box::pin(async move { b.list_dms().await }),
-                Msg::DmsLoaded,
-            ),
+            Effect::LoadDms => Task::batch([
+                self.call(
+                    |b| Box::pin(async move { b.list_dms().await }),
+                    Msg::DmsLoaded,
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.list_dm_requests().await }),
+                    Msg::RequestsLoaded,
+                ),
+            ]),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -698,7 +719,11 @@ impl App {
             },
             Msg::Initial,
         );
-        Task::batch([lists, approval])
+        let requests = self.call(
+            |b| Box::pin(async move { b.list_dm_requests().await }),
+            Msg::RequestsLoaded,
+        );
+        Task::batch([lists, approval, requests])
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -962,6 +987,64 @@ impl App {
                     }
                 }
             }
+            Msg::RequestsLoaded(result) => {
+                if let Ok(list) = result {
+                    self.dm_requests = list;
+                }
+            }
+            Msg::RequestAccept(id) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.accept_dm_request(id).await }),
+                    Msg::DmOpened,
+                );
+            }
+            Msg::RequestIgnore(id, ignored) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.ignore_dm_request(id, ignored).await }),
+                    Msg::RequestDone,
+                );
+            }
+            Msg::RequestBlock(id, report) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.block_dm_request(id, report).await }),
+                    Msg::RequestDone,
+                );
+            }
+            Msg::RequestDone(result) => {
+                if let Err(e) = result {
+                    self.toast = Some((e.0, self.now));
+                }
+                return self.call(
+                    |b| Box::pin(async move { b.list_dm_requests().await }),
+                    Msg::RequestsLoaded,
+                );
+            }
+            Msg::PrivacyLoaded(result) => {
+                if let Some(Dialog::DmPrivacy(p, error)) = &mut self.dialog {
+                    match result {
+                        Ok(v) => {
+                            *p = Some(v);
+                            *error = None;
+                        }
+                        Err(e) => {
+                            p.get_or_insert_with(Default::default);
+                            *error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::SetDmFrom(value) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_from(value).await }),
+                    Msg::PrivacyLoaded,
+                );
+            }
+            Msg::SetCommunityDms(id, allow) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.set_community_dms(id, allow).await }),
+                    Msg::PrivacyLoaded,
+                );
+            }
             Msg::DmInviteNew => {
                 return self.call(
                     |b| {
@@ -1019,6 +1102,10 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
+                // A test hook for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`.
+                if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "requests") {
+                    self.dialog = Some(Dialog::DmRequests);
+                }
                 // The invite that was pasted before signing in is joined once the lists are in.
                 if let Some(code) = self.pending_join.take() {
                     let join = self.call(
@@ -1574,6 +1661,7 @@ impl App {
                 let recovery = matches!(d, Dialog::Recovery(None, _));
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
                 let dm_invites = matches!(d, Dialog::DmInvites(None, _));
+                let privacy = matches!(d, Dialog::DmPrivacy(None, _));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
                 } else {
@@ -1595,6 +1683,12 @@ impl App {
                     tasks.push(self.call(
                         |b| Box::pin(async move { b.list_dm_invites().await }),
                         Msg::DmInvitesLoaded,
+                    ));
+                }
+                if privacy {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.dm_privacy().await }),
+                        Msg::PrivacyLoaded,
                     ));
                 }
                 if recovery {

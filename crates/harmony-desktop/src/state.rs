@@ -1091,7 +1091,7 @@ impl Chat {
                 vec![]
             }
             Event::Resync => self.resync(),
-            Event::DmsChanged => vec![Effect::LoadDms],
+            Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
             | Event::SessionEnded(_)

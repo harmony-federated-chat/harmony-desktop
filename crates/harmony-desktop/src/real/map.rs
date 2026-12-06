@@ -232,6 +232,47 @@ pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) ->
     }
 }
 
+/// A message request as the UI lists it. The name is what the sender wrote or their server
+/// said: nothing is fetched from the sender's server for it (spec §3.3.1).
+pub fn dm_request(r: &sdk::DmRequest) -> crate::backend::DmRequestInfo {
+    crate::backend::DmRequestInfo {
+        id: r.id.clone(),
+        from: User {
+            id: UserId::new(&r.from),
+            name: r
+                .display_name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| local_part(&r.from).to_owned()),
+            handle: r.from.clone(),
+            presence: Presence::Offline,
+            status: None,
+            avatar: None,
+        },
+        channel: ChannelId::new(&r.channel_id),
+        group: r.channel_type == "group_dm",
+        text: r
+            .message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .filter(|t| !t.trim().is_empty()),
+        ignored: r.ignored,
+        created_at: millis(r.created_at),
+    }
+}
+
+/// The DM settings as the UI shows them.
+pub fn privacy(s: &sdk::DmSettings) -> crate::backend::DmPrivacy {
+    crate::backend::DmPrivacy {
+        dm_from: s.dm_from.clone(),
+        communities: s
+            .communities
+            .iter()
+            .map(|(id, allow)| (CommunityId::new(id), *allow))
+            .collect(),
+    }
+}
+
 /// The text of a message and how it was delivered. A message that cannot be read yet or is
 /// invalid says so, and nothing else about encryption ever shows.
 pub fn content(content: &sdk::MessageContent) -> (String, Delivery) {
