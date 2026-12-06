@@ -3202,6 +3202,11 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .padding([6, 12])
                         .on_press(Msg::OpenProfile(chat.me.id.clone()))
                         .style(theme::secondary),
+                ]
+                .spacing(8)
+                .wrap(),
+                text("Direct messages").font(BOLD),
+                row![
                     button(text("Invite to DM").size(13))
                         .padding([6, 12])
                         .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
@@ -3211,7 +3216,8 @@ fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .on_press(Msg::OpenDialog(Dialog::DmPrivacy(None, None)))
                         .style(theme::secondary),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .wrap(),
                 text("Status").font(BOLD),
                 presence.wrap(),
                 crate::view_receipts::setting(chat),
