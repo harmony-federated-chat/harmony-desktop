@@ -1218,7 +1218,9 @@ impl App {
             Msg::Event(Event::ReportsChanged(c)) => {
                 if self.moderation.as_ref().is_some_and(|m| m.community == c) {
                     return self.update(Msg::Moderation(crate::moderation::ModMsg::Tab(
-                        self.moderation.as_ref().map_or(crate::moderation::ModTab::Reports, |m| m.tab),
+                        self.moderation
+                            .as_ref()
+                            .map_or(crate::moderation::ModTab::Reports, |m| m.tab),
                     )));
                 }
             }

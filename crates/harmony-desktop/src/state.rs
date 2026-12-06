@@ -742,9 +742,11 @@ impl Chat {
 
     /// Whole seconds (rounded up) until the composer of `channel` may send again.
     pub fn slow_remaining(&self, channel: &ChannelId, now: Millis) -> u64 {
-        self.slow_until
-            .get(channel)
-            .map_or(0, |until| u64::try_from((until - now).max(0)).unwrap_or(0).div_ceil(1000))
+        self.slow_until.get(channel).map_or(0, |until| {
+            u64::try_from((until - now).max(0))
+                .unwrap_or(0)
+                .div_ceil(1000)
+        })
     }
 
     /// Updates a channel's slow mode after it was changed here.

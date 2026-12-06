@@ -41,12 +41,12 @@ use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AuditPage, ReportAction, ReportItem, RuleSpec, AdminUser, AdminUserDetail, Attachment, Backend,
-    BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined,
-    KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage, Presence, RailEntry,
-    Result, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User,
-    UserId,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, AuditPage,
+    Backend, BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community,
+    CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite,
+    InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage,
+    Presence, RailEntry, ReportAction, ReportItem, Result, RuleSpec, SecurityInfo, SessionId,
+    SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
@@ -656,12 +656,7 @@ impl Backend for RealBackend {
 
     fn set_slowmode(&self, channel: ChannelId, seconds: u32) -> Fut<'_, ()> {
         Box::pin(async move {
-            sdk(self
-                .live()?
-                .client
-                .set_slowmode(&channel.0, seconds)
-                .await)
-            .map(drop)
+            sdk(self.live()?.client.set_slowmode(&channel.0, seconds).await).map(drop)
         })
     }
 

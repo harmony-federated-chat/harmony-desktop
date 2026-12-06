@@ -1108,29 +1108,66 @@ async fn moderation_reports_audit_slow_mode_and_content_rules_work_through_the_b
     alice.sign_in().await;
     bob.sign_in().await;
     let club = alice.backend.create_community("Club".into()).await.unwrap();
-    let channel = general(&alice.backend.community_detail(club.id.clone()).await.unwrap());
-    let link = alice.backend.create_invite(club.id.clone()).await.unwrap().code;
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
     bob.backend.accept_invite(link).await.unwrap();
     let (a, b) = (
-        alice.backend.community_detail(club.id.clone()).await.unwrap(),
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
         bob.backend.community_detail(club.id.clone()).await.unwrap(),
     );
-    assert!(a.perms.audit_log && a.perms.reports && a.perms.manage_community, "{:?}", a.perms);
+    assert!(
+        a.perms.audit_log && a.perms.reports && a.perms.manage_community,
+        "{:?}",
+        a.perms
+    );
     assert!(!b.perms.audit_log && !b.perms.reports);
     assert!(bob.backend.audit_log(club.id.clone(), None).await.is_err());
 
     // Slow mode: the second message of a member is refused with the wait.
-    alice.backend.set_slowmode(channel.clone(), 30).await.unwrap();
-    bob.backend.send_message(outgoing(&channel, "first", 1)).await.unwrap();
+    alice
+        .backend
+        .set_slowmode(channel.clone(), 30)
+        .await
+        .unwrap();
+    bob.backend
+        .send_message(outgoing(&channel, "first", 1))
+        .await
+        .unwrap();
     let err = bob
         .backend
         .send_message(outgoing(&channel, "second", 2))
         .await
         .unwrap_err();
     assert!(err.0.starts_with("Slow mode: wait "), "{err}");
-    alice.backend.set_slowmode(channel.clone(), 0).await.unwrap();
+    alice
+        .backend
+        .set_slowmode(channel.clone(), 0)
+        .await
+        .unwrap();
     assert_eq!(
-        alice.backend.community_detail(club.id.clone()).await.unwrap().categories[0].channels[0].slowmode,
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .categories[0]
+            .channels[0]
+            .slowmode,
         0
     );
 
@@ -1150,10 +1187,22 @@ async fn moderation_reports_audit_slow_mode_and_content_rules_work_through_the_b
         )
         .await
         .unwrap();
-    assert_eq!(alice.backend.content_rules(club.id.clone()).await.unwrap().len(), 1);
+    assert_eq!(
+        alice
+            .backend
+            .content_rules(club.id.clone())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let mut blocked = None;
     for n in 0..40 {
-        match bob.backend.send_message(outgoing(&channel, "this is forbidden", 10 + n)).await {
+        match bob
+            .backend
+            .send_message(outgoing(&channel, "this is forbidden", 10 + n))
+            .await
+        {
             Err(e) if e.0.contains("No spam word") => {
                 blocked = Some(e);
                 break;
@@ -1164,11 +1213,20 @@ async fn moderation_reports_audit_slow_mode_and_content_rules_work_through_the_b
     assert!(blocked.is_some(), "Bob's app never enforced the rule");
 
     // A report with its evidence; the moderator acts on it and the audit log records it.
-    let msg = bob.backend.send_message(outgoing(&channel, "buy my stuff", 99)).await.unwrap();
+    let msg = bob
+        .backend
+        .send_message(outgoing(&channel, "buy my stuff", 99))
+        .await
+        .unwrap();
     let mut got = alice.expect_message("buy my stuff").await;
     got.id = msg.id.clone();
     bob.backend
-        .report_message(channel.clone(), msg.id.clone(), "spam".into(), "an advert".into())
+        .report_message(
+            channel.clone(),
+            msg.id.clone(),
+            "spam".into(),
+            "an advert".into(),
+        )
         .await
         .unwrap();
     let report = alice
@@ -1185,7 +1243,11 @@ async fn moderation_reports_audit_slow_mode_and_content_rules_work_through_the_b
         .act_on_report(report.clone(), ReportAction::DeleteMessage)
         .await
         .unwrap();
-    let log = alice.backend.audit_log(club.id.clone(), None).await.unwrap();
+    let log = alice
+        .backend
+        .audit_log(club.id.clone(), None)
+        .await
+        .unwrap();
     let actions: Vec<&str> = log.items.iter().map(|i| i.action.as_str()).collect();
     for want in ["message.delete", "report.update", "channel.update"] {
         assert!(actions.contains(&want), "{want} in {actions:?}");

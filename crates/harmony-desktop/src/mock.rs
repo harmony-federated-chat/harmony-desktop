@@ -14,7 +14,6 @@ use std::time::Duration;
 use iced::futures::StreamExt;
 use iced::futures::stream::{self, BoxStream};
 
-use crate::backend::{ModPerms, RailEntry};
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
     CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
@@ -26,6 +25,7 @@ use crate::backend::{
     Reaction, ReplyRef, Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User,
     UserId, now_ms,
 };
+use crate::backend::{ModPerms, RailEntry};
 
 const MIN: Millis = 60_000;
 const HOUR: Millis = 60 * MIN;
@@ -513,7 +513,11 @@ impl Backend for MockBackend {
         })
     }
 
-    fn audit_log(&self, _c: CommunityId, _before: Option<String>) -> Fut<'_, crate::backend::AuditPage> {
+    fn audit_log(
+        &self,
+        _c: CommunityId,
+        _before: Option<String>,
+    ) -> Fut<'_, crate::backend::AuditPage> {
         Box::pin(async move {
             self.latency().await;
             Ok(crate::backend::AuditPage {
@@ -1980,7 +1984,13 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
 }
 
 fn demo_audit(now: Millis) -> Vec<crate::backend::AuditItem> {
-    let item = |id: &str, actor: &str, action: &str, target: &str, reason: Option<&str>, detail: &str, ago: Millis| {
+    let item = |id: &str,
+                actor: &str,
+                action: &str,
+                target: &str,
+                reason: Option<&str>,
+                detail: &str,
+                ago: Millis| {
         crate::backend::AuditItem {
             id: id.to_owned(),
             actor: UserId::new(actor),
@@ -1992,16 +2002,63 @@ fn demo_audit(now: Millis) -> Vec<crate::backend::AuditItem> {
         }
     };
     vec![
-        item("a5", "u-ada", "report.update", "r1", None, "status: open -> resolved", 120_000),
-        item("a4", "system", "automod.block", "u-eve", None, "rule: mentions", 900_000),
-        item("a3", "u-ada", "member.timeout", "u-eve", Some("cool off"), "until: in 1 hour", 3_600_000),
-        item("a2", "u-ada", "channel.update", "general", None, "slowmode_seconds: 0 -> 10", 7_200_000),
-        item("a1", "u-ada", "member.ban", "u-spam", Some("advert bot"), "", 86_400_000),
+        item(
+            "a5",
+            "u-ada",
+            "report.update",
+            "r1",
+            None,
+            "status: open -> resolved",
+            120_000,
+        ),
+        item(
+            "a4",
+            "system",
+            "automod.block",
+            "u-eve",
+            None,
+            "rule: mentions",
+            900_000,
+        ),
+        item(
+            "a3",
+            "u-ada",
+            "member.timeout",
+            "u-eve",
+            Some("cool off"),
+            "until: in 1 hour",
+            3_600_000,
+        ),
+        item(
+            "a2",
+            "u-ada",
+            "channel.update",
+            "general",
+            None,
+            "slowmode_seconds: 0 -> 10",
+            7_200_000,
+        ),
+        item(
+            "a1",
+            "u-ada",
+            "member.ban",
+            "u-spam",
+            Some("advert bot"),
+            "",
+            86_400_000,
+        ),
     ]
 }
 
 fn demo_reports(now: Millis) -> Vec<crate::backend::ReportItem> {
-    let report = |id: &str, author: &str, reason: &str, comment: &str, text: &str, rule: Option<&str>, status: &str, ago: Millis| {
+    let report = |id: &str,
+                  author: &str,
+                  reason: &str,
+                  comment: &str,
+                  text: &str,
+                  rule: Option<&str>,
+                  status: &str,
+                  ago: Millis| {
         crate::backend::ReportItem {
             id: id.to_owned(),
             community: CommunityId::new("g-hq"),
@@ -2018,9 +2075,36 @@ fn demo_reports(now: Millis) -> Vec<crate::backend::ReportItem> {
         }
     };
     vec![
-        report("r2", "u-eve", "spam", "an advert again", "buy cheap followers at example.com", None, "open", 300_000),
-        report("r3", "u-spam", "other", "", "free gift cards, click here", Some("No links to gift cards"), "open", 600_000),
-        report("r1", "u-eve", "harassment", "", "you are all idiots", None, "resolved", 4_000_000),
+        report(
+            "r2",
+            "u-eve",
+            "spam",
+            "an advert again",
+            "buy cheap followers at example.com",
+            None,
+            "open",
+            300_000,
+        ),
+        report(
+            "r3",
+            "u-spam",
+            "other",
+            "",
+            "free gift cards, click here",
+            Some("No links to gift cards"),
+            "open",
+            600_000,
+        ),
+        report(
+            "r1",
+            "u-eve",
+            "harassment",
+            "",
+            "you are all idiots",
+            None,
+            "resolved",
+            4_000_000,
+        ),
     ]
 }
 

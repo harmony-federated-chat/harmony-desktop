@@ -226,8 +226,8 @@ impl Live {
                         )?;
                     }
                     ReportAction::Timeout(secs) => {
-                        let until = u64::try_from(crate::backend::now_ms()).unwrap_or(0)
-                            + secs * 1000;
+                        let until =
+                            u64::try_from(crate::backend::now_ms()).unwrap_or(0) + secs * 1000;
                         call(
                             c.timeout_member(
                                 &r.community.0,

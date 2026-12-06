@@ -34,7 +34,10 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let Some(m) = &app.moderation else {
         return column![].into();
     };
-    let perms = chat.detail(&m.community).map(|d| d.perms).unwrap_or_default();
+    let perms = chat
+        .detail(&m.community)
+        .map(|d| d.perms)
+        .unwrap_or_default();
     let name = chat
         .detail(&m.community)
         .map_or("", |d| d.community.name.as_str());
@@ -49,14 +52,24 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             )
         })
     };
-    let nav = column![text("Moderation").size(12).font(BOLD).color(theme::TEXT_FAINT), muted(name)]
-        .extend(tab("Reports", ModTab::Reports, perms.reports))
-        .extend(tab("Audit log", ModTab::Audit, perms.audit_log))
-        .extend(tab("Auto-moderation", ModTab::Rules, perms.manage_community))
-        .extend(tab("Slow mode", ModTab::Channels, perms.manage_channels))
-        .spacing(4)
-        .width(200)
-        .height(Length::Fill);
+    let nav = column![
+        text("Moderation")
+            .size(12)
+            .font(BOLD)
+            .color(theme::TEXT_FAINT),
+        muted(name)
+    ]
+    .extend(tab("Reports", ModTab::Reports, perms.reports))
+    .extend(tab("Audit log", ModTab::Audit, perms.audit_log))
+    .extend(tab(
+        "Auto-moderation",
+        ModTab::Rules,
+        perms.manage_community,
+    ))
+    .extend(tab("Slow mode", ModTab::Channels, perms.manage_channels))
+    .spacing(4)
+    .width(200)
+    .height(Length::Fill);
     let body: El<'a> = match m.tab {
         ModTab::Reports => reports(app, chat, m),
         ModTab::Audit => audit(app, chat, m),
@@ -73,7 +86,9 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .on_press(M::Close.into())
         .style(theme::secondary);
     container(row![
-        container(nav).padding(16).style(theme::bg(theme::BG_SIDEBAR)),
+        container(nav)
+            .padding(16)
+            .style(theme::bg(theme::BG_SIDEBAR)),
         container(scrollable(container(content).max_width(900).padding(28)))
             .width(Length::Fill)
             .height(Length::Fill),
@@ -109,13 +124,23 @@ fn reports<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         list = list.push(
             button(
                 column![
-                    text(format!("{} from {}", reason_label(&r.reason), who(chat, &r.reporter)))
-                        .size(14)
-                        .font(SEMI),
+                    text(format!(
+                        "{} from {}",
+                        reason_label(&r.reason),
+                        who(chat, &r.reporter)
+                    ))
+                    .size(14)
+                    .font(SEMI),
                     muted(format!(
                         "{}{}",
-                        r.rule.as_deref().map_or(String::new(), |n| format!("rule \"{n}\" · ")),
-                        if r.open() { format_ago(app.now, r.created_at) } else { r.status.clone() },
+                        r.rule
+                            .as_deref()
+                            .map_or(String::new(), |n| format!("rule \"{n}\" · ")),
+                        if r.open() {
+                            format_ago(app.now, r.created_at)
+                        } else {
+                            r.status.clone()
+                        },
                     ))
                     .size(12),
                 ]
@@ -155,7 +180,11 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
         .as_ref()
         .map_or_else(|| "unknown".to_owned(), |a| who(chat, a));
     let mut col = Column::new().spacing(10);
-    col = col.push(text(format!("{} ({})", reason_label(&r.reason), r.status)).size(18).font(BOLD));
+    col = col.push(
+        text(format!("{} ({})", reason_label(&r.reason), r.status))
+            .size(18)
+            .font(BOLD),
+    );
     col = col.push(muted(format!("Reported by {}", who(chat, &r.reporter))));
     if let Some(rule) = &r.rule {
         col = col.push(muted(format!("Caught by the rule \"{rule}\".")));
@@ -163,13 +192,23 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
     if !r.comment.is_empty() {
         col = col.push(muted(format!("Comment: {}", r.comment)));
     }
-    col = col.push(text("The message, as signed by its author").size(12).color(theme::TEXT_FAINT));
-    col = col.push(card(column![
-        text(author.clone()).font(SEMI),
-        text(r.evidence.as_deref().unwrap_or("(no text)")),
-    ].spacing(4)));
+    col = col.push(
+        text("The message, as signed by its author")
+            .size(12)
+            .color(theme::TEXT_FAINT),
+    );
+    col = col.push(card(
+        column![
+            text(author.clone()).font(SEMI),
+            text(r.evidence.as_deref().unwrap_or("(no text)")),
+        ]
+        .spacing(4),
+    ));
     if r.open() {
-        let perms = chat.detail(&r.community).map(|d| d.perms).unwrap_or_default();
+        let perms = chat
+            .detail(&r.community)
+            .map(|d| d.perms)
+            .unwrap_or_default();
         let mut acts = iced::widget::Row::new().spacing(8);
         acts = acts.push(small("Dismiss", M::Act(ReportAction::Dismiss)));
         acts = acts.push(small("Mark dealt with", M::Act(ReportAction::Resolve)));
@@ -213,12 +252,14 @@ fn audit<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         } else {
             who(chat, &e.actor)
         };
-        let mut line = column![row![
-            text(e.action.as_str()).font(SEMI).width(180),
-            text(by).width(Length::Fill),
-            muted(format_ago(app.now, e.at)).size(12),
-        ]
-        .spacing(8)];
+        let mut line = column![
+            row![
+                text(e.action.as_str()).font(SEMI).width(180),
+                text(by).width(Length::Fill),
+                muted(format_ago(app.now, e.at)).size(12),
+            ]
+            .spacing(8)
+        ];
         let mut sub = Vec::new();
         if let Some(t) = &e.target {
             sub.push(format!("on {}", who(chat, &crate::backend::UserId::new(t))));
@@ -282,20 +323,33 @@ fn rules<'a>(m: &'a ModState) -> El<'a> {
             .padding(8),
     );
     col = col.push(
-        text_input("Patterns, separated by ;  (use one rule per theme)", &m.new_rule.1.replace('\n', "; "))
-            .on_input(|s| M::RulePatterns(s.replace(';', "\n")).into())
-            .padding(8),
+        text_input(
+            "Patterns, separated by ;  (use one rule per theme)",
+            &m.new_rule.1.replace('\n', "; "),
+        )
+        .on_input(|s| M::RulePatterns(s.replace(';', "\n")).into())
+        .padding(8),
     );
     col = col.push(
         row![
-            checkbox(m.new_regex).label("Regular expressions").on_toggle(|v| M::RuleRegex(v).into()),
-            checkbox(m.new_block).label("Block").on_toggle(|v| M::RuleBlock(v).into()),
-            checkbox(m.new_flag).label("Report").on_toggle(|v| M::RuleFlag(v).into()),
+            checkbox(m.new_regex)
+                .label("Regular expressions")
+                .on_toggle(|v| M::RuleRegex(v).into()),
+            checkbox(m.new_block)
+                .label("Block")
+                .on_toggle(|v| M::RuleBlock(v).into()),
+            checkbox(m.new_flag)
+                .label("Report")
+                .on_toggle(|v| M::RuleFlag(v).into()),
         ]
         .spacing(16),
     );
     col = col.push(
-        row![small("Add rule", M::AddRule), small("Save rules", M::SaveRules)].spacing(8),
+        row![
+            small("Add rule", M::AddRule),
+            small("Save rules", M::SaveRules)
+        ]
+        .spacing(8),
     );
     col.into()
 }
@@ -310,7 +364,11 @@ fn channels<'a>(chat: &'a Chat, m: &'a ModState) -> El<'a> {
         return col.into();
     };
     for ch in d.categories.iter().flat_map(|c| c.channels.iter()) {
-        let typed = m.slow.get(&ch.id).cloned().unwrap_or_else(|| ch.slowmode.to_string());
+        let typed = m
+            .slow
+            .get(&ch.id)
+            .cloned()
+            .unwrap_or_else(|| ch.slowmode.to_string());
         let id = ch.id.clone();
         let id2 = ch.id.clone();
         col = col.push(card(

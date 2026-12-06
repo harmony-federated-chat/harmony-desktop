@@ -1911,7 +1911,9 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
     let wait = chat.slow_remaining(channel, app.now);
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
-        text(format!("Slow mode: you can send again in {wait} s.")).size(11).color(theme::DANGER)
+        text(format!("Slow mode: you can send again in {wait} s."))
+            .size(11)
+            .color(theme::DANGER)
     } else if slow > 0 {
         muted(format!("Slow mode: one message every {slow} s.")).size(11)
     } else {

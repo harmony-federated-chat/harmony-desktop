@@ -405,9 +405,20 @@ mod tests {
         send(&mut app, ModMsg::Open(c));
         send(&mut app, ModMsg::RulesLoaded(Ok(vec![])));
         send(&mut app, ModMsg::AddRule);
-        assert!(app.moderation.as_ref().unwrap().rules.as_ref().unwrap().is_empty());
+        assert!(
+            app.moderation
+                .as_ref()
+                .unwrap()
+                .rules
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
         send(&mut app, ModMsg::RuleName("No ads".into()));
-        send(&mut app, ModMsg::RulePatterns("buy now\n\n  cheap*  ".into()));
+        send(
+            &mut app,
+            ModMsg::RulePatterns("buy now\n\n  cheap*  ".into()),
+        );
         send(&mut app, ModMsg::AddRule);
         let m = app.moderation.as_ref().unwrap();
         let rules = m.rules.as_ref().unwrap();
@@ -416,7 +427,15 @@ mod tests {
         assert!(rules[0].block && rules[0].flag && !rules[0].regex);
         assert!(m.new_rule.0.is_empty());
         send(&mut app, ModMsg::RemoveRule(0));
-        assert!(app.moderation.as_ref().unwrap().rules.as_ref().unwrap().is_empty());
+        assert!(
+            app.moderation
+                .as_ref()
+                .unwrap()
+                .rules
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -424,7 +443,10 @@ mod tests {
         let mut app = signed_in().await;
         let c = app.chat.as_ref().unwrap().communities[0].id.clone();
         send(&mut app, ModMsg::Open(c));
-        send(&mut app, ModMsg::ReportsLoaded(Ok(vec![report("r2", "open")])));
+        send(
+            &mut app,
+            ModMsg::ReportsLoaded(Ok(vec![report("r2", "open")])),
+        );
         send(&mut app, ModMsg::Act(ReportAction::Dismiss));
         assert!(app.moderation.as_ref().unwrap().busy);
         send(&mut app, ModMsg::Acted(Ok(())));

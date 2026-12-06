@@ -9,8 +9,8 @@ use harmony_client::chat as sdk;
 
 use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, Presence, Reaction, ReplyRef, Role,
-    ModPerms, RoleId, User, UserId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, Presence, Reaction,
+    ReplyRef, Role, RoleId, User, UserId,
 };
 
 /// The role every member has, when the server sent none for a member.
