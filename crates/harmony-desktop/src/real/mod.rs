@@ -15,6 +15,7 @@ mod invite;
 mod keychain;
 mod live;
 mod map;
+mod moderation;
 mod nudge;
 mod profile;
 mod rail;
@@ -40,12 +41,12 @@ use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, Backend,
-    BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community, CommunityDetail,
-    CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite, InviteInfo, Joined,
-    KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage, Presence, RailEntry,
-    Result, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User,
-    UserId,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, AuditPage,
+    Backend, BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community,
+    CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite,
+    InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage,
+    Presence, RailEntry, ReportAction, ReportItem, Result, RuleSpec, SecurityInfo, SessionId,
+    SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
@@ -80,6 +81,21 @@ fn describe(err: &ChatError) -> BackendError {
             code: ChatErrorCode::MissingPermission,
             ..
         } => "You do not have permission to do that.".to_owned(),
+        ChatError::Api {
+            code: ChatErrorCode::SlowMode,
+            ..
+        } => format!(
+            "Slow mode: wait {} seconds.",
+            err.retry_after_seconds().unwrap_or(5)
+        ),
+        ChatError::Api {
+            code: ChatErrorCode::MemberTimedOut,
+            ..
+        } => "A moderator has timed you out for now.".to_owned(),
+        ChatError::Api {
+            code: ChatErrorCode::AutomodBlocked,
+            ..
+        } => "A rule of this community blocked that message.".to_owned(),
         ChatError::Api {
             code: ChatErrorCode::InviteInvalid,
             ..
@@ -634,6 +650,32 @@ impl Backend for RealBackend {
                 .await)?;
             Ok(())
         })
+    }
+
+    fn audit_log(&self, community: CommunityId, before: Option<String>) -> Fut<'_, AuditPage> {
+        Box::pin(async move { self.live()?.audit(&community.0, before).await })
+    }
+
+    fn list_reports(&self, community: CommunityId) -> Fut<'_, Vec<ReportItem>> {
+        Box::pin(async move { self.live()?.reports(&community.0).await })
+    }
+
+    fn act_on_report(&self, report: ReportItem, action: ReportAction) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.act(&report, action).await })
+    }
+
+    fn set_slowmode(&self, channel: ChannelId, seconds: u32) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self.live()?.client.set_slowmode(&channel.0, seconds).await).map(drop)
+        })
+    }
+
+    fn content_rules(&self, community: CommunityId) -> Fut<'_, Vec<RuleSpec>> {
+        Box::pin(async move { self.live()?.rules_of(&community.0).await })
+    }
+
+    fn set_content_rules(&self, community: CommunityId, rules: Vec<RuleSpec>) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.set_rules(&community.0, &rules).await })
     }
 
     fn account_info(&self) -> Fut<'_, AccountInfo> {
@@ -1566,6 +1608,7 @@ impl Backend for RealBackend {
                 },
                 ..MessageDraft::default()
             };
+            live.check_outgoing(&msg.channel.0, &draft.text).await?;
             let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
             Ok(live.ui_message(&sent).await)
         })
@@ -1765,6 +1808,7 @@ impl Backend for RealBackend {
                 topic: created.topic.unwrap_or_default(),
                 unread: 0,
                 mentions: 0,
+                slowmode: 0,
             })
         })
     }

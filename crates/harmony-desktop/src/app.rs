@@ -233,6 +233,8 @@ pub enum Msg {
     Account(crate::account::AccountMsg),
     /// Bots, approving sign-ins and signing in with another device.
     Automation(crate::automation::AutomationMsg),
+    /// The moderation screen of a community.
+    Moderation(crate::moderation::ModMsg),
     /// Device approval: new-sign-in notices, the waiting screen.
     Approval(crate::approval::ApprovalMsg),
     SessionsLoaded(Res<Vec<SessionInfo>>),
@@ -492,6 +494,10 @@ pub struct App {
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
+    pub moderation: Option<crate::moderation::ModState>,
+    /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules`): open that tab of
+    /// the first community once, for screenshots in a virtual display.
+    demo_moderation: Option<crate::moderation::ModTab>,
     pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
@@ -562,6 +568,15 @@ impl App {
             settings: None,
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
+            moderation: None,
+            demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
+                .ok()
+                .and_then(|v| match v.as_str() {
+                    "reports" => Some(crate::moderation::ModTab::Reports),
+                    "audit" => Some(crate::moderation::ModTab::Audit),
+                    "rules" => Some(crate::moderation::ModTab::Rules),
+                    _ => None,
+                }),
             approval: crate::approval::ApprovalUi::default(),
             show_members: true,
             accent: 0,
@@ -1460,6 +1475,15 @@ impl App {
                 return self.approval_event(ev);
             }
             Msg::Event(Event::Notice(text)) => self.toast(text),
+            Msg::Event(Event::ReportsChanged(c)) => {
+                if self.moderation.as_ref().is_some_and(|m| m.community == c) {
+                    return self.update(Msg::Moderation(crate::moderation::ModMsg::Tab(
+                        self.moderation
+                            .as_ref()
+                            .map_or(crate::moderation::ModTab::Reports, |m| m.tab),
+                    )));
+                }
+            }
             Msg::Event(Event::SessionEnded(why)) => {
                 self.chat = None;
                 self.settings = None;
@@ -1628,6 +1652,19 @@ impl App {
             }
             Msg::Tick => {
                 self.now = now_ms();
+                if let Some(tab) = self.demo_moderation {
+                    let first = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.communities.first().map(|g| g.id.clone()))
+                        .filter(|g| self.chat.as_ref().is_some_and(|c| c.detail(g).is_some()));
+                    if let Some(g) = first {
+                        self.demo_moderation = None;
+                        let open = self.update_moderation(crate::moderation::ModMsg::Open(g));
+                        let tab = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
+                        return Task::batch([open, tab]);
+                    }
+                }
                 if let Some(chat) = &mut self.chat {
                     chat.prune_typing(self.now);
                 }
@@ -1667,6 +1704,10 @@ impl App {
                 result,
             } => {
                 if let Some(chat) = &mut self.chat {
+                    match &result {
+                        Ok(_) => chat.note_sent(&channel, now_ms()),
+                        Err(e) => chat.note_refused(&channel, &e.0, now_ms()),
+                    }
                     let fx = chat.send_result(&channel, &client_id, result);
                     return self.run_effects(fx);
                 }
@@ -2115,6 +2156,7 @@ impl App {
             }
             Msg::Account(m) => return self.update_account(m),
             Msg::Automation(m) => return self.update_automation(m),
+            Msg::Moderation(m) => return self.update_moderation(m),
             Msg::Approval(m) => return self.update_approval(m),
             Msg::CloseSettings => self.settings = None,
             Msg::SettingsTab(tab) => {
@@ -2210,6 +2252,7 @@ impl App {
                 } else if self.rail_menu.take().is_some() {
                 } else if self.dialog.is_some() {
                     self.dialog = None;
+                } else if self.moderation.take().is_some() {
                 } else if self.settings.is_some() {
                     self.settings = None;
                 } else if self.chat.as_mut().is_some_and(|c| c.rail.close()) {
@@ -2295,6 +2338,13 @@ impl App {
                     },
                     Msg::DmOpened,
                 );
+            }
+        }
+        if let Some(ch) = chat.current_channel() {
+            let wait = chat.slow_remaining(ch, now_ms());
+            if wait > 0 {
+                self.toast(format!("Slow mode: you can send again in {wait} s."));
+                return Task::none();
             }
         }
         let attachments = std::mem::take(&mut self.attachments);

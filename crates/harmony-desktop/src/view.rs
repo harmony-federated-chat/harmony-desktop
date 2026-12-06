@@ -49,6 +49,7 @@ pub fn view(app: &App) -> El<'_> {
         },
         Screen::Main => match &app.chat {
             Some(chat) if app.settings.is_some() => settings(app, chat),
+            Some(chat) if app.moderation.is_some() => crate::view_moderation::screen(app, chat),
             // A device nobody approved reads nothing yet (harmony-chat §4.2.7).
             Some(_) if app.approval.state == crate::backend::Approval::Waiting => {
                 crate::view_approval::waiting(app)
@@ -1073,6 +1074,14 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
             .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
             .style(theme::secondary),
     ]
+    .extend(detail.perms.any().then(|| {
+        Element::from(
+            button(text("Moderate").size(12))
+                .padding([3, 8])
+                .on_press(crate::moderation::ModMsg::Open(g.clone()).into())
+                .style(theme::flat(false, 6.0)),
+        )
+    }))
     .spacing(4)
     .align_y(Alignment::Center);
     let mut col = Column::new().spacing(1).padding([0, 8]);
@@ -2021,12 +2030,18 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, accent: Co
     )
     .gap(4);
     col = col.push(row![editor, attach].spacing(8).align_y(Alignment::End));
-    col = col.push(
-        container(
-            muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11),
-        )
-        .padding([2, 4]),
-    );
+    let wait = chat.slow_remaining(channel, app.now);
+    let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
+    let hint = if wait > 0 {
+        text(format!("Slow mode: you can send again in {wait} s."))
+            .size(11)
+            .color(theme::DANGER)
+    } else if slow > 0 {
+        muted(format!("Slow mode: one message every {slow} s.")).size(11)
+    } else {
+        muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11)
+    };
+    col = col.push(container(hint).padding([2, 4]));
     let base = container(col.width(Length::Fill)).padding(Padding {
         bottom: 8.0,
         ..Padding::ZERO

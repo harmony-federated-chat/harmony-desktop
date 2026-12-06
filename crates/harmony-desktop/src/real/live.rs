@@ -44,6 +44,8 @@ struct Cache {
     urls: HashMap<String, String>,
     /// The files of messages seen, by attachment id: they carry the keys to read them.
     attachments: HashMap<String, harmony_e2ee::attachment::AttachmentRef>,
+    /// The compiled content rules of channels read so far (`None`: it has none).
+    rules: HashMap<String, Option<Arc<sdk::CompiledRules>>>,
 }
 
 pub struct Live {
@@ -315,6 +317,24 @@ impl Live {
             Some(old) => *old = view,
             None => list.push(view),
         }
+    }
+
+    pub(super) fn view_of(&self, id: &str) -> Option<sdk::CommunityView> {
+        self.view(id)
+    }
+
+    pub(super) fn views(&self) -> Vec<sdk::CommunityView> {
+        let c = lock(&self.cache);
+        c.home.iter().chain(c.foreign.iter()).cloned().collect()
+    }
+
+    #[allow(clippy::option_option)]
+    pub(super) fn cached_rules(&self, channel: &str) -> Option<Option<Arc<sdk::CompiledRules>>> {
+        lock(&self.cache).rules.get(channel).cloned()
+    }
+
+    pub(super) fn cache_rules(&self, channel: &str, rules: Option<Arc<sdk::CompiledRules>>) {
+        lock(&self.cache).rules.insert(channel.to_owned(), rules);
     }
 
     fn view(&self, id: &str) -> Option<sdk::CommunityView> {
@@ -922,7 +942,19 @@ impl Live {
                 Ok(m) => vec![Event::MessageReplaced(self.ui_message(&m).await)],
                 Err(_) => vec![],
             },
-            E::MessageCreated(m) => vec![Event::MessageNew(self.ui_message(&m).await)],
+            E::MessageCreated(m) => {
+                self.flag_incoming(&m).await;
+                vec![Event::MessageNew(self.ui_message(&m).await)]
+            }
+            E::ContentRulesChanged { channel_id } => {
+                lock(&self.cache).rules.remove(&channel_id);
+                vec![]
+            }
+            E::ReportCreated(r) | E::ReportUpdated(r) => r
+                .community_id
+                .map(|c| Event::ReportsChanged(CommunityId::new(c)))
+                .into_iter()
+                .collect(),
             E::MessageDecrypted(m) => vec![Event::MessageReplaced(self.ui_message(&m).await)],
             E::MessageUpdated {
                 channel_id,

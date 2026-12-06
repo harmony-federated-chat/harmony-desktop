@@ -1134,3 +1134,174 @@ async fn join_invite_still_joins_community_invites() {
         other @ Joined::Dm(_) => panic!("expected a community, got {other:?}"),
     }
 }
+
+fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
+    OutgoingMessage {
+        channel: channel.clone(),
+        client_id: MessageId::new(format!("local-{n}")),
+        content: text.into(),
+        reply_to: None,
+        attachments: vec![],
+        mentions: vec![],
+        everyone: false,
+    }
+}
+
+/// Reports with their evidence, the audit log, slow mode and the encrypted content rules, as a
+/// moderator and a member see them through the backend trait.
+#[tokio::test(flavor = "multi_thread")]
+async fn moderation_reports_audit_slow_mode_and_content_rules_work_through_the_backend() {
+    use crate::backend::{ReportAction, RuleSpec};
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let (a, b) = (
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+        bob.backend.community_detail(club.id.clone()).await.unwrap(),
+    );
+    assert!(
+        a.perms.audit_log && a.perms.reports && a.perms.manage_community,
+        "{:?}",
+        a.perms
+    );
+    assert!(!b.perms.audit_log && !b.perms.reports);
+    assert!(bob.backend.audit_log(club.id.clone(), None).await.is_err());
+
+    // Slow mode: the second message of a member is refused with the wait.
+    alice
+        .backend
+        .set_slowmode(channel.clone(), 30)
+        .await
+        .unwrap();
+    bob.backend
+        .send_message(outgoing(&channel, "first", 1))
+        .await
+        .unwrap();
+    let err = bob
+        .backend
+        .send_message(outgoing(&channel, "second", 2))
+        .await
+        .unwrap_err();
+    assert!(err.0.starts_with("Slow mode: wait "), "{err}");
+    alice
+        .backend
+        .set_slowmode(channel.clone(), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap()
+            .categories[0]
+            .channels[0]
+            .slowmode,
+        0
+    );
+
+    // Content rules: Bob's app refuses a blocked message once it has read the rules.
+    alice
+        .backend
+        .set_content_rules(
+            club.id.clone(),
+            vec![RuleSpec {
+                id: "r1".into(),
+                name: "No spam word".into(),
+                regex: false,
+                patterns: vec!["forbidden".into()],
+                block: true,
+                flag: true,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .backend
+            .content_rules(club.id.clone())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut blocked = None;
+    for n in 0..40 {
+        match bob
+            .backend
+            .send_message(outgoing(&channel, "this is forbidden", 10 + n))
+            .await
+        {
+            Err(e) if e.0.contains("No spam word") => {
+                blocked = Some(e);
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(250)).await,
+        }
+    }
+    assert!(blocked.is_some(), "Bob's app never enforced the rule");
+
+    // A report with its evidence; the moderator acts on it and the audit log records it.
+    let msg = bob
+        .backend
+        .send_message(outgoing(&channel, "buy my stuff", 99))
+        .await
+        .unwrap();
+    let mut got = alice.expect_message("buy my stuff").await;
+    got.id = msg.id.clone();
+    bob.backend
+        .report_message(
+            channel.clone(),
+            msg.id.clone(),
+            "spam".into(),
+            "an advert".into(),
+        )
+        .await
+        .unwrap();
+    let report = alice
+        .backend
+        .list_reports(club.id.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.evidence.as_deref() == Some("buy my stuff"))
+        .expect("the report with its evidence");
+    assert!(report.open() && report.author.is_some());
+    alice
+        .backend
+        .act_on_report(report.clone(), ReportAction::DeleteMessage)
+        .await
+        .unwrap();
+    let log = alice
+        .backend
+        .audit_log(club.id.clone(), None)
+        .await
+        .unwrap();
+    let actions: Vec<&str> = log.items.iter().map(|i| i.action.as_str()).collect();
+    for want in ["message.delete", "report.update", "channel.update"] {
+        assert!(actions.contains(&want), "{want} in {actions:?}");
+    }
+}

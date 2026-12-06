@@ -162,6 +162,8 @@ pub struct Channel {
     pub topic: String,
     pub unread: u32,
     pub mentions: u32,
+    /// Slow mode in seconds, 0 for none.
+    pub slowmode: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,6 +184,123 @@ pub struct CommunityDetail {
     pub users: Vec<User>,
     /// The persona (its ID) the signed-in user presents in this community.
     pub my_persona: Option<String>,
+    /// What this account may do about moderation here.
+    pub perms: ModPerms,
+}
+
+/// The moderation permissions of this account in one community.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ModPerms {
+    pub audit_log: bool,
+    pub reports: bool,
+    pub manage_community: bool,
+    pub manage_channels: bool,
+    pub kick: bool,
+    pub ban: bool,
+    /// Not held back by slow mode.
+    pub bypass_slowmode: bool,
+}
+
+impl ModPerms {
+    /// Whether the community has anything to show on the moderation screen.
+    pub fn any(self) -> bool {
+        self.audit_log || self.reports || self.manage_community
+    }
+
+    /// Everything, for the owner and the mock.
+    pub fn all() -> Self {
+        Self {
+            audit_log: true,
+            reports: true,
+            manage_community: true,
+            manage_channels: true,
+            kick: true,
+            ban: true,
+            bypass_slowmode: true,
+        }
+    }
+}
+
+/// One line of a community's audit log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditItem {
+    pub id: String,
+    /// Who did it; `system` for the host's own rules.
+    pub actor: UserId,
+    /// For example `member.ban`.
+    pub action: String,
+    /// What it was done to, as the host recorded it.
+    pub target: Option<String>,
+    pub reason: Option<String>,
+    /// One line about what changed.
+    pub detail: String,
+    pub at: Millis,
+}
+
+/// A page of the audit log, newest first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AuditPage {
+    pub items: Vec<AuditItem>,
+    /// The cursor of the next, older page.
+    pub next: Option<String>,
+}
+
+/// An abuse report as the moderators see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportItem {
+    pub id: String,
+    pub community: CommunityId,
+    pub channel: ChannelId,
+    /// The reported message.
+    pub message: Option<MessageId>,
+    pub reporter: UserId,
+    /// Who wrote the reported message.
+    pub author: Option<UserId>,
+    /// `spam`, `harassment`, ...
+    pub reason: String,
+    pub comment: String,
+    /// `open`, `resolved` or `dismissed`.
+    pub status: String,
+    /// The content rule that caught it, when a moderator's client reported it.
+    pub rule: Option<String>,
+    /// What the message said, from the evidence.
+    pub evidence: Option<String>,
+    pub created_at: Millis,
+}
+
+impl ReportItem {
+    pub fn open(&self) -> bool {
+        self.status == "open"
+    }
+}
+
+/// What a moderator does with a report. Every one of them closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportAction {
+    Dismiss,
+    /// Close it as dealt with.
+    Resolve,
+    DeleteMessage,
+    Kick,
+    Ban,
+    /// Time the author out for this many seconds.
+    Timeout(u64),
+}
+
+/// A content rule of the community (spec §2.15b). Rules are encrypted for the members; the
+/// clients enforce them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSpec {
+    pub id: String,
+    pub name: String,
+    /// Patterns are regular expressions, not words.
+    pub regex: bool,
+    pub patterns: Vec<String>,
+    /// Senders' clients refuse the message.
+    pub block: bool,
+    /// Moderators' clients report it.
+    pub flag: bool,
 }
 
 /// A direct or group conversation.
@@ -790,6 +909,8 @@ pub enum Event {
         host: String,
         mode: HostMode,
     },
+    /// A report was filed or changed in this community (for moderators).
+    ReportsChanged(CommunityId),
     /// Something to tell the user, for example a refused command or a lost connection.
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.
@@ -865,6 +986,31 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn security_info(&self) -> Fut<'_, SecurityInfo> {
         Box::pin(async { Ok(SecurityInfo::default()) })
+    }
+    // Moderation
+    /// A page of the audit log, `before` being the previous page's `next`.
+    fn audit_log(&self, _community: CommunityId, _before: Option<String>) -> Fut<'_, AuditPage> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The reports of a community, newest first, open ones included.
+    fn list_reports(&self, _community: CommunityId) -> Fut<'_, Vec<ReportItem>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Acts on a report and closes it.
+    fn act_on_report(&self, _report: ReportItem, _action: ReportAction) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Sets a channel's slow mode in seconds (0 turns it off).
+    fn set_slowmode(&self, _channel: ChannelId, _seconds: u32) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The content rules of a community.
+    fn content_rules(&self, _community: CommunityId) -> Fut<'_, Vec<RuleSpec>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Replaces the content rules of every channel of a community.
+    fn set_content_rules(&self, _community: CommunityId, _rules: Vec<RuleSpec>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Makes a recovery code for the key backup (opt-in). Returns the code, shown once.
     /// Whether this device is approved (harmony-chat §4.2.7).

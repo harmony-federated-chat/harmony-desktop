@@ -9,8 +9,8 @@ use harmony_client::chat as sdk;
 
 use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, PersonaMark, Presence, Reaction,
-    ReplyRef, Role, RoleId, User, UserId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, PersonaMark, Presence,
+    Reaction, ReplyRef, Role, RoleId, User, UserId,
 };
 
 /// The role every member has, when the server sent none for a member.
@@ -191,6 +191,7 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
             topic: c.topic.clone().unwrap_or_default(),
             unread,
             mentions,
+            slowmode: c.slowmode_seconds,
         }
     };
     let mut loose = Vec::new();
@@ -283,6 +284,45 @@ pub fn detail_as(
             .find(|m| m.fid == me)
             .and_then(|m| m.persona.as_ref())
             .map(|c| c.statement().pid().to_string()),
+        perms: perms(view),
+    }
+}
+
+const MANAGE_MESSAGES: u64 = 1 << 7;
+const MANAGE_CHANNELS: u64 = 1 << 8;
+const MANAGE_COMMUNITY: u64 = 1 << 11;
+const KICK_MEMBERS: u64 = 1 << 12;
+const BAN_MEMBERS: u64 = 1 << 13;
+const MODERATE_REPORTS: u64 = 1 << 16;
+const VIEW_AUDIT_LOG: u64 = 1 << 17;
+const ADMINISTRATOR: u64 = 1 << 31;
+
+/// What the caller may do about moderation in a community: the owner and administrators
+/// may everything; others have the bits of `@everyone` (whose ID is the community's) and of
+/// their roles (spec §2.5.1). Channel overwrites are not looked at: they only matter for the
+/// bypass of slow mode, which the host decides anyway.
+pub fn perms(view: &sdk::CommunityView) -> ModPerms {
+    let Some(me) = &view.me else {
+        return ModPerms::default();
+    };
+    let bits = view
+        .roles
+        .iter()
+        .filter(|r| r.id == view.community.id || me.roles.contains(&r.id))
+        .filter_map(|r| r.permissions.parse::<u64>().ok())
+        .fold(0, |a, b| a | b);
+    if view.community.owner == me.fid || bits & ADMINISTRATOR != 0 {
+        return ModPerms::all();
+    }
+    let has = |bit: u64| bits & bit != 0;
+    ModPerms {
+        audit_log: has(VIEW_AUDIT_LOG),
+        reports: has(MODERATE_REPORTS),
+        manage_community: has(MANAGE_COMMUNITY),
+        manage_channels: has(MANAGE_CHANNELS),
+        kick: has(KICK_MEMBERS),
+        ban: has(BAN_MEMBERS),
+        bypass_slowmode: has(MANAGE_MESSAGES) || has(MANAGE_CHANNELS),
     }
 }
 
