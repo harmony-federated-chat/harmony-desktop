@@ -125,6 +125,12 @@ impl App {
         ])
     }
 
+    /// Remembers that the user used `emoji`, for their quick reactions and the picker.
+    pub(crate) fn note_emoji(&mut self, emoji: &str) {
+        self.emoji_usage.record(emoji, crate::backend::now_ms());
+        crate::prefs::save_emoji_usage(&self.emoji_usage);
+    }
+
     // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
     // like the inner `if` as a guard.
     #[allow(clippy::collapsible_match)]
@@ -237,6 +243,9 @@ impl App {
                     return Task::none();
                 };
                 if let Some(added) = chat.toggle_reaction(&ch, &id, &emoji) {
+                    if added {
+                        self.note_emoji(&emoji);
+                    }
                     return self.call(
                         move |b| {
                             Box::pin(async move { b.set_reaction(ch, id, emoji, added).await })
