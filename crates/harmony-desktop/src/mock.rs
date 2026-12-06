@@ -14,7 +14,7 @@ use std::time::Duration;
 use iced::futures::StreamExt;
 use iced::futures::stream::{self, BoxStream};
 
-use crate::backend::RailEntry;
+use crate::backend::{ModPerms, RailEntry};
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
     CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
@@ -88,6 +88,9 @@ struct State {
     demo_continuity: Option<crate::backend::HostMode>,
     next_id: u64,
     rng: Rng,
+    audit: Vec<crate::backend::AuditItem>,
+    reports: Vec<crate::backend::ReportItem>,
+    rules: Vec<crate::backend::RuleSpec>,
 }
 
 impl State {
@@ -507,6 +510,89 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             check_image(&path)
+        })
+    }
+
+    fn audit_log(&self, _c: CommunityId, _before: Option<String>) -> Fut<'_, crate::backend::AuditPage> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(crate::backend::AuditPage {
+                items: self.lock().audit.clone(),
+                next: None,
+            })
+        })
+    }
+
+    fn list_reports(&self, _c: CommunityId) -> Fut<'_, Vec<crate::backend::ReportItem>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().reports.clone())
+        })
+    }
+
+    fn act_on_report(
+        &self,
+        report: crate::backend::ReportItem,
+        action: crate::backend::ReportAction,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let status = if matches!(action, crate::backend::ReportAction::Dismiss) {
+                "dismissed"
+            } else {
+                "resolved"
+            };
+            if let Some(r) = s.reports.iter_mut().find(|r| r.id == report.id) {
+                r.status = status.to_owned();
+            }
+            let id = s.id("a");
+            let me = s.me.id.clone();
+            s.audit.insert(
+                0,
+                crate::backend::AuditItem {
+                    id,
+                    actor: me,
+                    action: "report.update".into(),
+                    target: Some(report.id),
+                    reason: None,
+                    detail: format!("status: open -> {status}"),
+                    at: now_ms(),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    fn set_slowmode(&self, channel: ChannelId, seconds: u32) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            for ch in s
+                .communities
+                .iter_mut()
+                .flat_map(|d| d.categories.iter_mut())
+                .flat_map(|c| c.channels.iter_mut())
+                .filter(|c| c.id == channel)
+            {
+                ch.slowmode = seconds;
+            }
+            Ok(())
+        })
+    }
+
+    fn content_rules(&self, _c: CommunityId) -> Fut<'_, Vec<crate::backend::RuleSpec>> {
+        Box::pin(async move { Ok(self.lock().rules.clone()) })
+    }
+
+    fn set_content_rules(
+        &self,
+        _c: CommunityId,
+        rules: Vec<crate::backend::RuleSpec>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().rules = rules;
+            Ok(())
         })
     }
 
@@ -1104,6 +1190,7 @@ impl Backend for MockBackend {
                 topic: "Say hello".into(),
                 unread: 0,
                 mentions: 0,
+                slowmode: 0,
             };
             let detail = CommunityDetail {
                 community: community.clone(),
@@ -1118,6 +1205,7 @@ impl Backend for MockBackend {
                     role: RoleId::new(format!("{}-admin", community.id)),
                 }],
                 users: vec![me],
+                perms: ModPerms::all(),
             };
             s.communities.push(detail);
             Ok(community)
@@ -1144,6 +1232,7 @@ impl Backend for MockBackend {
                 topic,
                 unread: 0,
                 mentions: 0,
+                slowmode: 0,
             };
             let d = s
                 .communities
@@ -1474,6 +1563,9 @@ fn seed(now: Millis) -> State {
     let mut s = State {
         me: me.clone(),
         // HARMONY_MOCK_SIGNED_IN=1 skips the login screen (handy for screenshots and tests).
+        audit: demo_audit(now),
+        reports: demo_reports(now),
+        rules: vec![],
         signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
         users: users.clone(),
         communities: vec![],
@@ -1542,6 +1634,7 @@ fn seed(now: Millis) -> State {
                         topic: (*t).to_owned(),
                         unread: 0,
                         mentions: 0,
+                        slowmode: 0,
                     })
                     .collect(),
             })
@@ -1572,6 +1665,7 @@ fn seed(now: Millis) -> State {
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
+            perms: ModPerms::all(),
         }
     };
     for spec in &specs {
@@ -1883,6 +1977,51 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         }
     }
     out
+}
+
+fn demo_audit(now: Millis) -> Vec<crate::backend::AuditItem> {
+    let item = |id: &str, actor: &str, action: &str, target: &str, reason: Option<&str>, detail: &str, ago: Millis| {
+        crate::backend::AuditItem {
+            id: id.to_owned(),
+            actor: UserId::new(actor),
+            action: action.to_owned(),
+            target: (!target.is_empty()).then(|| target.to_owned()),
+            reason: reason.map(str::to_owned),
+            detail: detail.to_owned(),
+            at: now - ago,
+        }
+    };
+    vec![
+        item("a5", "u-mia", "report.update", "r1", None, "status: open -> resolved", 120_000),
+        item("a4", "system", "automod.block", "u-eve", None, "rule: mentions", 900_000),
+        item("a3", "u-mia", "member.timeout", "u-eve", Some("cool off"), "until: in 1 hour", 3_600_000),
+        item("a2", "u-ada", "channel.update", "general", None, "slowmode_seconds: 0 -> 10", 7_200_000),
+        item("a1", "u-ada", "member.ban", "u-spam", Some("advert bot"), "", 86_400_000),
+    ]
+}
+
+fn demo_reports(now: Millis) -> Vec<crate::backend::ReportItem> {
+    let report = |id: &str, author: &str, reason: &str, comment: &str, text: &str, rule: Option<&str>, status: &str, ago: Millis| {
+        crate::backend::ReportItem {
+            id: id.to_owned(),
+            community: CommunityId::new("g-hq"),
+            channel: ChannelId::new("g-hq-general"),
+            message: Some(MessageId::new(format!("m-{id}"))),
+            reporter: UserId::new("u-mia"),
+            author: Some(UserId::new(author)),
+            reason: reason.to_owned(),
+            comment: comment.to_owned(),
+            status: status.to_owned(),
+            rule: rule.map(str::to_owned),
+            evidence: Some(text.to_owned()),
+            created_at: now - ago,
+        }
+    };
+    vec![
+        report("r2", "u-eve", "spam", "an advert again", "buy cheap followers at example.com", None, "open", 300_000),
+        report("r3", "u-spam", "other", "", "free gift cards, click here", Some("No links to gift cards"), "open", 600_000),
+        report("r1", "u-eve", "harassment", "", "you are all idiots", None, "resolved", 4_000_000),
+    ]
 }
 
 #[cfg(test)]

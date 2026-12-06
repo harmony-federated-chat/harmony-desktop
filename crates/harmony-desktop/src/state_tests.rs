@@ -46,6 +46,7 @@ fn channel(id: &str) -> Channel {
         topic: String::new(),
         unread: 0,
         mentions: 0,
+        slowmode: 0,
     }
 }
 
@@ -78,6 +79,7 @@ fn chat() -> Chat {
             roles: vec![],
             members: vec![],
             users: vec![user("ada"), user("bob")],
+            perms: ModPerms::default(),
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -641,6 +643,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             },
         ],
         users,
+        perms: ModPerms::default(),
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -1041,4 +1044,54 @@ fn unverified_messages_in_view_are_noted_and_resolve_when_replaced() {
     m.delivery = Delivery::Sent;
     chat.on_event(Event::MessageReplaced(m), T0);
     assert!(chat.status_notes().is_empty());
+}
+
+// ---- slow mode ----
+
+fn slow_chat(perms: ModPerms) -> Chat {
+    let mut c = chat();
+    let mut d = c.detail(&"g1".into()).unwrap().clone();
+    d.categories[0].channels[0].slowmode = 30;
+    d.perms = perms;
+    c.set_detail(d);
+    open(&mut c, "g1", "c1");
+    c
+}
+
+#[test]
+fn slow_mode_counts_down_after_a_send_and_clears() {
+    let mut c = slow_chat(ModPerms::default());
+    let ch = ChannelId::new("c1");
+    assert_eq!(c.slow_remaining(&ch, T0), 0);
+    let out = c.send("hi", None, vec![], T0).unwrap();
+    let sent = msg("m1", "me", T0);
+    c.send_result(&ch, &out.client_id, Ok(sent));
+    c.note_sent(&ch, T0);
+    assert_eq!(c.slow_remaining(&ch, T0 + 1_000), 29);
+    assert_eq!(c.slow_remaining(&ch, T0 + 29_001), 1);
+    assert_eq!(c.slow_remaining(&ch, T0 + 30_000), 0);
+    // Other channels are not held.
+    assert_eq!(c.slow_remaining(&ChannelId::new("c2"), T0 + 1_000), 0);
+}
+
+#[test]
+fn moderators_are_not_held_by_slow_mode() {
+    let mut c = slow_chat(ModPerms {
+        bypass_slowmode: true,
+        ..ModPerms::default()
+    });
+    let ch = ChannelId::new("c1");
+    c.note_sent(&ch, T0);
+    assert_eq!(c.slow_remaining(&ch, T0 + 1_000), 0);
+}
+
+#[test]
+fn a_refused_send_sets_the_wait_the_host_named() {
+    let mut c = slow_chat(ModPerms::default());
+    let ch = ChannelId::new("c1");
+    c.note_refused(&ch, "Slow mode: wait 12 seconds.", T0);
+    assert_eq!(c.slow_remaining(&ch, T0), 12);
+    // Unrelated errors change nothing.
+    c.note_refused(&ChannelId::new("c2"), "boom", T0);
+    assert_eq!(c.slow_remaining(&ChannelId::new("c2"), T0), 0);
 }

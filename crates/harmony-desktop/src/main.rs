@@ -31,6 +31,7 @@ mod images;
 mod mock;
 mod mock_admin;
 mod mock_automation;
+mod moderation;
 mod picker;
 mod qr;
 mod rail;
@@ -42,6 +43,7 @@ mod view;
 mod view_account;
 mod view_approval;
 mod view_automation;
+mod view_moderation;
 
 use std::sync::Arc;
 

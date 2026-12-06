@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use crate::backend::{
     Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, HostMode, Message, MessageId, MessagePage, Millis,
-    OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
+    ModPerms, OutgoingMessage, Presence, Reaction, ReplyRef, Role, User, UserId, is_placeholder,
 };
 use crate::rail::Rail;
 use crate::richtext::{self, Mentionable};
@@ -404,6 +404,8 @@ pub struct Chat {
     next_local: u64,
     /// Hosts that limit this account because its home server cannot be reached.
     host_modes: std::collections::BTreeMap<String, HostMode>,
+    /// When slow mode lets this account write again, by channel.
+    slow_until: HashMap<ChannelId, Millis>,
 }
 
 impl Chat {
@@ -425,6 +427,7 @@ impl Chat {
             last_typing_sent: None,
             next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
+            slow_until: HashMap::new(),
         }
     }
 
@@ -702,6 +705,53 @@ impl Chat {
             .flat_map(|d| d.categories.iter_mut())
             .flat_map(|c| c.channels.iter_mut())
             .find(|c| &c.id == id)
+    }
+
+    /// Moderation permissions of this account in the community of `channel`.
+    pub fn perms_of_channel(&self, channel: &ChannelId) -> ModPerms {
+        self.details
+            .values()
+            .find(|d| {
+                d.categories
+                    .iter()
+                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+            })
+            .map_or_else(ModPerms::default, |d| d.perms)
+    }
+
+    /// Notes that a message went out in `channel`: slow mode holds the next one back.
+    pub fn note_sent(&mut self, channel: &ChannelId, now: Millis) {
+        let secs = self.channel(channel).map_or(0, |c| c.slowmode);
+        if secs > 0 && !self.perms_of_channel(channel).bypass_slowmode {
+            self.slow_until
+                .insert(channel.clone(), now + Millis::from(secs) * 1000);
+        }
+    }
+
+    /// Takes the wait out of a slow-mode refusal ("... wait N seconds ...").
+    pub fn note_refused(&mut self, channel: &ChannelId, error: &str, now: Millis) {
+        if !error.to_lowercase().contains("slow mode") {
+            return;
+        }
+        let secs: Millis = error
+            .split_whitespace()
+            .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok())
+            .unwrap_or(5);
+        self.slow_until.insert(channel.clone(), now + secs * 1000);
+    }
+
+    /// Whole seconds (rounded up) until the composer of `channel` may send again.
+    pub fn slow_remaining(&self, channel: &ChannelId, now: Millis) -> u64 {
+        self.slow_until
+            .get(channel)
+            .map_or(0, |until| u64::try_from((until - now).max(0)).unwrap_or(0).div_ceil(1000))
+    }
+
+    /// Updates a channel's slow mode after it was changed here.
+    pub fn set_slowmode(&mut self, channel: &ChannelId, seconds: u32) {
+        if let Some(c) = self.channel_mut(channel) {
+            c.slowmode = seconds;
+        }
     }
 
     pub fn dm(&self, id: &ChannelId) -> Option<&DmChannel> {
@@ -1098,6 +1148,7 @@ impl Chat {
             | Event::NewSignIn(_)
             | Event::SignInApproved(_)
             | Event::OwnVerificationCode(_)
+            | Event::ReportsChanged(_)
             | Event::ApprovalChanged(_) => vec![],
         }
     }
