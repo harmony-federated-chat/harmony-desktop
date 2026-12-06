@@ -279,6 +279,7 @@ pub fn detail_as(
 
 const MANAGE_MESSAGES: u64 = 1 << 7;
 const MANAGE_CHANNELS: u64 = 1 << 8;
+const MANAGE_ROLES: u64 = 1 << 9;
 const MANAGE_COMMUNITY: u64 = 1 << 11;
 const KICK_MEMBERS: u64 = 1 << 12;
 const BAN_MEMBERS: u64 = 1 << 13;
@@ -311,6 +312,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         manage_channels: has(MANAGE_CHANNELS),
         kick: has(KICK_MEMBERS),
         ban: has(BAN_MEMBERS),
+        manage_roles: has(MANAGE_ROLES),
         bypass_slowmode: has(MANAGE_MESSAGES) || has(MANAGE_CHANNELS),
     }
 }

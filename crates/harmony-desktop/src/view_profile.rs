@@ -145,6 +145,16 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
     } else {
         col = col.push(muted("Loading the full profile..."));
     }
+    let may_manage_roles = page.view.is_some()
+        && page
+            .scope
+            .community
+            .as_ref()
+            .and_then(|c| chat.detail(c))
+            .is_some_and(|d| d.perms.manage_roles);
+    if may_manage_roles {
+        col = col.push(crate::view_roles::member_roles(app, page.roles.as_ref()));
+    }
     let mut actions = row![space::horizontal()].spacing(8);
     if chat.me.id == page.user {
         actions = actions.push(

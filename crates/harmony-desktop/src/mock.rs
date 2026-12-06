@@ -93,6 +93,84 @@ struct State {
     audit: Vec<crate::backend::AuditItem>,
     reports: Vec<crate::backend::ReportItem>,
     rules: Vec<crate::backend::RuleSpec>,
+    /// Permissions and the mentionable flag of roles that were edited; other roles have the
+    /// defaults of [`default_role_bits`].
+    role_extra: HashMap<RoleId, (u64, bool)>,
+}
+
+/// Permission bits a seeded role starts with.
+fn default_role_bits(id: &RoleId) -> u64 {
+    const BASIC: u64 = 0b11_1111; // view, send, history, react, attach, embed
+    if id.0.ends_with("-admin") {
+        crate::backend::ADMINISTRATOR
+    } else if id.0.ends_with("-mod") {
+        BASIC | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 16 | 1 << 17
+    } else if id.0.ends_with("-member") {
+        BASIC
+    } else {
+        0
+    }
+}
+
+impl State {
+    /// The roles of a community and where the signed-in user stands among them. The mock user
+    /// is never the owner, so the hierarchy shows.
+    fn role_set(&self, community: &CommunityId) -> Result<crate::backend::RoleSet, BackendError> {
+        use crate::backend::{RoleInfo, RoleSet};
+        let d = self
+            .communities
+            .iter()
+            .find(|d| &d.community.id == community)
+            .ok_or_else(|| BackendError("Community not found".into()))?;
+        let extra = |id: &RoleId| {
+            self.role_extra
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| (default_role_bits(id), false))
+        };
+        let mut roles: Vec<RoleInfo> = d
+            .roles
+            .iter()
+            .map(|r| RoleInfo {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                color: r.color,
+                position: i32::try_from(r.rank).unwrap_or(0),
+                permissions: extra(&r.id).0,
+                hoist: r.hoisted,
+                mentionable: extra(&r.id).1,
+            })
+            .collect();
+        roles.sort_by_key(|r| std::cmp::Reverse(r.position));
+        let everyone = RoleId::new(community.0.clone());
+        let base = self
+            .role_extra
+            .get(&everyone)
+            .copied()
+            .unwrap_or((17_471, false));
+        roles.push(RoleInfo {
+            id: everyone,
+            name: "@everyone".into(),
+            color: None,
+            position: 0,
+            permissions: base.0,
+            hoist: false,
+            mentionable: base.1,
+        });
+        let mine: Vec<&RoleInfo> = d
+            .members
+            .iter()
+            .find(|m| m.user == self.me.id)
+            .map(|m| roles.iter().filter(|r| m.roles.contains(&r.id)).collect())
+            .unwrap_or_default();
+        Ok(RoleSet {
+            community: community.clone(),
+            owner: false,
+            position: mine.iter().map(|r| r.position).max().unwrap_or(0),
+            permissions: mine.iter().fold(base.0, |a, r| a | r.permissions),
+            roles,
+        })
+    }
 }
 
 impl State {
@@ -668,6 +746,156 @@ impl Backend for MockBackend {
     ) -> Fut<'_, ()> {
         Box::pin(async move {
             self.lock().rules = rules;
+            Ok(())
+        })
+    }
+
+    fn roles(&self, c: CommunityId) -> Fut<'_, crate::backend::RoleSet> {
+        Box::pin(async move {
+            self.latency().await;
+            self.lock().role_set(&c)
+        })
+    }
+
+    fn create_role(&self, c: CommunityId, name: String) -> Fut<'_, RoleId> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            s.role_set(&c)?;
+            let id = RoleId::new(s.id("role-"));
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == c)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            // New roles go to position 1 and push the others up (spec §5.5).
+            for r in &mut d.roles {
+                r.rank += 1;
+            }
+            d.roles.push(Role {
+                id: id.clone(),
+                name,
+                color: None,
+                rank: 1,
+                hoisted: false,
+            });
+            s.role_extra.insert(id.clone(), (0, false));
+            Ok(id)
+        })
+    }
+
+    fn save_role(
+        &self,
+        c: CommunityId,
+        role: RoleId,
+        patch: crate::backend::RolePatch,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let set = s.role_set(&c)?;
+            let info = set
+                .get(&role)
+                .ok_or_else(|| BackendError("That role is gone.".into()))?;
+            if !set.can_edit(info) {
+                return err("That role is at or above your own.");
+            }
+            let bits = patch.permissions;
+            if bits & !info.permissions != 0 && !set.can_grant(bits & !info.permissions) {
+                return err("You can't grant permissions you don't have.");
+            }
+            if set.is_everyone(info) && patch.name != info.name {
+                return err("@everyone can't be renamed.");
+            }
+            s.role_extra.insert(role.clone(), (bits, patch.mentionable));
+            if let Some(r) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == c)
+                .and_then(|d| d.roles.iter_mut().find(|r| r.id == role))
+            {
+                r.name = patch.name;
+                r.color = patch.color;
+                r.hoisted = patch.hoist;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_role(&self, c: CommunityId, role: RoleId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let set = s.role_set(&c)?;
+            let info = set
+                .get(&role)
+                .ok_or_else(|| BackendError("That role is gone.".into()))?;
+            if !set.can_move(info) {
+                return err("That role can't be deleted.");
+            }
+            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == c) {
+                d.roles.retain(|r| r.id != role);
+                for m in &mut d.members {
+                    m.roles.retain(|r| r != &role);
+                }
+            }
+            s.role_extra.remove(&role);
+            Ok(())
+        })
+    }
+
+    fn move_roles(&self, c: CommunityId, positions: Vec<(RoleId, i32)>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let set = s.role_set(&c)?;
+            for (id, pos) in &positions {
+                let ok = set.get(id).is_some_and(|r| set.can_move(r))
+                    && (set.owner || *pos < set.position);
+                if !ok {
+                    return err("That role is at or above your own.");
+                }
+            }
+            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == c) {
+                for (id, pos) in positions {
+                    if let Some(r) = d.roles.iter_mut().find(|r| r.id == id) {
+                        r.rank = u32::try_from(pos).unwrap_or(1);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn set_member_roles(&self, c: CommunityId, user: UserId, roles: Vec<RoleId>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let set = s.role_set(&c)?;
+            if roles
+                .iter()
+                .any(|id| !set.get(id).is_some_and(|r| set.can_assign(r)))
+            {
+                // Roles above the user stay as they were; only a change is refused.
+                let d = s.communities.iter().find(|d| d.community.id == c);
+                let had = d
+                    .and_then(|d| d.members.iter().find(|m| m.user == user))
+                    .map(|m| m.roles.clone())
+                    .unwrap_or_default();
+                if roles
+                    .iter()
+                    .any(|id| !had.contains(id) && !set.get(id).is_some_and(|r| set.can_assign(r)))
+                {
+                    return err("That role is at or above your own.");
+                }
+            }
+            let member = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == c)
+                .and_then(|d| d.members.iter_mut().find(|m| m.user == user))
+                .ok_or_else(|| BackendError("Not a member.".into()))?;
+            member.roles = roles;
             Ok(())
         })
     }
@@ -1796,6 +2024,7 @@ fn seed(now: Millis) -> State {
         audit: demo_audit(now),
         reports: demo_reports(now),
         rules: vec![],
+        role_extra: HashMap::new(),
         signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
         users: users.clone(),
         communities: vec![],
