@@ -746,6 +746,9 @@ impl Backend for MockBackend {
             s.personas.push(PersonaInfo {
                 pid,
                 display_name: (!display_name.is_empty()).then_some(display_name),
+                bio: None,
+                avatar: None,
+                banner: None,
             });
             Ok("mock-persona-secret-0123456789abcdefghijklmnop".to_owned())
         })
@@ -847,6 +850,7 @@ impl Backend for MockBackend {
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
+                my_persona: None,
             };
             s.dms.push(dm.clone());
             Ok(dm)
@@ -1096,6 +1100,7 @@ impl Backend for MockBackend {
                 id: CommunityId::new(s.id("g")),
                 name,
                 icon: None,
+                banner: None,
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -1118,6 +1123,7 @@ impl Backend for MockBackend {
                     role: RoleId::new(format!("{}-admin", community.id)),
                 }],
                 users: vec![me],
+                my_persona: None,
             };
             s.communities.push(detail);
             Ok(community)
@@ -1315,6 +1321,9 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
         status: status.map(str::to_owned),
         // A few people have a picture, the rest show letters.
         avatar: matches!(id, "ada" | "carol" | "sam").then(|| format!("av-{id}")),
+        // One of them is a bot.
+        bot: id == "robot",
+        persona: None,
     }
 }
 
@@ -1560,6 +1569,7 @@ fn seed(now: Millis) -> State {
                 id: CommunityId::new(spec.id),
                 name: spec.name.to_owned(),
                 icon: (spec.id == "g-hq").then(|| "icon-hq".to_owned()),
+                banner: (spec.id == "g-hq").then(|| "banner-hq".to_owned()),
             },
             categories,
             roles: roles(spec.id),
@@ -1572,6 +1582,7 @@ fn seed(now: Millis) -> State {
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
+            my_persona: None,
         }
     };
     for spec in &specs {
@@ -1607,6 +1618,7 @@ fn seed(now: Millis) -> State {
         name: name.map(str::to_owned),
         unread,
         last_activity: now - ago,
+        my_persona: None,
     };
     s.dms = vec![
         dm("dm-ada", &["ada"], None, 2, 12 * MIN),

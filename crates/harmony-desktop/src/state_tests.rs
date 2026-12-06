@@ -21,6 +21,8 @@ fn user(id: &str) -> User {
         presence: Presence::Online,
         status: None,
         avatar: None,
+        bot: false,
+        persona: None,
     }
 }
 
@@ -56,11 +58,13 @@ fn chat() -> Chat {
             id: CommunityId::new("g1"),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         Community {
             id: CommunityId::new("g2"),
             name: "Two".into(),
             icon: None,
+            banner: None,
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -69,6 +73,7 @@ fn chat() -> Chat {
                 id: CommunityId::new(g),
                 name: g.into(),
                 icon: None,
+                banner: None,
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -78,6 +83,7 @@ fn chat() -> Chat {
             roles: vec![],
             members: vec![],
             users: vec![user("ada"), user("bob")],
+            my_persona: None,
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -86,6 +92,7 @@ fn chat() -> Chat {
         name: None,
         unread: 0,
         last_activity: T0,
+        my_persona: None,
     }]);
     chat
 }
@@ -619,6 +626,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             id: "g1".into(),
             name: "One".into(),
             icon: None,
+            banner: None,
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -641,6 +649,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             },
         ],
         users,
+        my_persona: None,
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -689,6 +698,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         name: None,
         unread: 1,
         last_activity: T0,
+        my_persona: None,
     });
     c.set_dms(dms);
     assert_eq!(c.dms.len(), before + 1);

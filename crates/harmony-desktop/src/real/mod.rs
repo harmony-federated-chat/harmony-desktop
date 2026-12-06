@@ -59,6 +59,16 @@ const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 
 type Client = ChatClient<FileStore>;
 
+fn persona_info(p: harmony_client::personas::Persona) -> crate::backend::PersonaInfo {
+    crate::backend::PersonaInfo {
+        pid: p.pid,
+        display_name: p.display_name,
+        bio: p.bio,
+        avatar: p.avatar,
+        banner: p.banner,
+    }
+}
+
 fn fail<T>(text: impl Into<String>) -> Result<T> {
     Err(BackendError(text.into()))
 }
@@ -1146,10 +1156,7 @@ impl Backend for RealBackend {
                         .await
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|p| crate::backend::PersonaInfo {
-                            pid: p.pid,
-                            display_name: p.display_name,
-                        })
+                        .map(persona_info)
                         .collect(),
                     Err(_) => Vec::new(),
                 },
@@ -1162,7 +1169,7 @@ impl Backend for RealBackend {
             let client = Self::personas_client(&*self.live()?)?;
             let name = (!display_name.is_empty()).then_some(display_name.as_str());
             let made = client
-                .create(&pid, name, None, None)
+                .create(&pid, name, None, None, None)
                 .await
                 .map_err(|e| BackendError(e.to_string()))?;
             made.secret
@@ -1172,10 +1179,119 @@ impl Backend for RealBackend {
 
     fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
         Box::pin(async move {
+            // Places that show it go back to the root identity first.
+            self.live()?.reissue_personas(Some(&pid)).await;
             Self::personas_client(&*self.live()?)?
                 .delete(&pid)
                 .await
                 .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn personas(&self) -> Fut<'_, Vec<crate::backend::PersonaInfo>> {
+        Box::pin(async move {
+            let client = Self::personas_client(&*self.live()?)?;
+            Ok(client
+                .list()
+                .await
+                .map_err(|e| BackendError(e.to_string()))?
+                .into_iter()
+                .map(persona_info)
+                .collect())
+        })
+    }
+
+    fn profile_of(
+        &self,
+        user: UserId,
+        scope: crate::backend::ProfileScope,
+    ) -> Fut<'_, crate::backend::ProfileView> {
+        Box::pin(async move { self.live()?.profile_view(&user.0, &scope).await })
+    }
+
+    fn my_profile(&self) -> Fut<'_, crate::backend::MyProfile> {
+        Box::pin(async move { self.live()?.my_profile().await })
+    }
+
+    fn set_bio(&self, bio: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.set_bio(Some(bio.trim()).filter(|b| !b.is_empty())).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_banner(&self, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live.client.set_banner(Some(&id)).await)?;
+            Ok(())
+        })
+    }
+
+    fn set_community_banner(&self, community: CommunityId, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            sdk(live
+                .client
+                .set_community_banner(&community.0, Some(&id))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn edit_persona(&self, pid: String, display_name: String, bio: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let fields = serde_json::json!({
+                "display_name": Some(display_name.trim()).filter(|n| !n.is_empty()),
+                "bio": Some(bio.trim()).filter(|b| !b.is_empty()),
+            });
+            Self::personas_client(&live)?
+                .update(&pid, &fields)
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            live.reissue_personas(Some(&pid)).await;
+            Ok(())
+        })
+    }
+
+    fn set_persona_picture(&self, pid: String, banner: bool, path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let (bytes, mime) = Self::read_image(&path).await?;
+            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
+            let field = if banner { "banner" } else { "avatar" };
+            Self::personas_client(&live)?
+                .update(&pid, &serde_json::json!({ field: id }))
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            live.reissue_personas(Some(&pid)).await;
+            Ok(())
+        })
+    }
+
+    fn set_community_persona(
+        &self,
+        community: CommunityId,
+        persona: Option<String>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .present(live::profiles::Place::Community(&community.0), persona.as_deref())
+                .await
+        })
+    }
+
+    fn set_dm_persona(&self, channel: ChannelId, persona: Option<String>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .present(live::profiles::Place::Dm(&channel.0), persona.as_deref())
+                .await
         })
     }
 
@@ -1277,9 +1393,12 @@ impl Backend for RealBackend {
 
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
         Box::pin(async move {
-            self.live()?
-                .image(community.as_ref().map(|c| c.0.as_str()), &id)
-                .await
+            let live = self.live()?;
+            // `@fid`: a picture of that actor, kept by the actor's own server.
+            if let Some(actor) = community.as_ref().and_then(|c| c.0.strip_prefix('@')) {
+                return live.actor_image(actor, &id).await;
+            }
+            live.image(community.as_ref().map(|c| c.0.as_str()), &id).await
         })
     }
 

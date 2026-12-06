@@ -2178,6 +2178,8 @@ mod invite_tests {
             presence: Presence::Online,
             status: None,
             avatar: None,
+            bot: false,
+            persona: None,
         };
         let _ = app.update(Msg::LoggedIn(Ok(me)));
         assert_eq!(app.pending_join.as_deref(), Some(link));
@@ -2249,6 +2251,8 @@ mod code_tests {
             presence: Presence::Online,
             status: None,
             avatar: None,
+            bot: false,
+            persona: None,
         }
     }
 
