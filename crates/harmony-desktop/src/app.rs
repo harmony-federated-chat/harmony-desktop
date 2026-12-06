@@ -297,6 +297,9 @@ pub enum Dialog {
     DeletePersona(String, Form),
     /// Offered once after signing in with a code: add a passkey on this device.
     PasskeyOffer,
+    /// "Move my account" (`false`) or "Finish a move" to this account (`true`); the state is
+    /// in [`crate::account::AccountState::mv`].
+    MoveAccount(bool),
 }
 
 /// What a [`Dialog::Confirm`] is about.

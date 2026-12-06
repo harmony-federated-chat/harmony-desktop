@@ -59,6 +59,7 @@ json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 pid_post() { curl -fsS --max-time 10 -X "$1" -H "Content-Type: application/json" -H "X-API-KEY: $api_key" -d "$3" "http://localhost:$POCKET_ID_PORT/api/$2"; }
 pid_api() { curl -fsS --max-time 5 -H "X-API-KEY: $api_key" "http://localhost:$POCKET_ID_PORT/api/$1"; }
 
+compose down -v --remove-orphans >/dev/null 2>&1 || true
 compose up -d --build
 deadline=$((SECONDS + TIMEOUT))
 until [ "$(fetch "$base/readyz" 2>/dev/null || true)" = ready ]; do

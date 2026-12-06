@@ -8,8 +8,10 @@
 # bob with an https://a.localhost/invite/<code> link, they chat both ways through RealBackend,
 # and bob's backend restarts and finds the community again.
 #
-# The app runs in a container on the stacks' network, where a.localhost and b.localhost are
-# aliases of the proxy on port 443, so no host port 443 is needed. Always tears the stacks down
+# The servers are named with the proxy's port (a.localhost:$FED_SMOKE_PORT, FIDs like
+# alice@a.localhost:$FED_SMOKE_PORT), so no host port 443 is needed. The app runs in a container
+# on the stacks' network, where a.localhost and b.localhost are aliases of the proxy, which
+# listens on that port there too. Always tears the stacks down
 # unless SMOKE_KEEP is set.
 #
 # Environment: PODMAN, IMAGE, CARGO_TARGET_VOL, FED_SMOKE_PORT (proxy, host side, for the
@@ -53,7 +55,7 @@ ok() { echo "ok: $*"; }
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 cu() {
     curl -sS --max-time 20 --cacert "$FED_DIR/ca.pem" \
-        --connect-to "a.localhost:443:127.0.0.1:$PORT" --connect-to "b.localhost:443:127.0.0.1:$PORT" "$@"
+        --connect-to "a.localhost:$PORT:127.0.0.1:$PORT" --connect-to "b.localhost:$PORT:127.0.0.1:$PORT" "$@"
 }
 location() { cu -o /dev/null -w '%{redirect_url}' "$@"; }
 wait_for() {
@@ -67,8 +69,8 @@ wait_for() {
 }
 
 fed up >/dev/null
-wait_for "A answers /readyz" cu -f https://a.localhost/readyz
-wait_for "B answers /readyz" cu -f https://b.localhost/readyz
+wait_for "A answers /readyz" cu -f https://a.localhost:$PORT/readyz
+wait_for "B answers /readyz" cu -f https://b.localhost:$PORT/readyz
 port_of() { [ "$1" = a ] && echo "$PA" || echo "$PB"; }
 key_of() { sed -n "s/^POCKET_ID_API_KEY_$(echo "$1" | tr a-z A-Z)=//p" "$FED_DIR/env"; }
 pid_api() { curl -fsS --max-time 10 -H "X-API-KEY: $(key_of "$1")" "http://localhost:$(port_of "$1")/api/$2"; }
@@ -77,13 +79,14 @@ sql() { fed compose exec -T "postgres-$1" psql -U harmony -d harmony -tA -c "$2"
 log_has() { fed logs "harmony-$1" 2>&1 | grep -q "$2"; }
 for s in a b; do
     wait_for "Pocket ID $s is up" curl -fsS "http://localhost:$(port_of $s)/.well-known/openid-configuration"
-    wait_for "server $s set Pocket ID up" log_has "$s" "identity provider setup done"
+    # The log line can be lost with the journald log driver: ask Pocket ID instead.
+    wait_for "server $s set Pocket ID up" pid_api "$s" oidc/clients/harmony/scim-service-provider
 done
 
 # A user, synced to its server, logged in the way a browser would. Prints the HSAT.
 login_user() { # stack, username
     local s=$1 name=$2 id provider base jar otp verifier challenge redirect idp cb back code_
-    base=https://$s.localhost
+    base=https://$s.localhost:$PORT
     id=$(pid_post "$s" POST users "{\"username\":\"$name\",\"email\":\"$name@example.org\",\"emailVerified\":true,\"firstName\":\"${name^}\",\"lastName\":\"Fed\",\"displayName\":\"${name^} Fed\",\"isAdmin\":false}" | json "d['id']")
     provider=$(pid_api "$s" oidc/clients/harmony/scim-service-provider | json "d['id']")
     curl -fsS --max-time 60 -X POST -H "X-API-KEY: $(key_of "$s")" "http://localhost:$(port_of "$s")/api/scim/service-provider/$provider/sync" >/dev/null
@@ -117,10 +120,10 @@ in_dev() {
 in_dev "$IMAGE" cargo build -p harmony-desktop
 alice_hsat=$(login_user a alice)
 bob_hsat=$(login_user b bob)
-in_dev -e HARMONY_HSAT="$alice_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile alice --server https://a.localhost
-in_dev -e HARMONY_HSAT="$bob_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile bob --server https://b.localhost
+in_dev -e HARMONY_HSAT="$alice_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile alice --server https://a.localhost:$PORT
+in_dev -e HARMONY_HSAT="$bob_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile bob --server https://b.localhost:$PORT
 ok "alice is enrolled on A and bob on B"
-in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_A=https://a.localhost \
-    -e HARMONY_FED_SERVER_B=https://b.localhost "$IMAGE" \
+in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_A=https://a.localhost:$PORT \
+    -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT "$IMAGE" \
     cargo test -p harmony-desktop real::fedstack -- --ignored --nocapture
 echo "desktop federation smoke test passed"
