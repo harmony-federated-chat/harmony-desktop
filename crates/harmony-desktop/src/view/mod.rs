@@ -3,6 +3,10 @@
 
 //! Rendering. Pure functions from [`App`] to widgets; no logic worth unit tests lives here.
 
+// Every area file shares the names of its parent (`use super::*`), so a moved function keeps
+// working without a list of imports to maintain.
+#![allow(clippy::wildcard_imports)]
+
 use iced::advanced::text::Highlighter;
 use iced::widget::image::Handle;
 use iced::widget::text::Span;

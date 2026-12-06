@@ -119,6 +119,9 @@ impl App {
         ])
     }
 
+    // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
+    // like the inner `if` as a guard.
+    #[allow(clippy::collapsible_match)]
     pub(super) fn update_composer(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::MentionPick(i) => {

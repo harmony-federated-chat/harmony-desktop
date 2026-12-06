@@ -4,6 +4,10 @@
 //! The Elm-style shell: application state, messages and `update`. Anything with real logic
 //! lives in [`crate::state`]; this module wires it to the backend and to iced.
 
+// Every area file shares the names of its parent (`use super::*`), so a moved function keeps
+// working without a list of imports to maintain.
+#![allow(clippy::wildcard_imports)]
+
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -831,6 +835,9 @@ impl App {
         }
     }
 
+    // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
+    // like the inner `if` as a guard.
+    #[allow(clippy::collapsible_match)]
     fn update_misc(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Screenshot(shot) => {

@@ -14,8 +14,6 @@ use super::*;
 impl App {
     pub(super) fn update_timeline(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            // Receipts are a nicety: a failure shows nothing.
-            Msg::ReceiptsLoaded(_, Err(_)) | Msg::ReceiptSettingsLoaded(Err(_)) => {}
             Msg::Page {
                 channel,
                 older,
@@ -221,6 +219,7 @@ impl App {
                 self.revealed.insert((id, i));
             }
             Msg::Unhover(id) => unhover(&mut self.hovered, &id),
+            // Receipts are a nicety: a failure shows nothing.
             _ => {}
         }
         Task::none()

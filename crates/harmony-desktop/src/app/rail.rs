@@ -128,8 +128,6 @@ impl App {
                     }
                 }
             }
-            // Receipts are a nicety: a failure shows nothing.
-            Msg::RailLoaded(Err(_)) => {}
             Msg::RailSaved(result) => {
                 self.rail_saving = false;
                 if let Err(e) = result {

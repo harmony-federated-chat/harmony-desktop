@@ -148,6 +148,9 @@ impl App {
         Task::batch(tasks)
     }
 
+    // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would
+    // like the inner `if` as a guard.
+    #[allow(clippy::collapsible_match)]
     pub(super) fn update_attachments(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::ImageLoaded(id, result) => {
