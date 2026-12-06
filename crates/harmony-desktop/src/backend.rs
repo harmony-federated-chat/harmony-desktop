@@ -701,6 +701,17 @@ pub trait Backend: Send + Sync + 'static {
     fn delete_my_account(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+    /// Starts moving this account to `new_account` (an address like `alice@new.example`, an
+    /// account that already exists): saves a data export (the step-up confirmation in the
+    /// browser, core §6.6) and asks the home server for a redirect (core §12.2.1). Returns what
+    /// to tell the user. The new account must still confirm ([`Backend::finish_account_move`]).
+    fn start_account_move(&self, _new_account: String) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Run as the new account: confirms the redirect from `old_account` (core §12.2.1).
+    fn finish_account_move(&self, _old_account: String) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
     /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
