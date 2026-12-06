@@ -55,7 +55,7 @@ test-db:
 	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
 		$(IMAGE) sh -ec 'cargo test -p harmony-server --test readyz --test repo --test idp_store --test scim --test idcert --test server_identity \
-			--test bots --test chat_communities --test chat_messages --test chat_mls --test chat_approval --test chat_misc --test invite_signup --test chat_dm_invites --test chat_personas \
+			--test bots --test chat_communities --test chat_messages --test chat_mls --test chat_approval --test chat_misc --test invite_signup --test chat_dm_invites --test chat_read_receipts --test chat_personas \
 			--test sessions_repo --test oidc_login --test federation --test federation_client --test continuity \
 			--test chat_federation --test admin --test services --test personas --test keymaterial --test migration -- --nocapture; \
 			HARMONY_TEST_PORTED=1 cargo test -p harmony-server --test continuity -- --nocapture; \
