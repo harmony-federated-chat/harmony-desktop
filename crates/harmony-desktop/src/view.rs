@@ -1151,14 +1151,18 @@ fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a>
                 .padding([8, 6])
                 .on_press(Msg::ToggleCategory(cat.id.clone()))
                 .style(theme::flat(false, 4.0)),
-                button(text("+").size(14).color(theme::t().text_faint))
-                    .padding([2, 8])
-                    .on_press(Msg::OpenDialog(Dialog::NewChannel(
-                        g.clone(),
-                        Form::default()
-                    )))
-                    .style(theme::flat(false, 4.0)),
             ]
+            .extend(detail.perms.manage_channels.then(|| {
+                Element::from(
+                    button(text("+").size(14).color(theme::t().text_faint))
+                        .padding([2, 8])
+                        .on_press(Msg::OpenDialog(Dialog::NewChannel(
+                            g.clone(),
+                            Form::default(),
+                        )))
+                        .style(theme::flat(false, 4.0)),
+                )
+            }))
             .align_y(Alignment::Center),
         );
         for ch in &cat.channels {
@@ -2761,34 +2765,47 @@ fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> {
         ),
         Dialog::CommunitySettings(g, f) => {
             let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
-            modal(
-                column![
-                    text("Community settings").size(20).font(SERIF),
-                    muted(format!("{name}. Only people who manage the community can change this.")),
-                    text("Icon").font(BOLD),
-                    muted("PNG, JPEG or WebP, up to 2 MB."),
-                ]
-                .extend(picture_chooser(f, "/path/to/icon.png", accent))
-                .extend(err(f).map(Element::from))
-                .push(buttons("Set icon", f.busy))
-                .push(
-                    button(text("Show as a persona here...").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::AskPersona(crate::app::PersonaFor::Community(g.clone())))
-                        .style(theme::secondary),
-                )
-                .push(
-                    button(text("Change the banner...").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::CommunityBanner(
-                            g.clone(),
-                            Form::default(),
-                        )))
-                        .style(theme::secondary),
-                )
-                .spacing(12)
-                .into(),
-            )
+            let manage = chat.detail(g).is_some_and(|d| d.perms.manage_community);
+            let mut col = column![text("Community settings").size(20).font(SERIF)];
+            if manage {
+                col = col
+                    .push(text("Icon").font(BOLD))
+                    .push(muted("PNG, JPEG or WebP, up to 2 MB."))
+                    .extend(picture_chooser(f, "/path/to/icon.png", accent))
+                    .extend(err(f).map(Element::from))
+                    .push(buttons("Set icon", f.busy))
+                    .push(
+                        button(text("Change the banner...").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::CommunityBanner(
+                                g.clone(),
+                                Form::default(),
+                            )))
+                            .style(theme::secondary),
+                    );
+            } else {
+                col = col.push(muted(format!(
+                    "{name}. Only people who manage the community can change its icon and banner."
+                )));
+            }
+            col = col.push(
+                button(text("Show as a persona here...").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::AskPersona(crate::app::PersonaFor::Community(g.clone())))
+                    .style(theme::secondary),
+            );
+            if !manage {
+                col = col.push(
+                    row![
+                        space::horizontal(),
+                        button(text("Close").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::CloseDialog)
+                            .style(theme::secondary),
+                    ],
+                );
+            }
+            modal(col.spacing(12).into())
         }
         Dialog::Report { reason, form, .. } => {
             let mut choices = Column::new().spacing(4);
