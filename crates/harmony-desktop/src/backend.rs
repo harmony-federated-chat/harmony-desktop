@@ -312,6 +312,54 @@ pub struct SessionInfo {
     pub current: bool,
 }
 
+/// Whether this device may read the account's messages (device approval, harmony-chat §4.2.7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Approval {
+    #[default]
+    Approved,
+    /// Another device must approve this one, or the recovery code must be entered.
+    Waiting,
+}
+
+/// A sign-in of this account on another device: the new-sign-in notice, and the approval
+/// prompt while it is not approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInNotice {
+    /// The chat session.
+    pub session: String,
+    /// What the device called itself.
+    pub device: String,
+    /// How it signed in, as the server tells: `browser`, `device_flow`, `new_device_link`,
+    /// `admin_link`, `bot`.
+    pub method: String,
+    pub at: Millis,
+    pub approved: bool,
+}
+
+impl SignInNotice {
+    /// How it signed in, in words.
+    pub fn method_label(&self) -> &'static str {
+        match self.method.as_str() {
+            "device_flow" => "with a code you approved on another device",
+            "new_device_link" => "with a new-device link",
+            "admin_link" => "with a login link a server administrator made",
+            "bot" => "as a bot",
+            _ => "in a browser",
+        }
+    }
+}
+
+/// A login link a server administrator made for this account (Settings, Sessions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminLinkInfo {
+    /// The administrator.
+    pub created_by: String,
+    pub created_at: Millis,
+    pub expires_at: Millis,
+    /// Somebody signed in while it was valid.
+    pub used: bool,
+}
+
 /// The state of the key backup, for the Security page of the settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecurityInfo {
@@ -562,6 +610,12 @@ pub enum Event {
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.
     SessionEnded(String),
+    /// Another device of this account signed in.
+    NewSignIn(SignInNotice),
+    /// A device of this account was approved (this one, or another).
+    SignInApproved(String),
+    /// Whether this device may read changed (approved, or another device started fresh).
+    ApprovalChanged(Approval),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,6 +681,34 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Ok(SecurityInfo::default()) })
     }
     /// Makes a recovery code for the key backup (opt-in). Returns the code, shown once.
+    /// Whether this device is approved (harmony-chat §4.2.7).
+    fn approval(&self) -> Fut<'_, Approval> {
+        Box::pin(async { Ok(Approval::Approved) })
+    }
+    /// Other sessions of this account that wait for approval.
+    fn waiting_sign_ins(&self) -> Fut<'_, Vec<SignInNotice>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Approves another session from the prompt (a sensitive action).
+    fn approve_device(&self, _session: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// "This wasn't me": ends a session of this account by its chat session.
+    fn reject_sign_in(&self, _session: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Approves this device with the recovery code and restores the key backup.
+    fn approve_with_recovery_code(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Makes this device the account's new first device (a sensitive action).
+    fn start_fresh(&self) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Login links server administrators made for this account.
+    fn admin_login_links(&self) -> Fut<'_, Vec<AdminLinkInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     fn create_recovery_code(&self) -> Fut<'_, String> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

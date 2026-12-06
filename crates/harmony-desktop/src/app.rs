@@ -193,6 +193,8 @@ pub enum Msg {
     Account(crate::account::AccountMsg),
     /// Bots, approving sign-ins and signing in with another device.
     Automation(crate::automation::AutomationMsg),
+    /// Device approval: new-sign-in notices, the waiting screen.
+    Approval(crate::approval::ApprovalMsg),
     SessionsLoaded(Res<Vec<SessionInfo>>),
     SecurityLoaded(Res<SecurityInfo>),
     /// The reason chosen in the report dialog.
@@ -392,6 +394,7 @@ pub struct App {
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
+    pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
     pub toast: Option<(String, Millis)>,
@@ -457,6 +460,7 @@ impl App {
             settings: None,
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
+            approval: crate::approval::ApprovalUi::default(),
             show_members: true,
             accent: 0,
             toast: None,
@@ -666,7 +670,9 @@ impl App {
     fn start_main(&mut self, me: User) -> Task<Msg> {
         self.chat = Some(Chat::new(me));
         self.screen = Screen::Main;
-        self.call(
+        self.approval = crate::approval::ApprovalUi::default();
+        let approval = self.load_approval();
+        let lists = self.call(
             |b| {
                 Box::pin(async move {
                     let communities = b.list_communities().await?;
@@ -688,7 +694,8 @@ impl App {
                 })
             },
             Msg::Initial,
-        )
+        );
+        Task::batch([lists, approval])
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -1185,6 +1192,9 @@ impl App {
                         }
                     }
                 }
+            }
+            Msg::Event(ev) if crate::approval::is_approval_event(&ev) => {
+                return self.approval_event(ev);
             }
             Msg::Event(Event::Notice(text)) => self.toast(text),
             Msg::Event(Event::SessionEnded(why)) => {
@@ -1693,6 +1703,7 @@ impl App {
             }
             Msg::Account(m) => return self.update_account(m),
             Msg::Automation(m) => return self.update_automation(m),
+            Msg::Approval(m) => return self.update_approval(m),
             Msg::CloseSettings => self.settings = None,
             Msg::SettingsTab(tab) => {
                 if let Some(s) = &mut self.settings {
@@ -1713,10 +1724,11 @@ impl App {
                         );
                     }
                     if tab == SettingsTab::Sessions && s.sessions.is_none() {
-                        return self.call(
+                        let sessions = self.call(
                             move |b| Box::pin(async move { b.list_sessions().await }),
                             Msg::SessionsLoaded,
                         );
+                        return Task::batch([sessions, self.load_admin_links()]);
                     }
                 }
             }

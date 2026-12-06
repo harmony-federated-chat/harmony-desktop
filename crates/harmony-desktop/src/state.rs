@@ -1082,7 +1082,11 @@ impl Chat {
             Event::Resync => self.resync(),
             Event::DmsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
-            Event::Notice(_) | Event::SessionEnded(_) => vec![],
+            Event::Notice(_)
+            | Event::SessionEnded(_)
+            | Event::NewSignIn(_)
+            | Event::SignInApproved(_)
+            | Event::ApprovalChanged(_) => vec![],
         }
     }
 

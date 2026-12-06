@@ -631,6 +631,10 @@ impl Backend for RealBackend {
                 .login_link(Some(15))
                 .await
                 .map_err(account::bad)?;
+            // The device that signs in with it is approved without asking (§4.2.7).
+            if let Ok(live) = self.live() {
+                live.client.expect_implied_approval();
+            }
             Ok(account::link(link))
         })
     }
@@ -1059,6 +1063,76 @@ impl Backend for RealBackend {
             // Put this device's keys into the backup right away.
             let _ = live.client.vault_upload().await;
             Ok(code)
+        })
+    }
+
+    fn approval(&self) -> Fut<'_, crate::backend::Approval> {
+        Box::pin(async move {
+            let status = sdk(self.live()?.client.approval_status().await)?;
+            Ok(map::approval(status))
+        })
+    }
+
+    fn waiting_sign_ins(&self) -> Fut<'_, Vec<crate::backend::SignInNotice>> {
+        Box::pin(async move {
+            let list = sdk(self.live()?.client.devices_waiting().await)?;
+            Ok(list.into_iter().map(map::sign_in).collect())
+        })
+    }
+
+    fn approve_device(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .approve_device(&session, &Self::step_up())
+                .await)
+        })
+    }
+
+    fn reject_sign_in(&self, session: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let client = Self::sessions_client(&live)?;
+            let records = client
+                .list()
+                .await
+                .map_err(|e| BackendError(e.to_string()))?;
+            let record = records
+                .into_iter()
+                .find(|r| r.session_id.as_deref() == Some(session.as_str()))
+                .ok_or_else(|| BackendError("That session has already ended.".into()))?;
+            client
+                .revoke(&record.id)
+                .await
+                .map_err(|e| BackendError(e.to_string()))
+        })
+    }
+
+    fn approve_with_recovery_code(&self, code: String) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.approve_with_recovery_code(&code).await) })
+    }
+
+    fn start_fresh(&self) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.start_fresh(&Self::step_up()).await) })
+    }
+
+    fn admin_login_links(&self) -> Fut<'_, Vec<crate::backend::AdminLinkInfo>> {
+        Box::pin(async move {
+            let links = self
+                .account()?
+                .admin_login_links()
+                .await
+                .map_err(account::bad)?;
+            Ok(links
+                .into_iter()
+                .map(|l| crate::backend::AdminLinkInfo {
+                    created_by: l.created_by,
+                    created_at: map::millis(l.created_at.saturating_mul(1000)),
+                    expires_at: map::millis(l.expires_at.saturating_mul(1000)),
+                    used: l.session_record.is_some(),
+                })
+                .collect())
         })
     }
 
