@@ -378,6 +378,9 @@ pub enum Dialog {
 #[derive(Debug, Clone)]
 pub struct ProfilePage {
     pub user: UserId,
+    /// Where it was opened (the pointer, in window coordinates): it opens there as a card.
+    /// `None` opens it in the middle.
+    pub at: Option<iced::Point>,
     pub scope: crate::backend::ProfileScope,
     pub view: Option<crate::backend::ProfileView>,
     pub error: Option<String>,
@@ -651,6 +654,15 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) if status == event::Status::Ignored => Some(Msg::RailCancelDrag),
+                // Remembered without a message, so moving the pointer redraws nothing.
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    crate::pointer::moved(position);
+                    None
+                }
+                iced::Event::Window(window::Event::Resized(size)) => {
+                    crate::pointer::resized(size);
+                    None
+                }
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Msg::FileDropped(path))
                 }
@@ -2147,6 +2159,7 @@ impl App {
                 };
                 self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
                     user: user.clone(),
+                    at: Some(crate::pointer::position()),
                     scope: scope.clone(),
                     view: None,
                     error: None,

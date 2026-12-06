@@ -68,7 +68,7 @@ test-db:
 desktop-install: desktop
 	install -Dm755 dist/harmony-desktop $(HOME)/.local/bin/harmony-desktop
 	install -Dm644 packaging/linux/harmony-desktop.desktop $(HOME)/.local/share/applications/harmony-desktop.desktop
-	install -Dm644 assets/brand/icon.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/harmony-desktop.svg
+	install -Dm644 assets/brand/icon-round.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/harmony-desktop.svg
 	-update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).

@@ -35,6 +35,7 @@ mod mock_admin;
 mod mock_automation;
 mod moderation;
 mod picker;
+mod pointer;
 mod prefs;
 mod qr;
 mod rail;
