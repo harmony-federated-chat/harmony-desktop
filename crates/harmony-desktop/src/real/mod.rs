@@ -1120,9 +1120,10 @@ impl Backend for RealBackend {
     fn creation_check(&self, host: Option<String>) -> Fut<'_, CreationCheck> {
         Box::pin(async move {
             let live = self.live()?;
-            let allowed = || CreationCheck {
+            let allowed = |host: &str| CreationCheck {
                 allowed: true,
                 note: String::new(),
+                host: host.to_owned(),
             };
             let host = host.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
             match host {
@@ -1133,33 +1134,39 @@ impl Backend for RealBackend {
                             return Ok(CreationCheck {
                                 allowed: false,
                                 note: format!("Could not reach {h}: {e}"),
+                                host: h,
                             });
                         }
                     };
                     Ok(info
                         .community_creation
                         .foreign_refusal(&live.domain)
-                        .map_or_else(allowed, |note| CreationCheck {
-                            allowed: false,
-                            note,
-                        }))
+                        .map_or_else(
+                            || allowed(&h),
+                            |note| CreationCheck {
+                                allowed: false,
+                                note,
+                                host: h.clone(),
+                            },
+                        ))
                 }
                 _ => {
                     let info = sdk(live.client.server_info_on(&live.domain).await)?;
                     if info.community_creation.local != "admins" {
-                        return Ok(allowed());
+                        return Ok(allowed(&live.domain));
                     }
                     let admin = Self::account_client(&live)?
                         .me()
                         .await
                         .is_ok_and(|m| m.is_admin);
                     Ok(if admin {
-                        allowed()
+                        allowed(&live.domain)
                     } else {
                         CreationCheck {
                             allowed: false,
                             note: "Only administrators of this server can create communities here."
                                 .into(),
+                            host: live.domain.clone(),
                         }
                     })
                 }
@@ -1350,6 +1357,16 @@ impl Backend for RealBackend {
             // Put this device's keys into the backup right away.
             let _ = live.client.vault_upload().await;
             Ok(code)
+        })
+    }
+
+    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, usize> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .vault_restore_with_recovery_code(code.trim())
+                .await)
         })
     }
 

@@ -1143,6 +1143,40 @@ async fn join_invite_still_joins_community_invites() {
     }
 }
 
+/// A second device restores the key backup with the recovery code through the backend trait,
+/// and the code of a wrong or missing backup is refused.
+#[tokio::test]
+async fn a_new_device_restores_the_key_backup_with_the_recovery_code() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut one, fid) = world.desktop("alice").await;
+    one.sign_in().await;
+    let mut two = world.device(&fid, "alice2");
+    two.sign_in().await;
+    let err = two
+        .backend
+        .restore_from_recovery_code("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA".into())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no key backup"), "{err}");
+    assert!(!one.backend.security_info().await.unwrap().backup_exists);
+    let code = one.backend.create_recovery_code().await.unwrap();
+    assert!(one.backend.security_info().await.unwrap().backup_exists);
+    let err = two
+        .backend
+        .restore_from_recovery_code("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA".into())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not right"), "{err}");
+    let restored = two
+        .backend
+        .restore_from_recovery_code(format!(" {code} "))
+        .await
+        .unwrap();
+    assert!(restored >= 1, "{restored} keys restored");
+}
+
 fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
     OutgoingMessage {
         channel: channel.clone(),

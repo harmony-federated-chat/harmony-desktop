@@ -305,6 +305,9 @@ pub struct MockBackend {
     automation: crate::mock_automation::MockAutomation,
 }
 
+/// How many keys the mock's recovery code restores.
+const MOCK_RESTORED_KEYS: usize = 12;
+
 impl MockBackend {
     pub fn new() -> Self {
         Self {
@@ -863,10 +866,12 @@ impl Backend for MockBackend {
                 None => CreationCheck {
                     allowed: true,
                     note: String::new(),
+                    host: "chat.example.org".into(),
                 },
-                Some(_) => CreationCheck {
+                Some(h) => CreationCheck {
                     allowed: false,
                     note: "This server doesn't host communities for other servers.".into(),
+                    host: h,
                 },
             })
         })
@@ -895,6 +900,19 @@ impl Backend for MockBackend {
             s.backup = true;
             s.recovery_code = true;
             Ok("7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned())
+        })
+    }
+
+    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, usize> {
+        Box::pin(async move {
+            self.latency().await;
+            if !self.lock().backup {
+                return Err(BackendError("there is no key backup to restore".into()));
+            }
+            if code.trim().len() < 20 {
+                return Err(BackendError("that recovery code is not right".into()));
+            }
+            Ok(MOCK_RESTORED_KEYS)
         })
     }
 

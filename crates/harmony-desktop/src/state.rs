@@ -1302,7 +1302,7 @@ impl Chat {
     }
 
     /// After a reconnect: list the open channel and every channel already loaded again.
-    fn resync(&self) -> Vec<Effect> {
+    pub fn resync(&self) -> Vec<Effect> {
         let mut channels: Vec<ChannelId> = self
             .timelines
             .iter()

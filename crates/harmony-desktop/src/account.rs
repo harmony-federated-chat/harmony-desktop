@@ -90,6 +90,57 @@ pub struct AccountState {
     pub create_check: Option<(String, CreationCheck)>,
     pub armed: Option<String>,
     pub admin: AdminState,
+    /// Settings, Security: restoring the key backup with a recovery code.
+    pub restore: RestoreState,
+}
+
+/// The "Restore from recovery code" box of Settings, Security.
+#[derive(Debug, Default)]
+pub struct RestoreState {
+    /// The code as typed. Cleared once it was used.
+    pub code: String,
+    pub busy: bool,
+    /// What the last try said: how many keys came back, or why it failed.
+    pub result: Option<Result<usize, String>>,
+}
+
+/// What the create dialog says about who hosts the community and what that means. `host` is
+/// empty while it is not known yet.
+pub fn hosting_notice(host: &str, is_home: bool) -> String {
+    let host = host.trim();
+    let risk = |who: &str| {
+        format!(
+            "Messages are end-to-end encrypted, but whoever runs {who} controls who can join, so they could add themselves and read new messages."
+        )
+    };
+    match (is_home, host.is_empty()) {
+        (true, true) => format!(
+            "Your server will host this community. {} That is you or the people who run it.",
+            risk("your server")
+        ),
+        (true, false) => format!(
+            "Your server, {host}, will host this community. {} That is you or the people who run it.",
+            risk(host)
+        ),
+        (false, true) => format!(
+            "The server you choose will host this community. {} Only create communities on a server you trust.",
+            risk("it")
+        ),
+        (false, false) => format!(
+            "{host} will host this community. {} Only create communities on a server you trust.",
+            risk(host)
+        ),
+    }
+}
+
+/// The notice for the state of the create dialog: the home server's domain, or the typed one.
+pub fn create_notice(a: &AccountState, f: &crate::app::Form) -> String {
+    if f.other {
+        hosting_notice(&f.b.trim().to_lowercase(), false)
+    } else {
+        let host = a.home_creation.as_ref().map_or("", |c| c.host.as_str());
+        hosting_notice(host, true)
+    }
 }
 
 impl AccountState {
@@ -170,6 +221,10 @@ pub enum AccountMsg {
     /// Ask the typed host whether it accepts communities of this server's people.
     CheckCreation,
     CreationChecked(String, Res<CreationCheck>),
+    /// Settings, Security: the recovery code box.
+    RestoreInput(String),
+    Restore,
+    Restored(Res<usize>),
 }
 
 impl From<AccountMsg> for Msg {
@@ -259,8 +314,38 @@ impl App {
                 let check = r.unwrap_or_else(|e| CreationCheck {
                     allowed: false,
                     note: e.to_string(),
+                    host: host.clone(),
                 });
                 self.account.create_check = Some((host, check));
+            }
+            M::RestoreInput(code) => self.account.restore.code = code,
+            M::Restore => {
+                let r = &mut self.account.restore;
+                let code = r.code.trim().to_owned();
+                if r.busy || code.is_empty() {
+                    return Task::none();
+                }
+                r.busy = true;
+                r.result = None;
+                return self.call(
+                    move |b| Box::pin(async move { b.restore_from_recovery_code(code).await }),
+                    |r| AccountMsg::Restored(r).into(),
+                );
+            }
+            M::Restored(r) => {
+                let restore = &mut self.account.restore;
+                restore.busy = false;
+                match r {
+                    Ok(n) => {
+                        restore.code.clear();
+                        restore.result = Some(Ok(n));
+                        // Messages that could not be read before may decrypt now.
+                        if let Some(chat) = &self.chat {
+                            return self.run_effects(chat.resync());
+                        }
+                    }
+                    Err(e) => restore.result = Some(Err(e.to_string())),
+                }
             }
             M::Profile(field, value) => {
                 if field == 0 {
@@ -853,5 +938,117 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::MoveInput("alice@old.example".into()));
         let _ = app.update_account(AccountMsg::MoveSubmit);
         assert!(app.account.mv.busy);
+    }
+}
+
+#[cfg(test)]
+mod hosting_notice_tests {
+    use crate::app::Form;
+    use crate::backend::Backend as _;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        let (app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app
+    }
+
+    #[test]
+    fn the_notice_names_the_host_and_says_who_controls_membership() {
+        let n = hosting_notice("chat.example.org", false);
+        assert!(n.starts_with("chat.example.org will host this community."), "{n}");
+        assert!(n.contains("end-to-end encrypted"));
+        assert!(n.contains("controls who can join"));
+        assert!(n.contains("Only create communities on a server you trust."));
+    }
+
+    #[test]
+    fn the_own_server_is_called_that() {
+        let n = hosting_notice("home.example.org", true);
+        assert!(n.starts_with("Your server, home.example.org, will host this community."), "{n}");
+        assert!(n.contains("you or the people who run it"), "{n}");
+        assert!(!n.contains("Only create communities on a server you trust."));
+    }
+
+    #[test]
+    fn a_host_not_chosen_yet_still_gets_a_notice() {
+        let n = hosting_notice("", false);
+        assert!(n.starts_with("The server you choose will host this community."), "{n}");
+        let n = hosting_notice("  ", true);
+        assert!(n.starts_with("Your server will host this community."), "{n}");
+    }
+
+    #[test]
+    fn the_dialog_notice_follows_the_chosen_place() {
+        let mut app = app();
+        // Home: the host comes from the home server's answer.
+        let _ = app.update_account(AccountMsg::HomeCreation(Ok(CreationCheck {
+            allowed: true,
+            note: String::new(),
+            host: "home.example.org".into(),
+        })));
+        let f = Form::default();
+        assert!(create_notice(&app.account, &f).starts_with("Your server, home.example.org,"));
+        // Another server: nothing typed yet.
+        let f = Form { other: true, ..Form::default() };
+        assert!(create_notice(&app.account, &f).starts_with("The server you choose"));
+        // Typed host.
+        let f = Form { other: true, b: " Chat.Other.org ".into(), ..Form::default() };
+        assert!(create_notice(&app.account, &f).starts_with("chat.other.org will host"));
+    }
+
+    #[test]
+    fn an_empty_code_is_not_sent_and_a_busy_restore_is_not_started_twice() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::Restore);
+        assert!(!app.account.restore.busy, "nothing typed, nothing sent");
+        let _ = app.update_account(AccountMsg::RestoreInput("  ".into()));
+        let _ = app.update_account(AccountMsg::Restore);
+        assert!(!app.account.restore.busy);
+        let _ = app.update_account(AccountMsg::RestoreInput(" ABCDE-FGHIJ ".into()));
+        let _ = app.update_account(AccountMsg::Restore);
+        assert!(app.account.restore.busy && app.account.restore.result.is_none());
+    }
+
+    #[test]
+    fn a_restore_says_how_many_keys_came_back_and_forgets_the_code() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::RestoreInput("ABCDE-FGHIJ".into()));
+        let _ = app.update_account(AccountMsg::Restore);
+        let _ = app.update_account(AccountMsg::Restored(Ok(12)));
+        assert!(!app.account.restore.busy);
+        assert_eq!(app.account.restore.result, Some(Ok(12)));
+        assert!(app.account.restore.code.is_empty(), "the code is not kept");
+    }
+
+    #[test]
+    fn a_failed_restore_shows_the_error_and_keeps_the_code_to_fix() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::RestoreInput("ABCDE-FGHIJ".into()));
+        let _ = app.update_account(AccountMsg::Restore);
+        let _ = app.update_account(AccountMsg::Restored(Err(BackendError(
+            "that recovery code is not right".into(),
+        ))));
+        assert!(!app.account.restore.busy);
+        assert_eq!(
+            app.account.restore.result,
+            Some(Err("that recovery code is not right".to_owned()))
+        );
+        assert_eq!(app.account.restore.code, "ABCDE-FGHIJ");
+    }
+
+    #[tokio::test]
+    async fn the_mock_restores_with_a_good_code_only_when_a_backup_exists() {
+        let b = MockBackend::new();
+        let code = "7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned();
+        assert!(b.restore_from_recovery_code(code.clone()).await.is_err(), "no backup yet");
+        let _ = b.create_recovery_code().await.unwrap();
+        assert!(b.restore_from_recovery_code("short".into()).await.is_err());
+        assert!(b.restore_from_recovery_code(code).await.unwrap() > 0);
     }
 }
