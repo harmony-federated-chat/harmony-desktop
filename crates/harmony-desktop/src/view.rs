@@ -3486,9 +3486,12 @@ fn restore_section<'a>(r: &'a crate::account::RestoreState, accent: Color) -> El
     match &r.result {
         Some(Ok(n)) => {
             col = col.push(
-                text(format!("Restored {n} {}.", if *n == 1 { "key" } else { "keys" }))
-                    .size(13)
-                    .color(theme::SUCCESS),
+                text(format!(
+                    "Restored {n} {}.",
+                    if *n == 1 { "key" } else { "keys" }
+                ))
+                .size(13)
+                .color(theme::SUCCESS),
             );
         }
         Some(Err(e)) => col = col.push(text(e.clone()).size(13).color(theme::DANGER)),

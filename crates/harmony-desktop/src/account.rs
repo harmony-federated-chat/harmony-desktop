@@ -961,7 +961,10 @@ mod hosting_notice_tests {
     #[test]
     fn the_notice_names_the_host_and_says_who_controls_membership() {
         let n = hosting_notice("chat.example.org", false);
-        assert!(n.starts_with("chat.example.org will host this community."), "{n}");
+        assert!(
+            n.starts_with("chat.example.org will host this community."),
+            "{n}"
+        );
         assert!(n.contains("end-to-end encrypted"));
         assert!(n.contains("controls who can join"));
         assert!(n.contains("Only create communities on a server you trust."));
@@ -970,7 +973,10 @@ mod hosting_notice_tests {
     #[test]
     fn the_own_server_is_called_that() {
         let n = hosting_notice("home.example.org", true);
-        assert!(n.starts_with("Your server, home.example.org, will host this community."), "{n}");
+        assert!(
+            n.starts_with("Your server, home.example.org, will host this community."),
+            "{n}"
+        );
         assert!(n.contains("you or the people who run it"), "{n}");
         assert!(!n.contains("Only create communities on a server you trust."));
     }
@@ -978,9 +984,15 @@ mod hosting_notice_tests {
     #[test]
     fn a_host_not_chosen_yet_still_gets_a_notice() {
         let n = hosting_notice("", false);
-        assert!(n.starts_with("The server you choose will host this community."), "{n}");
+        assert!(
+            n.starts_with("The server you choose will host this community."),
+            "{n}"
+        );
         let n = hosting_notice("  ", true);
-        assert!(n.starts_with("Your server will host this community."), "{n}");
+        assert!(
+            n.starts_with("Your server will host this community."),
+            "{n}"
+        );
     }
 
     #[test]
@@ -995,10 +1007,17 @@ mod hosting_notice_tests {
         let f = Form::default();
         assert!(create_notice(&app.account, &f).starts_with("Your server, home.example.org,"));
         // Another server: nothing typed yet.
-        let f = Form { other: true, ..Form::default() };
+        let f = Form {
+            other: true,
+            ..Form::default()
+        };
         assert!(create_notice(&app.account, &f).starts_with("The server you choose"));
         // Typed host.
-        let f = Form { other: true, b: " Chat.Other.org ".into(), ..Form::default() };
+        let f = Form {
+            other: true,
+            b: " Chat.Other.org ".into(),
+            ..Form::default()
+        };
         assert!(create_notice(&app.account, &f).starts_with("chat.other.org will host"));
     }
 
@@ -1046,7 +1065,10 @@ mod hosting_notice_tests {
     async fn the_mock_restores_with_a_good_code_only_when_a_backup_exists() {
         let b = MockBackend::new();
         let code = "7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned();
-        assert!(b.restore_from_recovery_code(code.clone()).await.is_err(), "no backup yet");
+        assert!(
+            b.restore_from_recovery_code(code.clone()).await.is_err(),
+            "no backup yet"
+        );
         let _ = b.create_recovery_code().await.unwrap();
         assert!(b.restore_from_recovery_code("short".into()).await.is_err());
         assert!(b.restore_from_recovery_code(code).await.unwrap() > 0);
