@@ -1112,6 +1112,7 @@ mod tests {
         app.dialog = Some(crate::app::Dialog::Profile(Box::new(
             crate::app::ProfilePage {
                 user: UserId::new(user),
+                at: None,
                 scope: crate::backend::ProfileScope {
                     community: Some(c),
                     dm: None,

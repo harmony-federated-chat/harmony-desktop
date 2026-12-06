@@ -378,6 +378,9 @@ pub enum Dialog {
 #[derive(Debug, Clone)]
 pub struct ProfilePage {
     pub user: UserId,
+    /// Where it was opened (the pointer, in window coordinates): it opens there as a card.
+    /// `None` opens it in the middle.
+    pub at: Option<iced::Point>,
     pub scope: crate::backend::ProfileScope,
     pub view: Option<crate::backend::ProfileView>,
     pub error: Option<String>,
@@ -555,6 +558,12 @@ fn local_offset_minutes() -> i32 {
 
 impl App {
     pub fn boot(backend: Arc<dyn Backend>, picker: Arc<dyn FilePicker>) -> (Self, Task<Msg>) {
+        let saved = crate::prefs::load();
+        let theme_mode = std::env::var("HARMONY_DESKTOP_THEME")
+            .ok()
+            .and_then(|v| crate::theme::ThemeMode::parse(&v))
+            .unwrap_or(saved.theme);
+        crate::theme::set_mode(theme_mode);
         let app = Self {
             backend: Arc::clone(&backend),
             picker,
@@ -592,12 +601,9 @@ impl App {
                 .map(UserId::new),
             approval: crate::approval::ApprovalUi::default(),
             show_members: true,
-            accent: 0,
-            theme_mode: std::env::var("HARMONY_DESKTOP_THEME")
-                .ok()
-                .and_then(|v| crate::theme::ThemeMode::parse(&v))
-                .inspect(|m| crate::theme::set_mode(*m))
-                .unwrap_or_default(),
+            accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
+            // A test hook (`HARMONY_DESKTOP_THEME`) wins over the saved choice.
+            theme_mode,
             toast: None,
             profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
@@ -648,6 +654,15 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) if status == event::Status::Ignored => Some(Msg::RailCancelDrag),
+                // Remembered without a message, so moving the pointer redraws nothing.
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    crate::pointer::moved(position);
+                    None
+                }
+                iced::Event::Window(window::Event::Resized(size)) => {
+                    crate::pointer::resized(size);
+                    None
+                }
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Msg::FileDropped(path))
                 }
@@ -802,6 +817,13 @@ impl App {
             move |b| Box::pin(async move { b.download_attachment(a).await }),
             move |r| Msg::PreviewLoaded(id.clone(), r),
         )
+    }
+
+    fn save_appearance(&self) {
+        crate::prefs::save(crate::prefs::Appearance {
+            theme: self.theme_mode,
+            accent: self.accent,
+        });
     }
 
     /// Recomputes the mention suggestions from the text before the cursor.
@@ -1445,7 +1467,12 @@ impl App {
                     return self.save_rail();
                 }
             }
-            Msg::ImageLoaded(id, result) => self.images.loaded(&id, result),
+            Msg::ImageLoaded(id, result) => {
+                if let Err(e) = &result {
+                    eprintln!("harmony-desktop: picture {id} could not be loaded: {e}");
+                }
+                self.images.loaded(&id, result);
+            }
 
             Msg::Page {
                 channel,
@@ -2132,6 +2159,7 @@ impl App {
                 };
                 self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
                     user: user.clone(),
+                    at: Some(crate::pointer::position()),
                     scope: scope.clone(),
                     view: None,
                     error: None,
@@ -2310,10 +2338,14 @@ impl App {
                     Msg::Ignored,
                 );
             }
-            Msg::SetAccent(i) => self.accent = i,
+            Msg::SetAccent(i) => {
+                self.accent = i;
+                self.save_appearance();
+            }
             Msg::SetThemeMode(m) => {
                 self.theme_mode = m;
                 crate::theme::set_mode(m);
+                self.save_appearance();
             }
             Msg::SignOut => {
                 return self.call(

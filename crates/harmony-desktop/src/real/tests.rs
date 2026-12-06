@@ -1030,8 +1030,18 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
         })
         .await
         .expect("an avatar id");
-    let bytes = desk.backend.load_image(None, avatar).await.unwrap();
+    let bytes = desk.backend.load_image(None, avatar.clone()).await.unwrap();
     assert!(crate::images::decode(&bytes).is_ok());
+
+    // A device that signs in afterwards shows the account's own picture too.
+    let mut laptop = world.device(&fid, "alice-laptop");
+    let me_there = laptop.sign_in().await;
+    assert_eq!(me_there.avatar.as_deref(), Some(avatar.as_str()));
+    let chat = crate::state::Chat::new(me_there);
+    assert!(
+        chat.wanted_images().iter().any(|(_, id)| *id == avatar),
+        "the own picture is fetched"
+    );
 }
 
 /// A personal invite link, signed out and signed in: the preview needs no session, joining opens

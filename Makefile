@@ -21,7 +21,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: dev-image fmt lint test test-db build check-windows image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
+.PHONY: desktop-install dev-image fmt lint test test-db build check-windows image smoke desktop-smoke desktop-fed-smoke check interop desktop fed-up fed-down fed-smoke
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -61,6 +61,15 @@ test-db:
 			HARMONY_TEST_PORTED=1 cargo test -p harmony-server --test continuity -- --nocapture; \
 			cargo test -p harmony-client --test chat_e2e --test chat_federation_e2e --test chat_federation_ported_e2e --test bots_devices_e2e --test services --test personas --test migration -- --nocapture; \
 			cargo test -p harmony-desktop real::tests -- --nocapture'
+
+# Installs the desktop app for the current user on Linux: the binary from dist/, a desktop entry
+# and the app icon. The entry's name matches the window's app id, which is how Wayland desktops
+# find the icon (a window cannot set its own icon there).
+desktop-install: desktop
+	install -Dm755 dist/harmony-desktop $(HOME)/.local/bin/harmony-desktop
+	install -Dm644 packaging/linux/harmony-desktop.desktop $(HOME)/.local/share/applications/harmony-desktop.desktop
+	install -Dm644 assets/brand/icon-round.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/harmony-desktop.svg
+	-update-desktop-database $(HOME)/.local/share/applications >/dev/null 2>&1
 
 # Builds the server container image (Docker format keeps HEALTHCHECK).
 image:
