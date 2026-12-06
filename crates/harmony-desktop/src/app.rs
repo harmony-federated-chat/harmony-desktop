@@ -1320,6 +1320,13 @@ impl App {
                             )
                             .chain(Task::done(Msg::SettingsTab(SettingsTab::Security)));
                     }
+                    Ok("bio") => {
+                        hook = Task::done(Msg::BioLoaded(Ok(crate::backend::MyProfile {
+                            bio: Some("Line one\n\n**bold** and *italic*".into()),
+                            ..Default::default()
+                        })));
+                    }
+                    Ok("profile") => hook = self.update(Msg::OpenProfile(UserId::new("u-ada"))),
                     Ok("mention") => {
                         self.composer = text_editor::Content::with_text("@");
                         self.composer

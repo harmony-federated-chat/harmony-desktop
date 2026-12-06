@@ -1219,7 +1219,7 @@ impl Backend for MockBackend {
                 root: found.handle.clone(),
                 server,
                 banner: Some(format!("banner-{}", user.0)),
-                bio: Some("Writes code in the morning and bad puns after lunch.\nAsk me about the ferry timetable.".into()),
+                bio: Some("Writes code in the morning and **bad puns** after lunch.\n\nAsk me about the *ferry timetable*, or see [the docs](https://example.org/docs).".into()),
                 custom_status: None,
                 mutual,
                 roles,
