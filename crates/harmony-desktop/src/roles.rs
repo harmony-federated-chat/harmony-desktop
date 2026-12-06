@@ -9,10 +9,11 @@ use std::collections::{HashMap, HashSet};
 
 use iced::Task;
 
-use crate::app::{App, Msg};
+use crate::app::{App, Dialog, Msg};
 use crate::backend::{
-    BackendError, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
+    BackendError, CommunityId, Event, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
 };
+use crate::moderation::{ModMsg, ModState};
 
 type Res<T> = Result<T, BackendError>;
 
@@ -133,14 +134,26 @@ pub const MAX_NAME: usize = 100;
 
 /// A colour typed as hex (`#rrggbb`, `rrggbb` or `#rgb`); empty means no colour.
 pub fn parse_color(s: &str) -> Result<Option<[u8; 3]>, String> {
-    let _ = s;
-    todo!()
+    let s = s.trim().trim_start_matches('#');
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let bad = || "Type a colour like #5a8dee, or leave it empty.".to_owned();
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let full: String = match s.len() {
+        3 => s.chars().flat_map(|c| [c, c]).collect(),
+        6 => s.to_owned(),
+        _ => return Err(bad()),
+    };
+    let byte = |i: usize| u8::from_str_radix(&full[i..i + 2], 16).map_err(|_| bad());
+    Ok(Some([byte(0)?, byte(2)?, byte(4)?]))
 }
 
 /// The hex code of a colour, empty for none.
 pub fn hex_of(c: Option<[u8; 3]>) -> String {
-    let _ = c;
-    todo!()
+    c.map_or_else(String::new, |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
 /// A role being edited: what is typed so far.
@@ -167,21 +180,49 @@ impl RoleDraft {
 
     /// What to save, or what is wrong with the draft.
     pub fn patch(&self) -> Result<RolePatch, String> {
-        todo!()
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Give the role a name.".into());
+        }
+        if name.chars().count() > MAX_NAME {
+            return Err(format!("The name can have at most {MAX_NAME} characters."));
+        }
+        Ok(RolePatch {
+            name: name.to_owned(),
+            color: parse_color(&self.color)?,
+            permissions: self.permissions,
+            hoist: self.hoist,
+            mentionable: self.mentionable,
+        })
     }
 
     /// Whether saving would change `r`.
     pub fn differs(&self, r: &RoleInfo) -> bool {
-        let _ = r;
-        todo!()
+        self.patch().map_or(true, |p| {
+            p.name != r.name
+                || p.color != r.color
+                || p.permissions != r.permissions
+                || p.hoist != r.hoist
+                || p.mentionable != r.mentionable
+        })
     }
 }
 
 /// The roles a member has after the checklist is saved: the ones chosen among those the user
 /// may give, and the ones the member has that the user may not touch.
 pub fn roles_to_save(set: &RoleSet, current: &[RoleId], chosen: &HashSet<RoleId>) -> Vec<RoleId> {
-    let _ = (set, current, chosen);
-    todo!()
+    set.roles
+        .iter()
+        .filter(|r| !set.is_everyone(r))
+        .filter(|r| {
+            if set.can_assign(r) {
+                chosen.contains(&r.id)
+            } else {
+                current.contains(&r.id)
+            }
+        })
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 /// The Roles tab.
@@ -274,16 +315,369 @@ pub enum MemberRolesMsg {
     Cancel,
 }
 
+/// Turns a draft edit on the selected role into the draft, or into nothing when it matches the
+/// saved role again. Roles the user may not touch, and a busy tab, take no edits.
+fn edit_draft(m: &mut ModState, f: impl FnOnce(&mut RoleDraft, &RoleSet, &RoleInfo)) {
+    if m.busy {
+        return;
+    }
+    let Some(t) = &mut m.roles else { return };
+    let Some(r) = t.selected_role().cloned() else {
+        return;
+    };
+    if !t.set.can_edit(&r) {
+        return;
+    }
+    let mut d = t.draft_of(&r);
+    f(&mut d, &t.set, &r);
+    if d == RoleDraft::of(&r) {
+        t.drafts.remove(&r.id);
+    } else {
+        t.drafts.insert(r.id.clone(), d);
+    }
+}
+
 impl App {
-    pub(crate) fn load_roles(&self, _community: crate::backend::CommunityId) -> Task<Msg> {
+    pub(crate) fn load_roles(&self, community: CommunityId) -> Task<Msg> {
+        self.call(
+            move |b| Box::pin(async move { b.roles(community).await }),
+            |r| ModMsg::Roles(RolesMsg::Loaded(r)).into(),
+        )
+    }
+
+    /// After a change: the roles again, and the community (member list, name colours).
+    fn roles_changed(&mut self, community: &CommunityId) -> Task<Msg> {
+        let reload = self.load_roles(community.clone());
+        let refresh = self.update(Msg::Event(Event::CommunityChanged(community.clone())));
+        Task::batch([reload, refresh])
+    }
+
+    pub(crate) fn update_roles_tab(&mut self, msg: RolesMsg) -> Task<Msg> {
+        use RolesMsg as R;
+        let Some(m) = &mut self.moderation else {
+            return Task::none();
+        };
+        let c = m.community.clone();
+        match msg {
+            R::Loaded(Ok(set)) => {
+                m.roles = Some(match m.roles.take() {
+                    None => RolesTab::new(set),
+                    Some(mut t) => {
+                        t.drafts.retain(|id, _| set.get(id).is_some());
+                        if t.selected.as_ref().is_none_or(|id| set.get(id).is_none()) {
+                            t.selected = RolesTab::new(set.clone()).selected;
+                        }
+                        t.confirm_delete = t
+                            .confirm_delete
+                            .take()
+                            .filter(|id| set.get(id).is_some());
+                        t.set = set;
+                        t
+                    }
+                });
+            }
+            R::Loaded(Err(e)) => m.notice = Some(format!("Could not load the roles: {e}")),
+            R::Select(id) => {
+                if let Some(t) = &mut m.roles
+                    && t.set.get(&id).is_some()
+                {
+                    t.selected = Some(id);
+                    t.confirm_delete = None;
+                }
+            }
+            R::Name(n) => edit_draft(m, |d, set, r| {
+                if !set.is_everyone(r) {
+                    d.name = n;
+                }
+            }),
+            R::Color(c) => edit_draft(m, |d, _, _| d.color = c),
+            R::Palette(rgb) => edit_draft(m, |d, _, _| d.color = hex_of(Some(rgb))),
+            R::Perm(bit, on) => edit_draft(m, |d, set, _| {
+                if !on {
+                    d.permissions &= !bit;
+                } else if set.can_grant(bit) {
+                    d.permissions |= bit;
+                }
+            }),
+            R::Hoist(v) => edit_draft(m, |d, _, _| d.hoist = v),
+            R::Mentionable(v) => edit_draft(m, |d, _, _| d.mentionable = v),
+            R::Discard => {
+                if let Some(t) = &mut m.roles
+                    && let Some(id) = t.selected.clone()
+                {
+                    t.drafts.remove(&id);
+                    m.notice = None;
+                }
+            }
+            R::Save => {
+                let Some(t) = &m.roles else {
+                    return Task::none();
+                };
+                let Some(r) = t.selected_role() else {
+                    return Task::none();
+                };
+                if m.busy || !t.set.can_edit(r) || !t.dirty(r) {
+                    return Task::none();
+                }
+                let id = r.id.clone();
+                match t.draft_of(r).patch() {
+                    Err(e) => m.notice = Some(e),
+                    Ok(patch) => {
+                        m.busy = true;
+                        m.notice = None;
+                        let rid = id.clone();
+                        return self.call(
+                            move |b| Box::pin(async move { b.save_role(c, rid, patch).await }),
+                            move |r| ModMsg::Roles(RolesMsg::Saved(id.clone(), r)).into(),
+                        );
+                    }
+                }
+            }
+            R::Saved(id, r) => {
+                m.busy = false;
+                match r {
+                    Ok(()) => {
+                        if let Some(t) = &mut m.roles {
+                            t.drafts.remove(&id);
+                        }
+                        m.notice = Some("Saved.".into());
+                        return self.roles_changed(&c);
+                    }
+                    Err(e) => m.notice = Some(e.0),
+                }
+            }
+            R::NewName(n) => {
+                if let Some(t) = &mut m.roles {
+                    t.new_name = n;
+                }
+            }
+            R::Create => {
+                let Some(t) = &m.roles else {
+                    return Task::none();
+                };
+                let name = t.new_name.trim().to_owned();
+                if m.busy {
+                    return Task::none();
+                }
+                if name.is_empty() {
+                    m.notice = Some("Give the new role a name.".into());
+                    return Task::none();
+                }
+                m.busy = true;
+                m.notice = None;
+                return self.call(
+                    move |b| Box::pin(async move { b.create_role(c, name).await }),
+                    |r| ModMsg::Roles(RolesMsg::Created(r)).into(),
+                );
+            }
+            R::Created(r) => {
+                m.busy = false;
+                match r {
+                    Ok(id) => {
+                        if let Some(t) = &mut m.roles {
+                            t.new_name.clear();
+                            t.selected = Some(id);
+                        }
+                        m.notice = Some("Role made. Choose what it allows, then save.".into());
+                        return self.roles_changed(&c);
+                    }
+                    Err(e) => m.notice = Some(e.0),
+                }
+            }
+            R::Move(id, up) => {
+                let Some(positions) = m.roles.as_ref().and_then(|t| t.set.moved(&id, up)) else {
+                    return Task::none();
+                };
+                if m.busy {
+                    return Task::none();
+                }
+                m.busy = true;
+                m.notice = None;
+                return self.call(
+                    move |b| Box::pin(async move { b.move_roles(c, positions).await }),
+                    |r| ModMsg::Roles(RolesMsg::Moved(r)).into(),
+                );
+            }
+            R::Moved(r) => {
+                m.busy = false;
+                if let Err(e) = r {
+                    m.notice = Some(e.0);
+                }
+                return self.roles_changed(&c);
+            }
+            R::AskDelete => {
+                if let Some(t) = &mut m.roles
+                    && let Some(r) = t.selected_role()
+                    && t.set.can_move(r)
+                {
+                    t.confirm_delete = Some(r.id.clone());
+                }
+            }
+            R::CancelDelete => {
+                if let Some(t) = &mut m.roles {
+                    t.confirm_delete = None;
+                }
+            }
+            R::Delete => {
+                let Some(t) = &m.roles else {
+                    return Task::none();
+                };
+                let Some(id) = t.confirm_delete.clone().filter(|id| t.selected.as_ref() == Some(id))
+                else {
+                    return Task::none();
+                };
+                if m.busy {
+                    return Task::none();
+                }
+                m.busy = true;
+                m.notice = None;
+                return self.call(
+                    move |b| Box::pin(async move { b.delete_role(c, id).await }),
+                    |r| ModMsg::Roles(RolesMsg::Deleted(r)).into(),
+                );
+            }
+            R::Deleted(r) => {
+                m.busy = false;
+                if let Some(t) = &mut m.roles {
+                    if let Some(id) = t.confirm_delete.take() {
+                        t.drafts.remove(&id);
+                    }
+                }
+                match r {
+                    Ok(()) => {
+                        m.notice = Some("Role deleted.".into());
+                        return self.roles_changed(&c);
+                    }
+                    Err(e) => m.notice = Some(e.0),
+                }
+            }
+        }
         Task::none()
     }
 
-    pub(crate) fn update_roles_tab(&mut self, _msg: RolesMsg) -> Task<Msg> {
-        Task::none()
-    }
-
-    pub(crate) fn update_member_roles(&mut self, _msg: MemberRolesMsg) -> Task<Msg> {
+    pub(crate) fn update_member_roles(&mut self, msg: MemberRolesMsg) -> Task<Msg> {
+        use MemberRolesMsg as R;
+        let Some(Dialog::Profile(page)) = &mut self.dialog else {
+            return Task::none();
+        };
+        let Some(community) = page.scope.community.clone() else {
+            return Task::none();
+        };
+        let user = page.user.clone();
+        match msg {
+            R::Open => {
+                if page.view.is_none() {
+                    return Task::none();
+                }
+                page.roles = Some(MemberRoles::default());
+                let who = user.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.roles(community).await }),
+                    move |r| Msg::MemberRoles(MemberRolesMsg::Loaded(who.clone(), r)),
+                );
+            }
+            R::Loaded(who, r) => {
+                let (Some(state), Some(view)) = (&mut page.roles, &page.view) else {
+                    return Task::none();
+                };
+                if who != user {
+                    return Task::none();
+                }
+                match r {
+                    Err(e) => state.note = Some(e.0),
+                    Ok(set) => {
+                        state.current = view
+                            .roles
+                            .iter()
+                            .filter(|r| r.id.0 != community.0)
+                            .map(|r| r.id.clone())
+                            .collect();
+                        state.chosen = set
+                            .roles
+                            .iter()
+                            .filter(|r| set.can_assign(r) && state.current.contains(&r.id))
+                            .map(|r| r.id.clone())
+                            .collect();
+                        let highest = view.roles.iter().map(|r| r.rank).max().unwrap_or(0);
+                        state.locked =
+                            !set.owner && i64::from(highest) >= i64::from(set.position);
+                        state.note = if state.locked {
+                            Some(
+                                "Their highest role is at or above yours, so you can't change their roles."
+                                    .into(),
+                            )
+                        } else if !set.roles.iter().any(|r| set.can_assign(r)) {
+                            Some("There are no roles you can give.".into())
+                        } else {
+                            None
+                        };
+                        state.set = Some(set);
+                    }
+                }
+            }
+            R::Toggle(id, on) => {
+                if let Some(state) = &mut page.roles
+                    && !state.locked
+                    && !state.busy
+                    && state
+                        .set
+                        .as_ref()
+                        .and_then(|s| s.get(&id).map(|r| s.can_assign(r)))
+                        .unwrap_or(false)
+                {
+                    if on {
+                        state.chosen.insert(id);
+                    } else {
+                        state.chosen.remove(&id);
+                    }
+                }
+            }
+            R::Save => {
+                let Some(state) = &mut page.roles else {
+                    return Task::none();
+                };
+                let Some(set) = &state.set else {
+                    return Task::none();
+                };
+                if state.locked || state.busy {
+                    return Task::none();
+                }
+                let roles = roles_to_save(set, &state.current, &state.chosen);
+                state.busy = true;
+                state.note = None;
+                let who = user.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.set_member_roles(community, user, roles).await }),
+                    move |r| Msg::MemberRoles(MemberRolesMsg::Saved(who.clone(), r)),
+                );
+            }
+            R::Saved(who, r) => {
+                if who != user {
+                    return Task::none();
+                }
+                let Some(state) = &mut page.roles else {
+                    return Task::none();
+                };
+                state.busy = false;
+                match r {
+                    Err(e) => state.note = Some(e.0),
+                    Ok(()) => {
+                        page.roles = None;
+                        let scope = page.scope.clone();
+                        let reload = self.call(
+                            {
+                                let user = user.clone();
+                                move |b| Box::pin(async move { b.profile_of(user, scope).await })
+                            },
+                            move |r| Msg::ProfileLoaded(who.clone(), r),
+                        );
+                        let refresh = self.update(Msg::Event(Event::CommunityChanged(community)));
+                        return Task::batch([reload, refresh]);
+                    }
+                }
+            }
+            R::Cancel => page.roles = None,
+        }
         Task::none()
     }
 }
@@ -700,7 +1094,7 @@ mod tests {
                 .map(|r| crate::backend::Role {
                     id: r.id.clone(),
                     name: r.name.clone(),
-                    color: r.color.unwrap_or([0; 3]),
+                    color: r.color,
                     rank: u32::try_from(r.position).unwrap(),
                     hoisted: false,
                 })
