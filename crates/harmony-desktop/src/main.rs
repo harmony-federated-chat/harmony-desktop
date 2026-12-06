@@ -35,6 +35,8 @@ mod mock_admin;
 mod mock_automation;
 mod moderation;
 mod picker;
+mod pointer;
+mod prefs;
 mod qr;
 mod rail;
 mod real;
@@ -172,8 +174,10 @@ fn main() -> iced::Result {
         Arc::new(mock::MockBackend::new())
     } else {
         let root = real::data_home().join("harmony-desktop");
+        let profile = real::open_profile(&root, &args.profile);
+        prefs::set_dir(profile.dir().to_path_buf());
         Arc::new(real::RealBackend::new(
-            real::open_profile(&root, &args.profile),
+            profile,
             args.server.as_deref().unwrap_or("http://localhost:8080"),
         ))
     };

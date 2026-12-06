@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[Desktop Entry]
+Type=Application
+Name=Harmony
+GenericName=Chat
+Comment=End-to-end encrypted community chat
+Exec=harmony-desktop %U
+Icon=harmony-desktop
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=harmony-desktop

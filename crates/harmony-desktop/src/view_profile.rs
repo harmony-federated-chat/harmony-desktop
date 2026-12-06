@@ -4,7 +4,7 @@
 //! The profile page and the persona choice (harmony-chat §2.11). State and messages are in
 //! [`crate::app`]; the pictures come from the image cache like every other avatar.
 
-use iced::widget::{Column, button, column, container, image, row, space, text};
+use iced::widget::{Column, button, column, container, image, row, scrollable, space, text};
 use iced::{Alignment, Color, ContentFit, Length};
 
 use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
@@ -39,7 +39,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         .map(|v| v.user.clone())
         .or_else(|| chat.user(&page.user).cloned());
     let Some(user) = known else {
-        return modal(muted("Loading...").into());
+        return popout(page.at, muted("Loading...").into());
     };
     let v: Option<&ProfileView> = page.view.as_ref();
     let banner: El<'_> = match v
@@ -182,7 +182,41 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             .on_press(Msg::CloseDialog)
             .style(theme::flat(false, 8.0)),
     );
-    modal(col.push(actions).into())
+    popout(page.at, col.push(actions).into())
+}
+
+/// The profile as a card beside where it was opened, or in the middle when it wasn't opened by a
+/// click. A click outside closes it, as with a dialog, but nothing behind it is dimmed.
+fn popout<'a>(at: Option<iced::Point>, content: El<'a>) -> El<'a> {
+    const WIDTH: f32 = 380.0;
+    let Some(at) = at else {
+        return modal(content);
+    };
+    let (left, top, bottom, max_height) =
+        crate::pointer::place(at, WIDTH, crate::pointer::window());
+    let card = container(scrollable(container(content).padding(20)))
+        .width(WIDTH)
+        .max_height(max_height)
+        .style(theme::card);
+    iced::widget::opaque(
+        iced::widget::mouse_area(
+            container(iced::widget::opaque(card))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding {
+                    left,
+                    top,
+                    bottom,
+                    right: 0.0,
+                })
+                .align_y(if top > 0.0 {
+                    iced::alignment::Vertical::Top
+                } else {
+                    iced::alignment::Vertical::Bottom
+                }),
+        )
+        .on_press(Msg::CloseDialog),
+    )
 }
 
 /// "Which identity?": the root and each persona, as a list to choose from.
