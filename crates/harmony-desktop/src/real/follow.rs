@@ -59,6 +59,9 @@ async fn run(backend: &RealBackend, chat: &mut Chat, fx: Effect) {
                 chat.set_receipts(&channel, list);
             }
         }
-        Effect::LoadDms | Effect::LoadMessages { .. } | Effect::MarkRead { .. } => {}
+        Effect::LoadDms
+        | Effect::LoadMessages { .. }
+        | Effect::MarkRead { .. }
+        | Effect::LoadPins(_) => {}
     }
 }

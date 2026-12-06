@@ -1,0 +1,811 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Custom emoji, stickers and pins (harmony-chat §2.16, §2.17): the emoji picker, the pinned
+//! messages panel and the "Emoji & stickers" tab of the moderation screen. State, messages and
+//! what they do; the widgets are in [`crate::view_expressions`].
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::widget::{image as iced_image, operation, text_editor};
+use iced::{Task, widget::scrollable};
+
+use crate::app::{App, Msg, TIMELINE};
+use crate::backend::{
+    BackendError, ChannelId, CommunityId, CustomEmoji, Delivery, MAX_PINS, MessageId, Pin, Sticker,
+};
+use crate::emoji_data::UNICODE;
+use crate::images;
+use crate::moderation::{ModMsg, ModTab};
+use crate::picker::{ChosenImage, PickError};
+use crate::state::Effect;
+
+type Res<T> = Result<T, BackendError>;
+
+/// Longest and shortest name of an emoji or sticker (spec §2.16.1).
+pub const NAME_MIN: usize = 2;
+pub const NAME_MAX: usize = 32;
+/// Longest sticker description.
+pub const DESCRIPTION_MAX: usize = 100;
+/// Bytes of an emoji picture and of a sticker picture, and the counts per community (spec §7).
+pub const EMOJI_BYTES: u64 = 256 * 1024;
+pub const STICKER_BYTES: u64 = 512 * 1024;
+pub const MAX_STATIC_EMOJI: usize = 50;
+pub const MAX_ANIMATED_EMOJI: usize = 50;
+pub const MAX_STICKERS: usize = 30;
+
+// ---- pure helpers ----
+
+/// What the picker shows in its grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Custom(CustomEmoji),
+    /// A Unicode emoji and the words that find it.
+    Unicode(&'static str, &'static str),
+}
+
+impl Pick {
+    /// What goes into the message or the reaction.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Custom(e) => e.token(),
+            Self::Unicode(g, _) => (*g).to_owned(),
+        }
+    }
+}
+
+/// The emoji matching `query` (a part of a name or a keyword; case, spaces and colons do not
+/// matter): the community's custom emoji first, then the Unicode ones.
+pub fn search_emoji(query: &str, custom: &[CustomEmoji]) -> Vec<Pick> {
+    let q = query.trim().trim_matches(':').to_lowercase();
+    let mut out: Vec<Pick> = custom
+        .iter()
+        .filter(|e| e.name.contains(&q))
+        .cloned()
+        .map(Pick::Custom)
+        .collect();
+    out.extend(
+        UNICODE
+            .iter()
+            .filter(|(_, words)| q.is_empty() || words.contains(&q))
+            .map(|(g, w)| Pick::Unicode(g, w)),
+    );
+    out
+}
+
+/// The stickers whose name or description contains `query`.
+pub fn search_stickers<'a>(query: &str, stickers: &'a [Sticker]) -> Vec<&'a Sticker> {
+    let q = query.trim().trim_matches(':').to_lowercase();
+    stickers
+        .iter()
+        .filter(|s| s.name.contains(&q) || s.description.to_lowercase().contains(&q))
+        .collect()
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+}
+
+/// Turns `:name:` of known emoji into `<:name:id>`. Text inside an existing `<...>` token and
+/// things like `12:30:45` are left alone.
+pub fn expand_shortcodes(text: &str, emoji: &[CustomEmoji]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // An existing token: copy up to its `>`.
+        if chars[i] == '<'
+            && let Some(end) = chars[i..]
+                .iter()
+                .position(|&c| c == '>' || c.is_whitespace())
+            && chars[i + end] == '>'
+        {
+            out.extend(&chars[i..=i + end]);
+            i += end + 1;
+            continue;
+        }
+        if chars[i] == ':' && (i == 0 || !chars[i - 1].is_alphanumeric()) {
+            let len = chars[i + 1..]
+                .iter()
+                .take_while(|&&c| is_name_char(c))
+                .count();
+            let closes = chars.get(i + 1 + len) == Some(&':');
+            if closes && (NAME_MIN..=NAME_MAX).contains(&len) {
+                let name: String = chars[i + 1..i + 1 + len].iter().collect();
+                if let Some(e) = emoji.iter().find(|e| e.name == name) {
+                    out.push_str(&e.token());
+                    i += len + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Whether `name` is a valid name of an emoji or sticker.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let n = name.chars().count();
+    if (NAME_MIN..=NAME_MAX).contains(&n) && name.chars().all(is_name_char) {
+        Ok(())
+    } else {
+        Err(format!(
+            "A name is {NAME_MIN} to {NAME_MAX} characters: a-z, 0-9 and _."
+        ))
+    }
+}
+
+/// A name to start from, made of a file name: `Party Parrot.gif` is `party_parrot`.
+pub fn suggest_name(file_name: &str) -> String {
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
+    let mut name: String = stem
+        .to_lowercase()
+        .chars()
+        .map(|c| if is_name_char(c) { c } else { '_' })
+        .collect();
+    name.truncate(NAME_MAX);
+    let name = name.trim_matches('_').to_owned();
+    if name.chars().count() < NAME_MIN {
+        String::new()
+    } else {
+        name
+    }
+}
+
+/// The `:name:` of an emoji given as `<:name:id>`; anything else as it is.
+pub fn emoji_label(emoji: &str) -> String {
+    match parse_token(emoji) {
+        Some((name, _)) => format!(":{name}:"),
+        None => emoji.to_owned(),
+    }
+}
+
+/// `(name, id)` of a `<:name:id>` token.
+pub fn parse_token(text: &str) -> Option<(&str, &str)> {
+    let (name, id) = text
+        .strip_prefix("<:")?
+        .strip_suffix('>')?
+        .split_once(':')?;
+    (!name.is_empty() && !id.is_empty() && !id.contains(':')).then_some((name, id))
+}
+
+// ---- the picker ----
+
+/// What picking an emoji does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickTarget {
+    /// Put it into the message being written.
+    Composer,
+    /// React to this message with it.
+    React(MessageId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickTab {
+    Emoji,
+    Stickers,
+}
+
+pub struct Picker {
+    pub target: PickTarget,
+    pub tab: PickTab,
+    pub query: String,
+}
+
+// ---- the settings tab ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Emoji,
+    Sticker,
+}
+
+/// An emoji or sticker being renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Editing {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// The "Emoji & stickers" tab of the moderation screen.
+pub struct ExprTab {
+    pub kind: Kind,
+    /// The name and description typed for the next upload.
+    pub name: String,
+    pub description: String,
+    /// The picture chosen for it, with its preview.
+    pub chosen: Option<(PathBuf, iced_image::Handle)>,
+    /// Where the file dialog is not available, the path is typed.
+    pub typed_path: bool,
+    pub path_text: String,
+    pub editing: Option<Editing>,
+    /// The one being deleted, waiting for the second click.
+    pub confirm_delete: Option<String>,
+    pub busy: bool,
+    pub notice: Option<String>,
+}
+
+impl Default for ExprTab {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Emoji,
+            name: String::new(),
+            description: String::new(),
+            chosen: None,
+            typed_path: false,
+            path_text: String::new(),
+            editing: None,
+            confirm_delete: None,
+            busy: false,
+            notice: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprMsg {
+    // the picker
+    OpenPicker(PickTarget),
+    ClosePicker,
+    Tab(PickTab),
+    Query(String),
+    PickEmoji(String),
+    PickSticker(String),
+    // pins
+    TogglePins,
+    ClosePins,
+    SetPin(MessageId, bool),
+    PinsLoaded(ChannelId, Res<Vec<Pin>>),
+    PinDone(ChannelId, Res<()>),
+    // the settings tab
+    SetKind(Kind),
+    Name(String),
+    Description(String),
+    ChoosePicture,
+    Chosen(Result<Option<ChosenImage>, PickError>),
+    PathText(String),
+    UsePath,
+    Upload,
+    StartEdit(String),
+    EditName(String),
+    EditDescription(String),
+    SaveEdit,
+    CancelEdit,
+    Delete(String),
+    Done(Res<String>),
+}
+
+impl From<ExprMsg> for Msg {
+    fn from(m: ExprMsg) -> Self {
+        Self::Expr(m)
+    }
+}
+
+/// The emoji and stickers of the community the moderation screen shows.
+fn open_expressions<'a>(
+    app: &'a App,
+    community: &CommunityId,
+) -> Option<&'a crate::backend::Expressions> {
+    app.chat.as_ref()?.detail(community).map(|d| &d.expressions)
+}
+
+impl App {
+    /// The pictures of emoji and stickers in view: the open community's emoji, the stickers
+    /// shown in the timeline or the picker, and everything on the settings tab.
+    pub(crate) fn expression_images(&self) -> Vec<(Option<CommunityId>, String)> {
+        let Some(chat) = &self.chat else {
+            return vec![];
+        };
+        let mut out: Vec<(Option<CommunityId>, String)> = vec![];
+        if let crate::state::Nav::Channel(g, c) = &chat.nav
+            && let Some(d) = chat.detail(g)
+        {
+            let scope = Some(g.clone());
+            out.extend(
+                d.expressions
+                    .emoji
+                    .iter()
+                    .map(|e| (scope.clone(), e.id.clone())),
+            );
+            if let Some(t) = chat.timeline(c) {
+                out.extend(
+                    t.messages
+                        .iter()
+                        .filter_map(|m| m.sticker.clone())
+                        .map(|s| (scope.clone(), s)),
+                );
+            }
+            if self
+                .emoji_picker
+                .as_ref()
+                .is_some_and(|p| p.tab == PickTab::Stickers)
+            {
+                out.extend(
+                    d.expressions
+                        .stickers
+                        .iter()
+                        .map(|s| (scope.clone(), s.id.clone())),
+                );
+            }
+            if self.pins_open {
+                out.extend(
+                    chat.pins(c)
+                        .iter()
+                        .filter_map(|p| p.message.sticker.clone())
+                        .map(|s| (scope.clone(), s)),
+                );
+            }
+        }
+        if let Some(m) = &self.moderation
+            && m.tab == ModTab::Expressions
+            && let Some(e) = open_expressions(self, &m.community)
+        {
+            let scope = Some(m.community.clone());
+            out.extend(e.emoji.iter().map(|e| (scope.clone(), e.id.clone())));
+            out.extend(e.stickers.iter().map(|s| (scope.clone(), s.id.clone())));
+        }
+        out
+    }
+
+    pub(crate) fn update_expr(&mut self, msg: ExprMsg) -> Task<Msg> {
+        use ExprMsg as E;
+        match msg {
+            E::OpenPicker(target) => {
+                // The same button again closes it.
+                if self
+                    .emoji_picker
+                    .as_ref()
+                    .is_some_and(|p| p.target == target)
+                {
+                    self.emoji_picker = None;
+                    return Task::none();
+                }
+                self.emoji_picker = Some(Picker {
+                    target,
+                    tab: PickTab::Emoji,
+                    query: String::new(),
+                });
+                return operation::focus("emoji-search");
+            }
+            E::ClosePicker => self.emoji_picker = None,
+            E::Tab(t) => {
+                if let Some(p) = &mut self.emoji_picker {
+                    p.tab = t;
+                }
+            }
+            E::Query(q) => {
+                if let Some(p) = &mut self.emoji_picker {
+                    p.query = q;
+                }
+            }
+            E::PickEmoji(text) => {
+                let Some(p) = self.emoji_picker.take() else {
+                    return Task::none();
+                };
+                match p.target {
+                    PickTarget::Composer => {
+                        // A token gets a space after it so that typing goes on.
+                        let text = if parse_token(&text).is_some() {
+                            format!("{text} ")
+                        } else {
+                            text
+                        };
+                        self.composer
+                            .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                                Arc::new(text),
+                            )));
+                        return operation::focus("composer");
+                    }
+                    PickTarget::React(id) => return self.update(Msg::React(id, text)),
+                }
+            }
+            E::PickSticker(id) => return self.send_sticker(&id),
+            E::TogglePins => {
+                self.pins_open = !self.pins_open;
+                self.emoji_picker = None;
+                if self.pins_open
+                    && let Some(c) = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.current_channel().cloned())
+                {
+                    return self.run_effects(vec![Effect::LoadPins(c)]);
+                }
+            }
+            E::ClosePins => self.pins_open = false,
+            E::SetPin(id, pinned) => {
+                let Some(chat) = &self.chat else {
+                    return Task::none();
+                };
+                let Some(ch) = chat.current_channel().cloned() else {
+                    return Task::none();
+                };
+                if !chat.can_pin(&ch) {
+                    return Task::none();
+                }
+                if pinned && chat.pins(&ch).len() >= MAX_PINS {
+                    self.toast(format!(
+                        "A channel can have {MAX_PINS} pins. Unpin one first."
+                    ));
+                    return Task::none();
+                }
+                let c2 = ch.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.set_pinned(c2, id, pinned).await }),
+                    move |r| ExprMsg::PinDone(ch.clone(), r).into(),
+                );
+            }
+            E::PinsLoaded(channel, result) => match result {
+                Ok(pins) => {
+                    if let Some(chat) = &mut self.chat {
+                        chat.set_pins(&channel, pins);
+                    }
+                }
+                Err(e) => eprintln!("pins not loaded: {}", e.0),
+            },
+            E::PinDone(channel, result) => {
+                if let Err(e) = result {
+                    self.toast(e.0);
+                }
+                return self.run_effects(vec![Effect::LoadPins(channel)]);
+            }
+            other => return self.update_expr_tab(other),
+        }
+        Task::none()
+    }
+
+    /// Sends a sticker of the open community as a message.
+    fn send_sticker(&mut self, id: &str) -> Task<Msg> {
+        self.emoji_picker = None;
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        if let Some(ch) = chat.current_channel() {
+            let wait = chat.slow_remaining(ch, crate::backend::now_ms());
+            if wait > 0 {
+                self.toast(format!("Slow mode: you can send again in {wait} s."));
+                return Task::none();
+            }
+        }
+        let Some((channel, client_id)) = chat.send_sticker(id, crate::backend::now_ms()) else {
+            return Task::none();
+        };
+        let sticker = id.to_owned();
+        let (c2, id2) = (channel.clone(), client_id.clone());
+        Task::batch([
+            self.call(
+                move |b| Box::pin(async move { b.send_sticker(c2, id2, sticker).await }),
+                move |result| Msg::SendDone {
+                    channel: channel.clone(),
+                    client_id: client_id.clone(),
+                    result,
+                },
+            ),
+            operation::snap_to(TIMELINE, scrollable::RelativeOffset::START),
+        ])
+    }
+
+    /// The settings tab shows the community of the moderation screen.
+    fn update_expr_tab(&mut self, msg: ExprMsg) -> Task<Msg> {
+        use ExprMsg as E;
+        let Some(m) = &mut self.moderation else {
+            return Task::none();
+        };
+        let community = m.community.clone();
+        let t = &mut m.expr;
+        match msg {
+            E::SetKind(k) => {
+                t.kind = k;
+                t.editing = None;
+                t.confirm_delete = None;
+                t.notice = None;
+            }
+            E::Name(s) => t.name = s,
+            E::Description(s) => t.description = s,
+            E::ChoosePicture => {
+                t.notice = None;
+                let picker = Arc::clone(&self.picker);
+                let limit = if t.kind == Kind::Emoji {
+                    EMOJI_BYTES
+                } else {
+                    STICKER_BYTES
+                };
+                return Task::perform(async move { choose_picture(&*picker, limit).await }, |r| {
+                    ExprMsg::Chosen(r).into()
+                });
+            }
+            E::PathText(s) => t.path_text = s,
+            E::UsePath => {
+                let path = PathBuf::from(t.path_text.trim());
+                let limit = if t.kind == Kind::Emoji {
+                    EMOJI_BYTES
+                } else {
+                    STICKER_BYTES
+                };
+                return Task::perform(
+                    async move { load_picture(path, limit).await.map(Some) },
+                    |r| ExprMsg::Chosen(r).into(),
+                );
+            }
+            E::Chosen(result) => match result {
+                Ok(Some(img)) => {
+                    let handle = images::decode(&img.bytes).map_or_else(
+                        |_| iced_image::Handle::from_bytes(img.bytes.clone()),
+                        |d| iced_image::Handle::from_rgba(d.width, d.height, d.rgba),
+                    );
+                    if t.name.trim().is_empty()
+                        && let Some(n) = img.path.file_name()
+                    {
+                        t.name = suggest_name(&n.to_string_lossy());
+                    }
+                    t.chosen = Some((img.path, handle));
+                    t.notice = None;
+                }
+                Ok(None) => {}
+                Err(PickError::Unavailable(why)) => {
+                    t.typed_path = true;
+                    t.notice = Some(format!("{why} Type where the picture is instead."));
+                }
+                Err(e) => t.notice = Some(e.to_string()),
+            },
+            E::Upload => {
+                if t.busy {
+                    return Task::none();
+                }
+                let name = t.name.trim().to_owned();
+                if let Err(e) = check_name(&name) {
+                    t.notice = Some(e);
+                    return Task::none();
+                }
+                let Some((path, _)) = t.chosen.clone() else {
+                    t.notice = Some("Choose a picture first.".into());
+                    return Task::none();
+                };
+                if t.description.chars().count() > DESCRIPTION_MAX {
+                    t.notice = Some(format!(
+                        "A description is at most {DESCRIPTION_MAX} characters."
+                    ));
+                    return Task::none();
+                }
+                let (kind, description) = (t.kind, t.description.trim().to_owned());
+                let counts = open_expressions(self, &community).map(|e| {
+                    (
+                        e.emoji.iter().filter(|x| !x.animated).count(),
+                        e.emoji.iter().filter(|x| x.animated).count(),
+                        e.stickers.len(),
+                    )
+                });
+                let Some(m) = &mut self.moderation else {
+                    return Task::none();
+                };
+                // The host says no too; this saves the upload.
+                if let Some((statics, animated, stickers)) = counts {
+                    let full = match kind {
+                        Kind::Emoji => {
+                            statics >= MAX_STATIC_EMOJI && animated >= MAX_ANIMATED_EMOJI
+                        }
+                        Kind::Sticker => stickers >= MAX_STICKERS,
+                    };
+                    if full {
+                        m.expr.notice = Some("This community has all the emoji or stickers it can have. Delete one first.".into());
+                        return Task::none();
+                    }
+                }
+                m.expr.busy = true;
+                m.expr.notice = None;
+                let c = community.clone();
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            match kind {
+                                Kind::Emoji => b
+                                    .create_emoji(c, name.clone(), path)
+                                    .await
+                                    .map(|e| format!("Added :{}:", e.name)),
+                                Kind::Sticker => b
+                                    .create_sticker(c, name.clone(), description, path)
+                                    .await
+                                    .map(|s| format!("Added the sticker {}", s.name)),
+                            }
+                        })
+                    },
+                    |r| ExprMsg::Done(r).into(),
+                );
+            }
+            E::StartEdit(id) => {
+                t.confirm_delete = None;
+                let found = open_expressions(self, &community).and_then(|e| {
+                    match self.moderation.as_ref().map(|m| m.expr.kind) {
+                        Some(Kind::Emoji) => e.emoji.iter().find(|x| x.id == id).map(|x| Editing {
+                            id: id.clone(),
+                            name: x.name.clone(),
+                            description: String::new(),
+                        }),
+                        _ => e.stickers.iter().find(|x| x.id == id).map(|x| Editing {
+                            id: id.clone(),
+                            name: x.name.clone(),
+                            description: x.description.clone(),
+                        }),
+                    }
+                });
+                if let Some(m) = &mut self.moderation {
+                    m.expr.editing = found;
+                }
+            }
+            E::EditName(s) => {
+                if let Some(e) = &mut t.editing {
+                    e.name = s;
+                }
+            }
+            E::EditDescription(s) => {
+                if let Some(e) = &mut t.editing {
+                    e.description = s;
+                }
+            }
+            E::CancelEdit => t.editing = None,
+            E::SaveEdit => {
+                let Some(e) = t.editing.clone() else {
+                    return Task::none();
+                };
+                if let Err(msg) = check_name(e.name.trim()) {
+                    t.notice = Some(msg);
+                    return Task::none();
+                }
+                t.busy = true;
+                t.notice = None;
+                let (kind, c) = (t.kind, community.clone());
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            let name = e.name.trim().to_owned();
+                            match kind {
+                                Kind::Emoji => b
+                                    .rename_emoji(c, e.id, name.clone())
+                                    .await
+                                    .map(|()| format!("Renamed to :{name}:")),
+                                Kind::Sticker => b
+                                    .update_sticker(c, e.id, name.clone(), e.description)
+                                    .await
+                                    .map(|()| format!("Saved the sticker {name}")),
+                            }
+                        })
+                    },
+                    |r| ExprMsg::Done(r).into(),
+                );
+            }
+            E::Delete(id) => {
+                // The first click asks, the second deletes.
+                if t.confirm_delete.as_deref() != Some(&id) {
+                    t.confirm_delete = Some(id);
+                    return Task::none();
+                }
+                t.confirm_delete = None;
+                t.busy = true;
+                let (kind, c) = (t.kind, community.clone());
+                return self.call(
+                    move |b| {
+                        Box::pin(async move {
+                            match kind {
+                                Kind::Emoji => {
+                                    b.delete_emoji(c, id).await.map(|()| "Deleted.".to_owned())
+                                }
+                                Kind::Sticker => b
+                                    .delete_sticker(c, id)
+                                    .await
+                                    .map(|()| "Deleted.".to_owned()),
+                            }
+                        })
+                    },
+                    |r| ExprMsg::Done(r).into(),
+                );
+            }
+            E::Done(result) => {
+                t.busy = false;
+                match result {
+                    Ok(note) => {
+                        t.notice = Some(note);
+                        t.name.clear();
+                        t.description.clear();
+                        t.chosen = None;
+                        t.path_text.clear();
+                        t.editing = None;
+                        return self.run_effects(vec![Effect::LoadCommunity(community)]);
+                    }
+                    Err(e) => t.notice = Some(e.0),
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// The test hook of `HARMONY_MOCK_OPEN`: `emoji`, `stickers`, `react`, `pins` or
+    /// `expressions` (the tab of the moderation screen).
+    pub(crate) fn open_expression_demo(&mut self, name: &str) -> Option<Task<Msg>> {
+        let target = match name {
+            "emoji" | "stickers" => PickTarget::Composer,
+            "react" => {
+                let ch = self.chat.as_ref()?.current_channel()?.clone();
+                let id = self
+                    .chat
+                    .as_ref()?
+                    .timeline(&ch)?
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.delivery == Delivery::Sent)?
+                    .id
+                    .clone();
+                PickTarget::React(id)
+            }
+            "pins" => {
+                self.pins_open = true;
+                let ch = self.chat.as_ref()?.current_channel()?.clone();
+                return Some(self.run_effects(vec![Effect::LoadPins(ch)]));
+            }
+            "expressions" => {
+                let c = self.chat.as_ref()?.current_community()?.clone();
+                return Some(
+                    self.update(Msg::Moderation(ModMsg::Open(c)))
+                        .chain(Task::done(Msg::Moderation(ModMsg::Tab(
+                            ModTab::Expressions,
+                        )))),
+                );
+            }
+            _ => return None,
+        };
+        self.emoji_picker = Some(Picker {
+            target,
+            tab: if name == "stickers" {
+                PickTab::Stickers
+            } else {
+                PickTab::Emoji
+            },
+            query: String::new(),
+        });
+        Some(Task::none())
+    }
+}
+
+/// Asks for a picture of an emoji or sticker and checks it.
+pub async fn choose_picture(
+    picker: &dyn crate::picker::FilePicker,
+    limit: u64,
+) -> Result<Option<ChosenImage>, PickError> {
+    match picker.pick_expression().await? {
+        Some(path) => load_picture(path, limit).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads a picture of an emoji or sticker: PNG, GIF or WebP, at most `limit` bytes.
+pub async fn load_picture(path: PathBuf, limit: u64) -> Result<ChosenImage, PickError> {
+    let name = path.file_name().map_or_else(
+        || "That file".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| PickError::Invalid(format!("{name}: {e}")))?;
+    if meta.len() > limit {
+        return Err(PickError::Invalid(format!(
+            "{name} is larger than {} KB, the most this picture can be.",
+            limit / 1024
+        )));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| PickError::Invalid(format!("{name}: {e}")))?;
+    match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png | image::ImageFormat::Gif | image::ImageFormat::WebP) => {
+            Ok(ChosenImage { path, bytes })
+        }
+        _ => Err(PickError::Invalid(format!(
+            "{name} is not a PNG, GIF or WebP picture."
+        ))),
+    }
+}

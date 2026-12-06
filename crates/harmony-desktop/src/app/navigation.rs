@@ -138,6 +138,11 @@ impl App {
                             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         self.refresh_mention();
                     }
+                    Ok(name @ ("emoji" | "stickers" | "react" | "pins" | "expressions")) => {
+                        if let Some(t) = self.open_expression_demo(name) {
+                            hook = t;
+                        }
+                    }
                     Ok("settings") => {
                         self.settings = Some(Settings {
                             tab: SettingsTab::Account,

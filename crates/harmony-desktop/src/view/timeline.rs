@@ -4,8 +4,8 @@
 //! The main area: the channel header, the timeline and a message with its toolbar.
 
 use iced::widget::{
-    Column, Row, button, center, column, container, mouse_area, rich_text, row, rule, scrollable,
-    space, span, stack, text, tooltip,
+    Column, Row, button, center, column, container, mouse_area, row, rule, scrollable, space,
+    stack, text, tooltip,
 };
 use iced::{Alignment, Color, Length, Padding};
 
@@ -91,6 +91,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     if let Nav::Dm(c) = &chat.nav {
         head = head.push(crate::view_receipts::dm_button(chat, c));
     }
+    head = head.push(crate::view_expressions::header_button(app, chat, channel));
     if !is_dm {
         head = head.push(
             button(
@@ -120,7 +121,17 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     let timeline_col = timeline_col
         .push(timeline(app, chat, channel, accent))
         .push(composer(app, chat, channel, accent));
-    let mut body = row![stack![timeline_col, mention_layer(app, chat)].width(Length::Fill)];
+    let mut body = row![
+        stack![
+            timeline_col,
+            mention_layer(app, chat),
+            crate::view_expressions::picker_layer(app, chat)
+        ]
+        .width(Length::Fill)
+    ];
+    if app.pins_open {
+        body = body.push(crate::view_expressions::pins_panel(app, chat, channel));
+    }
     if app.show_members && !is_dm {
         if let Some(g) = chat.current_community() {
             body = body.push(members(app, chat, g));
@@ -247,6 +258,7 @@ pub(super) fn message<'a>(
     readers: Option<&[crate::receipts::Reader]>,
 ) -> El<'a> {
     let hovered = app.hovered.as_ref() == Some(&m.id);
+    let pinned = chat.is_pinned(&m.channel, &m.id);
     let gutter = 56.0;
     let name_color = chat
         .current_community()
@@ -300,7 +312,14 @@ pub(super) fn message<'a>(
         if m.edited {
             h = h.push(text("(edited)").size(11).color(theme::t().text_faint));
         }
+        if pinned {
+            h = h.push(pin_mark());
+        }
         body = body.push(h);
+    }
+    if let Some(s) = &m.sticker {
+        let label = chat.sticker(s).map_or("sticker", |x| x.name.as_str());
+        body = body.push(crate::view_expressions::picture(app, s, label, 140.0));
     }
     match &m.delivery {
         Delivery::Problem(reason) => {
@@ -318,6 +337,7 @@ pub(super) fn message<'a>(
             };
             let ctx = crate::mdview::Ctx {
                 chat,
+                images: &app.images,
                 message: &m.id,
                 revealed: &app.revealed,
                 size: 14.0,
@@ -371,11 +391,11 @@ pub(super) fn message<'a>(
         for r in &m.reactions {
             let mine = r.users.contains(&chat.me.id);
             let chip = button(
-                rich_text::<(), Msg, _, _>([
-                    span(r.emoji.clone()).font(EMOJI),
-                    span(format!(" {}", r.users.len())),
-                ])
-                .size(13),
+                row![
+                    crate::view_expressions::reaction_face(app, chat, &r.emoji, 18.0),
+                    text(format!(" {}", r.users.len())).size(13),
+                ]
+                .align_y(Alignment::Center),
             )
             .padding([2, 8])
             .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
@@ -407,7 +427,10 @@ pub(super) fn message<'a>(
             } else {
                 rich(
                     chat,
-                    &format!("{who} reacted with {}", r.emoji),
+                    &format!(
+                        "{who} reacted with {}",
+                        crate::expressions::emoji_label(&r.emoji)
+                    ),
                     12.0,
                     theme::t().text,
                     accent,
@@ -456,6 +479,8 @@ pub(super) fn message<'a>(
                 .size(10)
                 .color(theme::t().text_faint)
                 .into()
+        } else if pinned {
+            pin_mark()
         } else {
             space::horizontal().into()
         };
@@ -513,11 +538,31 @@ pub(super) fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
         );
     }
     r = r.push(
+        button(text("+").size(13))
+            .padding([3, 8])
+            .on_press(Msg::Expr(crate::expressions::ExprMsg::OpenPicker(
+                crate::expressions::PickTarget::React(m.id.clone()),
+            )))
+            .style(theme::flat(false, 6.0)),
+    );
+    r = r.push(
         button(text("Reply").size(12))
             .padding([3, 8])
             .on_press(Msg::Reply(m.id.clone()))
             .style(theme::flat(false, 6.0)),
     );
+    if m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
+        let pinned = chat.is_pinned(&m.channel, &m.id);
+        r = r.push(
+            button(text(if pinned { "Unpin" } else { "Pin" }).size(12))
+                .padding([3, 8])
+                .on_press(Msg::Expr(crate::expressions::ExprMsg::SetPin(
+                    m.id.clone(),
+                    !pinned,
+                )))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
     if m.author == chat.me.id {
         r = r.push(
             button(text("Edit").size(12))
@@ -556,4 +601,20 @@ pub(super) fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
             ..container::Style::default()
         })
         .into()
+}
+
+/// The small pin that marks a pinned message.
+fn pin_mark<'a>() -> El<'a> {
+    tooltip(
+        text("\u{1F4CC}")
+            .font(EMOJI)
+            .size(11)
+            .color(theme::t().text_faint),
+        container(text("Pinned").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        tooltip::Position::Top,
+    )
+    .gap(2)
+    .into()
 }

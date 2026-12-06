@@ -189,7 +189,53 @@ pub struct CommunityDetail {
     pub my_persona: Option<String>,
     /// What this account may do about moderation here.
     pub perms: ModPerms,
+    /// The community's custom emoji and stickers (harmony-chat §2.16).
+    pub expressions: Expressions,
 }
+
+/// A custom emoji of a community. Its picture has the same id (see [`Backend::load_image`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomEmoji {
+    pub id: String,
+    /// `a-z0-9_`, written `:name:`.
+    pub name: String,
+    pub animated: bool,
+}
+
+impl CustomEmoji {
+    /// The text that goes into a message or a reaction: `<:name:id>`.
+    pub fn token(&self) -> String {
+        format!("<:{}:{}>", self.name, self.id)
+    }
+}
+
+/// A sticker of a community. Its picture has the same id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sticker {
+    pub id: String,
+    pub name: String,
+    /// What it shows, for people who cannot see it; may be empty.
+    pub description: String,
+    pub animated: bool,
+}
+
+/// The emoji and stickers of one community.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Expressions {
+    pub emoji: Vec<CustomEmoji>,
+    pub stickers: Vec<Sticker>,
+}
+
+/// A pinned message with the pin (harmony-chat §2.17).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pin {
+    pub message: Message,
+    pub pinned_by: UserId,
+    pub pinned_at: Millis,
+}
+
+/// Pins per channel (spec §7).
+pub const MAX_PINS: usize = 50;
 
 /// The moderation permissions of this account in one community.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -205,6 +251,10 @@ pub struct ModPerms {
     pub manage_roles: bool,
     /// Not held back by slow mode.
     pub bypass_slowmode: bool,
+    /// May make, rename and delete the community's emoji and stickers.
+    pub manage_expressions: bool,
+    /// May pin and unpin messages (in a DM everybody may).
+    pub pin_messages: bool,
     /// May mention `@everyone` and roles that are not mentionable (`MENTION_EVERYONE`).
     pub mention_everyone: bool,
 }
@@ -212,7 +262,11 @@ pub struct ModPerms {
 impl ModPerms {
     /// Whether the community has anything to show on the moderation screen.
     pub fn any(self) -> bool {
-        self.audit_log || self.reports || self.manage_community || self.manage_roles
+        self.audit_log
+            || self.reports
+            || self.manage_community
+            || self.manage_roles
+            || self.manage_expressions
     }
 
     /// Everything, for the owner and the mock.
@@ -226,6 +280,8 @@ impl ModPerms {
             ban: true,
             manage_roles: true,
             bypass_slowmode: true,
+            manage_expressions: true,
+            pin_messages: true,
             mention_everyone: true,
         }
     }
@@ -527,6 +583,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     pub attachments: Vec<Attachment>,
     pub delivery: Delivery,
+    /// The id of the sticker this message is (harmony-chat §2.16); `content` is then empty.
+    pub sticker: Option<String>,
 }
 
 /// One page of history, oldest message first.
@@ -1010,6 +1068,8 @@ pub enum Event {
     },
     /// A report was filed or changed in this community (for moderators).
     ReportsChanged(CommunityId),
+    /// The pins of a channel changed: list them again.
+    PinsChanged(ChannelId),
     /// Something to tell the user, for example a refused command or a lost connection.
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.
@@ -1109,6 +1169,61 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Replaces the content rules of every channel of a community.
     fn set_content_rules(&self, _community: CommunityId, _rules: Vec<RuleSpec>) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    // Custom emoji, stickers and pins (the lists come with `community_detail`)
+    /// Adds an emoji from the image at `path` (needs `MANAGE_EXPRESSIONS`). The image becomes
+    /// public to everyone who can see the community.
+    fn create_emoji(
+        &self,
+        _community: CommunityId,
+        _name: String,
+        _path: PathBuf,
+    ) -> Fut<'_, CustomEmoji> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn rename_emoji(&self, _community: CommunityId, _id: String, _name: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn delete_emoji(&self, _community: CommunityId, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn create_sticker(
+        &self,
+        _community: CommunityId,
+        _name: String,
+        _description: String,
+        _path: PathBuf,
+    ) -> Fut<'_, Sticker> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn update_sticker(
+        &self,
+        _community: CommunityId,
+        _id: String,
+        _name: String,
+        _description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn delete_sticker(&self, _community: CommunityId, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Sends a sticker of the community as a message (`client_id` names the local copy).
+    fn send_sticker(
+        &self,
+        _channel: ChannelId,
+        _client_id: MessageId,
+        _sticker: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The pinned messages of a channel or DM, newest pin first.
+    fn pins(&self, _channel: ChannelId) -> Fut<'_, Vec<Pin>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    /// Pins or unpins a message.
+    fn set_pinned(&self, _channel: ChannelId, _id: MessageId, _pinned: bool) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     // Roles

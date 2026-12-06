@@ -466,15 +466,20 @@ impl Live {
             .await;
         self.remember_view(view.clone());
         let personas = self.member_personas(id, &members).await;
+        // The emoji and stickers are an extra: a server without them leaves the lists empty.
+        let emoji = self.client.list_emoji(id).await.unwrap_or_default();
+        let stickers = self.client.list_stickers(id).await.unwrap_or_default();
         let c = lock(&self.cache);
-        Ok(map::detail_as(
+        let mut detail = map::detail_as(
             &view,
             &members,
             &c.people,
             &c.counts,
             &self.saved.fid,
             &personas,
-        ))
+        );
+        detail.expressions = super::expressions::expressions(&emoji, &stickers);
+        Ok(detail)
     }
 
     /// The person `fid` as the UI shows them, with the name their server gives.
@@ -924,7 +929,13 @@ impl Live {
             | E::RoleUpdated(sdk::Role { community_id, .. })
             | E::RoleDeleted { community_id, .. }
             | E::MemberJoined(sdk::Member { community_id, .. })
-            | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
+            | E::MemberRemoved { community_id, .. }
+            | E::EmojiCreated(sdk::CustomEmoji { community_id, .. })
+            | E::EmojiUpdated(sdk::CustomEmoji { community_id, .. })
+            | E::EmojiDeleted { community_id, .. }
+            | E::StickerCreated(sdk::Sticker { community_id, .. })
+            | E::StickerUpdated(sdk::Sticker { community_id, .. })
+            | E::StickerDeleted { community_id, .. } => self.community_of(Some(&community_id)),
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
             E::DmRequest(_) => vec![Event::DmRequestsChanged],
             E::ContinuityChanged { host, state } => vec![Event::HostStatus {
@@ -952,6 +963,9 @@ impl Live {
             E::MessageCreated(m) => {
                 self.flag_incoming(&m).await;
                 vec![Event::MessageNew(self.ui_message(&m).await)]
+            }
+            E::PinAdded(sdk::PinRef { channel_id, .. }) | E::PinRemoved { channel_id, .. } => {
+                vec![Event::PinsChanged(ChannelId::new(channel_id))]
             }
             E::ContentRulesChanged { channel_id } => {
                 lock(&self.cache).rules.remove(&channel_id);

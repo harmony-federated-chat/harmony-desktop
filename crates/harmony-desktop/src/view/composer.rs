@@ -192,7 +192,15 @@ pub(super) fn composer<'a>(
         tooltip::Position::Top,
     )
     .gap(4);
-    col = col.push(row![editor, attach].spacing(8).align_y(Alignment::End));
+    col = col.push(
+        row![
+            editor,
+            crate::view_expressions::composer_button(app),
+            attach
+        ]
+        .spacing(8)
+        .align_y(Alignment::End),
+    );
     let wait = chat.slow_remaining(channel, app.now);
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {

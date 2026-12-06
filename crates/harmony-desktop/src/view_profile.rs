@@ -115,6 +115,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         let key = crate::backend::MessageId::new(format!("bio:{}", user.id.0));
         let ctx = crate::mdview::Ctx {
             chat,
+            images: &app.images,
             message: &key,
             revealed: &app.revealed,
             size: 14.0,

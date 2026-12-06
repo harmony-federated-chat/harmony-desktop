@@ -121,6 +121,12 @@ pub const GROUPS: &[PermGroup] = &[
             ),
             p(16, "Handle reports", "See and close reports.", false),
             p(17, "View audit log", "Read what moderators did.", false),
+            p(
+                25,
+                "Pin messages",
+                "Pin and unpin messages. Moderators who can manage messages can too.",
+                false,
+            ),
         ],
     },
     PermGroup {
@@ -143,6 +149,12 @@ pub const GROUPS: &[PermGroup] = &[
                 "Manage community",
                 "Change the name, icon and rules, and manage invites.",
                 true,
+            ),
+            p(
+                24,
+                "Manage emoji and stickers",
+                "Add, rename and delete the community's emoji and stickers.",
+                false,
             ),
         ],
     },

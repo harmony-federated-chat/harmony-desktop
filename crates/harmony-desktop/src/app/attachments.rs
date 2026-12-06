@@ -87,6 +87,13 @@ impl App {
                     Msg::ReceiptSettingsLoaded,
                 ),
             ]),
+            Effect::LoadPins(channel) => {
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.pins(ch).await }),
+                    move |r| crate::expressions::ExprMsg::PinsLoaded(channel.clone(), r).into(),
+                )
+            }
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,
@@ -121,6 +128,7 @@ impl App {
         };
         let mut wanted = chat.wanted_images();
         wanted.extend(self.profile_images());
+        wanted.extend(self.expression_images());
         if let Some(Dialog::Profile(page)) = &self.dialog
             && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
             && let Some(id) = chat.detail(g).and_then(|d| d.community.banner.clone())

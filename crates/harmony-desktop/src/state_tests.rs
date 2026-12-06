@@ -38,6 +38,7 @@ fn msg(id: &str, author: &str, ts: Millis) -> Message {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        sticker: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn chat() -> Chat {
             users: vec![user("ada"), user("bob")],
             perms: ModPerms::default(),
             my_persona: None,
+            expressions: Expressions::default(),
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -664,6 +666,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         users,
         perms: ModPerms::default(),
         my_persona: None,
+        expressions: Expressions::default(),
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -727,6 +730,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         users: vec![user("amy"), user("bo"), user("cy")],
         perms: ModPerms::default(),
         my_persona: None,
+        expressions: Expressions::default(),
     });
     let g: CommunityId = "g1".into();
     let shape: Vec<(String, Vec<String>)> = c
@@ -1555,4 +1559,160 @@ fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
     let mut c = chat();
     let fx = c.select_dm(&ChannelId::new("d1"));
     assert!(fx.iter().any(|e| matches!(e, Effect::LoadReceipts { .. })));
+}
+
+// ---- custom emoji, stickers and pins (harmony-chat §2.16, §2.17) ----
+
+fn party() -> CustomEmoji {
+    CustomEmoji {
+        id: "E1".into(),
+        name: "party".into(),
+        animated: false,
+    }
+}
+
+fn wave() -> Sticker {
+    Sticker {
+        id: "S1".into(),
+        name: "wave".into(),
+        description: "A wave".into(),
+        animated: false,
+    }
+}
+
+/// Chat with g1 owning a custom emoji and a sticker, and `perms` there.
+fn chat_with_expressions(perms: ModPerms) -> Chat {
+    let mut c = chat();
+    let mut detail = c.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.perms = perms;
+    detail.expressions = Expressions {
+        emoji: vec![party()],
+        stickers: vec![wave()],
+    };
+    c.set_detail(detail);
+    c
+}
+
+#[test]
+fn custom_emoji_belong_to_the_community_of_the_open_channel() {
+    let mut c = chat_with_expressions(ModPerms::default());
+    assert!(c.custom_emoji("E1").is_none(), "nothing is open yet");
+    open(&mut c, "g1", "c1");
+    assert_eq!(c.custom_emoji("E1"), Some(&party()));
+    assert_eq!(c.sticker("S1"), Some(&wave()));
+    assert!(c.custom_emoji("E2").is_none());
+    // Another community cannot use them (not part of v0.2), and neither can a DM.
+    open(&mut c, "g2", "c3");
+    assert!(c.custom_emoji("E1").is_none() && c.sticker("S1").is_none());
+    c.select_dm(&ChannelId::new("d1"));
+    assert!(c.custom_emoji("E1").is_none());
+    assert!(c.picker_emoji().is_empty() && c.picker_stickers().is_empty());
+}
+
+#[test]
+fn shortcodes_of_known_emoji_become_tokens_when_sending() {
+    let mut c = chat_with_expressions(ModPerms::default());
+    open(&mut c, "g1", "c1");
+    assert_eq!(
+        c.expand_shortcodes("hi :party: and :nope: <:party:E1> :party:x"),
+        "hi <:party:E1> and :nope: <:party:E1> <:party:E1>x"
+    );
+    let out = c.send(":party:", None, vec![], T0).unwrap();
+    assert_eq!(out.content, "<:party:E1>");
+    // A time like 12:30:45 is left alone.
+    assert_eq!(c.expand_shortcodes("at 12:30:45"), "at 12:30:45");
+}
+
+#[test]
+fn a_sticker_goes_out_as_a_message_without_text() {
+    let mut c = chat_with_expressions(ModPerms::default());
+    open(&mut c, "g1", "c1");
+    assert!(c.send_sticker("S9", T0).is_none(), "not a sticker here");
+    let (channel, client_id) = c.send_sticker("S1", T0).unwrap();
+    assert_eq!(channel, ChannelId::new("c1"));
+    let local = c.timeline(&channel).unwrap().get(&client_id).unwrap();
+    assert_eq!(local.sticker.as_deref(), Some("S1"));
+    assert!(local.content.is_empty());
+    assert_eq!(local.delivery, Delivery::Sending);
+    let mut sent = msg("m9", "me", T0);
+    sent.content = String::new();
+    sent.sticker = Some("S1".into());
+    c.send_result(&channel, &client_id, Ok(sent));
+    let tl = c.timeline(&channel).unwrap();
+    assert!(tl.get(&client_id).is_none());
+    assert_eq!(
+        tl.get(&MessageId::new("m9")).unwrap().sticker.as_deref(),
+        Some("S1")
+    );
+    assert_eq!(
+        c.snippet_of(tl.get(&MessageId::new("m9")).unwrap()),
+        "[sticker]"
+    );
+}
+
+#[test]
+fn pins_follow_permissions_events_and_deleted_messages() {
+    let mine = ModPerms {
+        pin_messages: true,
+        ..ModPerms::default()
+    };
+    let c = chat_with_expressions(ModPerms::default());
+    // Members without the permission cannot pin; in a DM everybody can.
+    assert!(!c.can_pin(&ChannelId::new("c1")));
+    assert!(c.can_pin(&ChannelId::new("d1")));
+    let mut c = chat_with_expressions(mine);
+    assert!(c.can_pin(&ChannelId::new("c1")));
+    assert!(!c.can_pin(&ChannelId::new("c3")), "g2 grants nothing");
+    // Opening a channel asks for its pins.
+    let fx = c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(fx.contains(&Effect::LoadPins(ChannelId::new("c1"))));
+    // The host says they changed.
+    let fx = c.on_event(Event::PinsChanged(ChannelId::new("c1")), T0);
+    assert_eq!(fx, vec![Effect::LoadPins(ChannelId::new("c1"))]);
+    let pin = |id: &str| Pin {
+        message: msg(id, "ada", T0),
+        pinned_by: uid("bob"),
+        pinned_at: T0,
+    };
+    c.set_pins(&ChannelId::new("c1"), vec![pin("m1"), pin("m2")]);
+    assert!(c.is_pinned(&ChannelId::new("c1"), &MessageId::new("m2")));
+    assert!(!c.is_pinned(&ChannelId::new("c1"), &MessageId::new("m3")));
+    assert!(!c.is_pinned(&ChannelId::new("c2"), &MessageId::new("m2")));
+    assert_eq!(c.pins(&ChannelId::new("c1")).len(), 2);
+    // A deleted message is not pinned any more.
+    c.on_event(
+        Event::MessageDeleted {
+            channel: ChannelId::new("c1"),
+            id: MessageId::new("m1"),
+        },
+        T0,
+    );
+    assert_eq!(c.pins(&ChannelId::new("c1")).len(), 1);
+}
+
+#[test]
+fn the_picker_lists_custom_emoji_first_and_searches_by_name() {
+    let custom = vec![
+        party(),
+        CustomEmoji {
+            id: "E2".into(),
+            name: "sad_cat".into(),
+            animated: true,
+        },
+    ];
+    let all = crate::expressions::search_emoji("", &custom);
+    assert!(matches!(&all[0], crate::expressions::Pick::Custom(e) if e.name == "party"));
+    assert!(all.len() > 100, "the Unicode emoji follow");
+    let cat = crate::expressions::search_emoji("cat", &custom);
+    assert!(matches!(&cat[0], crate::expressions::Pick::Custom(e) if e.name == "sad_cat"));
+    assert!(
+        cat.iter()
+            .any(|p| matches!(p, crate::expressions::Pick::Unicode(g, _) if *g == "🐱"))
+    );
+    assert!(crate::expressions::search_emoji("zzzzqx", &custom).is_empty());
+    // Case and colons do not matter.
+    assert_eq!(
+        crate::expressions::search_emoji(":PARTY:", &custom).len(),
+        crate::expressions::search_emoji("party", &custom).len()
+    );
 }

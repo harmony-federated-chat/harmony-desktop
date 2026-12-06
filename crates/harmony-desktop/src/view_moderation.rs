@@ -68,6 +68,11 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     ))
     .extend(tab("Slow mode", ModTab::Channels, perms.manage_channels))
     .extend(tab("Roles", ModTab::Roles, perms.manage_roles))
+    .extend(tab(
+        "Emoji & stickers",
+        ModTab::Expressions,
+        perms.manage_expressions,
+    ))
     .spacing(4)
     .width(200)
     .height(Length::Fill);
@@ -77,6 +82,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ModTab::Rules => rules(m),
         ModTab::Channels => channels(chat, m),
         ModTab::Roles => crate::view_roles::tab(app, m),
+        ModTab::Expressions => crate::view_expressions::tab(app, chat, m),
     };
     let mut content = Column::new().spacing(14);
     if let Some(n) = &m.notice {

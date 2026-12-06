@@ -236,6 +236,8 @@ pub enum Msg {
     Automation(crate::automation::AutomationMsg),
     /// The moderation screen of a community.
     Moderation(crate::moderation::ModMsg),
+    /// Custom emoji, stickers and pins.
+    Expr(crate::expressions::ExprMsg),
     /// The role checklist on a profile.
     MemberRoles(crate::roles::MemberRolesMsg),
     /// Device approval: new-sign-in notices, the waiting screen.
@@ -492,9 +494,10 @@ pub struct Settings {
     pub security: Option<SecurityInfo>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct App {
     pub backend: Arc<dyn Backend>,
-    picker: Arc<dyn FilePicker>,
+    pub(crate) picker: Arc<dyn FilePicker>,
     pub screen: Screen,
     pub chat: Option<Chat>,
     pub now: Millis,
@@ -520,6 +523,10 @@ pub struct App {
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
     pub moderation: Option<crate::moderation::ModState>,
+    /// The emoji picker, when open.
+    pub emoji_picker: Option<crate::expressions::Picker>,
+    /// Whether the panel of pinned messages is open.
+    pub pins_open: bool,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
     /// the first community once, for screenshots in a virtual display.
     demo_moderation: Option<crate::moderation::ModTab>,
@@ -605,6 +612,8 @@ impl App {
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
             moderation: None,
+            emoji_picker: None,
+            pins_open: false,
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
                 .and_then(|v| match v.as_str() {
@@ -612,6 +621,7 @@ impl App {
                     "audit" => Some(crate::moderation::ModTab::Audit),
                     "rules" => Some(crate::moderation::ModTab::Rules),
                     "roles" => Some(crate::moderation::ModTab::Roles),
+                    "expressions" => Some(crate::moderation::ModTab::Expressions),
                     _ => None,
                 }),
             demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
@@ -821,6 +831,7 @@ impl App {
             | Msg::SetPresence(..)
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
+            Msg::Expr(m) => self.update_expr(m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)
@@ -858,7 +869,7 @@ impl App {
             Msg::Escape => {
                 if self.mention.is_some() {
                     self.mention = None;
-                } else if self.rail_menu.take().is_some() {
+                } else if self.emoji_picker.take().is_some() || self.rail_menu.take().is_some() {
                 } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.moderation.take().is_some() {
