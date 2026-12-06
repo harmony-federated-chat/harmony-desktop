@@ -1300,23 +1300,23 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
             // One person: the DM may live on their server, or need an inbox item (spec §3.3).
-            let channel = match recipients.as_slice() {
-                [peer] => match sdk(live.client.find_dm(peer).await)? {
-                    Some(found) => found,
+            let channel = if let [peer] = recipients.as_slice() {
+                if let Some(found) = sdk(live.client.find_dm(peer).await)? {
+                    found
+                } else {
                     // Someone new: nothing is created until the first message (a request).
-                    None => {
-                        let who = live.user_named(peer).await;
-                        return Ok(DmChannel {
-                            id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
-                            participants: vec![who],
-                            name: None,
-                            unread: 0,
-                            last_activity: crate::backend::now_ms(),
-                            status: crate::backend::DmStatus::Draft,
-                        });
-                    }
-                },
-                _ => sdk(live.client.create_dm(&recipients, None).await)?,
+                    let who = live.user_named(peer).await;
+                    return Ok(DmChannel {
+                        id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
+                        participants: vec![who],
+                        name: None,
+                        unread: 0,
+                        last_activity: crate::backend::now_ms(),
+                        status: crate::backend::DmStatus::Draft,
+                    });
+                }
+            } else {
+                sdk(live.client.create_dm(&recipients, None).await)?
             };
             live.dm_from(&channel).await
         })
