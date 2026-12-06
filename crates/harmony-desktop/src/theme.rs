@@ -126,6 +126,16 @@ tokens! {
     rail_icon_selected_bg "rail.icon-selected-bg", rail_icon_selected_fg "rail.icon-selected-fg",
 }
 
+/// The rail's background: dark in both themes.
+pub fn rail_bg() -> Color {
+    tokens_gen::DARK.bg_rail
+}
+
+/// An idle tile of the rail: dark in both themes.
+pub fn rail_tile() -> Color {
+    tokens_gen::DARK.bg_raised
+}
+
 /// Ink, the dark initials on avatars and other coloured chips (same in both themes).
 pub const INK: Color = c(0x131418);
 
@@ -153,6 +163,43 @@ pub fn app_theme(accent_index: usize) -> Theme {
             danger: t.danger,
         },
     )
+}
+
+fn luminance(c: Color) -> f32 {
+    let f = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// A user-chosen colour (a role colour) made readable on `on`: moved towards the text colour
+/// until it has 4.5:1 contrast, so a pale role colour doesn't vanish in the light theme.
+pub fn readable(color: Color, on: Color) -> Color {
+    let text = t().text;
+    let mut c = color;
+    for step in 1..=10_u8 {
+        if contrast(c, on) >= 4.5 {
+            break;
+        }
+        let k = f32::from(step) / 10.0;
+        c = Color {
+            r: color.r + (text.r - color.r) * k,
+            g: color.g + (text.g - color.g) * k,
+            b: color.b + (text.b - color.b) * k,
+            a: color.a,
+        };
+    }
+    c
 }
 
 pub fn with_alpha(c: Color, a: f32) -> Color {
@@ -436,6 +483,9 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    /// The mode is global, so tests that switch it take turns.
+    static MODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn json() -> Value {
         serde_json::from_str(include_str!("../../../docs/design/tokens.json")).unwrap()
     }
@@ -517,11 +567,25 @@ mod tests {
 
     #[test]
     fn dark_is_the_default_and_the_mode_switches_what_t_returns() {
+        let _g = MODE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(ThemeMode::default(), ThemeMode::Dark);
         set_mode(ThemeMode::Light);
         assert!(same(t().bg_main, resolve(&json(), "mist")));
         set_mode(ThemeMode::Dark);
         assert!(same(t().bg_main, resolve(&json(), "night")));
+    }
+
+    #[test]
+    fn pale_role_colours_become_readable_on_the_light_theme() {
+        let _g = MODE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_mode(ThemeMode::Light);
+        let pale = Color::from_rgb8(190, 196, 210);
+        let bg = t().bg_main;
+        assert!(contrast(pale, bg) < 3.0);
+        assert!(contrast(readable(pale, bg), bg) >= 4.5);
+        let green = Color::from_rgb8(30, 90, 50);
+        assert!(same(readable(green, bg), green));
+        set_mode(ThemeMode::Dark);
     }
 
     #[test]

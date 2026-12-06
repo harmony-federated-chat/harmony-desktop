@@ -738,7 +738,7 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         (home_unread > 0 && !home_selected).then_some(0),
         home_unread,
         Msg::GoHome,
-        theme::t().bg_raised,
+        theme::rail_tile(),
     ));
     col = col.push(container(rule::horizontal(2)).width(32));
     for (i, entry) in chat.rail.entries().iter().enumerate() {
@@ -771,7 +771,7 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             .width(48)
             .height(48)
             .on_press(Msg::OpenDialog(Dialog::Add))
-            .style(theme::rail(false, theme::t().bg_raised, accent)),
+            .style(theme::rail(false, theme::rail_tile(), accent)),
     );
     // The empty space below the items (and between them) takes a drop: last place in the rail.
     let backdrop = mouse_area(
@@ -783,7 +783,7 @@ fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     container(stack![backdrop, scrollable(col).height(Length::Fill)])
         .width(72)
         .height(Length::Fill)
-        .style(theme::bg(theme::t().bg_rail))
+        .style(theme::bg(theme::rail_bg()))
         .into()
 }
 
@@ -1480,7 +1480,9 @@ fn message<'a>(
     let name_color = chat
         .current_community()
         .and_then(|g| chat.role_color(g, &m.author))
-        .map_or(theme::t().text, |[r, g, b]| Color::from_rgb8(r, g, b));
+        .map_or(theme::t().text, |[r, g, b]| {
+            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_main)
+        });
 
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if let Some(r) = &m.reply_to {
@@ -2171,7 +2173,9 @@ fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> 
     let p = chat.presence_of(u);
     let color = chat
         .role_color(g, u)
-        .map_or(theme::t().text, |[r, g, b]| Color::from_rgb8(r, g, b));
+        .map_or(theme::t().text, |[r, g, b]| {
+            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
+        });
     let color = if p == Presence::Offline {
         color.scale_alpha(0.5)
     } else {
