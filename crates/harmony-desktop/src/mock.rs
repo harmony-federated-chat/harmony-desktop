@@ -69,6 +69,8 @@ struct State {
     /// Communities that exist but that we have not joined (reachable by invite).
     joinable: HashMap<String, CommunityDetail>,
     dms: Vec<DmChannel>,
+    requests: Vec<crate::backend::DmRequestInfo>,
+    privacy: crate::backend::DmPrivacy,
     messages: HashMap<ChannelId, Vec<Message>>,
     sessions: Vec<SessionInfo>,
     backup: bool,
@@ -371,6 +373,76 @@ fn mock_sign_ins(now: Millis) -> Vec<crate::backend::SignInNotice> {
 }
 
 impl Backend for MockBackend {
+    fn list_dm_requests(&self) -> Fut<'_, Vec<crate::backend::DmRequestInfo>> {
+        Box::pin(async move { Ok(self.lock().requests.clone()) })
+    }
+
+    fn accept_dm_request(&self, id: String) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let at = s.requests.iter().position(|r| r.id == id);
+            let r = s
+                .requests
+                .remove(at.ok_or_else(|| BackendError("No such request.".into()))?);
+            let dm = DmChannel {
+                id: r.channel,
+                participants: vec![r.from],
+                name: None,
+                unread: 0,
+                last_activity: now_ms(),
+                status: crate::backend::DmStatus::Open,
+                my_persona: None,
+            };
+            s.dms.push(dm.clone());
+            Ok(dm)
+        })
+    }
+
+    fn ignore_dm_request(&self, id: String, ignored: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            for r in &mut self.lock().requests {
+                if r.id == id {
+                    r.ignored = ignored;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn block_dm_request(&self, id: String, _report: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().requests.retain(|r| r.id != id);
+            Ok(())
+        })
+    }
+
+    fn dm_privacy(&self) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move { Ok(self.lock().privacy.clone()) })
+    }
+
+    fn set_dm_from(&self, value: String) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            s.privacy.dm_from = value;
+            Ok(s.privacy.clone())
+        })
+    }
+
+    fn set_community_dms(
+        &self,
+        id: CommunityId,
+        allow: Option<bool>,
+    ) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            s.privacy.communities.retain(|(c, _)| *c != id);
+            if let Some(a) = allow {
+                s.privacy.communities.push((id, a));
+            }
+            Ok(s.privacy.clone())
+        })
+    }
+
     fn approval(&self) -> Fut<'_, crate::backend::Approval> {
         Box::pin(async move { Ok(self.lock().approval) })
     }
@@ -996,14 +1068,66 @@ impl Backend for MockBackend {
             }) {
                 return Ok(d.clone());
             }
+            if let [only] = participants.as_slice() {
+                // Someone new: a draft, created by the first message (a request).
+                return Ok(DmChannel {
+                    id: ChannelId::new(format!("{}{}", crate::backend::DRAFT_PREFIX, only.id.0)),
+                    participants,
+                    name: None,
+                    unread: 0,
+                    last_activity: now_ms(),
+                    status: crate::backend::DmStatus::Draft,
+                    my_persona: None,
+                });
+            }
             let dm = DmChannel {
                 id: ChannelId::new(s.id("dm")),
                 participants,
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
+                status: crate::backend::DmStatus::Open,
                 my_persona: None,
             };
+            s.dms.push(dm.clone());
+            Ok(dm)
+        })
+    }
+
+    fn send_first_message(
+        &self,
+        to: UserId,
+        content: String,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let who = s.user(&to.0);
+            let dm = DmChannel {
+                id: ChannelId::new(s.id("dm")),
+                participants: vec![who],
+                name: None,
+                unread: 0,
+                last_activity: now_ms(),
+                status: crate::backend::DmStatus::Waiting,
+                my_persona: persona,
+            };
+            let me = s.me.id.clone();
+            let id = s.id("m");
+            let at = now_ms();
+            s.messages.entry(dm.id.clone()).or_default().push(Message {
+                id: MessageId::new(id),
+                channel: dm.id.clone(),
+                author: me,
+                content,
+                timestamp: at,
+                edited: false,
+                reply_to: None,
+                reactions: vec![],
+                attachments: vec![],
+                delivery: Delivery::Sent,
+            });
             s.dms.push(dm.clone());
             Ok(dm)
         })
@@ -1673,6 +1797,11 @@ fn seed(now: Millis) -> State {
         joinable: HashMap::new(),
         rail: vec![],
         dms: vec![],
+        requests: vec![],
+        privacy: crate::backend::DmPrivacy {
+            dm_from: "nobody".into(),
+            communities: vec![],
+        },
         messages: HashMap::new(),
         backup: false,
         recovery_code: false,
@@ -1804,6 +1933,7 @@ fn seed(now: Millis) -> State {
         name: name.map(str::to_owned),
         unread,
         last_activity: now - ago,
+        status: crate::backend::DmStatus::Open,
         my_persona: None,
     };
     s.dms = vec![
@@ -1817,6 +1947,27 @@ fn seed(now: Millis) -> State {
             0,
             5 * HOUR,
         ),
+    ];
+    // Two message requests: one with a sealed first message, one from an older client.
+    s.requests = vec![
+        crate::backend::DmRequestInfo {
+            id: "req-1".into(),
+            from: find("farid"),
+            channel: ChannelId::new("dm-req-1"),
+            group: false,
+            text: Some("Hi! I saw your post in the chess channel. Up for a game later?".into()),
+            ignored: false,
+            created_at: now - 20 * MIN,
+        },
+        crate::backend::DmRequestInfo {
+            id: "req-2".into(),
+            from: find("ines"),
+            channel: ChannelId::new("dm-req-2"),
+            group: true,
+            text: None,
+            ignored: false,
+            created_at: now - 2 * HOUR,
+        },
     ];
     for (id, who, ago) in [
         ("dm-ada", "u-ada", 40 * MIN),
@@ -2240,6 +2391,52 @@ mod tests {
             .expect("chat is offered");
         assert!(chat.primary);
         assert!(chat.url.starts_with("https://"));
+    }
+
+    #[tokio::test]
+    async fn requests_are_accepted_ignored_and_blocked() {
+        let backend = MockBackend::new();
+        let list = backend.list_dm_requests().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[1].text.is_none(), "an older client sends no preview");
+        backend
+            .ignore_dm_request("req-2".into(), true)
+            .await
+            .unwrap();
+        assert!(backend.list_dm_requests().await.unwrap()[1].ignored);
+        let before = backend.list_dms().await.unwrap().len();
+        let dm = backend.accept_dm_request("req-1".into()).await.unwrap();
+        assert_eq!(dm.participants[0].handle, list[0].from.handle);
+        assert_eq!(backend.list_dms().await.unwrap().len(), before + 1);
+        backend
+            .block_dm_request("req-2".into(), true)
+            .await
+            .unwrap();
+        assert!(backend.list_dm_requests().await.unwrap().is_empty());
+        let p = backend.set_dm_from("anyone".into()).await.unwrap();
+        assert_eq!(p.dm_from, "anyone");
+        let p = backend
+            .set_community_dms(CommunityId::new("g"), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(p.communities.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_draft_opened_as_a_persona_carries_it_into_the_first_message() {
+        let backend = MockBackend::new();
+        let draft = backend
+            .open_dm_as(vec![UserId::new("u-farid")], Some("play".into()))
+            .await
+            .unwrap();
+        assert_eq!(draft.status, crate::backend::DmStatus::Draft);
+        assert_eq!(draft.my_persona.as_deref(), Some("play"));
+        let dm = backend
+            .send_first_message(UserId::new("u-farid"), "hi".into(), draft.my_persona)
+            .await
+            .unwrap();
+        assert_eq!(dm.status, crate::backend::DmStatus::Waiting);
+        assert_eq!(dm.my_persona.as_deref(), Some("play"));
     }
 
     #[tokio::test]

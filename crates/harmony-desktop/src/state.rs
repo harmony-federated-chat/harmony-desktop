@@ -622,6 +622,14 @@ impl Chat {
         for u in &dm.participants {
             self.users.insert(u.id.clone(), u.as_root());
         }
+        // The first message turned a draft into the real conversation.
+        if dm.status != crate::backend::DmStatus::Draft {
+            let with: Vec<_> = dm.participants.iter().map(|u| u.id.clone()).collect();
+            self.dms.retain(|d| {
+                d.status != crate::backend::DmStatus::Draft
+                    || !d.participants.iter().all(|p| with.contains(&p.id))
+            });
+        }
         if !self.dms.iter().any(|d| d.id == dm.id) {
             self.dms.insert(0, dm);
         }
@@ -920,9 +928,15 @@ impl Chat {
                 before: None,
             });
         }
-        fx.push(Effect::LoadReceipts {
-            channel: channel.clone(),
-        });
+        // Nothing is shared while a DM is a draft or a request (harmony-chat §3.3.1).
+        let request = self
+            .dm(channel)
+            .is_some_and(|d| d.status != crate::backend::DmStatus::Open);
+        if !request {
+            fx.push(Effect::LoadReceipts {
+                channel: channel.clone(),
+            });
+        }
         fx
     }
 
@@ -1115,6 +1129,12 @@ impl Chat {
 
     /// The people to draw under each message of the open timeline of `channel`.
     pub fn readers_under(&self, channel: &ChannelId) -> HashMap<MessageId, Vec<Reader>> {
+        if self
+            .dm(channel)
+            .is_some_and(|d| d.status != crate::backend::DmStatus::Open)
+        {
+            return HashMap::new();
+        }
         self.timelines.get(channel).map_or_else(HashMap::new, |t| {
             self.receipts.under(channel, &t.messages, &self.me.id)
         })
@@ -1236,7 +1256,7 @@ impl Chat {
                 vec![]
             }
             Event::Resync => self.resync(),
-            Event::DmsChanged => vec![Effect::LoadDms],
+            Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
             | Event::SessionEnded(_)

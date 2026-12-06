@@ -514,33 +514,63 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     );
 
     // Direct messages: Bob starts one, Alice is told and answers.
-    let dm = bob
+    // Someone new is a draft; the first message is sealed into the request (spec §3.3.1).
+    let draft = bob
         .backend
         .open_dm(vec![UserId::new(&alice_fid)])
         .await
         .unwrap();
-    assert_eq!(dm.participants[0].id.0, alice_fid);
-    bob.backend
-        .send_message(OutgoingMessage {
-            channel: dm.id.clone(),
-            client_id: MessageId::new("local-4"),
-            content: "psst".into(),
-            reply_to: None,
-            attachments: vec![],
-            mentions: vec![],
-            everyone: false,
-        })
+    assert_eq!(draft.status, crate::backend::DmStatus::Draft);
+    assert_eq!(draft.participants[0].id.0, alice_fid);
+    assert!(bob.backend.list_dms().await.unwrap().is_empty());
+    let dm = bob
+        .backend
+        .send_first_message(UserId::new(&alice_fid), "psst".into(), None)
         .await
         .unwrap();
+    assert_eq!(dm.status, crate::backend::DmStatus::Waiting);
+    assert_eq!(
+        bob.backend.list_dms().await.unwrap()[0].status,
+        crate::backend::DmStatus::Waiting
+    );
+    // Alice sees a request, not a conversation, until she accepts (spec §3.3.1).
     alice
-        .expect("the new conversation", |e| {
-            matches!(e, Event::DmsChanged).then_some(())
+        .expect("the message request", |e| {
+            matches!(e, Event::DmRequestsChanged).then_some(())
         })
         .await;
+    assert!(alice.backend.list_dms().await.unwrap().is_empty());
+    let requests = alice.backend.list_dm_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].from.handle, bob_fid);
+    assert_eq!(requests[0].channel, dm.id);
+    assert_eq!(
+        requests[0].text.as_deref(),
+        Some("psst"),
+        "the sealed first message"
+    );
+    alice
+        .backend
+        .accept_dm_request(requests[0].id.clone())
+        .await
+        .unwrap();
     let dms = alice.backend.list_dms().await.unwrap();
     assert_eq!(dms.len(), 1);
     assert_eq!(dms[0].id, dm.id);
-    alice.expect_message("psst").await;
+    let mut read = false;
+    for _ in 0..100 {
+        let page = alice
+            .backend
+            .load_messages(dm.id.clone(), None, 50)
+            .await
+            .unwrap();
+        if page.messages.iter().any(|m| m.content == "psst") {
+            read = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(read, "alice never read the first message");
     alice
         .backend
         .send_message(OutgoingMessage {
@@ -1055,8 +1085,16 @@ async fn a_personal_invite_link_opens_a_dm_and_can_be_previewed_signed_out() {
         }
         other @ Joined::Community(_) => panic!("expected a DM, got {other:?}"),
     }
-    // Alice sees the DM with Bob in her list.
-    let alice_dms = alice.backend.list_dms().await.unwrap();
+    // Alice sees the DM with Bob in her list: her own invite is consent, so her client accepts
+    // it by itself, a moment after Bob's client posted it (spec §3.3.1).
+    let mut alice_dms = Vec::new();
+    for _ in 0..100 {
+        alice_dms = alice.backend.list_dms().await.unwrap();
+        if !alice_dms.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
     assert_eq!(alice_dms.len(), 1);
     assert_eq!(alice_dms[0].participants[0].id.0, bob_fid);
 

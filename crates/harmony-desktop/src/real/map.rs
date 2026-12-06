@@ -352,10 +352,62 @@ pub fn dm_as(
         name: channel.name.clone().filter(|n| !n.trim().is_empty()),
         unread: counts.get(&channel.id).map_or(0, |c| c.0),
         last_activity: millis(channel.created_at),
+        // The creator of a one-to-one request waits until the other person accepts.
+        status: if channel.kind == "dm"
+            && !channel.request
+            && !channel.pending_recipients.is_empty()
+        {
+            crate::backend::DmStatus::Waiting
+        } else {
+            crate::backend::DmStatus::Open
+        },
         my_persona: channel
             .personas
             .get(me)
             .map(|c| c.statement().pid().to_string()),
+    }
+}
+
+/// A message request as the UI lists it. The name is what the sender wrote or their server
+/// said: nothing is fetched from the sender's server for it (spec §3.3.1).
+pub fn dm_request(r: &sdk::DmRequest) -> crate::backend::DmRequestInfo {
+    crate::backend::DmRequestInfo {
+        id: r.id.clone(),
+        from: User {
+            id: UserId::new(&r.from),
+            name: r
+                .display_name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| local_part(&r.from).to_owned()),
+            handle: r.from.clone(),
+            presence: Presence::Offline,
+            status: None,
+            avatar: None,
+            bot: false,
+            persona: None,
+        },
+        channel: ChannelId::new(&r.channel_id),
+        group: r.channel_type == "group_dm",
+        text: r
+            .message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .filter(|t| !t.trim().is_empty()),
+        ignored: r.ignored,
+        created_at: millis(r.created_at),
+    }
+}
+
+/// The DM settings as the UI shows them.
+pub fn privacy(s: &sdk::DmSettings) -> crate::backend::DmPrivacy {
+    crate::backend::DmPrivacy {
+        dm_from: s.dm_from.clone(),
+        communities: s
+            .communities
+            .iter()
+            .map(|(id, allow)| (CommunityId::new(id), *allow))
+            .collect(),
     }
 }
 

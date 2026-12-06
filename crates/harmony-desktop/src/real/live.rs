@@ -471,6 +471,12 @@ impl Live {
         ))
     }
 
+    /// The person `fid` as the UI shows them, with the name their server gives.
+    pub async fn user_named(&self, fid: &str) -> User {
+        self.learn_names(vec![fid.to_owned()]).await;
+        lock(&self.cache).people.user(fid)
+    }
+
     pub async fn dm_from(&self, channel: &sdk::Channel) -> Result<DmChannel> {
         self.learn_names(channel.recipients.clone().unwrap_or_default())
             .await;
@@ -913,6 +919,7 @@ impl Live {
             | E::MemberJoined(sdk::Member { community_id, .. })
             | E::MemberRemoved { community_id, .. } => self.community_of(Some(&community_id)),
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
+            E::DmRequest(_) => vec![Event::DmRequestsChanged],
             E::ContinuityChanged { host, state } => vec![Event::HostStatus {
                 host,
                 mode: match state.profile() {

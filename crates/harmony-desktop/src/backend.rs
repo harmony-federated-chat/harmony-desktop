@@ -313,9 +313,33 @@ pub struct DmChannel {
     pub name: Option<String>,
     pub unread: u32,
     pub last_activity: Millis,
+    /// Whether this is a conversation, a draft with someone new or a request waiting for an
+    /// answer (harmony-chat §3.3.1).
+    pub status: DmStatus,
     /// The persona (its ID) the signed-in user presents in this DM.
     pub my_persona: Option<String>,
 }
+
+/// Where a direct conversation stands (harmony-chat §3.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DmStatus {
+    #[default]
+    Open,
+    /// Not created yet: the first message creates it as a request.
+    Draft,
+    /// The request was sent; nothing more can be sent until the other person accepts.
+    Waiting,
+}
+
+impl DmStatus {
+    /// Whether the composer is closed.
+    pub fn locked(self) -> bool {
+        self == Self::Waiting
+    }
+}
+
+/// The id prefix of a draft conversation (`draft:<address>`).
+pub const DRAFT_PREFIX: &str = "draft:";
 
 impl DmChannel {
     pub fn is_group(&self) -> bool {
@@ -460,6 +484,31 @@ pub struct InviteInfo {
 pub enum Joined {
     Community(Community),
     Dm(DmChannel),
+}
+
+/// A message request: somebody wants to start a conversation (harmony-chat §3.3.1). Nothing
+/// of it is loaded from the sender's server, and the text is plain and unverified.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmRequestInfo {
+    pub id: String,
+    /// Who asks: the name they show and their address. Not checked until accepted.
+    pub from: User,
+    pub channel: ChannelId,
+    /// Whether it is a group DM.
+    pub group: bool,
+    /// The first message; `None` when the sender's client could not seal one (no preview).
+    pub text: Option<String>,
+    pub ignored: bool,
+    pub created_at: Millis,
+}
+
+/// Who may message the user without a request (harmony-chat §5.6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DmPrivacy {
+    /// `nobody` (everyone sends a request), `community` or `anyone`.
+    pub dm_from: String,
+    /// The community toggles that were set explicitly.
+    pub communities: Vec<(CommunityId, bool)>,
 }
 
 /// A personal invite link of the signed-in user.
@@ -853,6 +902,8 @@ pub enum Event {
     },
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
+    /// A message request arrived or was answered elsewhere.
+    DmRequestsChanged,
     /// A host changed what it allows this account because the home server cannot be reached.
     HostStatus {
         host: String,
@@ -1090,6 +1141,13 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async move {
             let dm = self.open_dm(users).await?;
             if let Some(p) = persona {
+                // A draft has no channel yet: its first message carries the persona.
+                if dm.status == DmStatus::Draft {
+                    return Ok(DmChannel {
+                        my_persona: Some(p),
+                        ..dm
+                    });
+                }
                 self.set_dm_persona(dm.id.clone(), Some(p.clone())).await?;
                 return Ok(DmChannel {
                     my_persona: Some(p),
@@ -1269,7 +1327,19 @@ pub trait Backend: Send + Sync + 'static {
     fn list_communities(&self) -> Fut<'_, Vec<Community>>;
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail>;
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>>;
+    /// Opens the DM with `users`. With one person who is not in a DM with the user yet, this is
+    /// a draft ([`DmStatus::Draft`]): nothing is created until the first message.
     fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel>;
+    /// Sends the first message to someone new (as `persona` if given): the DM starts as a message request and the
+    /// message is sealed into it (harmony-chat §3.3.1). Returns the waiting conversation.
+    fn send_first_message(
+        &self,
+        _to: UserId,
+        _content: String,
+        _persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
 
     // Messages
     fn load_messages(
@@ -1369,6 +1439,32 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn revoke_dm_invite(&self, _code: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The message requests (harmony-chat §3.3.1), newest last.
+    fn list_dm_requests(&self) -> Fut<'_, Vec<DmRequestInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Accepts a request: the conversation opens.
+    fn accept_dm_request(&self, _id: String) -> Fut<'_, DmChannel> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Ignores a request: it stays listed, silently.
+    fn ignore_dm_request(&self, _id: String, _ignored: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Blocks the sender, and reports the request if `report`.
+    fn block_dm_request(&self, _id: String, _report: bool) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn dm_privacy(&self) -> Fut<'_, DmPrivacy> {
+        Box::pin(async { Ok(DmPrivacy::default()) })
+    }
+    fn set_dm_from(&self, _value: String) -> Fut<'_, DmPrivacy> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Whether members of a community may message the user without a request.
+    fn set_community_dms(&self, _id: CommunityId, _allow: Option<bool>) -> Fut<'_, DmPrivacy> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Opens an address in the system browser.

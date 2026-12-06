@@ -94,6 +94,7 @@ fn chat() -> Chat {
         name: None,
         unread: 0,
         last_activity: T0,
+        status: crate::backend::DmStatus::Open,
         my_persona: None,
     }]);
     chat
@@ -700,6 +701,15 @@ fn a_changed_dm_list_asks_for_a_reload_and_notices_change_no_chat_state() {
 }
 
 #[test]
+fn a_message_request_asks_for_a_reload_of_the_lists() {
+    let mut c = chat();
+    assert_eq!(
+        c.on_event(Event::DmRequestsChanged, T0),
+        vec![Effect::LoadDms]
+    );
+}
+
+#[test]
 fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
     let mut c = chat();
     let before = c.dms.len();
@@ -710,6 +720,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         name: None,
         unread: 1,
         last_activity: T0,
+        status: crate::backend::DmStatus::Open,
         my_persona: None,
     });
     c.set_dms(dms);
@@ -1332,6 +1343,7 @@ fn a_persona_shows_in_the_dm_that_presents_it() {
         unread: 0,
         last_activity: T0,
         my_persona: None,
+        status: crate::backend::DmStatus::Open,
     };
     chat.add_dm(dm);
     chat.select_dm(&ChannelId::new("d2"));
@@ -1364,4 +1376,33 @@ fn pictures_of_other_servers_are_asked_of_their_own_server() {
         wanted.contains(&(None, "pic-work".to_owned())),
         "a persona picture of an account of this server: {wanted:?}"
     );
+}
+
+#[test]
+fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
+    for status in [
+        crate::backend::DmStatus::Draft,
+        crate::backend::DmStatus::Waiting,
+    ] {
+        let mut c = chat();
+        c.add_dm(DmChannel {
+            id: ChannelId::new("d-req"),
+            participants: vec![user("newcomer")],
+            name: None,
+            unread: 0,
+            last_activity: T0,
+            status,
+            my_persona: None,
+        });
+        let fx = c.select_dm(&ChannelId::new("d-req"));
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::LoadReceipts { .. })),
+            "{status:?}: {fx:?}"
+        );
+        assert!(c.readers_under(&ChannelId::new("d-req")).is_empty());
+    }
+    // An ordinary DM still loads them.
+    let mut c = chat();
+    let fx = c.select_dm(&ChannelId::new("d1"));
+    assert!(fx.iter().any(|e| matches!(e, Effect::LoadReceipts { .. })));
 }

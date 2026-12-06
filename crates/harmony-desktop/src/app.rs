@@ -101,6 +101,14 @@ pub enum Msg {
     // personal invite links (DM)
     DmInvitesLoaded(Res<Vec<DmInvite>>),
     DmInviteNew,
+    RequestsLoaded(Res<Vec<crate::backend::DmRequestInfo>>),
+    RequestAccept(String),
+    RequestIgnore(String, bool),
+    RequestBlock(String, bool),
+    RequestDone(Res<()>),
+    PrivacyLoaded(Res<crate::backend::DmPrivacy>),
+    SetDmFrom(String),
+    SetCommunityDms(CommunityId, Option<bool>),
     DmInviteRevoke(String),
     Initial(Res<Initial>),
     // navigation
@@ -306,6 +314,10 @@ pub enum Dialog {
     Invite(CommunityId, Option<String>),
     /// The user's personal invite links (`None` while loading) and the last error.
     DmInvites(Option<Vec<DmInvite>>, Option<String>),
+    /// The message requests (harmony-chat §3.3.1) and the last error.
+    DmRequests,
+    /// Who may message the user without a request (`None` while loading) and the last error.
+    DmPrivacy(Option<crate::backend::DmPrivacy>, Option<String>),
     Switcher {
         query: String,
         selected: usize,
@@ -477,6 +489,8 @@ pub struct App {
     /// The spoilers the user clicked open: the message and the spoiler's number in it.
     pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
+    /// The message requests, newest last.
+    pub dm_requests: Vec<crate::backend::DmRequestInfo>,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
@@ -501,7 +515,7 @@ pub struct App {
     rail_saving: bool,
     rail_dirty: bool,
     /// Where the test hook saves its screenshot.
-    shot: Option<PathBuf>,
+    profile_shot: Option<PathBuf>,
 }
 
 /// Identifies the event subscription; one per backend instance.
@@ -550,6 +564,7 @@ impl App {
             hovered: None,
             revealed: std::collections::HashSet::new(),
             dialog: None,
+            dm_requests: Vec::new(),
             settings: None,
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),
@@ -566,7 +581,7 @@ impl App {
             show_members: true,
             accent: 0,
             toast: None,
-            shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
+            profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
             images: ImageCache::default(),
             drag: None,
@@ -702,10 +717,16 @@ impl App {
                 move |b| Box::pin(async move { b.community_detail(id).await }),
                 |r| Msg::DetailLoaded(r, false),
             ),
-            Effect::LoadDms => self.call(
-                |b| Box::pin(async move { b.list_dms().await }),
-                Msg::DmsLoaded,
-            ),
+            Effect::LoadDms => Task::batch([
+                self.call(
+                    |b| Box::pin(async move { b.list_dms().await }),
+                    Msg::DmsLoaded,
+                ),
+                self.call(
+                    |b| Box::pin(async move { b.list_dm_requests().await }),
+                    Msg::RequestsLoaded,
+                ),
+            ]),
             Effect::LoadReceipts { channel } => Task::batch([
                 self.call(
                     {
@@ -811,7 +832,11 @@ impl App {
             },
             Msg::Initial,
         );
-        Task::batch([lists, approval])
+        let requests = self.call(
+            |b| Box::pin(async move { b.list_dm_requests().await }),
+            Msg::RequestsLoaded,
+        );
+        Task::batch([lists, approval, requests])
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -1113,6 +1138,64 @@ impl App {
                     }
                 }
             }
+            Msg::RequestsLoaded(result) => {
+                if let Ok(list) = result {
+                    self.dm_requests = list;
+                }
+            }
+            Msg::RequestAccept(id) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.accept_dm_request(id).await }),
+                    Msg::DmOpened,
+                );
+            }
+            Msg::RequestIgnore(id, ignored) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.ignore_dm_request(id, ignored).await }),
+                    Msg::RequestDone,
+                );
+            }
+            Msg::RequestBlock(id, report) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.block_dm_request(id, report).await }),
+                    Msg::RequestDone,
+                );
+            }
+            Msg::RequestDone(result) => {
+                if let Err(e) = result {
+                    self.toast = Some((e.0, self.now));
+                }
+                return self.call(
+                    |b| Box::pin(async move { b.list_dm_requests().await }),
+                    Msg::RequestsLoaded,
+                );
+            }
+            Msg::PrivacyLoaded(result) => {
+                if let Some(Dialog::DmPrivacy(p, error)) = &mut self.dialog {
+                    match result {
+                        Ok(v) => {
+                            *p = Some(v);
+                            *error = None;
+                        }
+                        Err(e) => {
+                            p.get_or_insert_with(Default::default);
+                            *error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::SetDmFrom(value) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.set_dm_from(value).await }),
+                    Msg::PrivacyLoaded,
+                );
+            }
+            Msg::SetCommunityDms(id, allow) => {
+                return self.call(
+                    move |b| Box::pin(async move { b.set_community_dms(id, allow).await }),
+                    Msg::PrivacyLoaded,
+                );
+            }
             Msg::DmInviteNew => {
                 return self.call(
                     |b| {
@@ -1167,7 +1250,7 @@ impl App {
                 }
                 chat.set_dms(init.dms);
                 chat.set_rail_layout(init.rail);
-                let shot = self.shot.is_some().then(|| {
+                let shot = self.profile_shot.is_some().then(|| {
                     Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
                         Msg::Shot(0)
                     })
@@ -1175,6 +1258,10 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
+                // A test hook for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`.
+                if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "requests") {
+                    self.dialog = Some(Dialog::DmRequests);
+                }
                 // The invite that was pasted before signing in is joined once the lists are in.
                 if let Some(code) = self.pending_join.take() {
                     let join = self.call(
@@ -1811,6 +1898,7 @@ impl App {
                 let recovery = matches!(d, Dialog::Recovery(None, _));
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
                 let dm_invites = matches!(d, Dialog::DmInvites(None, _));
+                let privacy = matches!(d, Dialog::DmPrivacy(None, _));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
                 } else {
@@ -1832,6 +1920,12 @@ impl App {
                     tasks.push(self.call(
                         |b| Box::pin(async move { b.list_dm_invites().await }),
                         Msg::DmInvitesLoaded,
+                    ));
+                }
+                if privacy {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.dm_privacy().await }),
+                        Msg::PrivacyLoaded,
                     ));
                 }
                 if recovery {
@@ -1934,7 +2028,7 @@ impl App {
                     .map(Msg::ShotTaken);
             }
             Msg::ShotTaken(shot) => {
-                if let Some(path) = &self.shot
+                if let Some(path) = &self.profile_shot
                     && let Some(img) = image::RgbaImage::from_raw(
                         shot.size.width,
                         shot.size.height,
@@ -2215,6 +2309,36 @@ impl App {
         }
         if self.uploading > 0 {
             return Task::none();
+        }
+        // A DM with someone new is a draft: its first message starts it as a request.
+        if let Nav::Dm(id) = &chat.nav
+            && let Some(dm) = chat.dm(id)
+        {
+            if dm.status.locked() {
+                return Task::none();
+            }
+            if dm.status == crate::backend::DmStatus::Draft {
+                let content = chat.resolve_mentions(text.trim()).text;
+                if !self.attachments.is_empty() {
+                    self.toast("No attachments until they accept your message.".to_owned());
+                    return Task::none();
+                }
+                let Some(to) = dm.participants.first().map(|u| u.id.clone()) else {
+                    return Task::none();
+                };
+                let persona = dm.my_persona.clone();
+                if content.is_empty() {
+                    return Task::none();
+                }
+                self.composer = text_editor::Content::new();
+                self.mention = None;
+                return self.call(
+                    move |b| {
+                        Box::pin(async move { b.send_first_message(to, content, persona).await })
+                    },
+                    Msg::DmOpened,
+                );
+            }
         }
         if let Some(ch) = chat.current_channel() {
             let wait = chat.slow_remaining(ch, now_ms());
@@ -2958,6 +3082,91 @@ mod markdown_tests {
             Arc::new(crate::picker::FixedPicker::default()),
         )
         .0
+    }
+
+    /// Opens a draft DM with someone who has no 1:1 DM yet (the mock's farid).
+    fn draft_app() -> App {
+        let mut app = app();
+        let backend = Arc::clone(&app.backend);
+        let me = crate::backend::User {
+            id: UserId::new("u-me"),
+            name: "Me".into(),
+            handle: "me@harmony.example".into(),
+            presence: crate::backend::Presence::Online,
+            status: None,
+            avatar: None,
+            bot: false,
+            persona: None,
+        };
+        app.chat = Some(Chat::new(me));
+        app.screen = Screen::Main;
+        let dm = futures_lite_block(backend.open_dm(vec![UserId::new("u-farid")])).unwrap();
+        let _ = app.update(Msg::DmOpened(Ok(dm)));
+        app
+    }
+
+    fn futures_lite_block<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn opening_a_dm_with_someone_new_shows_an_empty_draft() {
+        let app = draft_app();
+        let chat = app.chat.as_ref().unwrap();
+        let Nav::Dm(id) = &chat.nav else {
+            panic!("not in a DM")
+        };
+        assert_eq!(chat.dm(id).unwrap().status, crate::backend::DmStatus::Draft);
+    }
+
+    #[test]
+    fn a_first_message_with_an_attachment_is_refused_with_a_note() {
+        let mut app = draft_app();
+        app.composer = text_editor::Content::with_text("hello");
+        app.attachments = vec![Attachment {
+            id: String::new(),
+            name: "a.png".into(),
+            size: 1,
+            mime: "image/png".into(),
+        }];
+        let _ = app.submit();
+        assert!(app.toast.as_ref().is_some_and(|(t, _)| t.contains("until")));
+        assert_eq!(app.composer.text().trim_end(), "hello", "the text is kept");
+    }
+
+    #[test]
+    fn the_first_message_opens_a_waiting_conversation_that_takes_no_more() {
+        let mut app = draft_app();
+        app.composer = text_editor::Content::with_text("hello farid");
+        let _ = app.submit();
+        assert!(app.composer.text().trim().is_empty());
+        let backend = Arc::clone(&app.backend);
+        let dm = futures_lite_block(backend.send_first_message(
+            UserId::new("u-farid"),
+            "hello farid".into(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(dm.status, crate::backend::DmStatus::Waiting);
+        let _ = app.update(Msg::DmOpened(Ok(dm)));
+        let chat = app.chat.as_ref().unwrap();
+        assert!(
+            chat.dms
+                .iter()
+                .all(|d| d.status != crate::backend::DmStatus::Draft),
+            "the draft is replaced"
+        );
+        let Nav::Dm(id) = &chat.nav else { panic!() };
+        assert_eq!(
+            chat.dm(id).unwrap().status,
+            crate::backend::DmStatus::Waiting
+        );
+        // The waiting DM takes no more messages.
+        assert!(chat.dm(id).unwrap().status.locked());
     }
 
     #[test]

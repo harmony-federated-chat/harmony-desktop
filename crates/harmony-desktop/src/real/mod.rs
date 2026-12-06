@@ -1473,7 +1473,15 @@ impl Backend for RealBackend {
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
             // The persona goes in with a DM created now; one that exists gets it afterwards.
             let channel = match recipients.as_slice() {
-                [peer] => sdk(live.client.start_dm_with(peer, Some(&signer)).await)?,
+                [peer] => {
+                    // Someone new: a draft whose first message carries the persona.
+                    if sdk(live.client.find_dm(peer).await)?.is_none() {
+                        let mut draft = self.open_dm(users).await?;
+                        draft.my_persona = Some(pid);
+                        return Ok(draft);
+                    }
+                    sdk(live.client.start_dm_with(peer, Some(&signer), None).await)?
+                }
                 _ => sdk(live.client.create_dm_as(&recipients, None, &signer).await)?,
             };
             let mine = channel
@@ -1495,11 +1503,50 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
             // One person: the DM may live on their server, or need an inbox item (spec §3.3).
-            let channel = match recipients.as_slice() {
-                [peer] => sdk(live.client.start_dm(peer).await)?,
-                _ => sdk(live.client.create_dm(&recipients, None).await)?,
+            let channel = if let [peer] = recipients.as_slice() {
+                if let Some(found) = sdk(live.client.find_dm(peer).await)? {
+                    found
+                } else {
+                    // Someone new: nothing is created until the first message (a request).
+                    let who = live.user_named(peer).await;
+                    return Ok(DmChannel {
+                        id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
+                        participants: vec![who],
+                        name: None,
+                        unread: 0,
+                        last_activity: crate::backend::now_ms(),
+                        status: crate::backend::DmStatus::Draft,
+                        my_persona: None,
+                    });
+                }
+            } else {
+                sdk(live.client.create_dm(&recipients, None).await)?
             };
             live.dm_from(&channel).await
+        })
+    }
+
+    fn send_first_message(
+        &self,
+        to: UserId,
+        content: String,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let signer = match &persona {
+                Some(pid) => Some(live.persona_signer(pid).await?),
+                None => None,
+            };
+            let channel = sdk(live
+                .client
+                .start_dm_with(&to.0, signer.as_ref().map(|s| s as _), Some(&content))
+                .await)?;
+            let mut dm = live.dm_from(&channel).await?;
+            if persona.is_some() {
+                dm.my_persona = persona;
+            }
+            Ok(dm)
         })
     }
 
@@ -1510,6 +1557,12 @@ impl Backend for RealBackend {
         limit: usize,
     ) -> Fut<'_, MessagePage> {
         Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(MessagePage {
+                    messages: vec![],
+                    has_more: false,
+                });
+            }
             let live = self.live()?;
             let query = MessageQuery {
                 before: before.map(|b| b.0),
@@ -1646,7 +1699,12 @@ impl Backend for RealBackend {
     }
 
     fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.typing(&channel.0).await) })
+        Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(());
+            }
+            sdk(self.live()?.client.typing(&channel.0).await)
+        })
     }
 
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()> {
@@ -1658,6 +1716,9 @@ impl Backend for RealBackend {
 
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
+            if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {
+                return Ok(());
+            }
             let live = self.live()?;
             sdk(live.client.mark_read(&channel.0, &up_to.0).await)?;
             live.cleared(&channel.0);
@@ -1835,6 +1896,67 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             sdk(live.client.revoke_invite(&code).await)
+        })
+    }
+
+    fn list_dm_requests(&self) -> Fut<'_, Vec<crate::backend::DmRequestInfo>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let list = sdk(live.client.list_dm_requests().await)?;
+            Ok(list.iter().map(map::dm_request).collect())
+        })
+    }
+
+    fn accept_dm_request(&self, id: String) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let channel = sdk(live.client.accept_dm_request(&id).await)?;
+            live.dm_from(&channel).await
+        })
+    }
+
+    fn ignore_dm_request(&self, id: String, ignored: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.ignore_dm_request(&id, ignored).await)
+        })
+    }
+
+    fn block_dm_request(&self, id: String, report: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .block_dm_request(&id, report.then_some(""))
+                .await)
+        })
+    }
+
+    fn dm_privacy(&self) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(live.client.dm_settings().await)?))
+        })
+    }
+
+    fn set_dm_from(&self, value: String) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(live.client.set_dm_from(&value).await)?))
+        })
+    }
+
+    fn set_community_dms(
+        &self,
+        id: CommunityId,
+        allow: Option<bool>,
+    ) -> Fut<'_, crate::backend::DmPrivacy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(map::privacy(&sdk(live
+                .client
+                .set_community_dms(&id.0, allow)
+                .await)?))
         })
     }
 
