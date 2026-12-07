@@ -1058,6 +1058,10 @@ impl Backend for MockBackend {
         Box::pin(async move { self.admin.set_disabled(&id, disabled) })
     }
 
+    fn admin_set_admin(&self, id: String, admin: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async move { self.admin.set_admin(&id, admin) })
+    }
+
     fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move { self.admin.delete(&id) })
     }

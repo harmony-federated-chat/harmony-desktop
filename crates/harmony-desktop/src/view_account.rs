@@ -296,7 +296,14 @@ fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
         row![
             avatar(None, &u.name, &u.id, 32.0, None),
             column![
-                text(u.name.as_str()).font(SEMI).color(theme::t().text),
+                row![
+                    text(u.name.as_str()).font(SEMI).color(theme::t().text),
+                    text(if u.is_admin { "Admin" } else { "" })
+                        .size(11)
+                        .color(theme::accent(app.accent)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
                 muted(format!("{} - {}", u.username, u.email)),
             ]
             .width(Length::Fill),
@@ -367,7 +374,7 @@ pub fn admin_page(app: &App) -> El<'_> {
                         "{} - {}{}",
                         u.username,
                         u.email,
-                        if u.is_admin { " - administrator" } else { "" }
+                        if u.is_admin { " - admin" } else { "" }
                     )),
                 ]
                 .spacing(2),
@@ -394,6 +401,19 @@ pub fn admin_page(app: &App) -> El<'_> {
             "Make a login link",
             AccountMsg::UserLink(u.id.clone()),
         ));
+        if !u.admin_by_config {
+            let (label, make) = if u.is_admin {
+                ("Remove server admin", false)
+            } else {
+                ("Make server admin", true)
+            };
+            actions = actions.push(danger(
+                label,
+                format!("adm:{}", u.id),
+                ad.armed.as_ref(),
+                AccountMsg::SetAdmin(u.id.clone(), make),
+            ));
+        }
         if u.disabled {
             actions = actions.push(small(
                 "Enable",
@@ -414,6 +434,26 @@ pub fn admin_page(app: &App) -> El<'_> {
             AccountMsg::DeleteUser(u.id.clone()),
         ));
         det = det.push(actions.wrap());
+        if u.admin_by_config {
+            det = det.push(muted("Admin (set in server config)"));
+        } else if ad.armed.as_deref() == Some(&format!("adm:{}", u.id)) {
+            let mine = app
+                .account
+                .info
+                .as_ref()
+                .is_some_and(|i| i.username == u.username);
+            det = det.push(if u.is_admin && mine {
+                warning(
+                    "This removes your own server administrator status. You lose this panel at once, and only another administrator can give it back.",
+                )
+            } else if u.is_admin {
+                warning("They lose access to this panel and to server administration.")
+            } else {
+                warning(
+                    "They get full control over this server's users and settings. Only do this for people you trust.",
+                )
+            });
+        }
         if let Some(shown) = &ad.link {
             det = det.push(link_card(shown, "Login link"));
         }
