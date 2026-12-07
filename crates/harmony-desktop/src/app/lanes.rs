@@ -55,12 +55,12 @@ impl App {
         self.lanes.close(Lane::Threads);
     }
 
-    pub(super) fn update_lanes(&mut self, msg: LaneMsg) -> Task<Msg> {
+    pub(super) fn update_lanes(&mut self, msg: &LaneMsg) -> Task<Msg> {
         match msg {
-            LaneMsg::Collapse(l) => self.lanes.collapse(l),
-            LaneMsg::Expand(l) => self.lanes.open(l),
+            LaneMsg::Collapse(l) => self.lanes.collapse(*l),
+            LaneMsg::Expand(l) => self.lanes.open(*l),
             LaneMsg::Close(Lane::Threads) | LaneMsg::Crumb => self.close_thread_lane(),
-            LaneMsg::Close(l) => self.lanes.close(l),
+            LaneMsg::Close(l) => self.lanes.close(*l),
         }
         Task::none()
     }
@@ -153,7 +153,10 @@ mod tests {
         let (c, t) = (ChannelId::new("a"), ThreadId::new("t"));
         let _ = app.update(T::Open(c, t.clone()).into());
         assert!(open(&app, Lane::Pins) && open(&app, Lane::Threads));
-        assert_eq!(app.chat.as_ref().unwrap().threads.open.as_ref().unwrap().id, t);
+        assert_eq!(
+            app.chat.as_ref().unwrap().threads.open.as_ref().unwrap().id,
+            t
+        );
     }
 
     #[test]

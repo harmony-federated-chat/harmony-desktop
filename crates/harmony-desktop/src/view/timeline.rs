@@ -110,7 +110,10 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             )
             .padding([5, 10])
             .on_press(Msg::ToggleMembers)
-            .style(theme::flat(app.lanes.is_open(crate::lanes::Lane::Members), 6.0)),
+            .style(theme::flat(
+                app.lanes.is_open(crate::lanes::Lane::Members),
+                6.0,
+            )),
         );
     }
     let header = container(head)

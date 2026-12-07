@@ -146,6 +146,7 @@ impl Lanes {
         let mut by_use: Vec<&Slot> = self.slots.iter().filter(|s| !s.collapsed).collect();
         // Newest first; the member list loses a tie.
         by_use.sort_by_key(|s| (std::cmp::Reverse(s.used), s.lane == Lane::Members));
+        #[allow(clippy::cast_precision_loss)] // a handful of lanes
         let mut total = self.slots.len() as f32 * STRIP;
         let budget = width - MIN_CHAT;
         let mut expanded = Vec::new();
@@ -177,6 +178,7 @@ impl Lanes {
         }
     }
 
+    #[cfg(test)]
     pub fn open_lanes(&self) -> Vec<Lane> {
         self.slots.iter().map(|s| s.lane).collect()
     }
@@ -302,7 +304,7 @@ mod tests {
     #[test]
     fn the_least_recently_used_lane_collapses_first() {
         let l = lanes(&[Threads, Pins, Members]); // members used last
-                let w = MIN_CHAT + Threads.width() + Pins.width() + Members.width() - 1.0;
+        let w = MIN_CHAT + Threads.width() + Pins.width() + Members.width() - 1.0;
         assert_eq!(
             shown(&l, w),
             vec![(Threads, true), (Pins, false), (Members, false)]
@@ -419,6 +421,6 @@ mod tests {
         let json = serde_json::to_string(&m).unwrap();
         let back: Memory = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
-        assert!(serde_json::from_str::<Memory>("{}").unwrap() == Memory::default());
+        assert_eq!(serde_json::from_str::<Memory>("{}").unwrap(), Memory::default());
     }
 }

@@ -989,7 +989,7 @@ impl App {
             Msg::Locate(m) => self.update_jump(m),
             Msg::UserMenu(m) => self.update_user_menu(m),
             Msg::Thread(m) => self.update_thread(m),
-            Msg::Lane(m) => self.update_lanes(m),
+            Msg::Lane(m) => self.update_lanes(&m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)

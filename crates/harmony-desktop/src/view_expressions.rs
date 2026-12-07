@@ -331,7 +331,10 @@ pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> 
     )
     .padding([5, 10])
     .on_press(msg(E::TogglePins))
-    .style(theme::flat(app.lanes.is_open(crate::lanes::Lane::Pins), 6.0))
+    .style(theme::flat(
+        app.lanes.is_open(crate::lanes::Lane::Pins),
+        6.0,
+    ))
     .into()
 }
 
@@ -356,7 +359,11 @@ pub fn pins_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> E
     crate::view_lanes::frame(
         crate::lanes::Lane::Pins,
         crate::view_lanes::title("Pinned messages"),
-        Some(muted(format!("{} of {}", pins.len(), crate::backend::MAX_PINS)).size(12).into()),
+        Some(
+            muted(format!("{} of {}", pins.len(), crate::backend::MAX_PINS))
+                .size(12)
+                .into(),
+        ),
         scrollable(list).height(Length::Fill).into(),
     )
 }

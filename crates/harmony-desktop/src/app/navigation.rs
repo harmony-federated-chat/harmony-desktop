@@ -217,6 +217,20 @@ impl App {
                             ]);
                         }
                     }
+                    // Three lanes at once: the open thread, the pins and the members.
+                    Ok("lanes") => {
+                        let c = ChannelId::new(crate::mock_threads::GENERAL);
+                        hook = self.update(Msg::SelectChannel(CommunityId::new("g-hq"), c.clone()));
+                        self.hovered = Some(crate::backend::MessageId::new("th-1-m2"));
+                        hook = Task::batch([
+                            hook,
+                            self.update_thread(crate::threads::ThreadMsg::Open(
+                                c.clone(),
+                                crate::backend::ThreadId::new("th-1"),
+                            )),
+                            self.update_expr(crate::expressions::ExprMsg::TogglePins),
+                        ]);
+                    }
                     Ok("toast") => self.toast_as(
                         crate::theme::ToastKind::Warning,
                         "Slow mode: you can send again in 12 s.",

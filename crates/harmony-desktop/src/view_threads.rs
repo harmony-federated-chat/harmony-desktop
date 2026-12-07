@@ -252,10 +252,14 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .channel(&open.channel)
         .map_or(("#", String::new()), |c| (c.kind.glyph(), c.name.clone()));
     let crumbs: El<'a> = row![
-        button(text(format!("{glyph} {name}")).size(13).color(theme::t().text_muted))
-            .padding([2, 4])
-            .on_press(Msg::Lane(crate::app::LaneMsg::Crumb))
-            .style(theme::flat(false, 4.0)),
+        button(
+            text(format!("{glyph} {name}"))
+                .size(13)
+                .color(theme::t().text_muted)
+        )
+        .padding([2, 4])
+        .on_press(Msg::Lane(crate::app::LaneMsg::Crumb))
+        .style(theme::flat(false, 4.0)),
         text("\u{203A}").size(13).color(theme::t().text_muted),
         text(title).size(14).font(BOLD),
     ]
@@ -461,24 +465,19 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         None => space::vertical().height(0).into(),
     };
     mouse_area(stack![
-        crate::view_lanes::frame(
-            Lane::Threads,
-            crumbs,
-            None,
-            {
-                let mut col = Column::new().spacing(10);
-                if let Some(b) = back {
-                    col = col.push(b);
-                }
-                if let Some(r) = rename {
-                    col = col.push(r);
-                }
-                col.push(tools)
-                    .push(scrollable(msgs).anchor_bottom().height(Length::Fill))
-                    .push(composer)
-                    .into()
-            },
-        ),
+        crate::view_lanes::frame(Lane::Threads, crumbs, None, {
+            let mut col = Column::new().spacing(10);
+            if let Some(b) = back {
+                col = col.push(b);
+            }
+            if let Some(r) = rename {
+                col = col.push(r);
+            }
+            col.push(tools)
+                .push(scrollable(msgs).anchor_bottom().height(Length::Fill))
+                .push(composer)
+                .into()
+        },),
         suggestions
     ])
     .on_enter(msg(T::Hover(true)))
