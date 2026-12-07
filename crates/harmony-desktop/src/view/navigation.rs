@@ -101,13 +101,24 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         if unread > 0 {
             r = r.push(pill(unread));
         }
+        let target = crate::chanlayout::MenuTarget::Dm(d.id.clone());
         col = col.push(
-            button(r)
-                .width(Length::Fill)
-                .padding([5, 8])
-                .on_press(Msg::SelectDm(d.id.clone()))
-                .style(theme::flat(selected, 6.0)),
+            mouse_area(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .on_press(Msg::SelectDm(d.id.clone()))
+                    .style(theme::flat(selected, 6.0)),
+            )
+            .on_middle_press(Msg::OpenBeside(Nav::Dm(d.id.clone())))
+            .on_right_press(Msg::ChannelMenu(target.clone())),
         );
+        if chat.channel_menu.as_ref() == Some(&target) {
+            col = col.push(menu_card(vec![menu_item(
+                "Open beside",
+                Msg::OpenBeside(Nav::Dm(d.id.clone())),
+            )]));
+        }
     }
     column![
         container(text("Messages").size(15).font(BOLD))
@@ -501,8 +512,18 @@ fn channel_entry<'a>(
             .style(theme::flat(selected, 6.0))
             .into()
     };
+    let body: El<'a> = iced::widget::tooltip(
+        body,
+        container(text("Ctrl+click to open beside").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Right,
+    )
+    .gap(6)
+    .into();
     let mut line = mouse_area(row![body, more_button(target.clone())].align_y(Alignment::Center))
-        .on_right_press(Msg::ChannelMenu(target.clone()));
+        .on_right_press(Msg::ChannelMenu(target.clone()))
+        .on_middle_press(Msg::OpenBeside(Nav::Channel(g.clone(), ch.id.clone())));
     if let Some(cat) = drag_in {
         let item = DragItem::Channel(ch.id.clone());
         line = line
@@ -539,10 +560,16 @@ fn channel_menu<'a>(
     is_pinned: bool,
 ) -> El<'a> {
     let pinned = matches!(menu, MenuTarget::Pinned(_));
-    let mut items = vec![menu_item(
-        "Notifications...",
-        Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
-    )];
+    let mut items = vec![
+        menu_item(
+            "Open beside",
+            Msg::OpenBeside(Nav::Channel(g.clone(), ch.id.clone())),
+        ),
+        menu_item(
+            "Notifications...",
+            Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
+        ),
+    ];
     if pinned {
         items.push(menu_item(
             "Move up",

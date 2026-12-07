@@ -30,6 +30,8 @@ pub enum MenuTarget {
     Category(CategoryId),
     /// A channel's row in the "Pinned" section (its menu has Move up/down and Unpin).
     Pinned(ChannelId),
+    /// A direct message's row (its menu has "Open beside").
+    Dm(ChannelId),
 }
 
 /// Which way a channel or category moves.

@@ -377,6 +377,61 @@ fn incoming_in_other_channel_counts_unread_and_mentions() {
     assert_eq!(c.community_badge(&CommunityId::new("g1"), 0), (0, 0));
 }
 
+fn empty_page() -> MessagePage {
+    MessagePage {
+        messages: vec![],
+        has_more: false,
+    }
+}
+
+#[test]
+fn a_channel_in_an_unfolded_extra_lane_is_read_like_the_open_one() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "before", "m0");
+    let c3 = ChannelId::new("c3");
+    // Unfolding it opens it: unread clears, its messages load.
+    let fx = c.set_watching([c3.clone()].into());
+    assert!(fx.contains(&Effect::LoadMessages {
+        channel: c3.clone(),
+        before: None
+    }));
+    assert_eq!(c.channel(&c3).unwrap().unread, 0);
+    c.on_page(&c3, empty_page(), false);
+    let fx = incoming(&mut c, "c3", "ada", "hi", "m1");
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: c3.clone(),
+        up_to: "m1".into()
+    }));
+    assert_eq!(c.channel(&c3).unwrap().unread, 0);
+    // Folded: nothing is marked read, the unread count (the strip's dot) grows.
+    assert!(c.set_watching(HashSet::new()).is_empty());
+    let fx = incoming(&mut c, "c3", "ada", "again", "m2");
+    assert!(fx.is_empty());
+    assert!(c.has_news(&c3));
+    // Unfolded again: read up to the newest.
+    let fx = c.set_watching([c3.clone()].into());
+    assert!(fx.contains(&Effect::MarkRead {
+        channel: c3.clone(),
+        up_to: "m2".into()
+    }));
+    assert!(!c.has_news(&c3));
+}
+
+#[test]
+fn a_message_sent_in_a_watched_channel_is_marked_read_and_found_by_its_channel() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let c3 = ChannelId::new("c3");
+    c.set_watching([c3.clone()].into());
+    c.on_page(&c3, empty_page(), false);
+    let out = c.send_in(&c3, "hello", None, vec![], T0).unwrap();
+    assert_eq!(out.channel, c3);
+    assert_eq!(c.channel_of_message(&out.client_id), Some(c3.clone()));
+    // The open channel's timeline got nothing.
+    assert!(c.timeline(&"c1".into()).is_none_or(|t| t.messages.is_empty()));
+}
+
 #[test]
 fn own_messages_never_count_as_unread() {
     let mut c = chat();

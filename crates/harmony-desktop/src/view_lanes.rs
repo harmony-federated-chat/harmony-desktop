@@ -23,6 +23,7 @@ pub fn icon<'a>(lane: Lane, size: f32, color: iced::Color) -> El<'a> {
         Lane::Threads => include_bytes!("../assets/icons/thread.svg"),
         Lane::Pins => include_bytes!("../assets/icons/pin.svg"),
         Lane::Members => include_bytes!("../assets/icons/people.svg"),
+        Lane::Extra(_) => include_bytes!("../assets/icons/thread.svg"),
     };
     svg_icon(bytes, size, color)
 }
@@ -62,7 +63,7 @@ pub fn send_button<'a>(
     .into()
 }
 
-fn lane_style(_: &iced::Theme) -> container::Style {
+pub(crate) fn lane_style(_: &iced::Theme) -> container::Style {
     let t = theme::t();
     container::Style {
         background: Some(t.bg_panel.into()),
@@ -75,7 +76,7 @@ fn lane_style(_: &iced::Theme) -> container::Style {
     }
 }
 
-fn head_button<'a>(label: &'static str, m: LaneMsg) -> El<'a> {
+pub(crate) fn head_button<'a>(label: &'static str, m: LaneMsg) -> El<'a> {
     button(text(label).size(14))
         .padding([2, 8])
         .on_press(Msg::Lane(m))
@@ -118,13 +119,18 @@ pub fn title<'a>(s: impl text::IntoFragment<'a>) -> El<'a> {
 
 /// A collapsed lane: its icon and a count, one click to expand.
 pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
+    strip_with(lane, icon(lane, 18.0, theme::t().text_muted), badge, false)
+}
+
+/// A collapsed lane with `top` (an icon or avatar) over the expand arrow, then a count or a dot.
+pub fn strip_with<'a>(lane: Lane, top: El<'a>, badge: usize, dot: bool) -> El<'a> {
     // The expand arrow sits right under the icon, where the eye lands (the whole strip is clickable).
-    let mut col = column![
-        icon(lane, 18.0, theme::t().text_muted),
-        text("\u{2039}").size(14).color(theme::t().text_muted)
-    ]
-    .spacing(6)
-    .align_x(Alignment::Center);
+    let mut col = column![top, text("\u{2039}").size(14).color(theme::t().text_muted)]
+        .spacing(6)
+        .align_x(Alignment::Center);
+    if dot {
+        col = col.push(crate::view_threads::dot());
+    }
     if badge > 0 {
         col = col.push(
             text(badge.to_string())
@@ -179,7 +185,7 @@ fn badge(chat: &Chat, channel: &ChannelId, lane: Lane) -> usize {
     match lane {
         Lane::Threads => chat.threads.unread_in(channel),
         Lane::Pins => chat.pins(channel).len(),
-        Lane::Members => 0,
+        Lane::Members | Lane::Extra(_) => 0,
     }
 }
 
@@ -193,10 +199,19 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
     set.layout(App::lane_room())
         .into_iter()
         .filter_map(|p| {
+            if let Lane::Extra(id) = p.lane {
+                return if p.collapsed {
+                    crate::view_extras::strip(app, chat, id)
+                } else {
+                    let el = crate::view_extras::lane(app, chat, id)?;
+                    Some(resizable(p.lane, widths.width(p.lane), el))
+                };
+            }
             if p.collapsed {
                 return Some(strip(p.lane, badge(chat, channel, p.lane)));
             }
             let el = match p.lane {
+                Lane::Extra(_) => return None,
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {
@@ -230,6 +245,7 @@ fn label(lane: Lane) -> &'static str {
         Lane::Pins => "Pinned messages",
         Lane::Threads => "Threads",
         Lane::Members => "Members",
+        Lane::Extra(_) => "Chat",
     }
 }
 

@@ -18,7 +18,12 @@ pub enum Lane {
     Threads,
     Pins,
     Members,
+    /// Another conversation beside the main chat (its id is [`crate::extras`]'s).
+    Extra(u32),
 }
+
+/// The width of an extra chat lane when expanded.
+pub const EXTRA_WIDTH: f32 = 420.0;
 
 impl Lane {
     /// The width of the lane when expanded.
@@ -27,6 +32,16 @@ impl Lane {
             Lane::Threads => 320.0,
             Lane::Pins => 300.0,
             Lane::Members => 220.0,
+            Lane::Extra(_) => EXTRA_WIDTH,
+        }
+    }
+
+    /// Where it sits in the row: side lanes, then the member list, then the extra chats.
+    fn rank(self) -> u8 {
+        match self {
+            Lane::Threads | Lane::Pins => 0,
+            Lane::Members => 1,
+            Lane::Extra(_) => 2,
         }
     }
 }
@@ -36,12 +51,14 @@ pub const MIN_WIDTH: f32 = 200.0;
 pub const MAX_WIDTH: f32 = 600.0;
 
 /// The widths the user dragged the lanes to (none: the default), the same in every channel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Widths {
     threads: Option<f32>,
     pins: Option<f32>,
     members: Option<f32>,
+    /// Extra chat lanes by id.
+    extras: Vec<(u32, f32)>,
 }
 
 impl Widths {
@@ -50,6 +67,7 @@ impl Widths {
             Lane::Threads => self.threads,
             Lane::Pins => self.pins,
             Lane::Members => self.members,
+            Lane::Extra(id) => self.extras.iter().find(|(i, _)| *i == id).map(|(_, w)| *w),
         }
     }
 
@@ -58,6 +76,12 @@ impl Widths {
             Lane::Threads => self.threads = w,
             Lane::Pins => self.pins = w,
             Lane::Members => self.members = w,
+            Lane::Extra(id) => {
+                self.extras.retain(|(i, _)| *i != id);
+                if let Some(w) = w {
+                    self.extras.push((id, w));
+                }
+            }
         }
     }
 }
@@ -244,12 +268,43 @@ impl Lanes {
             collapsed: false,
             used,
         });
-        // The member list stays at the far edge.
-        self.slots.sort_by_key(|s| s.lane == Lane::Members);
+        // The member list stays after the other side lanes, the extra chats after it.
+        self.slots.sort_by_key(|s| s.lane.rank());
     }
 
     pub fn close(&mut self, lane: Lane) {
         self.slots.retain(|s| s.lane != lane);
+        if matches!(lane, Lane::Extra(_)) {
+            self.widths.set(lane, None);
+        }
+    }
+
+    /// The same lanes without the extra chats (what is remembered per channel).
+    fn without_extras(&self) -> Lanes {
+        let mut l = self.clone();
+        l.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
+        // Opening an extra moves the clock; that is not a change of this channel's lanes.
+        l.tick = l.slots.iter().map(|s| s.used).max().unwrap_or(0);
+        l
+    }
+
+    /// Takes over the extra chats of `other`: they stay when the channel changes.
+    fn take_extras(&mut self, other: &Lanes) {
+        self.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
+        self.slots
+            .extend(other.slots.iter().filter(|s| matches!(s.lane, Lane::Extra(_))));
+        self.tick = self.tick.max(other.tick);
+    }
+
+    /// The open extra chats, left to right, with whether each was folded by the user.
+    pub fn extras(&self) -> Vec<(u32, bool)> {
+        self.slots
+            .iter()
+            .filter_map(|s| match s.lane {
+                Lane::Extra(id) => Some((id, s.collapsed)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The user collapsed the lane to a strip.
@@ -328,15 +383,28 @@ pub struct Memory {
     by_channel: HashMap<String, Lanes>,
     /// The dragged lane widths, the same in every channel.
     pub widths: Widths,
+    /// The extra chats that were open, left to right, restored on start.
+    pub extras: Vec<SavedExtra>,
+}
+
+/// An extra chat lane as saved: which conversation, and whether it was folded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedExtra {
+    pub id: u32,
+    /// The community of a channel; none for a DM.
+    pub community: Option<String>,
+    pub channel: String,
+    pub collapsed: bool,
 }
 
 impl Memory {
     /// Returns whether anything changed (and so needs saving).
     pub fn remember(&mut self, channel: &ChannelId, lanes: &Lanes) -> bool {
-        if self.by_channel.get(&channel.0) == Some(lanes) {
+        if self.by_channel.get(&channel.0) == Some(&lanes.without_extras()) {
             return false;
         }
-        self.by_channel.insert(channel.0.clone(), lanes.clone());
+        self.by_channel
+            .insert(channel.0.clone(), lanes.without_extras());
         true
     }
 
@@ -345,7 +413,8 @@ impl Memory {
     pub fn restore(&self, channel: &ChannelId, current: &Lanes) -> Lanes {
         if let Some(l) = self.by_channel.get(&channel.0) {
             let mut l = l.clone();
-            l.widths = current.widths;
+            l.widths = current.widths.clone();
+            l.take_extras(current);
             return l;
         }
         let mut l = current.clone();
@@ -370,6 +439,106 @@ mod tests {
     }
     fn shown(l: &Lanes, w: f32) -> Vec<(Lane, bool)> {
         l.layout(w).iter().map(|p| (p.lane, p.collapsed)).collect()
+    }
+
+    fn ex(n: u32) -> Lane {
+        Lane::Extra(n)
+    }
+
+    #[test]
+    fn extras_open_at_the_right_end_after_the_member_list() {
+        let mut l = lanes(&[Pins, Members]);
+        l.open(ex(1));
+        l.open(ex(2));
+        assert_eq!(l.open_lanes(), vec![Pins, Members, ex(1), ex(2)]);
+        l.open(Threads);
+        assert_eq!(l.open_lanes(), vec![Pins, Threads, Members, ex(1), ex(2)]);
+        l.close(ex(1));
+        assert_eq!(l.extras(), vec![(2, false)]);
+    }
+
+    #[test]
+    fn opening_an_open_extra_unfolds_it_in_place() {
+        let mut l = lanes(&[]);
+        l.open(ex(1));
+        l.open(ex(2));
+        l.collapse(ex(1));
+        assert_eq!(l.extras(), vec![(1, true), (2, false)]);
+        l.open(ex(1));
+        assert_eq!(l.extras(), vec![(1, false), (2, false)]);
+    }
+
+    #[test]
+    fn the_least_recently_used_folds_first_extras_and_side_lanes_alike() {
+        let mut l = lanes(&[Pins]);
+        l.open(ex(1));
+        l.open(ex(2));
+        l.open(Pins); // now the newest
+        let w = MIN_CHAT + 3.0 * STRIP + (EXTRA_WIDTH - STRIP) + (Pins.width() - STRIP);
+        assert_eq!(
+            shown(&l, w),
+            vec![(Pins, false), (ex(1), true), (ex(2), false)]
+        );
+        // Room for everything.
+        assert!(shown(&l, 3000.0).iter().all(|(_, c)| !c));
+        // The newest extra is shown even in a tiny window; the chat is not a lane, it never folds.
+        assert_eq!(shown(&lanes(&[ex(1)]), 100.0), vec![(ex(1), false)]);
+    }
+
+    #[test]
+    fn an_extra_has_its_own_width_that_goes_with_it() {
+        let mut l = lanes(&[]);
+        l.open(ex(1));
+        assert_eq!(l.width(ex(1)), EXTRA_WIDTH);
+        l.resize(ex(1), 500.0, room(3000.0));
+        assert_eq!(l.width(ex(1)), 500.0);
+        assert_eq!(l.width(ex(2)), EXTRA_WIDTH);
+        let json = serde_json::to_string(&l.widths).unwrap();
+        assert_eq!(serde_json::from_str::<Widths>(&json).unwrap(), l.widths);
+        l.close(ex(1));
+        assert_eq!(l.widths.of(ex(1)), None);
+    }
+
+    #[test]
+    fn extras_stay_when_the_channel_changes_and_are_not_kept_per_channel() {
+        let a = ChannelId::new("a");
+        let mut m = Memory::default();
+        let mut in_a = lanes(&[Pins]);
+        in_a.open(ex(1));
+        m.remember(&a, &in_a);
+        // Back in a, with other extras open now: those stay, the remembered ones are not brought back.
+        let mut now = lanes(&[]);
+        now.open(ex(7));
+        now.collapse(ex(7));
+        let r = m.restore(&a, &now);
+        assert_eq!(r.open_lanes(), vec![Pins, ex(7)]);
+        assert_eq!(r.extras(), vec![(7, true)]);
+        // A channel never seen keeps them too.
+        let r = m.restore(&ChannelId::new("b"), &now);
+        assert_eq!(r.extras(), vec![(7, true)]);
+        // Changing only the extras is not a change of the channel's memory.
+        let mut more = in_a.clone();
+        more.open(ex(2));
+        assert!(!m.remember(&a, &more));
+    }
+
+    #[test]
+    fn the_saved_extras_round_trip_and_old_files_load() {
+        let mut m = Memory::default();
+        m.extras = vec![SavedExtra {
+            id: 3,
+            community: Some("g".into()),
+            channel: "c".into(),
+            collapsed: true,
+        }];
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Memory>(&json).unwrap(), m);
+        assert!(
+            serde_json::from_str::<Memory>(r#"{"by_channel":{}}"#)
+                .unwrap()
+                .extras
+                .is_empty()
+        );
     }
 
     #[test]
@@ -675,7 +844,7 @@ mod tests {
         cur.resize(Pins, 420.0, room(3000.0));
         let mut m = Memory::default();
         m.remember(&a, &cur);
-        m.widths = cur.widths;
+        m.widths = cur.widths.clone();
         // A channel with its own memory still gets the global width.
         let restored = m.restore(&a, &cur);
         assert_eq!(restored.width(Pins), 420.0);

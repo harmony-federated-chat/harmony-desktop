@@ -181,6 +181,8 @@ pub enum PickTarget {
     Composer,
     /// Put it into the open thread's message.
     Thread,
+    /// Put it into an extra chat lane's message.
+    Extra(u32),
     /// React to this message with it.
     React(MessageId),
 }
@@ -413,6 +415,20 @@ impl App {
                             text_editor::Edit::Paste(Arc::new(text)),
                         ));
                         return operation::focus("thread-composer");
+                    }
+                    PickTarget::Extra(lane) => {
+                        self.note_emoji(&text);
+                        let text = if parse_token(&text).is_some() {
+                            format!("{text} ")
+                        } else {
+                            text
+                        };
+                        if let Some(x) = self.extras.get_mut(lane) {
+                            x.ui.draft.perform(text_editor::Action::Edit(
+                                text_editor::Edit::Paste(Arc::new(text)),
+                            ));
+                        }
+                        return operation::focus(crate::extras::composer_id(lane));
                     }
                     PickTarget::React(id) => return self.update(Msg::React(id, text)),
                 }

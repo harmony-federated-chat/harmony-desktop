@@ -147,7 +147,7 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
-                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`,
+                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`, `chat-lanes`,
                 // `create-community`, `security`, `settings`, `channel-menu`, `category-menu` or `status`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
@@ -230,6 +230,19 @@ impl App {
                                 crate::backend::ThreadId::new("th-1"),
                             )),
                             self.update_expr(crate::expressions::ExprMsg::TogglePins),
+                        ]);
+                    }
+                    // #general with an extra chat for #random and one for a DM beside it.
+                    Ok("chat-lanes") => {
+                        let g = CommunityId::new("g-hq");
+                        let c = ChannelId::new(crate::mock_threads::GENERAL);
+                        hook = self.update(Msg::SelectChannel(g.clone(), c));
+                        let random = Nav::Channel(g, ChannelId::new("g-hq-random"));
+                        let dm = Nav::Dm(ChannelId::new("dm-ada"));
+                        hook = Task::batch([
+                            hook,
+                            self.open_beside(random),
+                            self.open_beside(dm),
                         ]);
                     }
                     // Only the open thread, with the "+" menu offering the rest.
@@ -482,12 +495,26 @@ impl App {
                 }
             }
             Msg::SelectChannel(g, c) => {
+                let nav = Nav::Channel(g.clone(), c.clone());
+                if self.ctrl {
+                    return self.open_beside(nav);
+                }
+                if self.jump_to_extra(&nav) {
+                    return Task::none();
+                }
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.visit(|chat| chat.select_channel(&g, &c));
                     return self.after_navigation(fx);
                 }
             }
             Msg::SelectDm(c) => {
+                let nav = Nav::Dm(c.clone());
+                if self.ctrl {
+                    return self.open_beside(nav);
+                }
+                if self.jump_to_extra(&nav) {
+                    return Task::none();
+                }
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.visit(|chat| chat.select_dm(&c));
                     return self.after_navigation(fx);
@@ -510,7 +537,7 @@ impl App {
                     match &target {
                         MenuTarget::Channel(id) => move_channel(cats, id, step),
                         MenuTarget::Category(id) => move_category(cats, id, step),
-                        MenuTarget::Pinned(_) => None,
+                        MenuTarget::Pinned(_) | MenuTarget::Dm(_) => None,
                     }
                 }) else {
                     return Task::none();

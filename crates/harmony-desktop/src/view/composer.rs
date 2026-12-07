@@ -169,12 +169,12 @@ pub(super) fn composer<'a>(
                 },
             )
         })
-        .style(theme::editor(accent));
+        .style(theme::editor_bare(accent));
     let attach = tooltip(
         button(text("\u{1F4CE}").font(EMOJI).size(20))
             .padding([8, 10])
             .on_press(Msg::AttachPick)
-            .style(theme::secondary),
+            .style(theme::flat(false, 8.0)),
         container(text("Attach files").size(12))
             .padding([4, 8])
             .style(theme::card),
@@ -192,16 +192,12 @@ pub(super) fn composer<'a>(
         (wait == 0).then_some(Msg::Submit),
         20.0,
     );
-    col = col.push(
-        row![
-            editor,
-            crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
-            attach,
-            send
-        ]
-        .spacing(8)
-        .align_y(Alignment::End),
-    );
+    col = col.push(composer_box(
+        attach.into(),
+        editor.into(),
+        crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
+        send,
+    ));
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
         text(format!("Slow mode: you can send again in {wait} s."))
@@ -218,6 +214,25 @@ pub(super) fn composer<'a>(
         ..Padding::ZERO
     });
     base.into()
+}
+
+/// The box of every composer: the attach button at the left, the editor, then the emoji picker
+/// and the send button at the right, all inside one rounded box and aligned to the last line.
+pub(crate) fn composer_box<'a>(
+    attach: El<'a>,
+    editor: El<'a>,
+    emoji: El<'a>,
+    send: El<'a>,
+) -> El<'a> {
+    container(
+        row![attach, editor, emoji, send]
+            .spacing(4)
+            .align_y(Alignment::End),
+    )
+    .padding([3, 6])
+    .width(Length::Fill)
+    .style(theme::composer_box)
+    .into()
 }
 
 /// The rows of mention or command suggestions; `pick` makes the message of a row's button.
@@ -341,6 +356,6 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                 },
             )
         })
-        .style(theme::editor(accent))
+        .style(theme::editor_bare(accent))
         .into()
 }

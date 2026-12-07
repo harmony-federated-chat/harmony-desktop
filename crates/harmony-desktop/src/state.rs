@@ -522,6 +522,10 @@ pub struct Chat {
     pub threads: crate::threads::Threads,
     /// The notification settings of the user (§2.21.3).
     pub notif: crate::notif::Settings,
+    /// Channels shown in an unfolded extra chat lane: read like the open one.
+    watching: HashSet<ChannelId>,
+    /// The direct messages were listed (so a DM that is not among them is gone).
+    pub dms_loaded: bool,
 }
 
 impl Chat {
@@ -554,6 +558,8 @@ impl Chat {
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
             notif: crate::notif::Settings::default(),
+            watching: HashSet::new(),
+            dms_loaded: false,
         }
     }
 
@@ -811,6 +817,7 @@ impl Chat {
             self.users.insert(u.id.clone(), u.as_root());
         }
         self.dms = dms;
+        self.dms_loaded = true;
     }
 
     pub fn add_dm(&mut self, dm: DmChannel) {
@@ -1118,6 +1125,37 @@ impl Chat {
         }
     }
 
+    /// Whether the user is looking at the channel: it is the open one or shows in an extra lane.
+    fn is_viewing(&self, channel: &ChannelId) -> bool {
+        self.current_channel() == Some(channel) || self.watching.contains(channel)
+    }
+
+    /// Sets which channels are shown unfolded in extra lanes. A channel newly shown is opened
+    /// like a selected one: its unread count clears, its messages load or are marked read.
+    pub fn set_watching(&mut self, want: HashSet<ChannelId>) -> Vec<Effect> {
+        let mut new: Vec<ChannelId> = want.difference(&self.watching).cloned().collect();
+        new.sort();
+        self.watching = want;
+        let mut fx = vec![];
+        for channel in new {
+            if let Some(ch) = self.channel_mut(&channel) {
+                ch.unread = 0;
+                ch.mentions = 0;
+            }
+            if let Some(d) = self.dms.iter_mut().find(|d| d.id == channel) {
+                d.unread = 0;
+            }
+            fx.extend(self.after_open(&channel));
+        }
+        fx
+    }
+
+    /// Whether the conversation has news (an unread count or mention) for a folded lane's strip.
+    pub fn has_news(&self, channel: &ChannelId) -> bool {
+        self.channel(channel).is_some_and(|c| c.unread + c.mentions > 0)
+            || self.dm(channel).is_some_and(|d| d.unread > 0)
+    }
+
     pub fn current_community(&self) -> Option<&CommunityId> {
         match &self.nav {
             Nav::Channel(g, _) => Some(g),
@@ -1269,7 +1307,7 @@ impl Chat {
         }
     }
 
-    fn nav_exists(&self, nav: &Nav) -> bool {
+    pub fn nav_exists(&self, nav: &Nav) -> bool {
         match nav {
             Nav::Home => true,
             Nav::Dm(c) => self.dm(c).is_some(),
@@ -1383,6 +1421,7 @@ impl Chat {
                 crate::chanlayout::MenuTarget::Channel(c)
                 | crate::chanlayout::MenuTarget::Pinned(c),
             ) => self.channel(c).is_none(),
+            Some(crate::chanlayout::MenuTarget::Dm(c)) => self.dm(c).is_none(),
             Some(crate::chanlayout::MenuTarget::Category(k)) => !self
                 .details
                 .values()
@@ -1417,7 +1456,7 @@ impl Chat {
             return vec![];
         }
         tl.apply_initial(page);
-        if self.current_channel() == Some(channel) {
+        if self.is_viewing(channel) {
             if let Some(last) = self.timelines[channel].messages.last() {
                 return vec![Effect::MarkRead {
                     channel: channel.clone(),
@@ -1490,6 +1529,19 @@ impl Chat {
         now: Millis,
     ) -> Option<OutgoingMessage> {
         let channel = self.current_channel()?.clone();
+        self.send_in(&channel, text, reply_to, attachments, now)
+    }
+
+    /// The same for a message in any channel shown (the extra chat lanes write in theirs).
+    pub fn send_in(
+        &mut self,
+        channel: &ChannelId,
+        text: &str,
+        reply_to: Option<MessageId>,
+        attachments: Vec<Attachment>,
+        now: Millis,
+    ) -> Option<OutgoingMessage> {
+        let channel = channel.clone();
         let resolved = self.resolve_mentions(text.trim());
         let command = if attachments.is_empty() {
             self.parse_command(text)
@@ -1591,7 +1643,7 @@ impl Chat {
             Ok(sent) => {
                 let id = sent.id.clone();
                 tl.reconcile(client_id, sent);
-                if self.current_channel() == Some(channel) {
+                if self.is_viewing(channel) {
                     return vec![Effect::MarkRead {
                         channel: channel.clone(),
                         up_to: id,
@@ -1637,7 +1689,12 @@ impl Chat {
         if self.threads.message(id).is_some() {
             return self.threads.open.as_ref().map(|o| o.channel.clone());
         }
-        self.current_channel().cloned()
+        // A message of an extra lane's channel is found by its timeline.
+        self.timelines
+            .iter()
+            .find(|(_, t)| t.get(id).is_some())
+            .map(|(c, _)| c.clone())
+            .or_else(|| self.current_channel().cloned())
     }
 
     pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
@@ -1967,7 +2024,7 @@ impl Chat {
     pub fn on_caught_up(&mut self, channel: &ChannelId, page: MessagePage) -> Vec<Effect> {
         let tl = self.timelines.entry(channel.clone()).or_default();
         tl.merge_recent(page);
-        if self.current_channel() == Some(channel) {
+        if self.is_viewing(channel) {
             if let Some(last) = self.timelines[channel]
                 .messages
                 .iter()
@@ -2002,7 +2059,7 @@ impl Chat {
             .remove(&(m.channel.clone(), m.author.clone()));
         let channel = m.channel.clone();
         let mine = m.author == self.me.id;
-        let viewing = self.current_channel() == Some(&channel);
+        let viewing = self.is_viewing(&channel);
         let mention = !mine
             && (richtext::mentions_user(&m.content, &self.me.id, &self.my_roles_in(&channel))
                 || m.content.contains(&format!("@{}", self.me.name)));

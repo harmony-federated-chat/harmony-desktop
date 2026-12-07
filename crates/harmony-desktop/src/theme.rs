@@ -522,6 +522,38 @@ pub fn editor(accent: Color) -> impl Fn(&Theme, text_editor::Status) -> text_edi
     }
 }
 
+/// The editor inside a composer box: no background or border of its own.
+pub fn editor_bare(accent: Color) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, _| {
+        let t = t();
+        text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            placeholder: t.text_muted,
+            value: t.text,
+            selection: with_alpha(accent, 0.4),
+        }
+    }
+}
+
+/// The box around a composer's editor and its buttons.
+pub fn composer_box(_: &Theme) -> container::Style {
+    let t = t();
+    container::Style {
+        background: Some(Background::Color(t.bg_raised)),
+        border: Border {
+            color: t.border,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 /// The back and forward arrows at the top of the rail: bare, brighter on hover, dim when off.
 pub fn rail_nav(_: &Theme, status: button::Status) -> button::Style {
     let t = t();

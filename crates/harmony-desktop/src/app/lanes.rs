@@ -74,6 +74,7 @@ impl App {
             LaneMsg::Collapse(l) => self.lanes.collapse(*l),
             LaneMsg::Expand(l) => self.lanes.open(*l),
             LaneMsg::Close(Lane::Threads) | LaneMsg::Crumb => self.close_thread_lane(),
+            LaneMsg::Close(Lane::Extra(id)) => self.close_extra(*id),
             LaneMsg::Close(l) => self.lanes.close(*l),
             LaneMsg::AddMenu => self.lane_menu = !self.lane_menu,
             LaneMsg::AddClose => self.lane_menu = false,
@@ -82,8 +83,8 @@ impl App {
                 return match l {
                     Lane::Pins => self.update_expr(crate::expressions::ExprMsg::TogglePins),
                     Lane::Threads => self.update_thread(crate::threads::ThreadMsg::ToggleList),
-                    Lane::Members => {
-                        self.lanes.open(Lane::Members);
+                    Lane::Members | Lane::Extra(_) => {
+                        self.lanes.open(*l);
                         Task::none()
                     }
                 };
@@ -114,7 +115,7 @@ impl App {
     }
 
     fn save_lane_widths(&mut self) {
-        self.lane_memory.widths = self.lanes.widths;
+        self.lane_memory.widths = self.lanes.widths.clone();
         crate::prefs::save_lanes(&self.lane_memory);
     }
 

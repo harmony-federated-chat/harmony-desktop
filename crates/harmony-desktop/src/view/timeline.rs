@@ -178,6 +178,18 @@ pub(super) fn timeline<'a>(
     channel: &'a ChannelId,
     accent: Color,
 ) -> El<'a> {
+    timeline_in(app, chat, channel, accent, None)
+}
+
+/// A channel's messages. `extra` is the id of the extra lane that shows them: its own scroll
+/// position, older pages and message toolbar; none for the main chat.
+pub(crate) fn timeline_in<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    channel: &'a ChannelId,
+    accent: Color,
+    extra: Option<u32>,
+) -> El<'a> {
     let Some(tl) = chat.timeline(channel).filter(|t| t.loaded) else {
         return container(center(muted("Loading messages...")))
             .height(Length::Fill)
@@ -191,15 +203,12 @@ pub(super) fn timeline<'a>(
                 .padding(8),
         );
     } else if !tl.has_more {
-        let name = match &chat.nav {
-            Nav::Channel(_, c) => chat
-                .channel(c)
-                .map_or(String::new(), |c| format!("{}{}", c.kind.glyph(), c.name)),
-            Nav::Dm(c) => chat
-                .dm(c)
+        let name = match chat.channel(channel) {
+            Some(c) => format!("{}{}", c.kind.glyph(), c.name),
+            None => chat
+                .dm(channel)
                 .map(crate::backend::DmChannel::title)
                 .unwrap_or_default(),
-            Nav::Home => String::new(),
         };
         col = col.push(
             container(
@@ -242,17 +251,21 @@ pub(super) fn timeline<'a>(
                     header,
                     accent,
                     readers.get(&m.id).map(Vec::as_slice),
+                    extra,
                 ));
             }
         }
     }
-    scrollable(col)
-        .id(TIMELINE)
-        .anchor_bottom()
-        .on_scroll(Msg::Scrolled)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    let list = scrollable(col).anchor_bottom();
+    match extra {
+        Some(id) => list
+            .id(crate::extras::timeline_id(id))
+            .on_scroll(move |vp| Msg::Extra(crate::extras::ExtraMsg::Scrolled(id, vp))),
+        None => list.id(TIMELINE).on_scroll(Msg::Scrolled),
+    }
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// Wraps the author's name or avatar so a right click opens the menu on them.
@@ -271,6 +284,7 @@ pub(super) fn message<'a>(
     header: bool,
     accent: Color,
     readers: Option<&[crate::receipts::Reader]>,
+    extra: Option<u32>,
 ) -> El<'a> {
     let hovered = app.hovered.as_ref() == Some(&m.id);
     let jumped = chat
@@ -507,7 +521,7 @@ pub(super) fn message<'a>(
     let mut layered = stack![base];
     if hovered && m.delivery != Delivery::Sending {
         layered = layered.push(
-            container(toolbar(app, chat, m))
+            container(toolbar(app, chat, m, extra))
                 .width(Length::Fill)
                 .align_x(Alignment::End)
                 .padding(Padding {
@@ -588,7 +602,9 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
     rs.wrap().into()
 }
 
-pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
+/// The buttons that appear over a hovered message. `extra` is the extra lane it is in: its replies
+/// go to that lane's composer, and editing and pinning stay with the main chat.
+pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32>) -> El<'a> {
     let mut r = Row::new().spacing(2);
     // The user's three favourites (custom emoji only where they can be used).
     let quick = app.emoji_usage.quick(app.now, |e| {
@@ -616,14 +632,17 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
         r = r.push(
             button(text("Reply").size(12))
                 .padding([3, 8])
-                .on_press(Msg::Reply(m.id.clone()))
+                .on_press(match extra {
+                    Some(id) => Msg::Extra(crate::extras::ExtraMsg::Reply(id, m.id.clone())),
+                    None => Msg::Reply(m.id.clone()),
+                })
                 .style(theme::flat(false, 6.0)),
         );
     }
     if let Some(b) = crate::view_threads::start_button(chat, m) {
         r = r.push(b);
     }
-    if !in_thread && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
+    if !in_thread && extra.is_none() && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
         let pinned = chat.is_pinned(&m.channel, &m.id);
         r = r.push(
             button(text(if pinned { "Unpin" } else { "Pin" }).size(12))
@@ -636,12 +655,14 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
         );
     }
     if m.author == chat.me.id {
+        if extra.is_none() {
         r = r.push(
             button(text("Edit").size(12))
                 .padding([3, 8])
                 .on_press(Msg::Edit(m.id.clone()))
                 .style(theme::flat(false, 6.0)),
         );
+        }
         r = r.push(
             button(text("Delete").size(12).color(theme::t().danger))
                 .padding([3, 8])
