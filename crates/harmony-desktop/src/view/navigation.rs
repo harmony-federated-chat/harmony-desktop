@@ -250,6 +250,10 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 .on_release(Msg::ChanDragRelease(item))
                 .interaction(iced::mouse::Interaction::Pointer);
         }
+        // Right click opens the same menu as the "..." button (only shown for real categories).
+        if manage && cat.id.0 != NO_CATEGORY {
+            header = header.on_right_press(Msg::ChannelMenu(MenuTarget::Category(cat.id.clone())));
+        }
         if manage && chat.chan_drag.is_some() {
             let row = DragRow::Header(cat.id.clone());
             header = header.on_move(move |p| Msg::ChanDragHover(row.clone(), p.y < HALF_ROW));
