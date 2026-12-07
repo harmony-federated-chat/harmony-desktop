@@ -486,6 +486,8 @@ pub struct Chat {
     collapsed: HashSet<CategoryId>,
     /// The open menu of a channel or category in the sidebar.
     pub channel_menu: Option<crate::chanlayout::MenuTarget>,
+    /// A channel or category being pressed or dragged in the sidebar.
+    pub chan_drag: Option<crate::chanlayout::ChanDrag>,
     /// The channels the user pinned, per community, in their order (may name gone channels).
     pinned: HashMap<CommunityId, Vec<ChannelId>>,
     typing: Typing,
@@ -520,6 +522,7 @@ impl Chat {
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             channel_menu: None,
+            chan_drag: None,
             pinned: HashMap::new(),
             typing: Typing::default(),
             receipts: Receipts::new(),

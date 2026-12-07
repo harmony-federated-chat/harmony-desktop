@@ -108,6 +108,9 @@ impl App {
                 }
             }
             Msg::RailCancelDrag => {
+                if let Some(chat) = &mut self.chat {
+                    chat.chan_drag = None;
+                }
                 self.drag = None;
                 self.drag_over = None;
             }

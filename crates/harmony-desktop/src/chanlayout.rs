@@ -109,6 +109,179 @@ pub fn move_category(cats: &[Category], id: &CategoryId, step: Step) -> Option<V
     Some(out)
 }
 
+/// Which half of a row the pointer is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    Upper,
+    Lower,
+}
+
+/// What is being dragged in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DragItem {
+    Channel(ChannelId),
+    Category(CategoryId),
+}
+
+/// A row of the sidebar the pointer can be over while dragging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DragRow {
+    /// A channel row, with the category it is shown in.
+    Channel(ChannelId, CategoryId),
+    /// A category's header.
+    Header(CategoryId),
+}
+
+/// Where a drop would land.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropAt {
+    /// Before (upper half) or after (lower half) a channel.
+    Channel(ChannelId, Half),
+    /// At the top of a category's channels (`NO_CATEGORY` for none).
+    CategoryTop(CategoryId),
+    /// Before or after a whole category.
+    Category(CategoryId, Half),
+}
+
+/// Where a drop of `item` would land with the pointer in `half` of `row`; `None` if nowhere.
+pub fn drop_at(cats: &[Category], item: &DragItem, row: &DragRow, half: Half) -> Option<DropAt> {
+    match (item, row) {
+        (DragItem::Category(k), _) if k.0 == NO_CATEGORY => None,
+        (DragItem::Channel(_), DragRow::Channel(id, _)) => Some(DropAt::Channel(id.clone(), half)),
+        (DragItem::Channel(_), DragRow::Header(c)) => {
+            let first_real = cats.iter().find(|c| !is_loose(c));
+            let no_group = !cats.iter().any(is_loose);
+            if half == Half::Upper && no_group && first_real.is_some_and(|f| &f.id == c) {
+                Some(DropAt::CategoryTop(CategoryId::new(NO_CATEGORY)))
+            } else {
+                Some(DropAt::CategoryTop(c.clone()))
+            }
+        }
+        (DragItem::Category(_), DragRow::Channel(_, c) | DragRow::Header(c)) => {
+            (c.0 != NO_CATEGORY).then(|| DropAt::Category(c.clone(), half))
+        }
+    }
+}
+
+/// The list after a channel is dropped at `at`; `None` if nothing changes.
+pub fn drop_channel(cats: &[Category], id: &ChannelId, at: &DropAt) -> Option<Vec<Category>> {
+    let from = cats
+        .iter()
+        .position(|c| c.channels.iter().any(|ch| &ch.id == id))?;
+    let mut out = cats.to_vec();
+    let i = out[from].channels.iter().position(|ch| &ch.id == id)?;
+    let ch = out[from].channels.remove(i);
+    let (to, index) = match at {
+        DropAt::Channel(t, half) => {
+            if t == id {
+                return None;
+            }
+            let to = out
+                .iter()
+                .position(|c| c.channels.iter().any(|x| &x.id == t))?;
+            let k = out[to].channels.iter().position(|x| &x.id == t)?;
+            (to, k + usize::from(*half == Half::Lower))
+        }
+        DropAt::CategoryTop(c) => match out.iter().position(|x| &x.id == c) {
+            Some(to) => (to, 0),
+            None if c.0 == NO_CATEGORY => {
+                out.insert(
+                    0,
+                    Category {
+                        id: c.clone(),
+                        name: "Channels".to_owned(),
+                        channels: Vec::new(),
+                    },
+                );
+                (0, 0)
+            }
+            None => return None,
+        },
+        DropAt::Category(..) => return None,
+    };
+    out[to].channels.insert(index, ch);
+    out.retain(|c| !is_loose(c) || !c.channels.is_empty());
+    (out != cats).then_some(out)
+}
+
+/// The list after a category is dropped at `at`; `None` if nothing changes.
+pub fn drop_category(cats: &[Category], id: &CategoryId, at: &DropAt) -> Option<Vec<Category>> {
+    let DropAt::Category(over, half) = at else {
+        return None;
+    };
+    if id.0 == NO_CATEGORY || over == id {
+        return None;
+    }
+    let mut out = cats.to_vec();
+    let from = out.iter().position(|c| &c.id == id)?;
+    let moved = out.remove(from);
+    let to = out.iter().position(|c| &c.id == over)?;
+    out.insert(to + usize::from(*half == Half::Lower), moved);
+    (out != cats).then_some(out)
+}
+
+/// How far (in pixels) the pointer must move after a press before it is a drag, not a click.
+pub const DRAG_THRESHOLD: f32 = 5.0;
+
+/// What a release does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Release {
+    /// The press never became a drag: a click on the item.
+    Click,
+    Drop(DragItem, DropAt),
+    Cancel,
+}
+
+/// A press on a channel or category that may turn into a drag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChanDrag {
+    pub item: DragItem,
+    pub origin: (f32, f32),
+    pub active: bool,
+    pub at: Option<DropAt>,
+}
+
+impl ChanDrag {
+    pub fn press(item: DragItem, origin: (f32, f32)) -> Self {
+        Self {
+            item,
+            origin,
+            active: false,
+            at: None,
+        }
+    }
+
+    /// The pointer moved: it becomes a drag once it is further than [`DRAG_THRESHOLD`].
+    pub fn moved(&mut self, pos: (f32, f32)) {
+        let (dx, dy) = (pos.0 - self.origin.0, pos.1 - self.origin.1);
+        if dx.hypot(dy) > DRAG_THRESHOLD {
+            self.active = true;
+        }
+    }
+
+    /// The drop target under the pointer; ignored until it is a drag.
+    pub fn hover(&mut self, at: Option<DropAt>) {
+        if self.active {
+            self.at = at;
+        }
+    }
+
+    /// The pointer was released over `over`.
+    pub fn release(self, over: &DragItem) -> Release {
+        if !self.active {
+            return if over == &self.item {
+                Release::Click
+            } else {
+                Release::Cancel
+            };
+        }
+        match self.at {
+            Some(at) => Release::Drop(self.item, at),
+            None => Release::Cancel,
+        }
+    }
+}
+
 /// The list after a category was deleted: its channels move to the front group without a
 /// category. `None` if unknown.
 pub fn remove_category(cats: &[Category], id: &CategoryId) -> Option<Vec<Category>> {
@@ -371,5 +544,187 @@ mod tests {
             move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("k2")).unwrap();
         let moved = move_category(&moved, &CategoryId::new("k2"), Step::Up).unwrap();
         assert_eq!(ids(&apply(&sample(), &layout(&moved))), ids(&moved));
+    }
+
+    fn cid(s: &str) -> ChannelId {
+        ChannelId::new(s)
+    }
+
+    fn kid(s: &str) -> CategoryId {
+        CategoryId::new(s)
+    }
+
+    fn order(cats: &[Category]) -> Vec<&str> {
+        cats.iter().map(|c| c.id.0.as_str()).collect()
+    }
+
+    #[test]
+    fn a_channel_drops_before_or_after_another_in_its_category() {
+        let before = drop_channel(
+            &sample(),
+            &cid("c"),
+            &DropAt::Channel(cid("a"), Half::Upper),
+        );
+        assert_eq!(ids(&before.unwrap())[1].1, ["c", "a", "b"]);
+        let after = drop_channel(
+            &sample(),
+            &cid("a"),
+            &DropAt::Channel(cid("b"), Half::Lower),
+        );
+        assert_eq!(ids(&after.unwrap())[1].1, ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_is_none() {
+        // Right where it is: after the one above, before the one below, on itself.
+        for at in [
+            DropAt::Channel(cid("a"), Half::Lower),
+            DropAt::Channel(cid("c"), Half::Upper),
+            DropAt::Channel(cid("b"), Half::Upper),
+            DropAt::Channel(cid("b"), Half::Lower),
+        ] {
+            assert!(drop_channel(&sample(), &cid("b"), &at).is_none(), "{at:?}");
+        }
+        assert!(drop_channel(&sample(), &cid("zz"), &DropAt::CategoryTop(kid("k1"))).is_none());
+    }
+
+    #[test]
+    fn a_channel_drops_into_another_category() {
+        let out = drop_channel(
+            &sample(),
+            &cid("b"),
+            &DropAt::Channel(cid("d"), Half::Upper),
+        );
+        assert_eq!(ids(&out.unwrap())[2].1, ["b", "d"]);
+        let top = drop_channel(&sample(), &cid("b"), &DropAt::CategoryTop(kid("k2"))).unwrap();
+        assert_eq!(ids(&top)[1].1, ["a", "c"]);
+        assert_eq!(ids(&top)[2].1, ["b", "d"]);
+    }
+
+    #[test]
+    fn the_top_of_its_own_category_moves_a_channel_first() {
+        let out = drop_channel(&sample(), &cid("c"), &DropAt::CategoryTop(kid("k1"))).unwrap();
+        assert_eq!(ids(&out)[1].1, ["c", "a", "b"]);
+        assert!(drop_channel(&sample(), &cid("a"), &DropAt::CategoryTop(kid("k1"))).is_none());
+    }
+
+    #[test]
+    fn a_channel_drops_into_no_category_and_the_group_appears_or_vanishes() {
+        let cats = vec![cat("k1", &["a", "b"])];
+        let out = drop_channel(&cats, &cid("b"), &DropAt::CategoryTop(kid(NO_CATEGORY))).unwrap();
+        assert_eq!(order(&out), ["-", "k1"]);
+        assert_eq!(ids(&out)[0].1, ["b"]);
+        assert_eq!(ids(&out)[1].1, ["a"]);
+        // The last channel of the group leaves: the group goes.
+        let out = drop_channel(&sample(), &cid("lost"), &DropAt::CategoryTop(kid("k2"))).unwrap();
+        assert_eq!(order(&out), ["k1", "k2"]);
+        assert_eq!(ids(&out)[1].1, ["lost", "d"]);
+    }
+
+    #[test]
+    fn a_category_drops_before_or_after_another() {
+        let out = drop_category(
+            &sample(),
+            &kid("k2"),
+            &DropAt::Category(kid("k1"), Half::Upper),
+        );
+        assert_eq!(order(&out.unwrap()), ["-", "k2", "k1"]);
+        let out = drop_category(
+            &sample(),
+            &kid("k1"),
+            &DropAt::Category(kid("k2"), Half::Lower),
+        );
+        assert_eq!(order(&out.unwrap()), ["-", "k2", "k1"]);
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("k1"),
+                &DropAt::Category(kid("k2"), Half::Upper)
+            )
+            .is_none()
+        );
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("k1"),
+                &DropAt::Category(kid("k1"), Half::Lower)
+            )
+            .is_none()
+        );
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("-"),
+                &DropAt::Category(kid("k2"), Half::Lower)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_drop_target_follows_the_row_and_the_half() {
+        let chan = DragItem::Channel(cid("a"));
+        let on_d = DragRow::Channel(cid("d"), kid("k2"));
+        assert_eq!(
+            drop_at(&sample(), &chan, &on_d, Half::Lower),
+            Some(DropAt::Channel(cid("d"), Half::Lower))
+        );
+        // A header: the top of its list.
+        assert_eq!(
+            drop_at(&sample(), &chan, &DragRow::Header(kid("k2")), Half::Upper),
+            Some(DropAt::CategoryTop(kid("k2")))
+        );
+        // The upper half of the first category's header, with no group yet: no category.
+        let cats = vec![cat("k1", &["a"]), cat("k2", &["b"])];
+        assert_eq!(
+            drop_at(&cats, &chan, &DragRow::Header(kid("k1")), Half::Upper),
+            Some(DropAt::CategoryTop(kid(NO_CATEGORY)))
+        );
+        assert_eq!(
+            drop_at(&cats, &chan, &DragRow::Header(kid("k1")), Half::Lower),
+            Some(DropAt::CategoryTop(kid("k1")))
+        );
+        // A category over a channel row counts as that row's category.
+        let cat_item = DragItem::Category(kid("k2"));
+        assert_eq!(
+            drop_at(
+                &sample(),
+                &cat_item,
+                &DragRow::Channel(cid("a"), kid("k1")),
+                Half::Upper
+            ),
+            Some(DropAt::Category(kid("k1"), Half::Upper))
+        );
+        // Never over the group without a category.
+        assert_eq!(
+            drop_at(
+                &sample(),
+                &cat_item,
+                &DragRow::Header(kid("-")),
+                Half::Upper
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_short_press_is_a_click_and_a_far_one_a_drag() {
+        let item = DragItem::Channel(cid("a"));
+        let mut d = ChanDrag::press(item.clone(), (10.0, 10.0));
+        d.hover(Some(DropAt::CategoryTop(kid("k1"))));
+        assert_eq!(d.at, None, "no drop target before it is a drag");
+        d.moved((12.0, 12.0));
+        assert!(!d.active);
+        assert_eq!(d.clone().release(&item), Release::Click);
+        assert_eq!(d.release(&DragItem::Channel(cid("b"))), Release::Cancel);
+        let mut d = ChanDrag::press(item.clone(), (10.0, 10.0));
+        d.moved((10.0, 16.0));
+        assert!(d.active);
+        assert_eq!(d.clone().release(&item), Release::Cancel, "no target");
+        d.hover(Some(DropAt::CategoryTop(kid("k2"))));
+        assert_eq!(
+            d.release(&item),
+            Release::Drop(item, DropAt::CategoryTop(kid("k2")))
+        );
     }
 }

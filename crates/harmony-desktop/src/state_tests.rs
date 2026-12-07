@@ -2215,3 +2215,14 @@ fn a_right_click_menu_opens_for_a_member_without_manage_channels() {
     chat.toggle_channel_menu(t.clone());
     assert_eq!(chat.channel_menu, Some(t));
 }
+
+#[test]
+fn a_right_click_on_a_category_opens_its_menu_and_a_second_closes_it() {
+    let mut chat = chat();
+    // The header's right-click sends `Msg::ChannelMenu(MenuTarget::Category(..))`.
+    let t = crate::chanlayout::MenuTarget::Category(crate::backend::CategoryId::new("k1"));
+    chat.toggle_channel_menu(t.clone());
+    assert_eq!(chat.channel_menu, Some(t.clone()));
+    chat.toggle_channel_menu(t);
+    assert_eq!(chat.channel_menu, None);
+}

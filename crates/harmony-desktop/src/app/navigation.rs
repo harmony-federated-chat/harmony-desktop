@@ -9,7 +9,10 @@ use iced::Task;
 use iced::widget::{operation, scrollable, text_editor};
 
 use crate::backend::{Joined, NO_CATEGORY, User, UserId};
-use crate::chanlayout::{MenuTarget, layout, move_category, move_channel, move_channel_to};
+use crate::chanlayout::{
+    ChanDrag, DragItem, DropAt, Half, MenuTarget, Release, drop_at, drop_category, drop_channel,
+    layout, move_category, move_channel, move_channel_to,
+};
 use crate::state::{Chat, Effect};
 
 use super::*;
@@ -243,6 +246,25 @@ impl App {
                                 .map(|id| MenuTarget::Pinned(id.clone()));
                         }
                     }
+                    Ok("channel-drag") => {
+                        // The first channel dragged to just above the last one, in the last
+                        // category.
+                        if let Some(chat) = &mut self.chat
+                            && let Some(g) = chat.current_community().cloned()
+                            && let Some(d) = chat.detail(&g)
+                            && let Some(first) =
+                                d.categories.iter().find_map(|c| c.channels.first())
+                            && let Some(last) =
+                                d.categories.iter().rev().find(|c| !c.channels.is_empty())
+                            && let Some(target) = last.channels.last()
+                        {
+                            let mut drag =
+                                ChanDrag::press(DragItem::Channel(first.id.clone()), (0.0, 0.0));
+                            drag.moved((0.0, 20.0));
+                            drag.hover(Some(DropAt::Channel(target.id.clone(), Half::Upper)));
+                            chat.chan_drag = Some(drag);
+                        }
+                    }
                     Ok("community-delete") => {
                         if let Some(chat) = &self.chat
                             && let Some(g) = chat.current_community().cloned()
@@ -420,6 +442,59 @@ impl App {
                     return Task::none();
                 };
                 return self.save_channel_layout(g, cats);
+            }
+            Msg::ChanDragPress(item) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.channel_menu = None;
+                    let p = crate::pointer::position();
+                    chat.chan_drag = Some(ChanDrag::press(item, (p.x, p.y)));
+                }
+            }
+            Msg::ChanDragHover(row, upper) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let p = crate::pointer::position();
+                let Some(drag) = chat.chan_drag.as_mut() else {
+                    return Task::none();
+                };
+                drag.moved((p.x, p.y));
+                let item = drag.item.clone();
+                let half = if upper { Half::Upper } else { Half::Lower };
+                let at = chat
+                    .current_community()
+                    .and_then(|g| chat.detail(g))
+                    .and_then(|d| drop_at(&d.categories, &item, &row, half));
+                if let Some(drag) = chat.chan_drag.as_mut() {
+                    drag.hover(at);
+                }
+            }
+            Msg::ChanDragRelease(over) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let Some(drag) = chat.chan_drag.take() else {
+                    return Task::none();
+                };
+                let Some(g) = chat.current_community().cloned() else {
+                    return Task::none();
+                };
+                match drag.release(&over) {
+                    Release::Click => match over {
+                        DragItem::Channel(c) => return self.update_msg(Msg::SelectChannel(g, c)),
+                        DragItem::Category(k) => chat.toggle_category(&k),
+                    },
+                    Release::Cancel => {}
+                    Release::Drop(item, at) => {
+                        let cats = chat.detail(&g).and_then(|d| match &item {
+                            DragItem::Channel(id) => drop_channel(&d.categories, id, &at),
+                            DragItem::Category(id) => drop_category(&d.categories, id, &at),
+                        });
+                        if let Some(cats) = cats {
+                            return self.save_channel_layout(g, cats);
+                        }
+                    }
+                }
             }
             Msg::ChannelOpDone(g, r) => {
                 if let Err(e) = r {

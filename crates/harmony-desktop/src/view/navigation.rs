@@ -3,12 +3,14 @@
 
 //! The sidebar: direct messages, channels and the user panel.
 
-use iced::widget::{Column, button, column, container, row, rule, scrollable, space, text};
+use iced::widget::{
+    Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
+};
 use iced::{Alignment, Color, Element, Font, Length};
 
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
-use crate::chanlayout::{MenuTarget, Step};
+use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget, Step};
 use crate::state::{Chat, Nav};
 use crate::theme::{self};
 
@@ -186,49 +188,82 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 ch,
                 None,
                 &MenuTarget::Pinned(ch.id.clone()),
+                accent,
             ));
         }
     }
+    let at = drop_target(chat);
+    let manage = detail.perms.manage_channels;
+    // A channel dropped above the first category, when there is no group without a category yet.
+    if at == Some(&DropAt::CategoryTop(CategoryId::new(NO_CATEGORY)))
+        && !detail.categories.iter().any(|c| c.id.0 == NO_CATEGORY)
+    {
+        col = col.push(drop_line(accent));
+    }
     for cat in &detail.categories {
         let collapsed = chat.is_collapsed(&cat.id);
-        col = col.push(
-            row![
-                button(
-                    text(format!(
-                        "{}  {}",
-                        if collapsed { "▸" } else { "▾" },
-                        cat.name.to_uppercase()
-                    ))
-                    .size(11)
-                    .font(BOLD)
-                    .color(theme::t().text_faint)
-                )
+        if at == Some(&DropAt::Category(cat.id.clone(), Half::Upper)) {
+            col = col.push(drop_line(accent));
+        }
+        let title = text(format!(
+            "{}  {}",
+            if collapsed { "▸" } else { "▾" },
+            cat.name.to_uppercase()
+        ))
+        .size(11)
+        .font(BOLD)
+        .color(theme::t().text_faint);
+        // With `manage_channels` the header is pressed like a row (see `channel_entry`).
+        let toggle: El<'a> = if manage {
+            container(title).width(Length::Fill).padding([8, 6]).into()
+        } else {
+            button(title)
                 .width(Length::Fill)
                 .padding([8, 6])
                 .on_press(Msg::ToggleCategory(cat.id.clone()))
-                .style(theme::flat(false, 4.0)),
-            ]
-            .extend(
-                (detail.perms.manage_channels && cat.id.0 != NO_CATEGORY)
-                    .then(|| more_button(MenuTarget::Category(cat.id.clone()))),
-            )
-            .extend(detail.perms.manage_channels.then(|| {
-                Element::from(
-                    button(text("+").size(14).color(theme::t().text_faint))
-                        .padding([2, 8])
-                        .on_press(Msg::OpenDialog(Dialog::NewChannel(
-                            g.clone(),
-                            Form::default(),
-                        )))
-                        .style(theme::flat(false, 4.0)),
+                .style(theme::flat(false, 4.0))
+                .into()
+        };
+        let mut header = mouse_area(
+            row![toggle]
+                .extend(
+                    (detail.perms.manage_channels && cat.id.0 != NO_CATEGORY)
+                        .then(|| more_button(MenuTarget::Category(cat.id.clone()))),
                 )
-            }))
-            .align_y(Alignment::Center),
+                .extend(detail.perms.manage_channels.then(|| {
+                    Element::from(
+                        button(text("+").size(14).color(theme::t().text_faint))
+                            .padding([2, 8])
+                            .on_press(Msg::OpenDialog(Dialog::NewChannel(
+                                g.clone(),
+                                Form::default(),
+                            )))
+                            .style(theme::flat(false, 4.0)),
+                    )
+                }))
+                .align_y(Alignment::Center),
         );
-        if detail.perms.manage_channels
-            && chat.channel_menu == Some(MenuTarget::Category(cat.id.clone()))
-        {
+        if manage {
+            let item = DragItem::Category(cat.id.clone());
+            header = header
+                .on_press(Msg::ChanDragPress(item.clone()))
+                .on_release(Msg::ChanDragRelease(item))
+                .interaction(iced::mouse::Interaction::Pointer);
+        }
+        // Right click opens the same menu as the "..." button (only shown for real categories).
+        if manage && cat.id.0 != NO_CATEGORY {
+            header = header.on_right_press(Msg::ChannelMenu(MenuTarget::Category(cat.id.clone())));
+        }
+        if manage && chat.chan_drag.is_some() {
+            let row = DragRow::Header(cat.id.clone());
+            header = header.on_move(move |p| Msg::ChanDragHover(row.clone(), p.y < HALF_ROW));
+        }
+        col = col.push(header);
+        if manage && chat.channel_menu == Some(MenuTarget::Category(cat.id.clone())) {
             col = col.push(category_menu(g, detail, cat));
+        }
+        if at == Some(&DropAt::CategoryTop(cat.id.clone())) {
+            col = col.push(drop_line(accent));
         }
         for ch in &cat.channels {
             let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
@@ -243,7 +278,11 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 ch,
                 Some(cat),
                 &MenuTarget::Channel(ch.id.clone()),
+                accent,
             ));
+        }
+        if at == Some(&DropAt::Category(cat.id.clone(), Half::Lower)) {
+            col = col.push(drop_line(accent));
         }
     }
     if detail.perms.manage_channels {
@@ -257,7 +296,6 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 .style(theme::flat(false, 4.0)),
         );
     }
-    let _ = accent;
     column![
         container(header).padding([10, 16]).width(Length::Fill),
         rule::horizontal(1),
@@ -317,6 +355,27 @@ impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
 }
 
 /// The lock of a private channel.
+/// About half the height of a channel row or category header, in pixels: above it in a row is
+/// the upper half.
+const HALF_ROW: f32 = 14.0;
+
+/// Where a drop would land, while a drag is under way.
+fn drop_target(chat: &Chat) -> Option<&DropAt> {
+    chat.chan_drag
+        .as_ref()
+        .filter(|d| d.active)
+        .and_then(|d| d.at.as_ref())
+}
+
+/// The thin line that shows where a dragged channel or category will land.
+fn drop_line<'a>(accent: Color) -> El<'a> {
+    container(space::horizontal())
+        .width(Length::Fill)
+        .height(2)
+        .style(theme::round(accent, 1.0))
+        .into()
+}
+
 fn lock_mark<'a>() -> El<'a> {
     let color = theme::t().text_faint;
     iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
@@ -357,6 +416,7 @@ fn channel_entry<'a>(
     ch: &'a crate::backend::Channel,
     category: Option<&'a crate::backend::Category>,
     target: &MenuTarget,
+    accent: Color,
 ) -> El<'a> {
     let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
     let strong = ch.unread > 0 || selected;
@@ -387,19 +447,52 @@ fn channel_entry<'a>(
                 .style(theme::round(theme::t().text, 4.0)),
         );
     }
-    let line = mouse_area(
-        row![
-            button(r)
-                .width(Length::Fill)
-                .padding([5, 10])
-                .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
-                .style(theme::flat(selected, 6.0)),
-            more_button(target.clone()),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .on_right_press(Msg::ChannelMenu(target.clone()));
-    let mut col = Column::new().push(line);
+    // With `manage_channels` the row is not a button: a press may start a drag, and the release
+    // then selects the channel if nothing was dragged.
+    let drag_in = category.filter(|_| detail.perms.manage_channels);
+    let body: El<'a> = if drag_in.is_some() {
+        container(r)
+            .width(Length::Fill)
+            .padding([5, 10])
+            .style(theme::round(
+                if selected {
+                    theme::t().bg_selected
+                } else {
+                    Color::TRANSPARENT
+                },
+                6.0,
+            ))
+            .into()
+    } else {
+        button(r)
+            .width(Length::Fill)
+            .padding([5, 10])
+            .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
+            .style(theme::flat(selected, 6.0))
+            .into()
+    };
+    let mut line = mouse_area(row![body, more_button(target.clone())].align_y(Alignment::Center))
+        .on_right_press(Msg::ChannelMenu(target.clone()));
+    if let Some(cat) = drag_in {
+        let item = DragItem::Channel(ch.id.clone());
+        line = line
+            .on_press(Msg::ChanDragPress(item.clone()))
+            .on_release(Msg::ChanDragRelease(item))
+            .interaction(iced::mouse::Interaction::Pointer);
+        if chat.chan_drag.is_some() {
+            let row = DragRow::Channel(ch.id.clone(), cat.id.clone());
+            line = line.on_move(move |p| Msg::ChanDragHover(row.clone(), p.y < HALF_ROW));
+        }
+    }
+    let at = drop_target(chat);
+    let mut col = Column::new();
+    if at == Some(&DropAt::Channel(ch.id.clone(), Half::Upper)) {
+        col = col.push(drop_line(accent));
+    }
+    col = col.push(line);
+    if at == Some(&DropAt::Channel(ch.id.clone(), Half::Lower)) {
+        col = col.push(drop_line(accent));
+    }
     if chat.channel_menu.as_ref() == Some(target) {
         let is_pinned = chat.pinned_channels(g).iter().any(|c| c.id == ch.id);
         col = col.push(channel_menu(g, detail, category, ch, target, is_pinned));
