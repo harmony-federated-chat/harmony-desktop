@@ -49,6 +49,7 @@ mod qr;
 mod rail;
 mod real;
 mod receipts;
+mod recent;
 mod richtext;
 mod roles;
 mod state;

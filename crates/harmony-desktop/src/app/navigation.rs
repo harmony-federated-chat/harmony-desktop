@@ -260,6 +260,31 @@ impl App {
                                 .map(|id| MenuTarget::Pinned(id.clone()));
                         }
                     }
+                    Ok("recent") => {
+                        // The empty search, after a few visits.
+                        if let Some(chat) = &mut self.chat {
+                            let ids: Vec<_> = chat
+                                .communities
+                                .iter()
+                                .filter_map(|c| chat.detail(&c.id).map(|d| (c.id.clone(), d)))
+                                .flat_map(|(g, d)| {
+                                    d.categories
+                                        .iter()
+                                        .flat_map(|k| k.channels.iter().map(|c| c.id.clone()))
+                                        .map(move |c| (g.clone(), c))
+                                        .collect::<Vec<_>>()
+                                })
+                                .take(3)
+                                .collect();
+                            for (g, c) in ids {
+                                chat.visit(|chat| chat.select_channel(&g, &c));
+                            }
+                        }
+                        self.dialog = Some(Dialog::Switcher {
+                            query: String::new(),
+                            selected: 0,
+                        });
+                    }
                     Ok("user-menu") => {
                         // The menu on a member below the signed-in user, with mod items.
                         if let Some(chat) = &self.chat
