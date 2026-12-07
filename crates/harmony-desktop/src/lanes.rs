@@ -1,0 +1,390 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The lanes beside the conversation: the thread lane (the channel's thread list, or the open
+//! thread), pinned messages and the member list. Pure state: which lanes are open, in what order,
+//! which the user collapsed, which was used last, and (from the window width) which must be
+//! shown as a strip to leave the chat room. Remembered per channel in `lanes.json`.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::ChannelId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Lane {
+    /// The thread list, or the open thread (one lane, with a link back to the list).
+    Threads,
+    Pins,
+    Members,
+}
+
+impl Lane {
+    /// The width of the lane when expanded.
+    pub fn width(self) -> f32 {
+        match self {
+            Lane::Threads => 340.0,
+            Lane::Pins => 320.0,
+            Lane::Members => 232.0,
+        }
+    }
+}
+
+/// The width of a collapsed lane.
+pub const STRIP: f32 = 36.0;
+/// The chat never gets narrower than this because of lanes.
+pub const MIN_CHAT: f32 = 420.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Slot {
+    lane: Lane,
+    /// The user collapsed it (kept until they expand it).
+    collapsed: bool,
+    /// When it was last opened, expanded or focused (higher is newer).
+    used: u64,
+}
+
+/// A lane as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub lane: Lane,
+    /// Drawn as a strip.
+    pub collapsed: bool,
+    /// Collapsed for lack of room, not by the user: it comes back when the window grows.
+    pub auto: bool,
+}
+
+/// The open lanes, left to right (the member list is always last).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lanes {
+    slots: Vec<Slot>,
+    tick: u64,
+}
+
+impl Default for Lanes {
+    /// Only the member list, as before there were lanes.
+    fn default() -> Self {
+        Self {
+            slots: vec![Slot {
+                lane: Lane::Members,
+                collapsed: false,
+                used: 0,
+            }],
+            tick: 0,
+        }
+    }
+}
+
+impl Lanes {
+    fn slot(&self, lane: Lane) -> Option<&Slot> {
+        self.slots.iter().find(|s| s.lane == lane)
+    }
+
+    pub fn is_open(&self, lane: Lane) -> bool {
+        self.slot(lane).is_some()
+    }
+
+    fn touch(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    /// Open (or expand) the lane and make it the most recently used.
+    pub fn open(&mut self, lane: Lane) {
+        let used = self.touch();
+        if let Some(s) = self.slots.iter_mut().find(|s| s.lane == lane) {
+            s.collapsed = false;
+            s.used = used;
+            return;
+        }
+        self.slots.push(Slot {
+            lane,
+            collapsed: false,
+            used,
+        });
+        // The member list stays at the far edge.
+        self.slots.sort_by_key(|s| s.lane == Lane::Members);
+    }
+
+    pub fn close(&mut self, lane: Lane) {
+        self.slots.retain(|s| s.lane != lane);
+    }
+
+    /// The user collapsed the lane to a strip.
+    pub fn collapse(&mut self, lane: Lane) {
+        if let Some(s) = self.slots.iter_mut().find(|s| s.lane == lane) {
+            s.collapsed = true;
+        }
+    }
+
+    /// What a header button does in a window `width` wide: open a closed lane, expand a collapsed
+    /// one (by the user or for lack of room), close a shown one.
+    pub fn toggle(&mut self, lane: Lane, width: f32) {
+        let shown = self
+            .layout(width)
+            .iter()
+            .any(|p| p.lane == lane && !p.collapsed);
+        if shown {
+            self.close(lane);
+        } else {
+            self.open(lane);
+        }
+    }
+
+    /// The lanes as drawn in a window `width` wide. The chat keeps [`MIN_CHAT`]: lanes the user did
+    /// not collapse are expanded newest first while they fit, the rest become strips (`auto`).
+    /// The newest one is always expanded.
+    pub fn layout(&self, width: f32) -> Vec<Placed> {
+        let mut by_use: Vec<&Slot> = self.slots.iter().filter(|s| !s.collapsed).collect();
+        // Newest first; the member list loses a tie.
+        by_use.sort_by_key(|s| (std::cmp::Reverse(s.used), s.lane == Lane::Members));
+        let mut total = self.slots.len() as f32 * STRIP;
+        let budget = width - MIN_CHAT;
+        let mut expanded = Vec::new();
+        for (i, s) in by_use.iter().enumerate() {
+            let more = s.lane.width() - STRIP;
+            if i > 0 && total + more > budget {
+                break;
+            }
+            total += more;
+            expanded.push(s.lane);
+        }
+        self.slots
+            .iter()
+            .map(|s| {
+                let open = expanded.contains(&s.lane);
+                Placed {
+                    lane: s.lane,
+                    collapsed: !open,
+                    auto: !open && !s.collapsed,
+                }
+            })
+            .collect()
+    }
+
+    pub fn open_lanes(&self) -> Vec<Lane> {
+        self.slots.iter().map(|s| s.lane).collect()
+    }
+}
+
+/// The lanes of every channel the user opened lanes in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Memory {
+    by_channel: HashMap<String, Lanes>,
+}
+
+impl Memory {
+    pub fn remember(&mut self, channel: &ChannelId, lanes: &Lanes) {
+        self.by_channel.insert(channel.0.clone(), lanes.clone());
+    }
+
+    /// The lanes to show in `channel`: what was left there, or for a new channel the member list
+    /// as it is now and nothing else.
+    pub fn restore(&self, channel: &ChannelId, current: &Lanes) -> Lanes {
+        if let Some(l) = self.by_channel.get(&channel.0) {
+            return l.clone();
+        }
+        let mut l = current.clone();
+        l.close(Lane::Threads);
+        l.close(Lane::Pins);
+        l
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Lane::*;
+
+    fn lanes(open: &[Lane]) -> Lanes {
+        let mut l = Lanes::default();
+        l.close(Members);
+        for &x in open {
+            l.open(x);
+        }
+        l
+    }
+    fn shown(l: &Lanes, w: f32) -> Vec<(Lane, bool)> {
+        l.layout(w).iter().map(|p| (p.lane, p.collapsed)).collect()
+    }
+
+    #[test]
+    fn starts_with_only_the_members() {
+        let l = Lanes::default();
+        assert_eq!(l.open_lanes(), vec![Members]);
+        assert!(l.is_open(Members) && !l.is_open(Pins));
+    }
+
+    #[test]
+    fn lanes_open_in_order_with_members_last() {
+        let mut l = Lanes::default();
+        l.open(Pins);
+        l.open(Threads);
+        assert_eq!(l.open_lanes(), vec![Pins, Threads, Members]);
+        l.close(Members);
+        l.open(Members);
+        assert_eq!(l.open_lanes(), vec![Pins, Threads, Members]);
+    }
+
+    #[test]
+    fn opening_twice_keeps_one_lane() {
+        let mut l = lanes(&[Pins]);
+        l.open(Pins);
+        assert_eq!(l.open_lanes(), vec![Pins]);
+    }
+
+    #[test]
+    fn close_removes_and_is_idempotent() {
+        let mut l = lanes(&[Pins, Threads]);
+        l.close(Pins);
+        l.close(Pins);
+        assert_eq!(l.open_lanes(), vec![Threads]);
+    }
+
+    #[test]
+    fn toggle_opens_then_closes_when_there_is_room() {
+        let mut l = lanes(&[]);
+        l.toggle(Pins, 1600.0);
+        assert!(l.is_open(Pins));
+        l.toggle(Pins, 1600.0);
+        assert!(!l.is_open(Pins));
+    }
+
+    #[test]
+    fn toggle_expands_a_collapsed_lane_instead_of_closing_it() {
+        let mut l = lanes(&[Pins]);
+        l.collapse(Pins);
+        l.toggle(Pins, 1600.0);
+        assert_eq!(shown(&l, 1600.0), vec![(Pins, false)]);
+    }
+
+    #[test]
+    fn toggle_expands_an_auto_collapsed_lane() {
+        let mut l = lanes(&[Threads, Pins]);
+        // Room for the chat and one lane: the older one (threads) is a strip.
+        let w = MIN_CHAT + Pins.width() + STRIP;
+        assert_eq!(shown(&l, w), vec![(Threads, true), (Pins, false)]);
+        l.toggle(Threads, w);
+        assert!(l.is_open(Threads));
+        assert_eq!(shown(&l, w), vec![(Threads, false), (Pins, true)]);
+    }
+
+    #[test]
+    fn everything_fits_in_a_wide_window() {
+        let l = lanes(&[Threads, Pins, Members]);
+        assert_eq!(
+            shown(&l, 1600.0),
+            vec![(Threads, false), (Pins, false), (Members, false)]
+        );
+    }
+
+    #[test]
+    fn the_least_recently_used_lane_collapses_first() {
+        let l = lanes(&[Threads, Pins, Members]); // members used last
+        // Chat + threads + pins + members would need 420+340+320+232.
+        let w = 420.0 + 340.0 + 320.0 + 232.0 - 1.0;
+        assert_eq!(
+            shown(&l, w),
+            vec![(Threads, true), (Pins, false), (Members, false)]
+        );
+    }
+
+    #[test]
+    fn members_go_before_others_when_tied() {
+        let l = Lanes::default(); // members used = 0
+        let mut l = l;
+        l.open(Pins);
+        l.open(Threads);
+        let w = MIN_CHAT + Threads.width() + Pins.width() + STRIP;
+        // Members were never touched after the start: they are the oldest.
+        assert_eq!(
+            shown(&l, w),
+            vec![(Pins, false), (Threads, false), (Members, true)]
+        );
+    }
+
+    #[test]
+    fn manual_collapse_is_respected_and_never_re_expanded() {
+        let mut l = lanes(&[Threads, Pins]);
+        l.collapse(Threads);
+        assert_eq!(shown(&l, 3000.0), vec![(Threads, true), (Pins, false)]);
+        let p = l.layout(3000.0);
+        assert!(!p[0].auto);
+    }
+
+    #[test]
+    fn auto_collapsed_lanes_come_back_when_the_window_grows() {
+        let l = lanes(&[Threads, Pins]);
+        let narrow = MIN_CHAT + Pins.width() + STRIP;
+        let p = l.layout(narrow);
+        assert!(p[0].collapsed && p[0].auto);
+        assert_eq!(shown(&l, 1600.0), vec![(Threads, false), (Pins, false)]);
+    }
+
+    #[test]
+    fn a_manually_collapsed_lane_costs_only_a_strip() {
+        let mut l = lanes(&[Threads, Pins]);
+        l.collapse(Threads);
+        let w = MIN_CHAT + Pins.width() + STRIP;
+        assert_eq!(shown(&l, w), vec![(Threads, true), (Pins, false)]);
+        assert!(!l.layout(w)[0].auto);
+    }
+
+    #[test]
+    fn the_newest_lane_is_expanded_even_in_a_tiny_window() {
+        let l = lanes(&[Threads, Pins]);
+        assert_eq!(shown(&l, 300.0), vec![(Threads, true), (Pins, false)]);
+    }
+
+    #[test]
+    fn opening_in_a_full_window_collapses_the_oldest_other_lane() {
+        let mut l = lanes(&[Threads, Members]);
+        let w = MIN_CHAT + Threads.width() + Members.width();
+        assert_eq!(shown(&l, w), vec![(Threads, false), (Members, false)]);
+        l.open(Pins);
+        assert_eq!(
+            shown(&l, w),
+            vec![(Threads, true), (Pins, false), (Members, true)]
+        );
+    }
+
+    #[test]
+    fn collapse_of_a_closed_lane_does_nothing() {
+        let mut l = lanes(&[]);
+        l.collapse(Pins);
+        assert!(!l.is_open(Pins));
+    }
+
+    #[test]
+    fn memory_restores_what_was_left_in_a_channel() {
+        let a = ChannelId::new("a");
+        let b = ChannelId::new("b");
+        let mut m = Memory::default();
+        let mut in_a = lanes(&[Threads, Members]);
+        in_a.collapse(Threads);
+        m.remember(&a, &in_a);
+        assert_eq!(m.restore(&a, &Lanes::default()), in_a);
+        // A channel never seen: only the members, as they are now.
+        let mut now = lanes(&[Pins, Threads]);
+        now.close(Members);
+        assert!(m.restore(&b, &now).open_lanes().is_empty());
+        let mut now = lanes(&[Pins, Threads, Members]);
+        now.collapse(Members);
+        let r = m.restore(&b, &now);
+        assert_eq!(r.open_lanes(), vec![Members]);
+        assert_eq!(shown(&r, 3000.0), vec![(Members, true)]);
+    }
+
+    #[test]
+    fn memory_round_trips_through_json_and_survives_garbage() {
+        let a = ChannelId::new("a");
+        let mut m = Memory::default();
+        m.remember(&a, &lanes(&[Pins]));
+        let json = serde_json::to_string(&m).unwrap();
+        let back: Memory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, m);
+        assert!(serde_json::from_str::<Memory>("{}").unwrap() == Memory::default());
+    }
+}

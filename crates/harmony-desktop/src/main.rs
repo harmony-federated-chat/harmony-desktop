@@ -35,6 +35,7 @@ mod files;
 mod fonts;
 mod images;
 mod integrations;
+mod lanes;
 mod mdview;
 mod mock;
 mod mock_admin;
