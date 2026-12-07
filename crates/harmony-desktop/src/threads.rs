@@ -152,8 +152,8 @@ impl Threads {
         Some((channel, id.clone(), last))
     }
 
-    /// A message of a thread arrived (or was sent here). Returns the message to mark read, if
-    /// the thread is open and somebody else wrote it.
+    /// A message of a thread arrived (or was sent here). Returns the message to mark read on
+    /// the host, if the thread is open or it is our own (else the next list load shows it unread).
     pub fn on_message(&mut self, m: Message, me: &UserId) -> Option<Mark> {
         let id = m.thread.clone()?;
         let is_open = self.open.as_ref().is_some_and(|o| o.id == id);
@@ -174,7 +174,7 @@ impl Threads {
             info.last_read = Some(m.id.clone());
             info.mention_count = 0;
         }
-        (is_open && !mine).then_some((m.channel, id, m.id))
+        (is_open || mine).then_some((m.channel, id, m.id))
     }
 
     pub fn set_read(&mut self, id: &ThreadId, last_read: Option<MessageId>, mentions: u64) {
@@ -304,7 +304,16 @@ impl App {
             T::Sent(result) => match result {
                 Ok(m) => {
                     let me = chat.me.id.clone();
-                    chat.threads.on_message(m, &me);
+                    let mark = chat.threads.on_message(m, &me);
+                    return self.run_effects(
+                        mark.into_iter()
+                            .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
+                                channel,
+                                thread,
+                                up_to,
+                            })
+                            .collect(),
+                    );
                 }
                 Err(e) => self.toast(e.0),
             },
@@ -512,11 +521,15 @@ mod tests {
     }
 
     #[test]
-    fn my_own_message_is_not_unread() {
+    fn my_own_message_is_not_unread_and_the_host_is_told() {
         let mut set = Threads::default();
         set.set_list(&ch(), vec![info("a", 10)]);
         let me = UserId::new("u-me");
-        assert!(set.on_message(msg("m1", "a", "u-me", 50), &me).is_none());
+        // The host must learn it too, or the next list load shows it unread again.
+        assert_eq!(
+            set.on_message(msg("m1", "a", "u-me", 50), &me),
+            Some((ch(), ThreadId::new("a"), MessageId::new("m1")))
+        );
         assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
     }
 
