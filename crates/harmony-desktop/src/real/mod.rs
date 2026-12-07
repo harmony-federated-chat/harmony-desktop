@@ -638,6 +638,30 @@ impl Backend for RealBackend {
         })
     }
 
+    fn update_community(
+        &self,
+        community: CommunityId,
+        name: String,
+        description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .update_community(&community.0, Some(name.trim()), Some(description.trim()))
+                .await)?;
+            Ok(())
+        })
+    }
+
+    fn delete_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.delete_community(&community.0).await)?;
+            Ok(())
+        })
+    }
+
     fn report_message(
         &self,
         channel: ChannelId,

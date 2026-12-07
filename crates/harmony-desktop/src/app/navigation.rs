@@ -179,6 +179,22 @@ impl App {
                             chat.channel_menu = target;
                         }
                     }
+                    Ok("community-delete") => {
+                        if let Some(chat) = &self.chat
+                            && let Some(g) = chat.current_community().cloned()
+                            && let Some(d) = chat.detail(&g)
+                        {
+                            let name = d.community.name.clone();
+                            self.dialog = Some(Dialog::DeleteCommunity(
+                                g,
+                                name.clone(),
+                                Form {
+                                    a: name,
+                                    ..Form::default()
+                                },
+                            ));
+                        }
+                    }
                     Ok("channel-perms") => {
                         // A private channel for the lock, and its dialog on top.
                         if let Some(chat) = &self.chat

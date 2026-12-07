@@ -282,11 +282,15 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             let mut col = column![text("Community settings").size(20).font(SERIF)];
             if manage {
                 col = col
+                    .push(text("Name").font(BOLD))
+                    .push(input("Community name", &f.b, 1, true))
+                    .push(text("Description").font(BOLD))
+                    .push(input("What is this community about?", &f.c, 2, false))
                     .push(text("Icon").font(BOLD))
                     .push(muted("PNG, JPEG or WebP, up to 2 MB."))
                     .extend(picture_chooser(f, "/path/to/icon.png", accent))
                     .extend(err(f).map(Element::from))
-                    .push(buttons("Set icon", f.busy))
+                    .push(buttons("Save", f.busy))
                     .push(
                         button(text("Change the banner...").size(13))
                             .padding([6, 12])
@@ -309,6 +313,20 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     )))
                     .style(theme::secondary),
             );
+            if chat.detail(g).is_some_and(|d| d.perms.owner) {
+                col = col
+                    .push(text("Danger zone").font(BOLD).color(theme::t().danger))
+                    .push(
+                        button(text("Delete community...").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::DeleteCommunity(
+                                g.clone(),
+                                name.to_owned(),
+                                Form::default(),
+                            )))
+                            .style(theme::danger),
+                    );
+            }
             if !manage {
                 col = col.push(row![
                     space::horizontal(),
@@ -319,6 +337,38 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 ]);
             }
             modal(col.spacing(12).into())
+        }
+        Dialog::DeleteCommunity(_, name, f) => {
+            let matches = f.a == *name;
+            let delete = button(text(if f.busy { "Working..." } else { "Delete" }).font(SEMI))
+                .padding([8, 18])
+                .style(theme::danger)
+                .on_press_maybe((matches && !f.busy).then_some(Msg::DialogSubmit));
+            modal(
+                column![
+                    text(format!("Delete {name}?")).size(20).font(SERIF),
+                    muted(
+                        "This can't be undone. All messages, channels and members of the \
+                         community go with it."
+                    ),
+                    muted(format!("Type \"{name}\" to confirm.")),
+                    input(name, &f.a, 0, true),
+                ]
+                .extend(err(f).map(Element::from))
+                .push(
+                    row![
+                        space::horizontal(),
+                        button(text("Cancel"))
+                            .padding([8, 14])
+                            .on_press(Msg::CloseDialog)
+                            .style(theme::flat(false, 8.0)),
+                        delete
+                    ]
+                    .spacing(8),
+                )
+                .spacing(14)
+                .into(),
+            )
         }
         Dialog::Report { reason, form, .. } => {
             let mut choices = Column::new().spacing(4);

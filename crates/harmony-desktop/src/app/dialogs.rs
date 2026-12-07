@@ -16,6 +16,13 @@ use crate::state::Effect;
 use super::profile::bio_text;
 use super::*;
 
+/// Whether the name and description typed in the community settings are what the community has.
+fn details_unchanged(chat: &Chat, g: &CommunityId, name: &str, description: &str) -> bool {
+    chat.detail(g).is_none_or(|d| {
+        d.community.name == name.trim() && d.community.description == description.trim()
+    })
+}
+
 impl App {
     pub(super) fn dialog_submit(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
@@ -153,9 +160,35 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
             }
+            Some(Dialog::DeleteCommunity(g, name, f)) if !f.busy => {
+                if f.a != *name {
+                    f.error = Some("Type the community's name exactly to delete it.".into());
+                    return Task::none();
+                }
+                f.busy = true;
+                let (g, name) = (g.clone(), name.clone());
+                self.call(
+                    {
+                        let g = g.clone();
+                        move |b| Box::pin(async move { b.delete_community(g).await })
+                    },
+                    move |r| {
+                        Msg::DialogDone(
+                            r.map(|()| DialogOk::CommunityDeleted(g.clone(), name.clone())),
+                        )
+                    },
+                )
+            }
+            Some(Dialog::CommunitySettings(g, f))
+                if !f.busy && f.a.trim().is_empty() && details_unchanged(chat, g, &f.b, &f.c) =>
+            {
+                f.error = Some(
+                    "Nothing to save: change the name or description, or choose a picture.".into(),
+                );
+                Task::none()
+            }
             Some(
                 Dialog::Avatar(f)
-                | Dialog::CommunitySettings(_, f)
                 | Dialog::Banner(f)
                 | Dialog::PersonaPicture(_, _, f)
                 | Dialog::CommunityBanner(_, f),
@@ -207,14 +240,23 @@ impl App {
             }
             Some(Dialog::CommunitySettings(g, f)) if !f.busy => {
                 f.busy = true;
-                let (g, path) = (g.clone(), PathBuf::from(f.a.trim()));
+                let g = g.clone();
+                let icon = (!f.a.trim().is_empty()).then(|| PathBuf::from(f.a.trim()));
+                let details =
+                    (!details_unchanged(chat, &g, &f.b, &f.c)).then(|| (f.b.clone(), f.c.clone()));
                 self.call(
-                    move |b| Box::pin(async move { b.set_community_icon(g, path).await }),
-                    |r| {
-                        Msg::DialogDone(
-                            r.map(|()| DialogOk::Note("Community icon changed.".into())),
-                        )
+                    move |b| {
+                        Box::pin(async move {
+                            if let Some((name, description)) = details {
+                                b.update_community(g.clone(), name, description).await?;
+                            }
+                            if let Some(path) = icon {
+                                b.set_community_icon(g, path).await?;
+                            }
+                            Ok(())
+                        })
                     },
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Community saved.".into()))),
                 )
             }
             Some(Dialog::Report {
@@ -330,6 +372,16 @@ impl App {
                 }
                 Task::none()
             }
+            Ok(DialogOk::CommunityDeleted(g, name)) => {
+                self.dialog = None;
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                // The folders lose it too, so the layout is saved again.
+                let fx = chat.delete_community(&g);
+                self.toast_as(crate::theme::ToastKind::Success, format!("Deleted {name}."));
+                Task::batch([self.after_navigation(fx), self.save_rail()])
+            }
             Ok(DialogOk::Code(code)) => {
                 if let Some(Dialog::Recovery(shown, _) | Dialog::NewPersona(shown, _)) =
                     &mut self.dialog
@@ -353,6 +405,7 @@ impl App {
                         | Dialog::NewCategory(_, f)
                         | Dialog::RenameChannel(_, _, f)
                         | Dialog::DeleteChannel { form: f, .. }
+                        | Dialog::DeleteCommunity(_, _, f)
                         | Dialog::Avatar(f)
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
@@ -369,6 +422,11 @@ impl App {
                     ) => {
                         f.busy = false;
                         f.error = Some(e.0);
+                    }
+                    // The invite could not be made (e.g. no permission): don't wait forever.
+                    Some(Dialog::Invite(_, None)) => {
+                        self.dialog = None;
+                        self.toast(e.0);
                     }
                     _ => self.toast(e.0),
                 }
@@ -485,14 +543,13 @@ impl App {
                     | Dialog::CommunitySettings(_, f)
                     | Dialog::Bio(f)
                     | Dialog::EditPersona(_, f)
+                    | Dialog::DeleteCommunity(_, _, f)
                     | Dialog::Report { form: f, .. },
-                ) => {
-                    if field == 0 {
-                        f.a = value;
-                    } else {
-                        f.b = value;
-                    }
-                }
+                ) => match field {
+                    0 => f.a = value,
+                    1 => f.b = value,
+                    _ => f.c = value,
+                },
                 _ => {}
             },
             Msg::SwitcherQuery(q) => {
@@ -543,5 +600,28 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod invite_error_tests {
+    use super::*;
+    use crate::backend::{BackendError, CommunityId};
+    use crate::mock::MockBackend;
+
+    #[test]
+    fn a_refused_invite_closes_the_dialog_and_says_why() {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.dialog = Some(Dialog::Invite(CommunityId::new("g"), None));
+        let _ = app.update(Msg::DialogDone(Err(BackendError("Not allowed.".into()))));
+        assert!(app.dialog.is_none(), "no endless Creating...");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(t, ..)| t == "Not allowed.")
+        );
     }
 }

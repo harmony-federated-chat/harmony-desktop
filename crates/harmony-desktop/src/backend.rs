@@ -118,6 +118,8 @@ pub struct Community {
     pub icon: Option<String>,
     /// The id of the banner shown above the channel list, if there is one.
     pub banner: Option<String>,
+    /// What the community is about; empty if nobody wrote anything.
+    pub description: String,
 }
 
 /// A folder in the server rail: a name and colour (both optional) around some communities.
@@ -262,6 +264,10 @@ pub struct ModPerms {
     pub pin_messages: bool,
     /// May mention `@everyone` and roles that are not mentionable (`MENTION_EVERYONE`).
     pub mention_everyone: bool,
+    /// Owns the community: the only one who may delete it.
+    pub owner: bool,
+    /// May create invites (`CREATE_INVITE`).
+    pub create_invite: bool,
 }
 
 impl ModPerms {
@@ -288,6 +294,8 @@ impl ModPerms {
             manage_expressions: true,
             pin_messages: true,
             mention_everyone: true,
+            create_invite: true,
+            owner: false,
         }
     }
 }
@@ -1062,7 +1070,7 @@ pub enum Event {
     /// A message already shown changed as a whole, for example because it was waiting for
     /// keys and can be read now.
     MessageReplaced(Message),
-    /// This account is no longer in the community (left, kicked, banned or deleted).
+    /// This account is no longer in the community (left, kicked or banned).
     CommunityRemoved(CommunityId),
     /// The connection came back, or a new one is up: messages may have been missed, so the
     /// channels in view should be listed again.
@@ -1099,6 +1107,11 @@ pub enum Event {
     OwnVerificationCode(String),
     /// Whether this device may read changed (approved, or another device started fresh).
     ApprovalChanged(Approval),
+    /// A community was deleted by its owner (this account is not in it any more).
+    CommunityDeleted {
+        community: CommunityId,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1147,6 +1160,19 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Uses the image at `path` as the community's icon.
     fn set_community_icon(&self, _community: CommunityId, _path: PathBuf) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Changes the name and description of a community (needs `manage_community`).
+    fn update_community(
+        &self,
+        _community: CommunityId,
+        _name: String,
+        _description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a community with its channels, messages and members (owner only).
+    fn delete_community(&self, _community: CommunityId) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Reports a message to the community's moderators. `reason` is one of `spam`, `harassment`,
