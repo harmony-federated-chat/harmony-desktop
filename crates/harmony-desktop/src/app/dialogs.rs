@@ -182,7 +182,9 @@ impl App {
             Some(Dialog::CommunitySettings(g, f))
                 if !f.busy && f.a.trim().is_empty() && details_unchanged(chat, g, &f.b, &f.c) =>
             {
-                f.error = Some("Nothing to save: change the name or description, or choose a picture.".into());
+                f.error = Some(
+                    "Nothing to save: change the name or description, or choose a picture.".into(),
+                );
                 Task::none()
             }
             Some(
@@ -240,8 +242,8 @@ impl App {
                 f.busy = true;
                 let g = g.clone();
                 let icon = (!f.a.trim().is_empty()).then(|| PathBuf::from(f.a.trim()));
-                let details = (!details_unchanged(chat, &g, &f.b, &f.c))
-                    .then(|| (f.b.clone(), f.c.clone()));
+                let details =
+                    (!details_unchanged(chat, &g, &f.b, &f.c)).then(|| (f.b.clone(), f.c.clone()));
                 self.call(
                     move |b| {
                         Box::pin(async move {
@@ -254,9 +256,7 @@ impl App {
                             Ok(())
                         })
                     },
-                    |r| {
-                        Msg::DialogDone(r.map(|()| DialogOk::Note("Community saved.".into())))
-                    },
+                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Community saved.".into()))),
                 )
             }
             Some(Dialog::Report {
@@ -379,10 +379,7 @@ impl App {
                 };
                 // The folders lose it too, so the layout is saved again.
                 let fx = chat.delete_community(&g);
-                self.toast_as(
-                    crate::theme::ToastKind::Success,
-                    format!("Deleted {name}."),
-                );
+                self.toast_as(crate::theme::ToastKind::Success, format!("Deleted {name}."));
                 Task::batch([self.after_navigation(fx), self.save_rail()])
             }
             Ok(DialogOk::Code(code)) => {

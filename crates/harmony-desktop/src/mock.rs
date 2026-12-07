@@ -1912,9 +1912,9 @@ impl Backend for MockBackend {
                 }],
                 users: vec![me],
                 perms: ModPerms {
-                owner: true,
-                ..ModPerms::all()
-            },
+                    owner: true,
+                    ..ModPerms::all()
+                },
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
             };
@@ -1997,11 +1997,15 @@ impl Backend for MockBackend {
                 return err("Give the community a name.");
             }
             let mut s = self.lock();
-            let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) else {
+            let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            else {
                 return err("Community not found");
             };
             d.community.name = name;
-            d.community.description = description.trim().to_owned();
+            description.trim().clone_into(&mut d.community.description);
             Ok(())
         })
     }

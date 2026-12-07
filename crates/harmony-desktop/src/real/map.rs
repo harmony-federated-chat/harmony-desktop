@@ -356,7 +356,10 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         .fold(0, |a, b| a | b);
     let owner = view.community.owner == me.fid;
     if owner || bits & ADMINISTRATOR != 0 {
-        return ModPerms { owner, ..ModPerms::all() };
+        return ModPerms {
+            owner,
+            ..ModPerms::all()
+        };
     }
     let has = |bit: u64| bits & bit != 0;
     ModPerms {

@@ -963,7 +963,10 @@ fn a_renamed_community_shows_its_new_name_after_the_update_event() {
     c.set_detail(d);
     let shown = c.communities.iter().find(|x| x.id == "g1".into()).unwrap();
     assert_eq!(shown.name, "Renamed");
-    assert_eq!(c.detail(&"g1".into()).unwrap().community.description, "About us");
+    assert_eq!(
+        c.detail(&"g1".into()).unwrap().community.description,
+        "About us"
+    );
 }
 
 // ---- catching up ----
