@@ -26,6 +26,12 @@ pub enum LaneMsg {
     DragEnd,
     /// A double-click on the edge.
     ResetWidth(Lane),
+    /// The "+" at the end of the lane row: show or hide its menu.
+    AddMenu,
+    /// A click outside the menu.
+    AddClose,
+    /// A pick in the menu: open that lane.
+    Add(Lane),
 }
 
 impl App {
@@ -69,6 +75,19 @@ impl App {
             LaneMsg::Expand(l) => self.lanes.open(*l),
             LaneMsg::Close(Lane::Threads) | LaneMsg::Crumb => self.close_thread_lane(),
             LaneMsg::Close(l) => self.lanes.close(*l),
+            LaneMsg::AddMenu => self.lane_menu = !self.lane_menu,
+            LaneMsg::AddClose => self.lane_menu = false,
+            LaneMsg::Add(l) => {
+                self.lane_menu = false;
+                return match l {
+                    Lane::Pins => self.update_expr(crate::expressions::ExprMsg::TogglePins),
+                    Lane::Threads => self.update_thread(crate::threads::ThreadMsg::ToggleList),
+                    Lane::Members => {
+                        self.lanes.open(Lane::Members);
+                        Task::none()
+                    }
+                };
+            }
             LaneMsg::DragStart(l) => {
                 let at = crate::pointer::position().x;
                 self.lane_drag = Some(LaneDrag::press(*l, at, self.lanes.width(*l)));
@@ -117,6 +136,7 @@ impl App {
             }
             self.lanes = self.lane_memory.restore(&cur, &self.lanes);
             self.lanes_at = Some(cur.clone());
+            self.lane_menu = false;
         }
         let forum = chat.kind_of(&cur) == crate::backend::ChannelKind::Forum;
         self.lanes.settle(forum, chat.threads.open.is_some());
@@ -166,7 +186,47 @@ mod tests {
     }
 
     #[test]
-    fn the_header_buttons_toggle_their_lanes_independently() {
+    fn the_plus_menu_opens_picks_and_closes() {
+        let mut app = app();
+        assert!(!app.lane_menu);
+        let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+        assert!(app.lane_menu);
+        let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+        assert!(!app.lane_menu);
+        let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+        let _ = app.update(Msg::Escape);
+        assert!(!app.lane_menu);
+        let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+        let _ = app.update(Msg::Lane(LaneMsg::AddClose));
+        assert!(!app.lane_menu);
+    }
+
+    #[test]
+    fn picking_from_the_plus_menu_opens_that_lane_and_closes_the_menu() {
+        let mut app = app();
+        for lane in [Lane::Pins, Lane::Members] {
+            app.lanes.close(lane);
+        }
+        for lane in [Lane::Pins, Lane::Members] {
+            let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+            let _ = app.update(Msg::Lane(LaneMsg::Add(lane)));
+            assert!(open(&app, lane) && !app.lane_menu);
+        }
+        // Threads in a text channel (the DM of the fixture only offers Pins).
+        let _ = app.update(Msg::Lane(LaneMsg::Add(Lane::Threads)));
+        assert!(open(&app, Lane::Threads));
+    }
+
+    #[test]
+    fn the_lane_menu_closes_when_the_channel_changes() {
+        let mut app = app();
+        let _ = app.update(Msg::Lane(LaneMsg::AddMenu));
+        let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        assert!(!app.lane_menu);
+    }
+
+    #[test]
+    fn the_lanes_toggle_independently() {
         let mut app = app();
         assert!(open(&app, Lane::Members));
         let _ = app.update(Msg::ToggleMembers);

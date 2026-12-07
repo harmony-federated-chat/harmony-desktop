@@ -94,29 +94,6 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     if let Nav::Dm(c) = &chat.nav {
         head = head.push(crate::view_receipts::dm_button(chat, c));
     }
-    head = head.push(crate::view_expressions::header_button(app, chat, channel));
-    if !is_dm && chat.kind_of(channel) != crate::backend::ChannelKind::Forum {
-        head = head.push(crate::view_threads::header_button(app, chat, channel));
-    }
-    if !is_dm {
-        // A lane folded to a strip is not "shown": the button offers to show it.
-        let members_shown = app
-            .lanes
-            .is_shown(crate::lanes::Lane::Members, App::lane_room());
-        head = head.push(
-            button(
-                text(if members_shown {
-                    "Hide members"
-                } else {
-                    "Show members"
-                })
-                .size(12),
-            )
-            .padding([5, 10])
-            .on_press(Msg::ToggleMembers)
-            .style(theme::flat(members_shown, 6.0)),
-        );
-    }
     let header = container(head)
         .padding([10, 16])
         .width(Length::Fill)
@@ -164,7 +141,9 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     for lane in crate::view_lanes::lanes(app, chat, channel, is_dm) {
         body = body.push(lane);
     }
-    column![header, rule::horizontal(1), body.height(Length::Fill)]
+    let ctx = crate::view_lanes::ctx(chat, channel, is_dm);
+    let body = crate::view_lanes::with_add(app, chat, channel, ctx, body.height(Length::Fill));
+    column![header, rule::horizontal(1), body]
         .width(Length::Fill)
         .into()
 }

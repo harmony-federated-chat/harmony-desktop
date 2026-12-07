@@ -41,7 +41,7 @@ fn reply_count(t: &ThreadInfo) -> u64 {
     }
 }
 
-fn dot<'a>() -> El<'a> {
+pub fn dot<'a>() -> El<'a> {
     container(space::horizontal())
         .width(8)
         .height(8)
@@ -53,27 +53,6 @@ fn dot<'a>() -> El<'a> {
             },
             ..container::Style::default()
         })
-        .into()
-}
-
-/// The "Threads" button of the channel header, with a dot when a thread has news.
-pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> {
-    let open = app
-        .lanes
-        .is_shown(crate::lanes::Lane::Threads, App::lane_room());
-    let mut r = row![
-        text("\u{1F9F5}").font(EMOJI).size(12),
-        text("Threads").size(12)
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-    if chat.threads.unread_in(channel) > 0 {
-        r = r.push(dot());
-    }
-    button(r)
-        .padding([5, 10])
-        .on_press(msg(T::ToggleList))
-        .style(theme::flat(open, 6.0))
         .into()
 }
 

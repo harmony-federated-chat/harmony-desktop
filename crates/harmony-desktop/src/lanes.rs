@@ -94,8 +94,10 @@ impl LaneDrag {
 
 /// The width of a collapsed lane.
 pub const STRIP: f32 = 36.0;
-/// What the server rail and the channel list take of the window's width.
-pub const CHROME: f32 = 316.0;
+/// The width of the column with the "+" at the end of the lane row.
+pub const ADD_W: f32 = 30.0;
+/// What the server rail, the channel list and the "+" column take of the window's width.
+pub const CHROME: f32 = 316.0 + ADD_W;
 
 /// The width the lanes and the chat share, in a window `window` wide.
 pub fn room(window: f32) -> f32 {
@@ -103,6 +105,35 @@ pub fn room(window: f32) -> f32 {
 }
 /// The chat never gets narrower than this because of lanes.
 pub const MIN_CHAT: f32 = 420.0;
+
+/// What kind of conversation the lanes sit beside: it decides which lanes can be added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ctx {
+    Text,
+    /// A forum: its posts are the list; only an open post has a thread lane.
+    Forum,
+    Dm,
+}
+
+/// The lanes the "+" menu lists, in menu order: those not open (a folded lane is open).
+/// Empty means the "+" is hidden.
+pub fn addable(lanes: &Lanes, ctx: Ctx) -> Vec<Lane> {
+    let offered: &[Lane] = match ctx {
+        Ctx::Text => &[Lane::Pins, Lane::Threads, Lane::Members],
+        Ctx::Forum => &[Lane::Pins, Lane::Members],
+        Ctx::Dm => &[Lane::Pins],
+    };
+    offered
+        .iter()
+        .copied()
+        .filter(|l| !lanes.is_open(*l))
+        .collect()
+}
+
+/// Whether the "+" shows the dot: a thread has news and its lane is not open to show it.
+pub fn plus_dot(lanes: &Lanes, ctx: Ctx, unread_threads: usize) -> bool {
+    unread_threads > 0 && addable(lanes, ctx).contains(&Lane::Threads)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Slot {
@@ -339,6 +370,36 @@ mod tests {
     }
     fn shown(l: &Lanes, w: f32) -> Vec<(Lane, bool)> {
         l.layout(w).iter().map(|p| (p.lane, p.collapsed)).collect()
+    }
+
+    #[test]
+    fn the_plus_menu_lists_the_closed_lanes_of_the_channel_kind() {
+        use Ctx::*;
+        assert_eq!(addable(&lanes(&[]), Text), vec![Pins, Threads, Members]);
+        assert_eq!(addable(&lanes(&[Threads]), Text), vec![Pins, Members]);
+        assert_eq!(addable(&lanes(&[Pins, Members]), Text), vec![Threads]);
+        // A collapsed lane is open: it has its strip.
+        let mut l = lanes(&[Pins]);
+        l.collapse(Pins);
+        assert_eq!(addable(&l, Text), vec![Threads, Members]);
+        assert_eq!(addable(&lanes(&[]), Forum), vec![Pins, Members]);
+        assert_eq!(addable(&lanes(&[]), Dm), vec![Pins]);
+    }
+
+    #[test]
+    fn with_every_lane_open_the_plus_is_hidden() {
+        assert!(addable(&lanes(&[Pins, Threads, Members]), Ctx::Text).is_empty());
+        assert!(addable(&lanes(&[Pins]), Ctx::Dm).is_empty());
+        assert!(addable(&lanes(&[Pins, Members]), Ctx::Forum).is_empty());
+    }
+
+    #[test]
+    fn the_plus_carries_the_threads_dot_only_while_the_lane_is_closed() {
+        assert!(plus_dot(&lanes(&[]), Ctx::Text, 2));
+        assert!(!plus_dot(&lanes(&[]), Ctx::Text, 0));
+        assert!(!plus_dot(&lanes(&[Threads]), Ctx::Text, 2));
+        assert!(!plus_dot(&lanes(&[]), Ctx::Forum, 2));
+        assert!(!plus_dot(&lanes(&[]), Ctx::Dm, 2));
     }
 
     #[test]
