@@ -96,6 +96,9 @@ pub struct LaneDrag {
     pub last: f32,
     /// The drag started on a collapsed lane's strip; it unfolds once pulled [`UNFOLD_PULL`] left.
     pub folded: bool,
+    /// Where the lane row ends (the lane's right edge plus everything right of it at the press).
+    /// It stays put while lanes fold and unfold, so the width is measured from it.
+    end: f32,
 }
 
 /// How far a strip's edge must be pulled left before the lane unfolds (less is a click).
@@ -109,16 +112,13 @@ impl LaneDrag {
             start: width,
             last: width,
             folded: false,
+            end: x + width,
         }
     }
 
     /// The width with the pointer at `x` (the lane grows as the edge moves left), not yet clamped.
     pub fn width_at(&self, x: f32) -> f32 {
         self.start + self.origin - x
-    }
-
-    pub fn moved(&mut self, x: f32) {
-        self.last = self.width_at(x);
     }
 }
 
@@ -254,14 +254,29 @@ impl Lanes {
 
     /// A press on a lane's left edge, open or collapsed.
     pub fn press(&self, lane: Lane, x: f32, room: f32) -> LaneDrag {
-        if self.is_shown(lane, room) {
-            LaneDrag::press(lane, x, self.width(lane))
-        } else {
-            LaneDrag {
-                folded: true,
-                ..LaneDrag::press(lane, x, STRIP)
-            }
+        let shown = self.is_shown(lane, room);
+        let width = if shown { self.width(lane) } else { STRIP };
+        LaneDrag {
+            folded: !shown,
+            end: x + width + self.after(lane, room),
+            ..LaneDrag::press(lane, x, width)
         }
+    }
+
+    /// How wide the lanes right of `lane` are, as laid out in `room`.
+    fn after(&self, lane: Lane, room: f32) -> f32 {
+        self.layout(room)
+            .iter()
+            .skip_while(|p| p.lane != lane)
+            .skip(1)
+            .map(|p| {
+                if p.collapsed {
+                    STRIP
+                } else {
+                    self.width(p.lane)
+                }
+            })
+            .sum()
     }
 
     /// The pointer moved to `x` during the drag `d`: unfold a collapsed lane once pulled far
@@ -274,8 +289,9 @@ impl Lanes {
             d.folded = false;
             self.open(d.lane);
         }
-        d.moved(x);
-        d.last = self.resize(d.lane, d.last, room);
+        // Lanes right of this one may fold or unfold as it grows: measure from the row's end.
+        let want = d.end - self.after(d.lane, room) - x;
+        d.last = self.resize(d.lane, want, room);
     }
 
     pub fn reset_width(&mut self, lane: Lane) {
@@ -881,16 +897,30 @@ mod tests {
     }
 
     #[test]
+    fn unfolding_by_drag_keeps_the_edge_under_the_pointer_when_a_neighbour_folds() {
+        // Room for one of Threads and Members: Members (newest) is open, Threads auto-folded.
+        let r = MIN_CHAT + 400.0;
+        let mut l = lanes(&[Threads, Members]);
+        assert!(!l.is_shown(Threads, r) && l.is_shown(Members, r));
+        // The strip's left edge is at 1000; the row ends at 1000 + strip + members.
+        let mut d = l.press(Threads, 1000.0, r);
+        l.drag(&mut d, 900.0, r);
+        // Threads unfolds and Members folds to a strip; the edge stays at the pointer (900).
+        assert!(l.is_shown(Threads, r) && !l.is_shown(Members, r));
+        let end = 1000.0 + STRIP + 220.0;
+        assert_eq!(end - STRIP - l.width(Threads), 900.0);
+        // Further moves keep following the pointer.
+        l.drag(&mut d, 880.0, r);
+        assert_eq!(end - STRIP - l.width(Threads), 880.0);
+    }
+
+    #[test]
     fn dragging_the_left_edge_left_widens_the_lane() {
-        let mut d = LaneDrag::press(Pins, 800.0, 300.0);
+        let d = LaneDrag::press(Pins, 800.0, 300.0);
         assert_eq!(d.lane, Pins);
         assert_eq!(d.width_at(800.0), 300.0);
         assert_eq!(d.width_at(700.0), 400.0);
         assert_eq!(d.width_at(850.0), 250.0);
-        d.moved(700.0);
-        assert_eq!(d.last, 400.0);
-        // Cancelling keeps the last width.
-        assert_eq!(d.last, d.width_at(700.0));
     }
 
     #[test]
