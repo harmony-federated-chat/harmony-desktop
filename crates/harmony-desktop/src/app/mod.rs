@@ -80,6 +80,7 @@ pub enum DialogOk {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum Msg {
     // startup, sign-in and sign-out
     LoginChecked(Res<LoginStatus>),

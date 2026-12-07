@@ -1063,6 +1063,7 @@ pub struct SignInRequest {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum LoginStatus {
     SignedOut,
     SignedIn(User),

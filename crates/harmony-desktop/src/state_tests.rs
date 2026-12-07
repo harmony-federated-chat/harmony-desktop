@@ -19,7 +19,7 @@ fn user(id: &str) -> User {
         name: id.to_owned(),
         handle: format!("{id}@example.org"),
         presence: Presence::Online,
-        status: Default::default(),
+        status: crate::status::UserStatus::default(),
         avatar: None,
         bot: false,
         persona: None,

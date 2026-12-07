@@ -523,7 +523,7 @@ pub fn dm_request(r: &sdk::DmRequest) -> crate::backend::DmRequestInfo {
                 .unwrap_or_else(|| local_part(&r.from).to_owned()),
             handle: r.from.clone(),
             presence: Presence::Offline,
-            status: Default::default(),
+            status: crate::status::UserStatus::default(),
             avatar: None,
             bot: false,
             persona: None,

@@ -179,12 +179,12 @@ impl StatusForm {
     pub fn from_status(s: &UserStatus) -> Self {
         let mut f = Self::default();
         if let Some(c) = &s.custom {
-            f.emoji = c.emoji.clone();
-            f.text = c.text.clone();
+            f.emoji.clone_from(&c.emoji);
+            f.text.clone_from(&c.text);
         }
         if let Some(a) = &s.activity {
             f.kind = Some(a.kind);
-            f.activity_text = a.text.clone();
+            f.activity_text.clone_from(&a.text);
         }
         f
     }

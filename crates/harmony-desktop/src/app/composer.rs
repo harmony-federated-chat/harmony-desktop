@@ -295,7 +295,7 @@ mod markdown_tests {
             name: "Me".into(),
             handle: "me@harmony.example".into(),
             presence: crate::backend::Presence::Online,
-            status: Default::default(),
+            status: crate::status::UserStatus::default(),
             avatar: None,
             bot: false,
             persona: None,

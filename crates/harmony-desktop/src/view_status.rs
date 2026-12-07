@@ -13,7 +13,7 @@ use iced::{Alignment, Length};
 use crate::app::{App, Msg};
 use crate::expressions::{Pick, search_emoji};
 use crate::state::Chat;
-use crate::status::{ActivityKind, Expiry, StatusForm, StatusMsg as S};
+use crate::status::{ActivityKind, Expiry, StatusEmoji, StatusForm, StatusMsg as S};
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
@@ -31,7 +31,7 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
     let emoji_label = f
         .emoji
         .as_ref()
-        .map_or_else(|| "🙂".to_owned(), |e| e.glyph());
+        .map_or_else(|| "🙂".to_owned(), StatusEmoji::glyph);
     let mut col = Column::new()
         .spacing(14)
         .push(text("Set status").size(20).font(SERIF))
