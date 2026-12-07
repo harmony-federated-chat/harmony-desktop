@@ -154,6 +154,7 @@ pub fn community(c: &sdk::Community) -> Community {
         name: c.name.clone(),
         icon: c.icon.clone(),
         banner: c.banner.clone(),
+        description: c.description.clone().unwrap_or_default(),
     }
 }
 
@@ -353,8 +354,9 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         .filter(|r| r.id == view.community.id || me.roles.contains(&r.id))
         .filter_map(|r| r.permissions.parse::<u64>().ok())
         .fold(0, |a, b| a | b);
-    if view.community.owner == me.fid || bits & ADMINISTRATOR != 0 {
-        return ModPerms::all();
+    let owner = view.community.owner == me.fid;
+    if owner || bits & ADMINISTRATOR != 0 {
+        return ModPerms { owner, ..ModPerms::all() };
     }
     let has = |bit: u64| bits & bit != 0;
     ModPerms {
@@ -370,6 +372,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         // Moderators who can delete messages may pin them too (spec §2.17).
         pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
         mention_everyone: has(MENTION_EVERYONE),
+        owner: false,
     }
 }
 
