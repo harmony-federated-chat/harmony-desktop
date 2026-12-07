@@ -504,7 +504,7 @@ impl Chat {
             dms: vec![],
             timelines: HashMap::new(),
             nav: Nav::Home,
-            history: Default::default(),
+            history: crate::navhistory::NavHistory::default(),
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             channel_menu: None,
