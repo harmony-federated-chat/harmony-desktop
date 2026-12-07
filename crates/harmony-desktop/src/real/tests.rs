@@ -1972,6 +1972,123 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
     );
 }
 
+/// A private channel (`@everyone` denied VIEW_CHANNEL, one role let in) is hidden from a member
+/// without the role and shown with it. The host also moves the member in and out of the
+/// channel's MLS group when this changes, so a channel never encrypts to someone who cannot see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_with_it() {
+    use crate::chanperms::{Kind, Overwrite, Patch};
+    const VIEW: u64 = 1;
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let insiders = alice
+        .backend
+        .create_role(club.id.clone(), "Insiders".into())
+        .await
+        .unwrap();
+    let secret = alice
+        .backend
+        .create_channel(club.id.clone(), None, "secret".into(), String::new())
+        .await
+        .unwrap();
+    let sees = |d: &CommunityDetail| {
+        d.categories
+            .iter()
+            .flat_map(|c| &c.channels)
+            .any(|c| c.id == secret.id)
+    };
+    let private = |d: &CommunityDetail| {
+        d.categories
+            .iter()
+            .flat_map(|c| &c.channels)
+            .find(|c| c.id == secret.id)
+            .is_some_and(|c| c.private)
+    };
+    assert!(sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+
+    // Private, with the role let in.
+    let perms = alice
+        .backend
+        .channel_perms(club.id.clone(), secret.id.0.clone())
+        .await
+        .unwrap();
+    assert!(perms.overwrites.is_empty() && !perms.has_parent);
+    let ow = |kind, id: &str, allow, deny| Overwrite {
+        kind,
+        id: id.into(),
+        allow,
+        deny,
+    };
+    let list = vec![
+        ow(Kind::Role, &club.id.0, 0, VIEW),
+        ow(Kind::Role, &insiders.0, VIEW, 0),
+    ];
+    alice
+        .backend
+        .set_channel_perms(
+            secret.id.0.clone(),
+            Patch {
+                overwrites: Some(list.clone()),
+                inherit: None,
+            },
+        )
+        .await
+        .unwrap();
+    let back = alice
+        .backend
+        .channel_perms(club.id.clone(), secret.id.0.clone())
+        .await
+        .unwrap();
+    assert_eq!(back.overwrites.len(), 2);
+    assert!(back.overwrites.contains(&list[0]) && back.overwrites.contains(&list[1]));
+    let owner = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(sees(&owner) && private(&owner), "the owner sees the lock");
+    assert!(!sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+
+    // With the role he sees it, without it he does not.
+    let bob_user = UserId::new(&bob_fid);
+    alice
+        .backend
+        .set_member_roles(club.id.clone(), bob_user.clone(), vec![insiders.clone()])
+        .await
+        .unwrap();
+    assert!(sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+    alice
+        .backend
+        .set_member_roles(club.id.clone(), bob_user, vec![])
+        .await
+        .unwrap();
+    assert!(!sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+
+    // Public again.
+    alice
+        .backend
+        .set_channel_perms(
+            secret.id.0.clone(),
+            Patch {
+                overwrites: Some(vec![]),
+                inherit: None,
+            },
+        )
+        .await
+        .unwrap();
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(sees(&seen) && !private(&seen));
+}
+
 /// The page around a message comes from the server's `around` query, with the flags for older
 /// and newer history; a message that does not exist is not in its page.
 #[tokio::test(flavor = "multi_thread")]

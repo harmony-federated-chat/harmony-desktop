@@ -26,6 +26,7 @@ mod approval;
 mod automation;
 mod backend;
 mod chanlayout;
+mod chanperms;
 mod compose_keys;
 mod emoji_data;
 mod emoji_usage;
