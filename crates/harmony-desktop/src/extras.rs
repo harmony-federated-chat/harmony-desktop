@@ -134,6 +134,8 @@ pub enum ExtraMsg {
     Pick(u32),
     Picked(u32, Result<crate::picker::Picked, crate::picker::PickError>),
     Uploaded(u32, Res<Attachment>),
+    /// The first message of a draft lane went out: the lane shows the real conversation.
+    FirstSent(u32, Res<crate::backend::DmChannel>),
     RemoveFile(u32, usize),
     /// The lane's timeline scrolled: near the top, load older messages.
     Scrolled(u32, iced::widget::scrollable::Viewport),

@@ -84,7 +84,7 @@ impl App {
                     move |b| {
                         Box::pin(async move { b.send_first_message(to, content, persona).await })
                     },
-                    Msg::DmOpened,
+                    Msg::FirstMessageSent,
                 );
             }
         }

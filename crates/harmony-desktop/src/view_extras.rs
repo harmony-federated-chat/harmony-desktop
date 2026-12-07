@@ -221,13 +221,20 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     let Some(channel) = x.channel() else {
         return space().into();
     };
-    if chat
-        .dm(channel)
-        .is_some_and(|d| d.status != crate::backend::DmStatus::Open)
+    if let Some(d) = chat.dm(channel)
+        && d.status.locked()
     {
-        return container(muted("Start this conversation in the main chat."))
-            .padding([12, 12])
-            .into();
+        return container(
+            text(format!(
+                "Request sent. Waiting for {} to accept before you can send more.",
+                d.title()
+            ))
+            .size(13)
+            .color(theme::t().text_muted),
+        )
+        .padding([14, 16])
+        .width(Length::Fill)
+        .into();
     }
     if !chat.can_post_in(channel) {
         return crate::view_threads::composer_note();

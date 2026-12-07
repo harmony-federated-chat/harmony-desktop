@@ -338,7 +338,9 @@ impl App {
                 let hits = chat.switcher_results(query);
                 let target = hits.get(*selected).map(|h| h.target.clone());
                 self.dialog = None;
+                let beside = target.as_ref().is_some_and(|t| self.dm_beside(t));
                 match (target, &mut self.chat) {
+                    (Some(t), _) if beside => self.open_beside(t),
                     (Some(t), Some(chat)) => {
                         let fx = chat.navigate(&t);
                         self.after_navigation(fx)

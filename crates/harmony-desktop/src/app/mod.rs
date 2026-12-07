@@ -165,6 +165,8 @@ pub enum Msg {
     Jump(Nav),
     OpenDm(UserId),
     DmOpened(Res<DmChannel>),
+    /// The main composer's first message to someone new went out: the conversation replaces the draft.
+    FirstMessageSent(Res<DmChannel>),
     // direct messages: requests, personal invite links, privacy
     DmInvitesLoaded(Res<Vec<DmInvite>>),
     DmInviteNew,
@@ -936,6 +938,7 @@ impl App {
             | Msg::Jump(..)
             | Msg::OpenDm(..)
             | Msg::DmOpened(..)
+            | Msg::FirstMessageSent(..)
             | Msg::NavBack
             | Msg::NavForward => self.update_navigation(msg),
             Msg::DmInvitesLoaded(..)

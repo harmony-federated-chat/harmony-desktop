@@ -75,7 +75,21 @@ impl App {
         match msg {
             LaneMsg::Collapse(l) => self.lanes.collapse(*l),
             LaneMsg::Expand(l) => self.lanes.open(*l),
-            LaneMsg::Close(Lane::Threads) | LaneMsg::Crumb => self.close_thread_lane(),
+            LaneMsg::Close(Lane::Threads) => self.close_thread_lane(),
+            // The channel name of a thread: that channel's thread list (a forum lists its posts
+            // in the main area, so the lane just closes).
+            LaneMsg::Crumb => {
+                let forum = self.chat.as_ref().is_some_and(|c| {
+                    c.threads.open.as_ref().is_some_and(|o| {
+                        c.kind_of(&o.channel) == crate::backend::ChannelKind::Forum
+                    })
+                });
+                if forum {
+                    self.close_thread_lane();
+                } else {
+                    return self.update_thread(crate::threads::ThreadMsg::ShowList);
+                }
+            }
             LaneMsg::Close(Lane::Extra(id)) => self.close_extra(*id),
             LaneMsg::Close(l) => self.lanes.close(*l),
             LaneMsg::AddMenu => self.lane_menu = !self.lane_menu,
@@ -285,7 +299,8 @@ mod tests {
         assert!(app.chat.as_ref().unwrap().threads.open.is_none());
         let _ = app.update(T::Open(ChannelId::new("a"), ThreadId::new("t")).into());
         let _ = app.update(Msg::Lane(LaneMsg::Crumb));
-        assert!(!open(&app, Lane::Threads));
+        // The channel name shows the channel's thread list in the lane, it doesn't close it.
+        assert!(open(&app, Lane::Threads));
         assert!(app.chat.as_ref().unwrap().threads.open.is_none());
     }
 

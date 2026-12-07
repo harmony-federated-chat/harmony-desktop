@@ -241,6 +241,13 @@ impl App {
                         let dm = Nav::Dm(ChannelId::new("dm-ada"));
                         hook = Task::batch([hook, self.open_beside(random), self.open_beside(dm)]);
                     }
+                    // #general, then a DM with someone new from the profile card's route: it opens beside.
+                    Ok("dm-beside") => {
+                        let c = ChannelId::new(crate::mock_threads::GENERAL);
+                        hook = self.update(Msg::SelectChannel(CommunityId::new("g-hq"), c));
+                        hook =
+                            Task::batch([hook, self.update(Msg::OpenDm(UserId::new("u-farid")))]);
+                    }
                     // Only the open thread, with the "+" menu offering the rest.
                     Ok("lane-add") => {
                         let c = ChannelId::new(crate::mock_threads::GENERAL);
@@ -495,8 +502,8 @@ impl App {
                 if self.ctrl {
                     return self.open_beside(nav);
                 }
-                if self.jump_to_extra(&nav) {
-                    return Task::none();
+                if let Some(id) = self.extras.find(&nav) {
+                    return self.make_main(id);
                 }
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.visit(|chat| chat.select_channel(&g, &c));
@@ -508,8 +515,8 @@ impl App {
                 if self.ctrl {
                     return self.open_beside(nav);
                 }
-                if self.jump_to_extra(&nav) {
-                    return Task::none();
+                if let Some(id) = self.extras.find(&nav) {
+                    return self.make_main(id);
                 }
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.visit(|chat| chat.select_dm(&c));
@@ -650,6 +657,9 @@ impl App {
             Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
             Msg::Jump(target) => {
                 self.dialog = None;
+                if self.dm_beside(&target) {
+                    return self.open_beside(target);
+                }
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.visit(|chat| chat.navigate(&target));
                     return self.after_navigation(fx);
@@ -662,6 +672,18 @@ impl App {
                 return self.update(Msg::AskPersona(PersonaFor::OpenDm(vec![user])));
             }
             Msg::DmOpened(Ok(dm)) => {
+                if let Some(chat) = &mut self.chat {
+                    let id = dm.id.clone();
+                    chat.add_dm(dm);
+                    if self.dm_beside(&Nav::Dm(id.clone())) {
+                        return self.open_beside(Nav::Dm(id));
+                    }
+                    let chat = self.chat.as_mut().expect("chat");
+                    let fx = chat.visit(|chat| chat.select_dm(&id));
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::FirstMessageSent(Ok(dm)) => {
                 if let Some(chat) = &mut self.chat {
                     let id = dm.id.clone();
                     chat.add_dm(dm);
@@ -679,7 +701,9 @@ impl App {
                     return self.after_navigation(fx);
                 }
             }
-            Msg::DmOpened(Err(e)) | Msg::InviteJoined(Err(e)) => self.toast(e.0),
+            Msg::DmOpened(Err(e)) | Msg::FirstMessageSent(Err(e)) | Msg::InviteJoined(Err(e)) => {
+                self.toast(e.0);
+            }
             _ => {}
         }
         Task::none()

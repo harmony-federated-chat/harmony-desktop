@@ -85,15 +85,11 @@ impl App {
         dms.sort_by_key(|d| std::cmp::Reverse(d.last_activity));
         dms.into_iter().take(MAX).map(|d| d.id.clone()).collect()
     }
-
     /// A plain click on a conversation an extra lane already shows: unfold that lane, no copy.
-    pub(crate) fn jump_to_extra(&mut self, nav: &Nav) -> bool {
-        let Some(id) = self.extras.find(nav) else {
-            return false;
-        };
-        self.lanes.open(Lane::Extra(id));
-        self.flash_extra(id);
-        true
+    /// Whether opening `nav` means an extra lane: it is a DM and the main chat is a community channel.
+    pub(crate) fn dm_beside(&self, nav: &Nav) -> bool {
+        matches!(nav, Nav::Dm(_))
+            && matches!(self.chat.as_ref().map(|c| &c.nav), Some(Nav::Channel(..)))
     }
 
     /// Lights up the lane's border for a moment, so the eye finds the lane a click jumped to.
@@ -109,7 +105,7 @@ impl App {
 
     /// Swaps an extra lane with the main chat: the old main chat takes the lane's place, and the
     /// two drafts change places with the conversations.
-    fn make_main(&mut self, id: u32) -> Task<Msg> {
+    pub(crate) fn make_main(&mut self, id: u32) -> Task<Msg> {
         let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get(id)) else {
             return Task::none();
         };
@@ -258,6 +254,20 @@ impl App {
                 }
             }
             ExtraMsg::MakeMain(id) => return self.make_main(id),
+            ExtraMsg::FirstSent(id, Ok(dm)) => {
+                // The draft lane keeps its place, width and draft; it now shows the real DM.
+                let real = Nav::Dm(dm.id.clone());
+                if let Some(chat) = &mut self.chat {
+                    chat.add_dm(dm);
+                }
+                if self.extras.find(&real).is_some_and(|other| other != id) {
+                    // The conversation was open in another lane already: keep that one.
+                    self.close_extra(id);
+                } else if let Some(x) = self.extras.get_mut(id) {
+                    x.nav = real;
+                }
+            }
+            ExtraMsg::FirstSent(_, Err(e)) => self.toast(e.0),
             ExtraMsg::Send(id) => return self.send_extra(id),
             ExtraMsg::Pick(id) => {
                 let Some(x) = self.extras.get(id) else {
@@ -344,12 +354,38 @@ impl App {
         let Some(channel) = x.channel().cloned() else {
             return Task::none();
         };
-        // A draft or request DM starts in the main chat.
-        if chat
-            .dm(&channel)
-            .is_some_and(|d| d.status != crate::backend::DmStatus::Open)
-            || x.ui.uploading > 0
+        if let Some(dm) = chat.dm(&channel)
+            && dm.status != crate::backend::DmStatus::Open
         {
+            // A request waits for an answer; a draft starts as one with its first message.
+            if dm.status != crate::backend::DmStatus::Draft || x.ui.uploading > 0 {
+                return Task::none();
+            }
+            let content = chat
+                .resolve_mentions_in(&x.nav, x.ui.draft.text().trim())
+                .text;
+            if !x.ui.attachments.is_empty() {
+                self.toast_as(
+                    crate::theme::ToastKind::Warning,
+                    "No attachments until they accept your message.",
+                );
+                return Task::none();
+            }
+            let Some(to) = dm.participants.first().map(|u| u.id.clone()) else {
+                return Task::none();
+            };
+            let persona = dm.my_persona.clone();
+            if content.is_empty() {
+                return Task::none();
+            }
+            x.ui.draft = text_editor::Content::new();
+            x.ui.mention = None;
+            return self.call(
+                move |b| Box::pin(async move { b.send_first_message(to, content, persona).await }),
+                move |r| Msg::Extra(ExtraMsg::FirstSent(id, r)),
+            );
+        }
+        if x.ui.uploading > 0 {
             return Task::none();
         }
         if let Some(mid) = x.ui.editing.take() {
@@ -653,10 +689,20 @@ mod tests {
         // Opening it again, or clicking it, unfolds it: no second lane.
         let _ = app.update(Msg::OpenBeside(nav("b")));
         assert_eq!(app.lanes.extras(), vec![(id, false)]);
+        // Ctrl+click on it jumps to the lane too.
         let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(id))));
+        let _ = app.update(Msg::Ctrl(true));
         let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        let _ = app.update(Msg::Ctrl(false));
         assert_eq!(app.lanes.extras(), vec![(id, false)]);
         assert_eq!(main_of(&app), nav("a"));
+        // A plain click in the sidebar makes it the main chat, swapping with the main chat.
+        let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        assert_eq!(main_of(&app), nav("b"));
+        assert_eq!(extra_navs(&app), vec![nav("a")]);
+        let _ = app.update(Msg::SelectDm(ChannelId::new("a")));
+        assert_eq!(main_of(&app), nav("a"));
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
         // The main chat opened beside itself does nothing.
         let _ = app.update(Msg::OpenBeside(nav("a")));
         assert_eq!(app.lanes.extras().len(), 1);
@@ -977,5 +1023,150 @@ mod tests {
         assert_eq!(again.lanes.extras(), vec![(saved[0].id, true)]);
         assert!(again.pending_extras.is_empty());
         assert_eq!(again.lane_memory.extras.len(), 1);
+    }
+
+    /// The main chat is a community channel (the nav alone is enough for the lane rules).
+    fn channel_main(app: &mut App) -> Nav {
+        let n = Nav::Channel(crate::backend::CommunityId::new("g"), ChannelId::new("ch"));
+        app.chat.as_mut().unwrap().nav = n.clone();
+        n
+    }
+
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn a_dm_opened_from_a_channel_opens_beside_it_and_never_twice() {
+        let mut app = app();
+        let main = channel_main(&mut app);
+        let _ = app.update(Msg::DmOpened(Ok(dm("d"))));
+        assert_eq!(main_of(&app), main);
+        assert_eq!(extra_navs(&app), vec![nav("d")]);
+        let _ = app.update(Msg::DmOpened(Ok(dm("d"))));
+        assert_eq!(extra_navs(&app), vec![nav("d")]);
+    }
+
+    #[test]
+    fn a_dm_opened_on_the_dm_screen_becomes_the_main_chat() {
+        let mut app = app();
+        let _ = app.update(Msg::DmOpened(Ok(dm("d"))));
+        assert_eq!(main_of(&app), nav("d"));
+        assert!(extra_navs(&app).is_empty());
+    }
+
+    #[test]
+    fn jumping_to_a_dm_from_a_channel_opens_it_beside() {
+        let mut app = app();
+        let main = channel_main(&mut app);
+        let _ = app.update(Msg::Jump(nav("b")));
+        assert_eq!(main_of(&app), main);
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
+    }
+
+    #[test]
+    fn the_switcher_opens_a_dm_beside_a_channel() {
+        let mut app = app();
+        let main = channel_main(&mut app);
+        app.dialog = Some(Dialog::Switcher {
+            query: "b".into(),
+            selected: 0,
+        });
+        let hits = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .switcher_results("b")
+            .into_iter()
+            .map(|h| h.target)
+            .collect::<Vec<_>>();
+        assert_eq!(hits.first(), Some(&nav("b")), "{hits:?}");
+        let _ = app.update(Msg::DialogSubmit);
+        assert_eq!(main_of(&app), main);
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
+    }
+
+    /// A channel main with a draft DM (someone new) in a lane.
+    fn draft_lane() -> (App, u32, Nav) {
+        let mut app = app();
+        let main = channel_main(&mut app);
+        let backend = Arc::clone(&app.backend);
+        let draft = block(backend.open_dm(vec![UserId::new("u-farid")])).unwrap();
+        assert_eq!(draft.status, DmStatus::Draft);
+        let draft_nav = Nav::Dm(draft.id.clone());
+        let _ = app.update(Msg::DmOpened(Ok(draft)));
+        assert_eq!(extra_navs(&app), vec![draft_nav]);
+        let id = app.lanes.extras()[0].0;
+        (app, id, main)
+    }
+
+    #[test]
+    fn a_draft_lane_sends_its_first_message_and_then_shows_the_real_dm() {
+        let (mut app, id, main) = draft_lane();
+        type_in(&mut app, id, "hello farid");
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        assert!(
+            app.extras
+                .get(id)
+                .unwrap()
+                .ui
+                .draft
+                .text()
+                .trim()
+                .is_empty(),
+            "the message is on its way"
+        );
+        let backend = Arc::clone(&app.backend);
+        let real =
+            block(backend.send_first_message(UserId::new("u-farid"), "hello farid".into(), None))
+                .unwrap();
+        let real_nav = Nav::Dm(real.id.clone());
+        let _ = app.update(Msg::Extra(ExtraMsg::FirstSent(id, Ok(real))));
+        assert_eq!(extra_navs(&app), vec![real_nav]);
+        assert_eq!(app.lanes.extras().len(), 1, "the lane is kept");
+        assert_eq!(main_of(&app), main, "the main chat is untouched");
+        let chat = app.chat.as_ref().unwrap();
+        assert!(chat.dms.iter().all(|d| d.status != DmStatus::Draft));
+    }
+
+    #[test]
+    fn a_draft_lane_takes_no_attachments() {
+        let (mut app, id, _) = draft_lane();
+        type_in(&mut app, id, "hi");
+        app.extras
+            .get_mut(id)
+            .unwrap()
+            .ui
+            .attachments
+            .push(crate::backend::Attachment {
+                id: "f".into(),
+                name: "f.txt".into(),
+                size: 1,
+                mime: "text/plain".into(),
+            });
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        assert_eq!(app.extras.get(id).unwrap().ui.draft.text().trim(), "hi");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|t| t.0.contains("attachments"))
+        );
+    }
+
+    #[test]
+    fn the_main_composer_first_message_still_replaces_the_main_draft() {
+        let mut app = app();
+        let backend = Arc::clone(&app.backend);
+        let draft = block(backend.open_dm(vec![UserId::new("u-farid")])).unwrap();
+        let _ = app.update(Msg::DmOpened(Ok(draft)));
+        let real =
+            block(backend.send_first_message(UserId::new("u-farid"), "hi".into(), None)).unwrap();
+        let _ = app.update(Msg::FirstMessageSent(Ok(real.clone())));
+        assert_eq!(main_of(&app), Nav::Dm(real.id));
+        assert!(extra_navs(&app).is_empty());
     }
 }
