@@ -1899,3 +1899,106 @@ fn the_latest_page_ends_the_around_window() {
     assert!(!tl.has_newer);
     assert!(tl.highlighted(T0).is_none());
 }
+
+// ---- threads (harmony-chat §2.18) ----
+
+fn thread_info(id: &str, channel: &str) -> crate::backend::ThreadInfo {
+    crate::backend::ThreadInfo {
+        id: crate::backend::ThreadId::new(id),
+        channel: ChannelId::new(channel),
+        name: id.to_owned(),
+        owner: UserId::new("ada"),
+        origin: Some(MessageId::new("m1")),
+        archived: false,
+        locked: false,
+        auto_archive_minutes: 1440,
+        last_activity: T0,
+        last_message: None,
+        message_count: 0,
+        created_at: T0,
+        last_read: None,
+        mention_count: 0,
+    }
+}
+
+fn thread_msg(id: &str, channel: &str, thread: &str, author: &str) -> Message {
+    let mut m = msg(id, author, T0 + MIN);
+    m.channel = ChannelId::new(channel);
+    m.thread = Some(crate::backend::ThreadId::new(thread));
+    m
+}
+
+#[test]
+fn thread_messages_stay_out_of_the_timeline_and_the_unread_count() {
+    let mut c = chat();
+    open(&mut c, "g1", "c2");
+    c.on_page(&"c1".into(), page(&[("1", T0)]), false);
+    c.on_event(Event::ThreadChanged(thread_info("t1", "c1")), T0);
+    c.on_event(Event::MessageNew(thread_msg("m5", "c1", "t1", "ada")), T0);
+    assert_eq!(c.timeline(&"c1".into()).unwrap().messages.len(), 1);
+    assert_eq!(c.channel(&"c1".into()).unwrap().unread, 0);
+    // The thread knows, and shows a dot.
+    let t = c.threads.get(&"c1".into(), &"t1".into()).unwrap();
+    assert_eq!(t.message_count, 1);
+    assert!(t.is_unread());
+}
+
+#[test]
+fn thread_events_update_the_list() {
+    let mut c = chat();
+    c.on_event(Event::ThreadChanged(thread_info("t1", "c1")), T0);
+    c.on_event(Event::ThreadChanged(thread_info("t2", "c1")), T0);
+    assert_eq!(c.threads.of(&"c1".into()).len(), 2);
+    c.on_event(
+        Event::ThreadRemoved {
+            channel: "c1".into(),
+            thread: "t1".into(),
+        },
+        T0,
+    );
+    assert_eq!(c.threads.of(&"c1".into()).len(), 1);
+    assert_eq!(
+        c.threads.of_message(&"c1".into(), &"m1".into()).unwrap().id,
+        "t2".into()
+    );
+}
+
+#[test]
+fn an_open_thread_is_marked_read_when_a_message_arrives() {
+    let mut c = chat();
+    c.on_event(Event::ThreadChanged(thread_info("t1", "c1")), T0);
+    c.threads.open(&"c1".into(), &"t1".into());
+    let fx = c.on_event(Event::MessageNew(thread_msg("m5", "c1", "t1", "ada")), T0);
+    assert_eq!(
+        fx,
+        vec![Effect::MarkThreadRead {
+            channel: "c1".into(),
+            thread: "t1".into(),
+            up_to: "m5".into(),
+        }]
+    );
+    assert_eq!(c.threads.unread_in(&"c1".into()), 0);
+}
+
+#[test]
+fn opening_a_channel_lists_its_threads() {
+    let mut c = chat();
+    let fx = c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(fx.contains(&Effect::LoadThreads("c1".into())));
+}
+
+#[test]
+fn announcements_need_post_announcements_and_forums_take_no_messages() {
+    use crate::backend::ChannelKind;
+    let mut c = chat();
+    let mut detail = c.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.categories[0].channels[0].kind = ChannelKind::Announcement;
+    detail.categories[0].channels[1].kind = ChannelKind::Forum;
+    c.set_detail(detail.clone());
+    assert!(!c.can_post_in(&"c1".into()));
+    assert!(!c.can_post_in(&"c2".into()));
+    detail.perms.post_announcements = true;
+    c.set_detail(detail);
+    assert!(c.can_post_in(&"c1".into()));
+    assert!(!c.can_post_in(&"c2".into()));
+}

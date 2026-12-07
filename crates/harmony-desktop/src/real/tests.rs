@@ -2020,3 +2020,143 @@ async fn messages_around_lists_the_page_around_a_message() {
         .await;
     assert!(gone.is_err() || gone.unwrap().messages.iter().all(|m| m.id.0 != "nope"));
 }
+
+/// Threads, forum posts and announcement channels through the backend trait (§2.18): a thread
+/// started from a message, a message in it that stays out of the channel's timeline, a forum
+/// post, and the permissions the community detail reports.
+#[tokio::test(flavor = "multi_thread")]
+async fn threads_and_forum_posts_work_through_the_backend() {
+    use crate::backend::{ChannelKind, ThreadEdit};
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+
+    let a = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert!(a.perms.create_threads && a.perms.manage_threads && a.perms.post_announcements);
+    let b = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(!b.perms.post_announcements, "not in the defaults");
+
+    // A thread from a message.
+    let origin = alice
+        .backend
+        .send_message(outgoing(&channel, "Let's plan the release", 1))
+        .await
+        .unwrap();
+    let thread = alice
+        .backend
+        .start_thread(channel.clone(), origin.id.clone(), "Release".into())
+        .await
+        .unwrap();
+    assert_eq!(thread.origin, Some(origin.id.clone()));
+    let reply = alice
+        .backend
+        .send_thread_message(channel.clone(), thread.id.clone(), "Thursday?".into())
+        .await
+        .unwrap();
+    assert_eq!(reply.thread, Some(thread.id.clone()));
+    let page = bob
+        .backend
+        .thread_messages(channel.clone(), thread.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].content, "Thursday?");
+    // The channel's own history has only the origin message.
+    let main = bob
+        .backend
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
+    assert!(main.messages.iter().all(|m| m.thread.is_none()));
+    assert_eq!(main.messages.len(), 1);
+    let listed = bob.backend.threads(channel.clone()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].message_count, 1);
+
+    // Archive and lock.
+    let locked = alice
+        .backend
+        .update_thread(
+            channel.clone(),
+            thread.id.clone(),
+            ThreadEdit {
+                locked: Some(true),
+                archived: Some(true),
+                ..ThreadEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(locked.locked && locked.archived);
+    assert!(
+        bob.backend
+            .send_thread_message(channel.clone(), thread.id.clone(), "late".into())
+            .await
+            .is_err(),
+        "a locked thread takes no messages from members"
+    );
+
+    // A forum and a post in it.
+    let forum = alice
+        .backend
+        .create_channel_kind(
+            club.id.clone(),
+            None,
+            "ideas".into(),
+            String::new(),
+            ChannelKind::Forum,
+        )
+        .await
+        .unwrap();
+    assert_eq!(forum.kind, ChannelKind::Forum);
+    let post = alice
+        .backend
+        .create_forum_post(forum.id.clone(), "A first idea".into(), "Details".into())
+        .await
+        .unwrap();
+    assert_eq!(post.origin, None);
+    let posts = alice.backend.threads(forum.id.clone()).await.unwrap();
+    assert_eq!(posts.len(), 1);
+    let seen = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    let kinds: Vec<ChannelKind> = seen
+        .categories
+        .iter()
+        .flat_map(|c| c.channels.iter().map(|ch| ch.kind))
+        .collect();
+    assert!(kinds.contains(&ChannelKind::Forum));
+
+    // Deleting removes it.
+    alice
+        .backend
+        .delete_thread(channel.clone(), thread.id.clone())
+        .await
+        .unwrap();
+    assert!(alice.backend.threads(channel).await.unwrap().is_empty());
+}
