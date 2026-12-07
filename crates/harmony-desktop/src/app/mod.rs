@@ -74,6 +74,8 @@ pub enum DialogOk {
     Code(String),
     /// The community (ID and name) was deleted by this account.
     CommunityDeleted(CommunityId, String),
+    /// A thread was started: open it.
+    Thread(crate::backend::ThreadInfo),
 }
 
 #[derive(Debug, Clone)]
@@ -302,6 +304,8 @@ pub enum Msg {
     MovePinned(CommunityId, ChannelId, crate::chanlayout::Step),
     PinnedChannelsLoaded(Res<std::collections::HashMap<CommunityId, Vec<ChannelId>>>),
     PinnedChannelsSaved(Res<()>),
+    /// Threads, forum posts and announcement channels.
+    Thread(crate::threads::ThreadMsg),
 }
 
 /// What the context menu of the rail can do.
@@ -352,6 +356,8 @@ pub struct Form {
     pub error: Option<String>,
     /// Create dialog: the community goes to another server (its domain is `b`).
     pub other: bool,
+    /// New-channel dialog: 0 text, 1 announcement, 2 forum.
+    pub kind: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -436,6 +442,10 @@ pub enum Dialog {
     EditPersona(String, Form),
     /// Choose a persona's avatar (`false`) or banner (`true`).
     PersonaPicture(String, bool, Form),
+    /// Name a thread to start from a message (`a` is the name).
+    StartThread(ChannelId, MessageId, Form),
+    /// A post in a forum channel: the title (`a`) and the first message (`b`).
+    NewPost(ChannelId, Form),
     /// Who can see and use a channel or category (harmony-chat §2.5.3).
     ChannelPerms(Box<crate::chanperms::Editor>),
 }
@@ -578,6 +588,8 @@ pub struct App {
     pub emoji_usage: crate::emoji_usage::EmojiUsage,
     /// Whether the panel of pinned messages is open.
     pub pins_open: bool,
+    /// The thread panel: list, open thread and composer.
+    pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
     /// the first community once, for screenshots in a virtual display.
     demo_moderation: Option<crate::moderation::ModTab>,
@@ -666,6 +678,7 @@ impl App {
             emoji_picker: None,
             emoji_usage: crate::prefs::load_emoji_usage(),
             pins_open: false,
+            thread_ui: crate::threads::ThreadUi::default(),
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
                 .and_then(|v| match v.as_str() {
@@ -901,6 +914,7 @@ impl App {
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),
+            Msg::Thread(m) => self.update_thread(m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)

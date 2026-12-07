@@ -130,6 +130,35 @@ pub const GROUPS: &[PermGroup] = &[
         ],
     },
     PermGroup {
+        title: "Threads and announcements",
+        perms: &[
+            p(
+                26,
+                "Create threads",
+                "Start threads from messages and post in forum channels.",
+                false,
+            ),
+            p(
+                27,
+                "Send messages in threads",
+                "Write in threads, even where the channel itself is read-only.",
+                false,
+            ),
+            p(
+                28,
+                "Manage threads",
+                "Rename, archive, lock and delete anybody's threads.",
+                false,
+            ),
+            p(
+                29,
+                "Post announcements",
+                "Write in announcement channels.",
+                false,
+            ),
+        ],
+    },
+    PermGroup {
         title: "The community",
         perms: &[
             p(

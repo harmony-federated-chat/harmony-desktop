@@ -236,6 +236,7 @@ mod tests {
             attachments: atts,
             delivery: Delivery::Sent,
             sticker: None,
+            thread: None,
         }
     }
 

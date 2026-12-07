@@ -136,11 +136,16 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 }
             )))
             .style(theme::flat(false, 6.0)),
-        button(text("Invite").size(12))
-            .padding([3, 8])
-            .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
-            .style(theme::secondary),
     ]
+    // Only for those who may make invites (`CREATE_INVITE`).
+    .extend(detail.perms.create_invite.then(|| {
+        Element::from(
+            button(text("Invite").size(12))
+                .padding([3, 8])
+                .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
+                .style(theme::secondary),
+        )
+    }))
     .extend(detail.perms.any().then(|| {
         Element::from(
             button(text("Moderate").size(12))

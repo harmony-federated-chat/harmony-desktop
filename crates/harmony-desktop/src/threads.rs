@@ -1,0 +1,561 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Threads, forum posts and announcement channels (harmony-chat §2.18): what the client knows
+//! about the threads of the channels looked at, and the open thread's messages.
+
+use std::collections::HashMap;
+
+use iced::Task;
+
+use crate::app::{App, Msg};
+use crate::backend::{
+    ChannelId, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId, ThreadInfo, UserId,
+};
+use crate::state::Effect;
+
+type Res<T> = Result<T, crate::backend::BackendError>;
+
+/// A thread to mark read: its channel, the thread and the newest message.
+pub type Mark = (ChannelId, ThreadId, MessageId);
+
+/// The thread shown in the panel, with its messages (oldest first).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenThread {
+    pub channel: ChannelId,
+    pub id: ThreadId,
+    pub messages: Vec<Message>,
+    pub loaded: bool,
+}
+
+/// The threads known per channel, and the open one.
+#[derive(Debug, Default)]
+pub struct Threads {
+    by_channel: HashMap<ChannelId, Vec<ThreadInfo>>,
+    pub open: Option<OpenThread>,
+}
+
+impl Threads {
+    /// Replaces the list of a channel with what the host sent (read positions included).
+    pub fn set_list(&mut self, channel: &ChannelId, list: Vec<ThreadInfo>) {
+        self.by_channel.insert(channel.clone(), list);
+    }
+
+    /// Adds or replaces one thread, read position included (an answer of the host).
+    pub fn upsert(&mut self, info: ThreadInfo) {
+        let list = self.by_channel.entry(info.channel.clone()).or_default();
+        match list.iter_mut().find(|t| t.id == info.id) {
+            Some(old) => *old = info,
+            None => list.push(info),
+        }
+    }
+
+    /// A thread event: the read position is not in it, so what is known stays.
+    pub fn upsert_event(&mut self, mut info: ThreadInfo) {
+        if let Some(old) = self.get(&info.channel, &info.id) {
+            info.last_read.clone_from(&old.last_read);
+            info.mention_count = old.mention_count;
+        }
+        self.upsert(info);
+    }
+
+    pub fn remove(&mut self, channel: &ChannelId, id: &ThreadId) {
+        if let Some(list) = self.by_channel.get_mut(channel) {
+            list.retain(|t| &t.id != id);
+        }
+        if self.open.as_ref().is_some_and(|o| &o.id == id) {
+            self.open = None;
+        }
+    }
+
+    /// The threads of a channel, newest activity first.
+    pub fn of(&self, channel: &ChannelId) -> Vec<&ThreadInfo> {
+        let mut v: Vec<&ThreadInfo> = self.by_channel.get(channel).into_iter().flatten().collect();
+        v.sort_by_key(|t| std::cmp::Reverse(t.last_activity));
+        v
+    }
+
+    /// Threads not archived, by a member or by inactivity.
+    pub fn active(&self, channel: &ChannelId, now: Millis) -> Vec<&ThreadInfo> {
+        let mut v = self.of(channel);
+        v.retain(|t| !t.is_archived(now));
+        v
+    }
+
+    pub fn archived(&self, channel: &ChannelId, now: Millis) -> Vec<&ThreadInfo> {
+        let mut v = self.of(channel);
+        v.retain(|t| t.is_archived(now));
+        v
+    }
+
+    pub fn get(&self, channel: &ChannelId, id: &ThreadId) -> Option<&ThreadInfo> {
+        self.by_channel.get(channel)?.iter().find(|t| &t.id == id)
+    }
+
+    /// The thread started from a message.
+    pub fn of_message(&self, channel: &ChannelId, id: &MessageId) -> Option<&ThreadInfo> {
+        self.by_channel
+            .get(channel)?
+            .iter()
+            .find(|t| t.origin.as_ref() == Some(id))
+    }
+
+    /// How many threads of the channel have unread messages.
+    pub fn unread_in(&self, channel: &ChannelId) -> usize {
+        self.of(channel).iter().filter(|t| t.is_unread()).count()
+    }
+
+    pub fn open(&mut self, channel: &ChannelId, id: &ThreadId) {
+        self.open = Some(OpenThread {
+            channel: channel.clone(),
+            id: id.clone(),
+            messages: vec![],
+            loaded: false,
+        });
+    }
+
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
+    pub fn open_info(&self) -> Option<&ThreadInfo> {
+        let o = self.open.as_ref()?;
+        self.get(&o.channel, &o.id)
+    }
+
+    fn info_mut(&mut self, id: &ThreadId) -> Option<&mut ThreadInfo> {
+        self.by_channel.values_mut().flatten().find(|t| &t.id == id)
+    }
+
+    /// The messages of the open thread (the host sends them oldest first). Returns the newest
+    /// one to mark read, if the thread has unread messages.
+    pub fn on_page(&mut self, id: &ThreadId, page: MessagePage) -> Option<Mark> {
+        let open = self.open.as_mut().filter(|o| &o.id == id)?;
+        let mut messages = page.messages;
+        // Messages that arrived while the page was loading are kept.
+        for m in std::mem::take(&mut open.messages) {
+            if !messages.iter().any(|x| x.id == m.id) {
+                messages.push(m);
+            }
+        }
+        messages.sort_by_key(|m| (m.timestamp, m.id.clone()));
+        open.messages = messages;
+        open.loaded = true;
+        let channel = open.channel.clone();
+        let last = open.messages.last()?.id.clone();
+        let info = self.info_mut(id)?;
+        if info.last_read.as_ref() == Some(&last) {
+            return None;
+        }
+        info.last_read = Some(last.clone());
+        info.mention_count = 0;
+        Some((channel, id.clone(), last))
+    }
+
+    /// A message of a thread arrived (or was sent here). Returns the message to mark read, if
+    /// the thread is open and somebody else wrote it.
+    pub fn on_message(&mut self, m: Message, me: &UserId) -> Option<Mark> {
+        let id = m.thread.clone()?;
+        let is_open = self.open.as_ref().is_some_and(|o| o.id == id);
+        if let Some(open) = self.open.as_mut().filter(|o| o.id == id) {
+            if open.messages.iter().any(|x| x.id == m.id) {
+                return None;
+            }
+            open.messages.push(m.clone());
+        }
+        let mine = &m.author == me;
+        let info = self.info_mut(&id)?;
+        if info.last_message.as_ref() != Some(&m.id) {
+            info.message_count += 1;
+        }
+        info.last_activity = info.last_activity.max(m.timestamp);
+        info.last_message = Some(m.id.clone());
+        if mine || is_open {
+            info.last_read = Some(m.id.clone());
+            info.mention_count = 0;
+        }
+        (is_open && !mine).then_some((m.channel, id, m.id))
+    }
+
+    pub fn set_read(&mut self, id: &ThreadId, last_read: Option<MessageId>, mentions: u64) {
+        if let Some(t) = self.info_mut(id) {
+            t.last_read = last_read;
+            t.mention_count = mentions;
+        }
+    }
+
+    pub fn edit(&mut self, id: &MessageId, content: &str) {
+        if let Some(m) = self
+            .open
+            .as_mut()
+            .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
+        {
+            content.clone_into(&mut m.content);
+            m.edited = true;
+        }
+    }
+
+    pub fn delete_message(&mut self, id: &MessageId) {
+        if let Some(o) = &mut self.open {
+            o.messages.retain(|m| &m.id != id);
+        }
+    }
+}
+
+/// The panel beside the conversation: the open thread, or the list of the channel's threads.
+#[derive(Debug, Default)]
+pub struct ThreadUi {
+    /// The "Threads" list is shown (when no thread is open).
+    pub list_open: bool,
+    /// The list includes archived threads.
+    pub show_archived: bool,
+    /// What is typed in the thread's composer.
+    pub draft: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ThreadMsg {
+    /// The threads of a channel.
+    Listed(ChannelId, Res<Vec<ThreadInfo>>),
+    Open(ChannelId, ThreadId),
+    Close,
+    /// The messages of a thread.
+    Loaded(ThreadId, Res<MessagePage>),
+    Draft(String),
+    Send,
+    Sent(Res<Message>),
+    /// The header's "Threads" button.
+    ToggleList,
+    ToggleArchived,
+    /// Archive (`true`) or unarchive the open thread.
+    Archive(bool),
+    Lock(bool),
+    Delete,
+    Updated(Res<ThreadInfo>),
+    Deleted(ChannelId, ThreadId, Res<()>),
+    /// The kind chosen in the new-channel dialog: 0 text, 1 announcement, 2 forum.
+    ChannelKind(u8),
+}
+
+impl From<ThreadMsg> for Msg {
+    fn from(m: ThreadMsg) -> Self {
+        Self::Thread(m)
+    }
+}
+
+impl App {
+    pub(crate) fn update_thread(&mut self, msg: ThreadMsg) -> Task<Msg> {
+        use ThreadMsg as T;
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        match msg {
+            T::Listed(channel, result) => {
+                // A channel the account cannot list threads of just has none to show.
+                if let Ok(list) = result {
+                    chat.threads.set_list(&channel, list);
+                }
+            }
+            T::Open(channel, id) => {
+                chat.threads.open(&channel, &id);
+                self.thread_ui.draft.clear();
+                self.thread_ui.list_open = false;
+                self.pins_open = false;
+                let tid = id.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.thread_messages(channel, id, None).await }),
+                    move |r| T::Loaded(tid.clone(), r).into(),
+                );
+            }
+            T::Close => chat.threads.close(),
+            T::Loaded(id, result) => match result {
+                Ok(page) => {
+                    let mark = chat.threads.on_page(&id, page);
+                    return self.run_effects(
+                        mark.into_iter()
+                            .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
+                                channel,
+                                thread,
+                                up_to,
+                            })
+                            .collect(),
+                    );
+                }
+                Err(e) => self.toast(e.0),
+            },
+            T::Draft(text) => self.thread_ui.draft = text,
+            T::Send => {
+                let text = self.thread_ui.draft.trim().to_owned();
+                let Some(open) = &chat.threads.open else {
+                    return Task::none();
+                };
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let (channel, id) = (open.channel.clone(), open.id.clone());
+                self.thread_ui.draft.clear();
+                return self.call(
+                    move |b| {
+                        Box::pin(async move { b.send_thread_message(channel, id, text).await })
+                    },
+                    |r| T::Sent(r).into(),
+                );
+            }
+            T::Sent(result) => match result {
+                Ok(m) => {
+                    let me = chat.me.id.clone();
+                    chat.threads.on_message(m, &me);
+                }
+                Err(e) => self.toast(e.0),
+            },
+            T::ToggleList => {
+                let had_open = chat.threads.open.take().is_some();
+                self.thread_ui.list_open = had_open || !self.thread_ui.list_open;
+                if self.thread_ui.list_open {
+                    self.pins_open = false;
+                    if let Some(c) = chat.current_channel().cloned() {
+                        return self.run_effects(vec![Effect::LoadThreads(c)]);
+                    }
+                }
+            }
+            T::ToggleArchived => self.thread_ui.show_archived = !self.thread_ui.show_archived,
+            T::Archive(on) => {
+                return self.edit_open_thread(ThreadEdit {
+                    archived: Some(on),
+                    ..ThreadEdit::default()
+                });
+            }
+            T::Lock(on) => {
+                return self.edit_open_thread(ThreadEdit {
+                    locked: Some(on),
+                    ..ThreadEdit::default()
+                });
+            }
+            T::Delete => {
+                let Some(open) = &chat.threads.open else {
+                    return Task::none();
+                };
+                let (channel, id) = (open.channel.clone(), open.id.clone());
+                let (c2, t2) = (channel.clone(), id.clone());
+                return self.call(
+                    move |b| Box::pin(async move { b.delete_thread(channel, id).await }),
+                    move |r| T::Deleted(c2.clone(), t2.clone(), r).into(),
+                );
+            }
+            T::Updated(result) => match result {
+                Ok(info) => chat.threads.upsert_event(info),
+                Err(e) => self.toast(e.0),
+            },
+            T::Deleted(channel, id, result) => match result {
+                Ok(()) => chat.threads.remove(&channel, &id),
+                Err(e) => self.toast(e.0),
+            },
+            T::ChannelKind(k) => {
+                if let Some(crate::app::Dialog::NewChannel(_, f)) = &mut self.dialog {
+                    f.kind = k;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn edit_open_thread(&mut self, edit: ThreadEdit) -> Task<Msg> {
+        let Some(open) = self.chat.as_ref().and_then(|c| c.threads.open.as_ref()) else {
+            return Task::none();
+        };
+        let (channel, id) = (open.channel.clone(), open.id.clone());
+        self.call(
+            move |b| Box::pin(async move { b.update_thread(channel, id, edit).await }),
+            |r| ThreadMsg::Updated(r).into(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Delivery;
+
+    const MIN: Millis = 60_000;
+
+    fn ch() -> ChannelId {
+        ChannelId::new("c1")
+    }
+
+    fn info(id: &str, activity: Millis) -> ThreadInfo {
+        ThreadInfo {
+            id: ThreadId::new(id),
+            channel: ch(),
+            name: id.to_owned(),
+            owner: UserId::new("u-ada"),
+            origin: Some(MessageId::new(format!("o-{id}"))),
+            archived: false,
+            locked: false,
+            auto_archive_minutes: 60,
+            last_activity: activity,
+            last_message: None,
+            message_count: 0,
+            created_at: activity,
+            last_read: None,
+            mention_count: 0,
+        }
+    }
+
+    fn msg(id: &str, thread: &str, who: &str, at: Millis) -> Message {
+        Message {
+            id: MessageId::new(id),
+            channel: ch(),
+            author: UserId::new(who),
+            content: id.to_owned(),
+            timestamp: at,
+            edited: false,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: Delivery::Sent,
+            sticker: None,
+            thread: Some(ThreadId::new(thread)),
+        }
+    }
+
+    #[test]
+    fn auto_archive_is_derived_from_inactivity() {
+        let t = info("t", 0);
+        assert!(!t.is_archived(59 * MIN));
+        assert!(t.is_archived(61 * MIN));
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![t, info("fresh", 60 * MIN)]);
+        let now = 90 * MIN;
+        assert_eq!(set.active(&ch(), now).len(), 1);
+        assert_eq!(set.archived(&ch(), now)[0].id, ThreadId::new("t"));
+    }
+
+    #[test]
+    fn archived_by_a_member_counts_even_when_recent() {
+        let mut t = info("t", 100 * MIN);
+        t.archived = true;
+        let mut set = Threads::default();
+        set.upsert(t);
+        assert!(set.active(&ch(), 101 * MIN).is_empty());
+        assert_eq!(set.archived(&ch(), 101 * MIN).len(), 1);
+    }
+
+    #[test]
+    fn the_list_follows_events() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10), info("b", 20)]);
+        assert_eq!(set.of(&ch())[0].id, ThreadId::new("b"));
+        // Created, renamed and removed.
+        set.upsert_event(info("c", 30));
+        assert_eq!(set.of(&ch()).len(), 3);
+        let mut renamed = info("c", 30);
+        renamed.name = "New name".into();
+        set.upsert_event(renamed);
+        assert_eq!(set.of(&ch()).len(), 3);
+        assert_eq!(
+            set.get(&ch(), &ThreadId::new("c")).unwrap().name,
+            "New name"
+        );
+        set.remove(&ch(), &ThreadId::new("c"));
+        assert_eq!(set.of(&ch()).len(), 2);
+        assert_eq!(
+            set.of_message(&ch(), &MessageId::new("o-a")).unwrap().id,
+            ThreadId::new("a")
+        );
+    }
+
+    #[test]
+    fn an_event_keeps_the_read_position() {
+        let mut set = Threads::default();
+        let mut known = info("a", 10);
+        known.last_message = Some(MessageId::new("m1"));
+        known.last_read = Some(MessageId::new("m1"));
+        set.set_list(&ch(), vec![known]);
+        let mut event = info("a", 20);
+        event.last_message = Some(MessageId::new("m1"));
+        set.upsert_event(event);
+        assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
+    }
+
+    #[test]
+    fn a_thread_message_updates_the_thread_and_marks_it_unread() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        let me = UserId::new("u-me");
+        assert!(set.on_message(msg("m1", "a", "u-ada", 50), &me).is_none());
+        let t = set.get(&ch(), &ThreadId::new("a")).unwrap();
+        assert_eq!(t.message_count, 1);
+        assert_eq!(t.last_activity, 50);
+        assert!(t.is_unread());
+        assert_eq!(set.unread_in(&ch()), 1);
+        // Nothing was added to an open thread that is not this one.
+        assert!(set.open.is_none());
+    }
+
+    #[test]
+    fn an_open_thread_takes_the_message_and_is_read() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        set.open(&ch(), &ThreadId::new("a"));
+        let me = UserId::new("u-me");
+        let mark = set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        assert_eq!(mark, Some((ch(), ThreadId::new("a"), MessageId::new("m1"))));
+        assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
+        assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
+        // The same message again (the answer of a send, then the event) counts once.
+        set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
+        assert_eq!(
+            set.get(&ch(), &ThreadId::new("a")).unwrap().message_count,
+            1
+        );
+    }
+
+    #[test]
+    fn my_own_message_is_not_unread() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        let me = UserId::new("u-me");
+        assert!(set.on_message(msg("m1", "a", "u-me", 50), &me).is_none());
+        assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
+    }
+
+    #[test]
+    fn read_state_events_clear_the_dot() {
+        let mut set = Threads::default();
+        let me = UserId::new("u-me");
+        set.set_list(&ch(), vec![info("a", 10)]);
+        set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        set.set_read(&ThreadId::new("a"), Some(MessageId::new("m1")), 0);
+        assert_eq!(set.unread_in(&ch()), 0);
+    }
+
+    #[test]
+    fn edits_and_deletes_reach_the_open_thread() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        set.open(&ch(), &ThreadId::new("a"));
+        set.on_page(
+            &ThreadId::new("a"),
+            MessagePage {
+                messages: vec![msg("m1", "a", "u-ada", 1), msg("m2", "a", "u-ada", 2)],
+                has_more: false,
+            },
+        );
+        set.edit(&MessageId::new("m1"), "changed");
+        set.delete_message(&MessageId::new("m2"));
+        let open = set.open.as_ref().unwrap();
+        assert!(open.loaded);
+        assert_eq!(open.messages.len(), 1);
+        assert_eq!(open.messages[0].content, "changed");
+    }
+
+    #[test]
+    fn deleting_the_open_thread_closes_it() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        set.open(&ch(), &ThreadId::new("a"));
+        set.remove(&ch(), &ThreadId::new("a"));
+        assert!(set.open.is_none());
+    }
+}

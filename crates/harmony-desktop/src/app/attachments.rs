@@ -94,6 +94,21 @@ impl App {
                     move |r| crate::expressions::ExprMsg::PinsLoaded(channel.clone(), r).into(),
                 )
             }
+            Effect::LoadThreads(channel) => {
+                let ch = channel.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.threads(ch).await }),
+                    move |r| crate::threads::ThreadMsg::Listed(channel.clone(), r).into(),
+                )
+            }
+            Effect::MarkThreadRead {
+                channel,
+                thread,
+                up_to,
+            } => self.call(
+                move |b| Box::pin(async move { b.mark_thread_read(channel, thread, up_to).await }),
+                Msg::Ignored,
+            ),
             Effect::MarkRead { channel, up_to } => self.call(
                 move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
                 Msg::Ignored,

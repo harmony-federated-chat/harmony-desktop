@@ -18,7 +18,9 @@ use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
     CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
 };
-use crate::backend::{AroundPage, ModPerms, RailEntry};
+use crate::backend::{
+    AroundPage, ChannelKind, ModPerms, RailEntry, ThreadEdit, ThreadId, ThreadInfo,
+};
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, InviteInfo, LoginStatus,
@@ -269,6 +271,7 @@ impl State {
             attachments: vec![],
             delivery: Delivery::Sent,
             sticker: None,
+            thread: None,
         };
         self.messages
             .entry(channel.clone())
@@ -406,6 +409,7 @@ pub struct MockBackend {
     state: Arc<Mutex<State>>,
     admin: crate::mock_admin::MockAdmin,
     automation: crate::mock_automation::MockAutomation,
+    threads: crate::mock_threads::MockThreads,
 }
 
 /// How many keys the mock's recovery code restores.
@@ -413,10 +417,18 @@ const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
     pub fn new() -> Self {
+        let state = seed(now_ms());
+        let origin = state
+            .messages
+            .get(&ChannelId::new(crate::mock_threads::GENERAL))
+            .and_then(|v| v.get(v.len().saturating_sub(6)))
+            .map(|m| m.id.clone());
+        let threads = crate::mock_threads::MockThreads::new(state.me.id.clone(), origin);
         Self {
-            state: Arc::new(Mutex::new(seed(now_ms()))),
+            state: Arc::new(Mutex::new(state)),
             admin: crate::mock_admin::MockAdmin::new(),
             automation: crate::mock_automation::MockAutomation::new(),
+            threads,
         }
     }
 
@@ -1426,6 +1438,7 @@ impl Backend for MockBackend {
                 attachments: vec![],
                 delivery: Delivery::Sent,
                 sticker: None,
+                thread: None,
             });
             s.dms.push(dm.clone());
             Ok(dm)
@@ -1511,6 +1524,7 @@ impl Backend for MockBackend {
                 attachments: msg.attachments,
                 delivery: Delivery::Sent,
                 sticker: None,
+                thread: None,
             };
             s.messages
                 .entry(msg.channel.clone())
@@ -1716,6 +1730,7 @@ impl Backend for MockBackend {
                 attachments: vec![],
                 delivery: Delivery::Sent,
                 sticker: Some(sticker),
+                thread: None,
             };
             s.messages.entry(channel).or_default().push(m.clone());
             Ok(m)
@@ -1917,6 +1932,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
+                kind: ChannelKind::Text,
                 private: false,
             };
             let detail = CommunityDetail {
@@ -1965,6 +1981,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
+                kind: ChannelKind::Text,
                 private: false,
             };
             let d = s
@@ -1979,6 +1996,110 @@ impl Backend for MockBackend {
             .ok_or_else(|| BackendError("Category not found".into()))?;
             cat.channels.push(ch.clone());
             Ok(ch)
+        })
+    }
+
+    fn create_channel_kind(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+        kind: ChannelKind,
+    ) -> Fut<'_, Channel> {
+        Box::pin(async move {
+            let ch = self
+                .create_channel(community.clone(), category, name, topic)
+                .await?;
+            let mut s = self.lock();
+            if let Some(c) = s.channel_mut(&ch.id) {
+                c.kind = kind;
+            }
+            Ok(Channel { kind, ..ch })
+        })
+    }
+
+    fn threads(&self, channel: ChannelId) -> Fut<'_, Vec<ThreadInfo>> {
+        Box::pin(async move { Ok(self.threads.list(&channel)) })
+    }
+
+    fn start_thread(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        name: String,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async move {
+            self.latency().await;
+            self.threads.start(&channel, Some(message), &name, None)
+        })
+    }
+
+    fn create_forum_post(
+        &self,
+        channel: ChannelId,
+        title: String,
+        content: String,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async move {
+            self.latency().await;
+            if content.trim().is_empty() {
+                return err("Write the first message of the post.");
+            }
+            self.threads
+                .start(&channel, None, &title, Some(content.trim()))
+        })
+    }
+
+    fn thread_messages(
+        &self,
+        _channel: ChannelId,
+        thread: ThreadId,
+        _before: Option<MessageId>,
+    ) -> Fut<'_, MessagePage> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.threads.page(&thread))
+        })
+    }
+
+    fn send_thread_message(
+        &self,
+        _channel: ChannelId,
+        thread: ThreadId,
+        content: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async move {
+            self.latency().await;
+            self.threads.send(&thread, &content)
+        })
+    }
+
+    fn update_thread(
+        &self,
+        _channel: ChannelId,
+        thread: ThreadId,
+        edit: ThreadEdit,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async move { self.threads.update(&thread, &edit) })
+    }
+
+    fn delete_thread(&self, _channel: ChannelId, thread: ThreadId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.threads.delete(&thread);
+            Ok(())
+        })
+    }
+
+    fn mark_thread_read(
+        &self,
+        _channel: ChannelId,
+        thread: ThreadId,
+        up_to: MessageId,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.threads.mark_read(&thread, &up_to);
+            Ok(())
         })
     }
 
@@ -2419,6 +2540,7 @@ fn seed(now: Millis) -> State {
                         ("general", "Talk about anything"),
                         ("random", "Memes, links and everything else"),
                         ("dev", "Building Harmony"),
+                        ("feedback", "Ideas and bugs, one post each"),
                     ],
                 ),
                 ("Help", &[("support", "Ask questions, get answers")]),
@@ -2559,6 +2681,11 @@ fn seed(now: Millis) -> State {
                         unread: 0,
                         mentions: 0,
                         slowmode: 0,
+                        kind: match *n {
+                            "announcements" => ChannelKind::Announcement,
+                            "feedback" => ChannelKind::Forum,
+                            _ => ChannelKind::Text,
+                        },
                         private: false,
                     })
                     .collect(),
@@ -2702,6 +2829,7 @@ fn seed(now: Millis) -> State {
                 attachments: vec![],
                 delivery: Delivery::Sent,
                 sticker: None,
+                thread: None,
             });
         }
         if id == "dm-ada" {
@@ -2724,6 +2852,7 @@ fn seed(now: Millis) -> State {
                     attachments: vec![],
                     delivery: Delivery::Sent,
                     sticker: None,
+                    thread: None,
                 });
             }
         }
@@ -2828,6 +2957,7 @@ fn showcase(s: &mut State, now: Millis) {
         attachments: vec![],
         delivery: Delivery::Sent,
         sticker: None,
+        thread: None,
     };
     let mut a = mk(
         0,
@@ -2936,6 +3066,7 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         attachments: vec![],
         delivery: Delivery::Sent,
         sticker: None,
+        thread: None,
     };
     let mut a = mk(
         0,
@@ -3001,6 +3132,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
             attachments: vec![],
             delivery: Delivery::Sent,
             sticker: None,
+            thread: None,
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);

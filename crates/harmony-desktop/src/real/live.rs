@@ -1008,6 +1008,23 @@ impl Live {
                 self.flag_incoming(&m).await;
                 vec![Event::MessageNew(self.ui_message(&m).await)]
             }
+            E::ThreadCreated(t) | E::ThreadUpdated(t) => {
+                vec![Event::ThreadChanged(map::thread(&t))]
+            }
+            E::ThreadDeleted {
+                channel_id,
+                thread_id,
+                ..
+            } => vec![Event::ThreadRemoved {
+                channel: ChannelId::new(channel_id),
+                thread: crate::backend::ThreadId::new(thread_id),
+            }],
+            E::ThreadReadStateUpdated(r) => vec![Event::ThreadRead {
+                channel: ChannelId::new(r.channel_id),
+                thread: crate::backend::ThreadId::new(r.thread_id),
+                last_read: r.last_read_id.map(MessageId::new),
+                mention_count: r.mention_count,
+            }],
             E::PinAdded(sdk::PinRef { channel_id, .. }) | E::PinRemoved { channel_id, .. } => {
                 vec![Event::PinsChanged(ChannelId::new(channel_id))]
             }
