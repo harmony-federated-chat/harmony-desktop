@@ -2256,6 +2256,28 @@ impl Backend for RealBackend {
         })
     }
 
+    fn thread_read_positions(
+        &self,
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+    ) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move {
+            let list = sdk(self
+                .live()?
+                .client
+                .thread_read_positions(&channel.0, &thread.0)
+                .await)?;
+            Ok(list
+                .into_iter()
+                .map(|p| crate::backend::ReadReceipt {
+                    user: UserId::new(p.fid),
+                    up_to: MessageId::new(p.last_read_id),
+                    at: None,
+                })
+                .collect())
+        })
+    }
+
     fn mark_thread_read(
         &self,
         channel: ChannelId,

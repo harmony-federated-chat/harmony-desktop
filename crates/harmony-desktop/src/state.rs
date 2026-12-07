@@ -1470,6 +1470,18 @@ impl Chat {
         self.receipts.set(channel, list);
     }
 
+    pub fn set_thread_receipts(&mut self, thread: &crate::backend::ThreadId, list: Vec<ReadReceipt>) {
+        self.receipts.set_thread(thread, list);
+    }
+
+    /// The people to draw under each message of the open thread.
+    pub fn thread_readers_under(&self) -> HashMap<MessageId, Vec<Reader>> {
+        self.threads.open.as_ref().map_or_else(HashMap::new, |o| {
+            self.receipts
+                .under_thread(&o.id, &o.messages, &self.me.id)
+        })
+    }
+
     pub fn set_receipt_settings(&mut self, s: ReceiptSettings) {
         self.receipts.set_settings(s);
     }
@@ -1572,6 +1584,14 @@ impl Chat {
                 at,
             } => {
                 self.receipts.apply(&channel, user, up_to, at);
+                vec![]
+            }
+            Event::ThreadReadReceipt {
+                thread,
+                user,
+                up_to,
+            } => {
+                self.receipts.apply_thread(&thread, user, up_to);
                 vec![]
             }
             Event::PresenceChanged { user, presence } => {

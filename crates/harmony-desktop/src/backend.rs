@@ -1144,6 +1144,12 @@ pub enum Event {
         user: UserId,
         status: crate::status::UserStatus,
     },
+    /// Someone else read up to a message of a thread (`up_to: None`: they stopped sharing).
+    ThreadReadReceipt {
+        thread: ThreadId,
+        user: UserId,
+        up_to: Option<MessageId>,
+    },
     /// Someone else read up to a message (`up_to: None`: they stopped sharing, drop theirs).
     ReadReceipt {
         channel: ChannelId,
@@ -1999,6 +2005,14 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn delete_thread(&self, _channel: ChannelId, _thread: ThreadId) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Where the others stopped reading a thread (the same receipts as channels).
+    fn thread_read_positions(
+        &self,
+        _channel: ChannelId,
+        _thread: ThreadId,
+    ) -> Fut<'_, Vec<ReadReceipt>> {
+        Box::pin(async { Ok(vec![]) })
     }
     fn mark_thread_read(
         &self,

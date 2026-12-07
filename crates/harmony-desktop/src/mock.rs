@@ -2130,6 +2130,14 @@ impl Backend for MockBackend {
         })
     }
 
+    fn thread_read_positions(
+        &self,
+        _channel: ChannelId,
+        thread: ThreadId,
+    ) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
+        Box::pin(async move { Ok(self.threads.positions(&thread)) })
+    }
+
     fn send_thread_message(
         &self,
         _channel: ChannelId,

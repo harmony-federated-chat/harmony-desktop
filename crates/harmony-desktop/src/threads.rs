@@ -221,6 +221,8 @@ pub enum ThreadMsg {
     Close,
     /// The messages of a thread.
     Loaded(ThreadId, Res<MessagePage>),
+    /// Where the others stopped reading it (read receipts).
+    Positions(ThreadId, Res<Vec<crate::backend::ReadReceipt>>),
     Draft(String),
     Send,
     Sent(Res<Message>),
@@ -261,13 +263,30 @@ impl App {
                 self.thread_ui.draft.clear();
                 self.thread_ui.list_open = false;
                 self.pins_open = false;
-                let tid = id.clone();
-                return self.call(
-                    move |b| Box::pin(async move { b.thread_messages(channel, id, None).await }),
-                    move |r| T::Loaded(tid.clone(), r).into(),
-                );
+                let (tid, pid) = (id.clone(), id.clone());
+                let (pchannel, pthread) = (channel.clone(), id.clone());
+                return Task::batch([
+                    self.call(
+                        move |b| {
+                            Box::pin(async move { b.thread_messages(channel, id, None).await })
+                        },
+                        move |r| T::Loaded(tid.clone(), r).into(),
+                    ),
+                    // Receipts are a nicety: a failure shows nothing.
+                    self.call(
+                        move |b| {
+                            Box::pin(async move { b.thread_read_positions(pchannel, pthread).await })
+                        },
+                        move |r| T::Positions(pid.clone(), r).into(),
+                    ),
+                ]);
             }
             T::Close => chat.threads.close(),
+            T::Positions(id, result) => {
+                if let Ok(list) = result {
+                    chat.set_thread_receipts(&id, list);
+                }
+            }
             T::Loaded(id, result) => match result {
                 Ok(page) => {
                     let mark = chat.threads.on_page(&id, page);

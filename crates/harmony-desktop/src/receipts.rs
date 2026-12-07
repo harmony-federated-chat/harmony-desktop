@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::backend::{ChannelId, Message, MessageId, Millis, UserId};
+use crate::backend::{ChannelId, Message, MessageId, Millis, ThreadId, UserId};
 use crate::backend::{ReadReceipt, ReceiptSettings};
 
 /// A community channel shows this many avatars under a message, then "+N".
@@ -23,6 +23,8 @@ pub struct Reader {
 #[derive(Debug, Default)]
 pub struct Receipts {
     positions: HashMap<ChannelId, HashMap<UserId, (MessageId, Option<Millis>)>>,
+    /// The positions in threads (§2.18.7); the same settings and display as channels.
+    threads: HashMap<ThreadId, HashMap<UserId, (MessageId, Option<Millis>)>>,
     pub send: bool,
     overrides: std::collections::BTreeMap<ChannelId, bool>,
 }
@@ -52,18 +54,31 @@ impl Receipts {
         up_to: Option<MessageId>,
         at: Option<Millis>,
     ) {
-        let map = self.positions.entry(channel.clone()).or_default();
-        match up_to {
-            Some(id) => {
-                // Positions only move forward.
-                if map.get(&user).is_none_or(|(old, _)| *old <= id) {
-                    map.insert(user, (id, at));
-                }
-            }
-            None => {
-                map.remove(&user);
-            }
+        move_to(
+            self.positions.entry(channel.clone()).or_default(),
+            user,
+            up_to,
+            at,
+        );
+    }
+
+    /// Replaces what is known of `thread` (the answer of the host on open).
+    pub fn set_thread(&mut self, thread: &ThreadId, list: Vec<ReadReceipt>) {
+        let map = self.threads.entry(thread.clone()).or_default();
+        map.clear();
+        for r in list {
+            map.insert(r.user, (r.up_to, r.at));
         }
+    }
+
+    /// One `thread.read.update`; `up_to: None` retracts.
+    pub fn apply_thread(&mut self, thread: &ThreadId, user: UserId, up_to: Option<MessageId>) {
+        move_to(
+            self.threads.entry(thread.clone()).or_default(),
+            user,
+            up_to,
+            None,
+        );
     }
 
     pub fn set_settings(&mut self, s: ReceiptSettings) {
@@ -102,36 +117,69 @@ impl Receipts {
         messages: &[Message],
         me: &UserId,
     ) -> HashMap<MessageId, Vec<Reader>> {
-        let mut out: HashMap<MessageId, Vec<Reader>> = HashMap::new();
-        let Some(map) = self.positions.get(channel) else {
-            return out;
-        };
-        for (user, (up_to, at)) in map {
-            if user == me {
-                continue;
-            }
-            // Messages still being sent have no host id yet and are not read by anyone.
-            let shown = |m: &&Message| m.delivery != crate::backend::Delivery::Sending;
-            // The message itself if it is loaded, else the latest older one (ids sort by time).
-            let spot = messages
-                .iter()
-                .filter(shown)
-                .find(|m| m.id == *up_to)
-                .or_else(|| messages.iter().rev().filter(shown).find(|m| m.id < *up_to));
-            let Some(m) = spot else { continue };
-            if m.author == *user {
-                continue;
-            }
-            out.entry(m.id.clone()).or_default().push(Reader {
-                user: user.clone(),
-                at: *at,
-            });
+        match self.positions.get(channel) {
+            Some(map) => spread(map, messages, me),
+            None => HashMap::new(),
         }
-        for readers in out.values_mut() {
-            readers.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.user.cmp(&b.user)));
-        }
-        out
     }
+
+    /// The same for the messages of a thread.
+    pub fn under_thread(
+        &self,
+        thread: &ThreadId,
+        messages: &[Message],
+        me: &UserId,
+    ) -> HashMap<MessageId, Vec<Reader>> {
+        match self.threads.get(thread) {
+            Some(map) => spread(map, messages, me),
+            None => HashMap::new(),
+        }
+    }
+}
+
+type Positions = HashMap<UserId, (MessageId, Option<Millis>)>;
+
+fn move_to(map: &mut Positions, user: UserId, up_to: Option<MessageId>, at: Option<Millis>) {
+    match up_to {
+        Some(id) => {
+            // Positions only move forward.
+            if map.get(&user).is_none_or(|(old, _)| *old <= id) {
+                map.insert(user, (id, at));
+            }
+        }
+        None => {
+            map.remove(&user);
+        }
+    }
+}
+
+fn spread(map: &Positions, messages: &[Message], me: &UserId) -> HashMap<MessageId, Vec<Reader>> {
+    let mut out: HashMap<MessageId, Vec<Reader>> = HashMap::new();
+    for (user, (up_to, at)) in map {
+        if user == me {
+            continue;
+        }
+        // Messages still being sent have no host id yet and are not read by anyone.
+        let shown = |m: &&Message| m.delivery != crate::backend::Delivery::Sending;
+        // The message itself if it is loaded, else the latest older one (ids sort by time).
+        let spot = messages
+            .iter()
+            .filter(shown)
+            .find(|m| m.id == *up_to)
+            .or_else(|| messages.iter().rev().filter(shown).find(|m| m.id < *up_to));
+        let Some(m) = spot else { continue };
+        if m.author == *user {
+            continue;
+        }
+        out.entry(m.id.clone()).or_default().push(Reader {
+            user: user.clone(),
+            at: *at,
+        });
+    }
+    for readers in out.values_mut() {
+        readers.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.user.cmp(&b.user)));
+    }
+    out
 }
 
 /// The avatars to draw and how many more are hidden: community channels cap at

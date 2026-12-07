@@ -272,6 +272,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     } else if open.messages.is_empty() {
         msgs = msgs.push(muted("No messages yet."));
     }
+    let readers = chat.thread_readers_under();
     for m in &open.messages {
         let ctx = crate::mdview::Ctx {
             chat,
@@ -282,17 +283,19 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             color: theme::t().text,
             accent,
         };
-        msgs = msgs.push(
-            column![
-                row![
-                    text(chat.user_name(&m.author)).size(12).font(BOLD),
-                    muted(format_ago(app.now, m.timestamp)).size(11),
-                ]
-                .spacing(6),
-                crate::mdview::render(&ctx, &m.content),
+        let mut body = column![
+            row![
+                text(chat.user_name(&m.author)).size(12).font(BOLD),
+                muted(format_ago(app.now, m.timestamp)).size(11),
             ]
-            .spacing(2),
-        );
+            .spacing(6),
+            crate::mdview::render(&ctx, &m.content),
+        ]
+        .spacing(2);
+        if let Some(readers) = readers.get(&m.id) {
+            body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
+        }
+        msgs = msgs.push(body);
     }
     let composer: El<'a> = if locked && !manage {
         muted("This thread is locked.").into()
