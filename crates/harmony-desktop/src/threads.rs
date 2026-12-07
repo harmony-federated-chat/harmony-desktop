@@ -462,7 +462,7 @@ impl App {
             T::Loaded(id, result) => match result {
                 Ok(page) => {
                     let mark = chat.threads.on_page(&id, page);
-                    return self.run_effects(
+                    let read = self.run_effects(
                         mark.into_iter()
                             .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
                                 channel,
@@ -471,6 +471,7 @@ impl App {
                             })
                             .collect(),
                     );
+                    return Task::batch([read, self.fetch_previews()]);
                 }
                 Err(e) => self.toast(e.0),
             },
@@ -534,7 +535,7 @@ impl App {
                 Ok(m) => {
                     let me = chat.me.id.clone();
                     let mark = chat.threads.on_message(m, &me);
-                    return self.run_effects(
+                    let read = self.run_effects(
                         mark.into_iter()
                             .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
                                 channel,
@@ -543,6 +544,7 @@ impl App {
                             })
                             .collect(),
                     );
+                    return Task::batch([read, self.fetch_previews()]);
                 }
                 Err(e) => self.toast(e.0),
             },

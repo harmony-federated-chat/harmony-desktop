@@ -139,14 +139,19 @@ impl App {
     }
 
     /// Starts fetching the images in the open channel that have no preview yet.
-    pub(super) fn fetch_previews(&mut self) -> Task<Msg> {
+    pub(crate) fn fetch_previews(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
             return Task::none();
         };
         let Some(tl) = chat.current_channel().and_then(|c| chat.timeline(c)) else {
             return Task::none();
         };
-        let wanted = self.files.start_previews(&tl.messages);
+        // The open thread's messages count too.
+        let mut messages = tl.messages.clone();
+        if let Some(open) = &chat.threads.open {
+            messages.extend(open.messages.iter().cloned());
+        }
+        let wanted = self.files.start_previews(&messages);
         Task::batch(wanted.into_iter().map(|a| self.fetch_image(a)))
     }
 

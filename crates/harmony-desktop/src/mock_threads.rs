@@ -178,6 +178,12 @@ impl MockThreads {
             // The demo thread shows reactions under its messages.
             if id == "th-1" {
                 if let Some(m) = msgs.get_mut(1) {
+                    m.attachments = vec![Attachment {
+                        id: "th-1-img1".into(),
+                        name: "plan.png".into(),
+                        size: 64_000,
+                        mime: "image/png".into(),
+                    }];
                     m.reactions = vec![
                         Reaction {
                             emoji: "\u{1F44D}".into(),

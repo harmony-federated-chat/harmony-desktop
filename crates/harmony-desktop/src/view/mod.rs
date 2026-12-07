@@ -33,7 +33,7 @@ pub(crate) mod settings;
 pub(crate) mod timeline;
 
 pub(crate) use attachments::message_files;
-use attachments::*;
+
 use composer::*;
 use dialog::*;
 use login::*;

@@ -11,7 +11,6 @@ use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
 use crate::backend::{ChannelId, Delivery, Message};
-use crate::files::{self};
 use crate::fonts::EMOJI;
 use crate::state::{Chat, Item, Nav, format_day, format_time, group_messages};
 use crate::theme::{self};
