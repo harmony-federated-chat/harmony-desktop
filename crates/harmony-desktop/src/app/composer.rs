@@ -229,6 +229,12 @@ impl App {
                 let Some(chat) = &self.chat else {
                     return Task::none();
                 };
+                if let Some(m) = chat.threads.message(&id) {
+                    // A message of the open thread is edited in the panel.
+                    let text = chat.mention_text(&m.content);
+                    self.thread_ui.edit = Some((id, text));
+                    return Task::none();
+                }
                 let Some(ch) = chat.current_channel() else {
                     return Task::none();
                 };
@@ -245,7 +251,7 @@ impl App {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
-                let Some(ch) = chat.current_channel().cloned() else {
+                let Some(ch) = chat.channel_of_message(&id) else {
                     return Task::none();
                 };
                 chat.delete_local(&ch, &id);
@@ -258,7 +264,7 @@ impl App {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
-                let Some(ch) = chat.current_channel().cloned() else {
+                let Some(ch) = chat.channel_of_message(&id) else {
                     return Task::none();
                 };
                 if let Some(added) = chat.toggle_reaction(&ch, &id, &emoji) {
@@ -275,6 +281,7 @@ impl App {
             }
             Msg::CancelCompose => {
                 self.reply_to = None;
+                self.thread_ui.edit = None;
                 if self.editing.take().is_some() {
                     self.composer = text_editor::Content::new();
                 }

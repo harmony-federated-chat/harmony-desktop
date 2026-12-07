@@ -195,6 +195,49 @@ impl Threads {
         }
     }
 
+    /// A message of the open thread.
+    pub fn message(&self, id: &MessageId) -> Option<&Message> {
+        self.open.as_ref()?.messages.iter().find(|m| &m.id == id)
+    }
+
+    /// Applies a reaction change to a message of the open thread; idempotent.
+    pub fn apply_reaction(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        user: &UserId,
+        added: bool,
+    ) -> bool {
+        self.open
+            .as_mut()
+            .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
+            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, user, added))
+    }
+
+    /// Toggles `user`'s reaction on a message of the open thread. `None` if it is not there.
+    pub fn toggle_reaction(&mut self, id: &MessageId, emoji: &str, user: &UserId) -> Option<bool> {
+        let has = self
+            .message(id)?
+            .reactions
+            .iter()
+            .any(|r| r.emoji == emoji && r.users.contains(user));
+        self.apply_reaction(id, emoji, user, !has);
+        Some(!has)
+    }
+
+    /// Replaces a reaction's users with the full list fetched from the host.
+    pub fn set_reactors(&mut self, id: &MessageId, emoji: &str, users: Vec<UserId>) {
+        if let Some(r) = self
+            .open
+            .as_mut()
+            .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
+            .and_then(|m| m.reactions.iter_mut().find(|r| r.emoji == emoji))
+            .filter(|_| !users.is_empty())
+        {
+            r.users = users;
+        }
+    }
+
     pub fn delete_message(&mut self, id: &MessageId) {
         if let Some(o) = &mut self.open {
             o.messages.retain(|m| &m.id != id);
@@ -211,6 +254,8 @@ pub struct ThreadUi {
     pub show_archived: bool,
     /// What is typed in the thread's composer.
     pub draft: String,
+    /// The message being edited in the panel, with the text so far.
+    pub edit: Option<(MessageId, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +270,10 @@ pub enum ThreadMsg {
     /// Where the others stopped reading it (read receipts).
     Positions(ThreadId, Res<Vec<crate::backend::ReadReceipt>>),
     Draft(String),
+    /// The text of the message being edited in the panel.
+    EditDraft(String),
+    EditSave,
+    EditCancel,
     Send,
     Sent(Res<Message>),
     /// The header's "Threads" button.
@@ -262,6 +311,7 @@ impl App {
             T::Open(channel, id) => {
                 chat.threads.open(&channel, &id);
                 self.thread_ui.draft.clear();
+                self.thread_ui.edit = None;
                 self.thread_ui.list_open = false;
                 self.pins_open = false;
                 let (tid, pid) = (id.clone(), id.clone());
@@ -284,7 +334,33 @@ impl App {
                     ),
                 ]);
             }
-            T::Close => chat.threads.close(),
+            T::Close => {
+                chat.threads.close();
+                self.thread_ui.edit = None;
+            }
+            T::EditDraft(s) => {
+                if let Some((_, text)) = &mut self.thread_ui.edit {
+                    *text = s;
+                }
+            }
+            T::EditCancel => self.thread_ui.edit = None,
+            T::EditSave => {
+                let Some((id, text)) = self.thread_ui.edit.take() else {
+                    return Task::none();
+                };
+                let content = chat.resolve_mentions(text.trim()).text;
+                let Some(channel) = chat.threads.open.as_ref().map(|o| o.channel.clone()) else {
+                    return Task::none();
+                };
+                if content.is_empty() || chat.threads.message(&id).is_none() {
+                    return Task::none();
+                }
+                chat.edit_local(&channel, &id, content.clone());
+                return self.call(
+                    move |b| Box::pin(async move { b.edit_message(channel, id, content).await }),
+                    Msg::Ignored,
+                );
+            }
             T::Positions(id, result) => {
                 if let Ok(list) = result {
                     chat.set_thread_receipts(&id, list);
@@ -594,5 +670,103 @@ mod tests {
         set.open(&ch(), &ThreadId::new("a"));
         set.remove(&ch(), &ThreadId::new("a"));
         assert!(set.open.is_none());
+    }
+
+    fn open_with_two() -> Threads {
+        let mut set = Threads::default();
+        set.set_list(&ch(), vec![info("a", 10)]);
+        set.open(&ch(), &ThreadId::new("a"));
+        set.on_page(
+            &ThreadId::new("a"),
+            MessagePage {
+                messages: vec![msg("m1", "a", "u-ada", 1), msg("m2", "a", "u-ada", 2)],
+                has_more: false,
+            },
+        );
+        set
+    }
+
+    #[test]
+    fn reactions_reach_the_open_thread_and_toggle() {
+        let mut set = open_with_two();
+        let (m1, ada, me) = (MessageId::new("m1"), UserId::new("u-ada"), UserId::new("me"));
+        assert!(set.apply_reaction(&m1, "x", &ada, true));
+        // Idempotent, as in the timeline.
+        assert!(!set.apply_reaction(&m1, "x", &ada, true));
+        assert_eq!(set.toggle_reaction(&m1, "x", &me), Some(true));
+        let reactions = &set.message(&m1).unwrap().reactions;
+        assert_eq!(reactions[0].users, [ada.clone(), me.clone()]);
+        assert_eq!(set.toggle_reaction(&m1, "x", &me), Some(false));
+        assert!(set.apply_reaction(&m1, "x", &ada, false));
+        assert!(set.message(&m1).unwrap().reactions.is_empty());
+        assert_eq!(set.toggle_reaction(&MessageId::new("nope"), "x", &me), None);
+    }
+
+    fn app_with(chat: crate::state::Chat) -> App {
+        let (mut app, _) = App::boot(
+            std::sync::Arc::new(crate::mock::MockBackend::new()),
+            std::sync::Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(chat);
+        app
+    }
+
+    fn app_with_thread() -> App {
+        let mut chat = crate::state::Chat::new(crate::backend::User {
+            id: UserId::new("me"),
+            name: "me".into(),
+            handle: "me@x.org".into(),
+            presence: crate::backend::Presence::Online,
+            status: crate::status::UserStatus::default(),
+            avatar: None,
+            bot: false,
+            persona: None,
+        });
+        chat.threads = open_with_two();
+        chat.threads.open.as_mut().unwrap().messages[0].author = UserId::new("me");
+        app_with(chat)
+    }
+
+    fn thread_msg_content(app: &App, id: &str) -> Option<String> {
+        let open = app.chat.as_ref()?.threads.open.as_ref()?;
+        open.messages
+            .iter()
+            .find(|m| m.id.0 == id)
+            .map(|m| m.content.clone())
+    }
+
+    #[test]
+    fn editing_a_thread_message_in_the_panel() {
+        let mut app = app_with_thread();
+        let _ = app.update(Msg::Edit(MessageId::new("m1")));
+        assert_eq!(app.thread_ui.edit, Some((MessageId::new("m1"), "m1".to_owned())));
+        let _ = app.update(ThreadMsg::EditDraft("better".into()).into());
+        let _ = app.update(ThreadMsg::EditSave.into());
+        assert!(app.thread_ui.edit.is_none());
+        assert_eq!(thread_msg_content(&app, "m1").as_deref(), Some("better"));
+    }
+
+    #[test]
+    fn escape_cancels_a_thread_edit_and_an_empty_one_saves_nothing() {
+        let mut app = app_with_thread();
+        let _ = app.update(Msg::Edit(MessageId::new("m1")));
+        let _ = app.update(ThreadMsg::EditDraft("zzz".into()).into());
+        let _ = app.update(Msg::Escape);
+        assert!(app.thread_ui.edit.is_none());
+        assert_eq!(thread_msg_content(&app, "m1").as_deref(), Some("m1"));
+        let _ = app.update(Msg::Edit(MessageId::new("m1")));
+        let _ = app.update(ThreadMsg::EditDraft("  ".into()).into());
+        let _ = app.update(ThreadMsg::EditSave.into());
+        assert_eq!(thread_msg_content(&app, "m1").as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn reacting_and_deleting_in_a_thread_go_through_the_usual_messages() {
+        let mut app = app_with_thread();
+        let _ = app.update(Msg::React(MessageId::new("m2"), "x".into()));
+        let open = app.chat.as_ref().unwrap().threads.open.as_ref().unwrap();
+        assert_eq!(open.messages[1].reactions[0].users, [UserId::new("me")]);
+        let _ = app.update(Msg::Delete(MessageId::new("m1")));
+        assert_eq!(thread_msg_content(&app, "m1"), None);
     }
 }

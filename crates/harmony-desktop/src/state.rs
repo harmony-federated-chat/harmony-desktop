@@ -323,45 +323,10 @@ impl Timeline {
         user: &UserId,
         added: bool,
     ) -> bool {
-        let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) else {
-            return false;
-        };
-        let pos = m.reactions.iter().position(|r| r.emoji == emoji);
-        match (pos, added) {
-            (Some(i), true) if !m.reactions[i].users.contains(user) => {
-                // A reactor we could not name yet is now known: it was one of the unnamed.
-                if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
-                    m.reactions[i].users.remove(p);
-                }
-                m.reactions[i].users.push(user.clone());
-                true
-            }
-            (None, true) => {
-                m.reactions.push(Reaction {
-                    emoji: emoji.to_owned(),
-                    users: vec![user.clone()],
-                });
-                true
-            }
-            (Some(i), false) if m.reactions[i].users.contains(user) => {
-                m.reactions[i].users.retain(|u| u != user);
-                if m.reactions[i].users.is_empty() {
-                    m.reactions.remove(i);
-                }
-                true
-            }
-            // Somebody we never named took their reaction back.
-            (Some(i), false) if m.reactions[i].unresolved() => {
-                if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
-                    m.reactions[i].users.remove(p);
-                }
-                if m.reactions[i].users.is_empty() {
-                    m.reactions.remove(i);
-                }
-                true
-            }
-            _ => false,
-        }
+        self.messages
+            .iter_mut()
+            .find(|m| &m.id == id)
+            .is_some_and(|m| apply_reaction_to(m, emoji, user, added))
     }
 
     /// Replaces a reaction's users with the full list fetched from the host.
@@ -388,6 +353,46 @@ impl Timeline {
             .any(|r| r.emoji == emoji && r.users.contains(user));
         self.apply_reaction(id, emoji, user, !has);
         Some(!has)
+    }
+}
+
+/// Applies a reaction change to one message; idempotent. Returns whether anything changed.
+pub(crate) fn apply_reaction_to(m: &mut Message, emoji: &str, user: &UserId, added: bool) -> bool {
+    let pos = m.reactions.iter().position(|r| r.emoji == emoji);
+    match (pos, added) {
+        (Some(i), true) if !m.reactions[i].users.contains(user) => {
+            // A reactor we could not name yet is now known: it was one of the unnamed.
+            if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
+                m.reactions[i].users.remove(p);
+            }
+            m.reactions[i].users.push(user.clone());
+            true
+        }
+        (None, true) => {
+            m.reactions.push(Reaction {
+                emoji: emoji.to_owned(),
+                users: vec![user.clone()],
+            });
+            true
+        }
+        (Some(i), false) if m.reactions[i].users.contains(user) => {
+            m.reactions[i].users.retain(|u| u != user);
+            if m.reactions[i].users.is_empty() {
+                m.reactions.remove(i);
+            }
+            true
+        }
+        // Somebody we never named took their reaction back.
+        (Some(i), false) if m.reactions[i].unresolved() => {
+            if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
+                m.reactions[i].users.remove(p);
+            }
+            if m.reactions[i].users.is_empty() {
+                m.reactions.remove(i);
+            }
+            true
+        }
+        _ => false,
     }
 }
 
@@ -822,8 +827,10 @@ impl Chat {
         for u in &who {
             self.users.insert(u.id.clone(), u.clone());
         }
+        let ids: Vec<UserId> = who.into_iter().map(|u| u.id).collect();
+        self.threads.set_reactors(id, emoji, ids.clone());
         if let Some(t) = self.timelines.get_mut(channel) {
-            t.set_reactors(id, emoji, who.into_iter().map(|u| u.id).collect());
+            t.set_reactors(id, emoji, ids);
         }
     }
 
@@ -1500,6 +1507,14 @@ impl Chat {
         }
     }
 
+    /// The channel a message belongs to: the open thread's, else the one looked at.
+    pub fn channel_of_message(&self, id: &MessageId) -> Option<ChannelId> {
+        if self.threads.message(id).is_some() {
+            return self.threads.open.as_ref().map(|o| o.channel.clone());
+        }
+        self.current_channel().cloned()
+    }
+
     pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
         self.threads.delete_message(id);
         if let Some(t) = self.timelines.get_mut(channel) {
@@ -1518,6 +1533,9 @@ impl Chat {
         emoji: &str,
     ) -> Option<bool> {
         let me = self.me.id.clone();
+        if let Some(r) = self.threads.toggle_reaction(id, emoji, &me) {
+            return Some(r);
+        }
         self.timelines
             .get_mut(channel)?
             .toggle_reaction(id, emoji, &me)
@@ -1634,6 +1652,7 @@ impl Chat {
                 if let Some(t) = self.timelines.get_mut(&channel) {
                     t.apply_reaction(&id, &emoji, &user, added);
                 }
+                self.threads.apply_reaction(&id, &emoji, &user, added);
                 vec![]
             }
             Event::Typing { channel, user } => {

@@ -579,6 +579,70 @@ mod tests {
     }
 
     #[test]
+    fn a_moderator_deletes_somebody_elses_thread_message_after_the_confirm() {
+        let mut c = chat(ModPerms {
+            manage_messages: true,
+            ..ModPerms::default()
+        });
+        let g = CommunityId::new("g1");
+        let mut d = c.detail(&g).unwrap().clone();
+        d.categories.push(Category {
+            id: crate::backend::CategoryId::new("cat"),
+            name: "T".into(),
+            channels: vec![crate::backend::Channel {
+                id: ChannelId::new("c1"),
+                kind: crate::backend::ChannelKind::Text,
+                name: "c".into(),
+                topic: String::new(),
+                unread: 0,
+                mentions: 0,
+                slowmode: 0,
+                private: false,
+            }],
+        });
+        c.set_detail(d);
+        let t = crate::backend::ThreadId::new("t1");
+        c.threads.open(&ChannelId::new("c1"), &t);
+        let m = crate::backend::Message {
+            id: MessageId::new("m9"),
+            channel: ChannelId::new("c1"),
+            author: UserId::new("ada"),
+            content: "hi".into(),
+            timestamp: 1,
+            edited: false,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: crate::backend::Delivery::Sent,
+            sticker: None,
+            thread: Some(t.clone()),
+            webhook: None,
+            command: None,
+        };
+        c.threads.on_page(
+            &t,
+            crate::backend::MessagePage {
+                messages: vec![m],
+                has_more: false,
+            },
+        );
+        let mut app = app_with(c);
+        let _ = app.update(Msg::UserMenu(UserMenuMsg::DeleteMessage(
+            ChannelId::new("c1"),
+            MessageId::new("m9"),
+        )));
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::ModConfirm(Target::Message { .. }, _))
+        ));
+        let _ = app.update(Msg::DialogDone(Ok(DialogOk::Deleted(
+            ChannelId::new("c1"),
+            MessageId::new("m9"),
+        ))));
+        assert!(app.chat.unwrap().threads.open.unwrap().messages.is_empty());
+    }
+
+    #[test]
     fn submitting_marks_the_dialog_busy_once_and_a_failure_closes_it_with_a_toast() {
         let mut app = app_with(chat(mod_perms()));
         pick(&mut app, "ada", Item::Ban);

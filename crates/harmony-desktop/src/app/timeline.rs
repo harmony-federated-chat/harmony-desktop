@@ -269,6 +269,7 @@ impl App {
                 let unresolved = chat
                     .timeline(&ch)
                     .and_then(|t| t.get(&id))
+                    .or_else(|| chat.threads.message(&id))
                     .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
                     .is_some_and(crate::backend::Reaction::unresolved);
                 if unresolved && self.asking.insert((id.clone(), emoji.clone())) {

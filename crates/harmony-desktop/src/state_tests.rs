@@ -2511,3 +2511,57 @@ fn webhook_pictures_are_never_fetched() {
             .all(|(_, id)| !id.starts_with("https://"))
     );
 }
+
+#[test]
+fn live_reactions_edits_and_deletes_reach_the_open_thread() {
+    let mut c = chat();
+    c.on_event(Event::ThreadChanged(thread_info("t1", "c1")), T0);
+    c.threads.open(&"c1".into(), &"t1".into());
+    c.on_event(Event::MessageNew(thread_msg("m5", "c1", "t1", "ada")), T0);
+    c.on_event(Event::MessageNew(thread_msg("m6", "c1", "t1", "ada")), T0);
+    c.on_event(
+        Event::Reaction {
+            channel: "c1".into(),
+            id: "m5".into(),
+            emoji: "x".into(),
+            user: uid("bob"),
+            added: true,
+        },
+        T0,
+    );
+    c.on_event(
+        Event::MessageEdited {
+            channel: "c1".into(),
+            id: "m6".into(),
+            content: "new".into(),
+        },
+        T0,
+    );
+    let msgs = |c: &Chat| c.threads.open.as_ref().unwrap().messages.clone();
+    assert_eq!(msgs(&c)[0].reactions[0].users, [uid("bob")]);
+    assert_eq!(msgs(&c)[1].content, "new");
+    c.on_event(
+        Event::MessageDeleted {
+            channel: "c1".into(),
+            id: "m5".into(),
+        },
+        T0,
+    );
+    assert_eq!(msgs(&c).len(), 1);
+}
+
+#[test]
+fn my_reaction_on_a_thread_message_is_toggled_locally() {
+    let mut c = chat();
+    c.threads.open(&"c1".into(), &"t1".into());
+    c.threads.on_page(
+        &"t1".into(),
+        MessagePage {
+            messages: vec![thread_msg("m5", "c1", "t1", "ada")],
+            has_more: false,
+        },
+    );
+    assert_eq!(c.toggle_reaction(&"c1".into(), &"m5".into(), "x"), Some(true));
+    assert_eq!(c.threads.open.as_ref().unwrap().messages[0].reactions.len(), 1);
+    assert_eq!(c.toggle_reaction(&"c1".into(), &"m5".into(), "x"), Some(false));
+}
