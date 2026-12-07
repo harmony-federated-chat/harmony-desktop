@@ -62,12 +62,14 @@ fn chat() -> Chat {
             name: "One".into(),
             icon: None,
             banner: None,
+            description: String::new(),
         },
         Community {
             id: CommunityId::new("g2"),
             name: "Two".into(),
             icon: None,
             banner: None,
+            description: String::new(),
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -77,6 +79,7 @@ fn chat() -> Chat {
                 name: g.into(),
                 icon: None,
                 banner: None,
+                description: String::new(),
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -643,6 +646,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             name: "One".into(),
             icon: None,
             banner: None,
+            description: String::new(),
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -706,6 +710,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
             name: "One".into(),
             icon: None,
             banner: None,
+            description: String::new(),
         },
         categories: vec![],
         roles: vec![
@@ -916,6 +921,52 @@ fn removing_a_community_that_is_not_open_keeps_the_view() {
     assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
     assert_eq!(c.communities.len(), 1);
     assert!(c.channel(&"c3".into()).is_none());
+}
+
+#[test]
+fn a_deleted_community_goes_from_the_rail_and_its_folder_and_the_view_goes_home() {
+    let mut c = chat();
+    let f = folder_of_both(&mut c);
+    open(&mut c, "g1", "c1");
+    let fx = c.on_event(
+        Event::CommunityDeleted {
+            community: "g1".into(),
+            name: "One".into(),
+        },
+        T0,
+    );
+    assert!(fx.is_empty());
+    assert_eq!(c.nav, Nav::Home);
+    assert!(c.detail(&"g1".into()).is_none());
+    assert_eq!(c.rail.folder(&f).unwrap().communities, ["g2".into()]);
+    c.delete_community(&"g2".into());
+    assert!(c.rail.folder(&f).is_none(), "an empty folder goes away");
+}
+
+#[test]
+fn deleting_a_community_that_is_not_open_keeps_the_view() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.delete_community(&"g2".into());
+    assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
+    assert_eq!(c.communities.len(), 1);
+}
+
+#[test]
+fn a_renamed_community_shows_its_new_name_after_the_update_event() {
+    let mut c = chat();
+    let fx = c.on_event(Event::CommunityChanged("g1".into()), T0);
+    assert!(fx.contains(&Effect::LoadCommunity("g1".into())));
+    let mut d = c.detail(&"g1".into()).unwrap().clone();
+    d.community.name = "Renamed".into();
+    d.community.description = "About us".into();
+    c.set_detail(d);
+    let shown = c.communities.iter().find(|x| x.id == "g1".into()).unwrap();
+    assert_eq!(shown.name, "Renamed");
+    assert_eq!(
+        c.detail(&"g1".into()).unwrap().community.description,
+        "About us"
+    );
 }
 
 // ---- catching up ----

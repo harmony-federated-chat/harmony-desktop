@@ -71,6 +71,8 @@ pub enum DialogOk {
     DmsChanged,
     /// A recovery code, to be shown once.
     Code(String),
+    /// The community (ID and name) was deleted by this account.
+    CommunityDeleted(CommunityId, String),
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +333,8 @@ pub enum SettingsTab {
 pub struct Form {
     pub a: String,
     pub b: String,
+    /// Third text field (the description in community settings).
+    pub c: String,
     /// The picture chosen in the avatar and icon dialogs, shown before it is uploaded.
     pub preview: Option<iced::widget::image::Handle>,
     /// No file dialog could be shown, so the dialog asks for a typed path.
@@ -376,8 +380,12 @@ pub enum Dialog {
     Image(Attachment),
     /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
     Avatar(Form),
-    /// Community settings: the icon (`a` is the image's path).
+    /// Community settings: the icon (`a` is the image's path), the name (`b`) and the
+    /// description (`c`).
     CommunitySettings(CommunityId, Form),
+    /// Asks before a community is deleted: its ID and name. `a` is what was typed; the name has
+    /// to match before Delete works.
+    DeleteCommunity(CommunityId, String, Form),
     /// Report a message: the reason (index into [`REPORT_REASONS`]) and a comment (`b`).
     Report {
         channel: ChannelId,

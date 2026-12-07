@@ -1886,6 +1886,7 @@ impl Backend for MockBackend {
                 name,
                 icon: None,
                 banner: None,
+                description: String::new(),
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -1910,7 +1911,10 @@ impl Backend for MockBackend {
                     roles: vec![mock_role_id(&community.id.0, "admin")],
                 }],
                 users: vec![me],
-                perms: ModPerms::all(),
+                perms: ModPerms {
+                    owner: true,
+                    ..ModPerms::all()
+                },
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
             };
@@ -1977,6 +1981,45 @@ impl Backend for MockBackend {
                 .ok_or_else(|| BackendError("Community not found".into()))?;
             d.categories.push(cat.clone());
             Ok(cat)
+        })
+    }
+
+    fn update_community(
+        &self,
+        community: CommunityId,
+        name: String,
+        description: String,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return err("Give the community a name.");
+            }
+            let mut s = self.lock();
+            let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            else {
+                return err("Community not found");
+            };
+            d.community.name = name;
+            description.trim().clone_into(&mut d.community.description);
+            Ok(())
+        })
+    }
+
+    fn delete_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let before = s.communities.len();
+            s.communities.retain(|d| d.community.id != community);
+            if s.communities.len() == before {
+                return err("Community not found");
+            }
+            Ok(())
         })
     }
 
@@ -2514,6 +2557,7 @@ fn seed(now: Millis) -> State {
                 name: spec.name.to_owned(),
                 icon: (spec.id == "g-hq").then(|| "icon-hq".to_owned()),
                 banner: (spec.id == "g-hq").then(|| "banner-hq".to_owned()),
+                description: String::new(),
             },
             categories,
             roles: roles(spec.id),
@@ -2526,7 +2570,10 @@ fn seed(now: Millis) -> State {
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),
-            perms: ModPerms::all(),
+            perms: ModPerms {
+                owner: true,
+                ..ModPerms::all()
+            },
             my_persona: None,
             expressions: crate::backend::Expressions::default(),
         }
