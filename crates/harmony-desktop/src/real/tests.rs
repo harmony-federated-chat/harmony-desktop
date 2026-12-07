@@ -2460,7 +2460,14 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .delete_thread(channel.clone(), thread.id.clone())
         .await
         .unwrap();
-    assert!(alice.backend.threads(channel, None).await.unwrap().is_empty());
+    assert!(
+        alice
+            .backend
+            .threads(channel, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Webhooks through the backend trait: an owner makes one (the link shows once), her list follows

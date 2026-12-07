@@ -22,7 +22,7 @@ pub type Mark = (ChannelId, ThreadId, MessageId);
 /// How many threads the host sends per page (spec §5.17); a full page means there may be more.
 pub const PAGE_SIZE: usize = 50;
 
-/// Whether `me` may rename, archive or delete a thread: its owner, or MANAGE_THREADS.
+/// Whether `me` may rename, archive or delete a thread: its owner, or `MANAGE_THREADS`.
 pub fn can_edit_thread(owner: &UserId, me: &UserId, manage: bool) -> bool {
     manage || owner == me
 }
@@ -31,7 +31,7 @@ pub fn can_edit_thread(owner: &UserId, me: &UserId, manage: bool) -> bool {
 pub fn rename_edit(current: &str, typed: &str) -> Option<ThreadEdit> {
     let name = typed.trim();
     let n = name.chars().count();
-    (n >= 1 && n <= 100 && name != current).then(|| ThreadEdit {
+    ((1..=100).contains(&n) && name != current).then(|| ThreadEdit {
         name: Some(name.to_owned()),
         ..ThreadEdit::default()
     })
