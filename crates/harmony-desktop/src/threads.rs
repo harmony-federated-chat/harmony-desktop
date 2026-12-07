@@ -214,6 +214,7 @@ pub struct ThreadUi {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ThreadMsg {
     /// The threads of a channel.
     Listed(ChannelId, Res<Vec<ThreadInfo>>),
@@ -445,6 +446,8 @@ mod tests {
             delivery: Delivery::Sent,
             sticker: None,
             thread: Some(ThreadId::new(thread)),
+            webhook: None,
+            command: None,
         }
     }
 

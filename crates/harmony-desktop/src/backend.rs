@@ -211,6 +211,8 @@ pub struct CommunityDetail {
     pub owner: Option<UserId>,
     /// The community's custom emoji and stickers (harmony-chat §2.16).
     pub expressions: Expressions,
+    /// The community's webhooks (for those who manage them) and the bots' slash commands.
+    pub integrations: Integrations,
 }
 
 /// A custom emoji of a community. Its picture has the same id (see [`Backend::load_image`]).
@@ -244,6 +246,106 @@ pub struct Sticker {
 pub struct Expressions {
     pub emoji: Vec<CustomEmoji>,
     pub stickers: Vec<Sticker>,
+}
+
+/// Webhooks and bot commands of one community (harmony-chat §2.20).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Integrations {
+    /// Only filled for members with `MANAGE_WEBHOOKS`.
+    pub webhooks: Vec<WebhookInfo>,
+    /// The commands of every bot, one entry per command.
+    pub commands: Vec<BotCommandInfo>,
+}
+
+/// A webhook of a community. Its secret is never kept: see [`CreatedWebhookInfo`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookInfo {
+    pub id: String,
+    pub community: CommunityId,
+    pub channel: ChannelId,
+    pub name: String,
+    /// An `https` URL.
+    pub avatar_url: Option<String>,
+}
+
+/// A webhook just made, with the link that posts to it, shown once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedWebhookInfo {
+    pub webhook: WebhookInfo,
+    pub url: String,
+}
+
+/// Who a webhook message is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookSource {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
+
+/// The author id of a webhook's messages.
+pub const WEBHOOK_AUTHOR_PREFIX: &str = "webhook:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandOptionKind {
+    Text,
+    Number,
+    User,
+    Channel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOptionInfo {
+    pub name: String,
+    pub description: String,
+    pub kind: CommandOptionKind,
+    pub required: bool,
+}
+
+/// A slash command of a bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotCommandInfo {
+    pub bot: UserId,
+    pub name: String,
+    pub description: String,
+    pub options: Vec<CommandOptionInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommandValue {
+    Text(String),
+    Number(f64),
+}
+
+impl CommandValue {
+    /// As typed.
+    pub fn shown(&self) -> String {
+        match self {
+            Self::Text(t) => t.clone(),
+            Self::Number(n) => n.to_string(),
+        }
+    }
+}
+
+/// A command invocation in a message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandUseInfo {
+    pub bot: UserId,
+    pub name: String,
+    pub options: Vec<(String, CommandValue)>,
+}
+
+impl CommandUseInfo {
+    /// The fallback text: `/name key:value ...`.
+    pub fn text(&self) -> String {
+        let mut parts = vec![format!("/{}", self.name)];
+        parts.extend(
+            self.options
+                .iter()
+                .map(|(k, v)| format!("{k}:{}", v.shown())),
+        );
+        parts.join(" ")
+    }
 }
 
 /// A pinned message with the pin (harmony-chat §2.17).
@@ -336,6 +438,8 @@ pub struct ModPerms {
     pub manage_threads: bool,
     /// May write top-level messages in announcement channels (`POST_ANNOUNCEMENTS`).
     pub post_announcements: bool,
+    /// May make, rename and delete webhooks (`MANAGE_WEBHOOKS`).
+    pub manage_webhooks: bool,
 }
 
 impl ModPerms {
@@ -346,6 +450,7 @@ impl ModPerms {
             || self.manage_community
             || self.manage_roles
             || self.manage_expressions
+            || self.manage_webhooks
     }
 
     /// Everything, for the owner and the mock.
@@ -369,6 +474,7 @@ impl ModPerms {
             send_in_threads: true,
             manage_threads: true,
             post_announcements: true,
+            manage_webhooks: true,
         }
     }
 }
@@ -682,6 +788,11 @@ pub struct Message {
     pub sticker: Option<String>,
     /// The thread the message is in (harmony-chat §2.18.2); `None` for channel messages.
     pub thread: Option<ThreadId>,
+    /// Set when a webhook posted the message (§2.20.2): `author` is then `webhook:<id>`, not a
+    /// user, and the message is not encrypted.
+    pub webhook: Option<WebhookSource>,
+    /// Set when the message invokes a bot command (§2.20.4); `content` is the fallback text.
+    pub command: Option<CommandUseInfo>,
 }
 
 /// One page of history, oldest message first.
@@ -716,6 +827,8 @@ pub struct OutgoingMessage {
     pub roles: Vec<RoleId>,
     /// Whether the text has `@everyone`.
     pub everyone: bool,
+    /// A bot command this message invokes (§2.20.4); `content` is its fallback text.
+    pub command: Option<CommandUseInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1224,6 +1337,19 @@ pub enum Event {
         thread: ThreadId,
         last_read: Option<MessageId>,
         mention_count: u64,
+    },
+    /// A webhook was made or renamed (harmony-chat §2.20.1).
+    WebhookUpdated(WebhookInfo),
+    /// A webhook was deleted.
+    WebhookDeleted {
+        community: CommunityId,
+        id: String,
+    },
+    /// A bot's commands in a community changed (§2.20.3): all it has now.
+    CommandsUpdated {
+        community: CommunityId,
+        bot: UserId,
+        commands: Vec<BotCommandInfo>,
     },
 }
 
@@ -2032,6 +2158,28 @@ pub trait Backend: Send + Sync + 'static {
         _kind: ChannelKind,
     ) -> Fut<'_, Channel> {
         self.create_channel(community, category, name, topic)
+    }
+    /// Makes a webhook for a text channel (needs `MANAGE_WEBHOOKS`). The link in the answer is
+    /// the only time its secret is shown.
+    fn create_webhook(
+        &self,
+        _community: CommunityId,
+        _channel: ChannelId,
+        _name: String,
+        _avatar_url: Option<String>,
+    ) -> Fut<'_, CreatedWebhookInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn rename_webhook(
+        &self,
+        _community: CommunityId,
+        _id: String,
+        _name: String,
+    ) -> Fut<'_, WebhookInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn delete_webhook(&self, _community: CommunityId, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     fn events(&self) -> BoxStream<'static, Event>;
 }

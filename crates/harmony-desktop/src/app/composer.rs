@@ -22,11 +22,25 @@ impl App {
             let pos = self.composer.cursor().position;
             let line = self.composer.line(pos.line)?;
             let before = line.text.get(..pos.column.min(line.text.len()))?;
+            if pos.line == 0
+                && let Some(query) = crate::integrations::command_query(before)
+            {
+                let commands = chat.command_candidates(query);
+                if !commands.is_empty() {
+                    return Some(MentionPopup {
+                        query: query.to_owned(),
+                        candidates: Vec::new(),
+                        commands,
+                        selected: 0,
+                    });
+                }
+            }
             let (_, query) = richtext::mention_query(before)?;
             let candidates = chat.mention_candidates(query);
             (!candidates.is_empty()).then(|| MentionPopup {
                 query: query.to_owned(),
                 candidates,
+                commands: Vec::new(),
                 selected: 0,
             })
         })();
@@ -140,17 +154,22 @@ impl App {
                 let Some(pop) = self.mention.take() else {
                     return Task::none();
                 };
-                let Some(c) = pop.candidates.get(i) else {
+                // Select the typed "@query" (or "/query") and replace it with the full name.
+                let picked = if pop.commands.is_empty() {
+                    pop.candidates.get(i).map(|c| format!("@{} ", c.name))
+                } else {
+                    pop.commands.get(i).map(|c| format!("/{} ", c.name))
+                };
+                let Some(picked) = picked else {
                     return Task::none();
                 };
-                // Select the typed "@query" and replace it with the full name.
                 for _ in 0..=pop.query.chars().count() {
                     self.composer
                         .perform(text_editor::Action::Select(text_editor::Motion::Left));
                 }
                 self.composer
                     .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                        Arc::new(format!("@{} ", c.name)),
+                        Arc::new(picked),
                     )));
                 return operation::focus("composer");
             }

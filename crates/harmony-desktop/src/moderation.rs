@@ -28,6 +28,8 @@ pub enum ModTab {
     Roles,
     /// Custom emoji and stickers (harmony-chat §2.16).
     Expressions,
+    /// Webhooks (harmony-chat §2.20.1).
+    Webhooks,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -51,6 +53,8 @@ pub struct ModState {
     pub roles: Option<crate::roles::RolesTab>,
     /// The Emoji & stickers tab.
     pub expr: crate::expressions::ExprTab,
+    /// The Webhooks tab.
+    pub hooks: crate::integrations::HooksTab,
     pub busy: bool,
     pub notice: Option<String>,
 }
@@ -72,6 +76,7 @@ impl ModState {
             slow: HashMap::new(),
             roles: None,
             expr: crate::expressions::ExprTab::default(),
+            hooks: crate::integrations::HooksTab::default(),
             busy: false,
             notice: None,
         }
@@ -118,6 +123,7 @@ pub enum ModMsg {
     SetSlow(ChannelId),
     SlowSet(ChannelId, u32, Res<()>),
     Roles(crate::roles::RolesMsg),
+    Hooks(crate::integrations::HooksMsg),
 }
 
 impl From<ModMsg> for Msg {
@@ -161,7 +167,9 @@ impl App {
             ModTab::Channels => Task::none(),
             ModTab::Roles => self.load_roles(c),
             // The lists come with the community.
-            ModTab::Expressions => self.run_effects(vec![crate::state::Effect::LoadCommunity(c)]),
+            ModTab::Expressions | ModTab::Webhooks => {
+                self.run_effects(vec![crate::state::Effect::LoadCommunity(c)])
+            }
         }
     }
 
@@ -182,8 +190,10 @@ impl App {
                 ModTab::Rules
             } else if perms.manage_roles {
                 ModTab::Roles
-            } else {
+            } else if perms.manage_expressions {
                 ModTab::Expressions
+            } else {
+                ModTab::Webhooks
             };
             self.moderation = Some(ModState::new(c, tab));
             return self.load_mod_tab();
@@ -191,11 +201,14 @@ impl App {
         if let M::Roles(r) = msg {
             return self.update_roles_tab(r);
         }
+        if let M::Hooks(h) = msg {
+            return self.update_hooks(h);
+        }
         let Some(m) = &mut self.moderation else {
             return Task::none();
         };
         match msg {
-            M::Open(_) | M::Roles(_) => {}
+            M::Open(_) | M::Roles(_) | M::Hooks(_) => {}
             M::Close => self.moderation = None,
             M::Tab(t) => {
                 m.tab = t;

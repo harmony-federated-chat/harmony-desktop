@@ -353,6 +353,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -374,6 +375,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -450,6 +452,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -618,6 +621,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -705,6 +709,7 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -887,6 +892,7 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
             mentions: vec![UserId::new(&bob_fid)],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -1303,6 +1309,7 @@ fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
         mentions: vec![],
         roles: vec![],
         everyone: false,
+        command: None,
     }
 }
 
@@ -2454,4 +2461,130 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .await
         .unwrap();
     assert!(alice.backend.threads(channel).await.unwrap().is_empty());
+}
+
+/// Webhooks through the backend trait: an owner makes one (the link shows once), her list follows
+/// the events, a post to the link reaches a member's state as a labelled webhook message, and a
+/// member without `MANAGE_WEBHOOKS` can neither make one nor see the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_post_reaches_the_desktop_state_as_a_labelled_message() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    let a_me = alice.sign_in().await;
+    let b_me = bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert!(detail.perms.manage_webhooks);
+    let channel = general(&detail);
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    alice.backend.focus(Some(club.id.clone()));
+    bob.backend.focus(Some(club.id.clone()));
+
+    let mut alice_chat = Chat::new(a_me);
+    alice_chat.set_communities(alice.backend.list_communities().await.unwrap());
+    alice_chat.set_detail(detail);
+    let mut bob_chat = Chat::new(b_me);
+    bob_chat.set_communities(bob.backend.list_communities().await.unwrap());
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(!seen.perms.manage_webhooks);
+    assert!(seen.integrations.webhooks.is_empty());
+    bob_chat.set_detail(seen);
+    bob_chat.select_channel(&club.id, &channel);
+    assert!(
+        bob.backend
+            .create_webhook(club.id.clone(), channel.clone(), "Nope".into(), None)
+            .await
+            .is_err()
+    );
+
+    let made = alice
+        .backend
+        .create_webhook(club.id.clone(), channel.clone(), "CI".into(), None)
+        .await
+        .unwrap();
+    assert!(made.url.contains(&made.webhook.id));
+    let mut alice_events = alice.events.take().unwrap();
+    follow(
+        &mut alice_events,
+        &alice.backend,
+        &mut alice_chat,
+        "the webhook in the list",
+        |c| {
+            c.detail(&club.id)
+                .is_some_and(|d| d.integrations.webhooks.iter().any(|h| h.name == "CI"))
+        },
+    )
+    .await;
+    let renamed = alice
+        .backend
+        .rename_webhook(club.id.clone(), made.webhook.id.clone(), "Builds".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Builds");
+
+    // The link is on the host's own address in the test; only its path matters.
+    let path = &made.url[made.url.find("/.p2/").expect("a path")..];
+    harmony_client::chat::post_webhook(
+        &reqwest::Client::new(),
+        &format!("{}{path}", world.url),
+        &harmony_client::chat::WebhookPost {
+            content: "deploy done".into(),
+            ..harmony_client::chat::WebhookPost::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut bob_events = bob.events.take().unwrap();
+    follow(
+        &mut bob_events,
+        &bob.backend,
+        &mut bob_chat,
+        "the webhook message",
+        |c| {
+            c.timeline(&channel)
+                .is_some_and(|t| t.messages.iter().any(|m| m.webhook.is_some()))
+        },
+    )
+    .await;
+    let m = bob_chat
+        .timeline(&channel)
+        .unwrap()
+        .messages
+        .iter()
+        .find(|m| m.webhook.is_some())
+        .unwrap()
+        .clone();
+    assert_eq!(m.content, "deploy done");
+    assert!(m.author.0.starts_with("webhook:"), "{:?}", m.author);
+    assert_eq!(bob_chat.author_name(&m), m.webhook.as_ref().unwrap().name);
+
+    alice
+        .backend
+        .delete_webhook(club.id.clone(), made.webhook.id.clone())
+        .await
+        .unwrap();
+    follow(
+        &mut alice_events,
+        &alice.backend,
+        &mut alice_chat,
+        "the webhook gone",
+        |c| {
+            c.detail(&club.id)
+                .is_some_and(|d| d.integrations.webhooks.is_empty())
+        },
+    )
+    .await;
 }

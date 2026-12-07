@@ -274,6 +274,8 @@ impl State {
             delivery: Delivery::Sent,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: None,
         };
         self.messages
             .entry(channel.clone())
@@ -1489,6 +1491,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: None,
             });
             s.dms.push(dm.clone());
             Ok(dm)
@@ -1575,6 +1579,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: msg.command,
             };
             s.messages
                 .entry(msg.channel.clone())
@@ -1695,6 +1701,75 @@ impl Backend for MockBackend {
         })
     }
 
+    fn create_webhook(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        name: String,
+        avatar_url: Option<String>,
+    ) -> Fut<'_, crate::backend::CreatedWebhookInfo> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let id = s.id("wh");
+            let hook = crate::backend::WebhookInfo {
+                id: id.clone(),
+                community: community.clone(),
+                channel,
+                name,
+                avatar_url,
+            };
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
+                d.integrations.upsert_webhook(hook.clone());
+            }
+            Ok(crate::backend::CreatedWebhookInfo {
+                url: format!(
+                    "https://harmony.example/webhooks/{id}/Zk3v0Qm1Rr8tYh2LwXc9uPaJd4NfBs6e"
+                ),
+                webhook: hook,
+            })
+        })
+    }
+
+    fn rename_webhook(
+        &self,
+        community: CommunityId,
+        id: String,
+        name: String,
+    ) -> Fut<'_, crate::backend::WebhookInfo> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let hook = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .and_then(|d| d.integrations.webhooks.iter_mut().find(|h| h.id == id))
+                .map(|h| {
+                    h.name = name;
+                    h.clone()
+                });
+            hook.ok_or_else(|| BackendError("No such webhook.".into()))
+        })
+    }
+
+    fn delete_webhook(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
+                d.integrations.remove_webhook(&id);
+            }
+            Ok(())
+        })
+    }
+
     fn create_sticker(
         &self,
         community: CommunityId,
@@ -1781,6 +1856,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: Some(sticker),
                 thread: None,
+                webhook: None,
+                command: None,
             };
             s.messages.entry(channel).or_default().push(m.clone());
             Ok(m)
@@ -2021,6 +2098,7 @@ impl Backend for MockBackend {
                 owner: Some(UserId::new("u-me")),
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
+                integrations: crate::backend::Integrations::default(),
             };
             s.communities.push(detail);
             Ok(community)
@@ -2585,6 +2663,7 @@ fn seed(now: Millis) -> State {
         user("hiro", "Hiro", Presence::Offline, None),
         user("ines", "Ines", Presence::Online, None),
         user("jonas", "Jonas", Presence::Offline, None),
+        user("robot", "Robot", Presence::Online, None),
     ];
     for u in &mut users {
         match u.id.0.as_str() {
@@ -2632,6 +2711,7 @@ fn seed(now: Millis) -> State {
                 ("farid", "member"),
                 ("grace", "member"),
                 ("ines", "member"),
+                ("robot", "member"),
             ],
             cats: &[
                 (
@@ -2834,6 +2914,7 @@ fn seed(now: Millis) -> State {
             owner: Some(s.me.id.clone()),
             my_persona: None,
             expressions: crate::backend::Expressions::default(),
+            integrations: crate::backend::Integrations::default(),
         }
     };
     for spec in &specs {
@@ -2939,6 +3020,8 @@ fn seed(now: Millis) -> State {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: None,
             });
         }
         if id == "dm-ada" {
@@ -2962,6 +3045,8 @@ fn seed(now: Millis) -> State {
                     delivery: Delivery::Sent,
                     sticker: None,
                     thread: None,
+                    webhook: None,
+                    command: None,
                 });
             }
         }
@@ -3067,6 +3152,8 @@ fn showcase(s: &mut State, now: Millis) {
         delivery: Delivery::Sent,
         sticker: None,
         thread: None,
+        webhook: None,
+        command: None,
     };
     let mut a = mk(
         0,
@@ -3125,6 +3212,88 @@ fn showcase(s: &mut State, now: Millis) {
     s.messages.entry(ch.clone()).or_default().extend(notes);
     s.messages.entry(ch.clone()).or_default().push(thanks);
     seed_expressions(s, &ch, now);
+    seed_integrations(s, &ch, now);
+}
+
+/// A webhook with a message, a bot's commands and a message that uses one, for the first
+/// community.
+fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
+    use crate::backend::{
+        BotCommandInfo, CommandOptionInfo, CommandOptionKind, CommandUseInfo, CommandValue,
+        WebhookInfo, WebhookSource,
+    };
+    let bot = UserId::new("u-robot");
+    let option = |name: &str, description: &str, kind| CommandOptionInfo {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        kind,
+        required: false,
+    };
+    let command = |name: &str, description: &str, options| BotCommandInfo {
+        bot: bot.clone(),
+        name: name.to_owned(),
+        description: description.to_owned(),
+        options,
+    };
+    if let Some(d) = s.communities.first_mut() {
+        d.integrations.commands = vec![
+            command(
+                "roll",
+                "Roll a die",
+                vec![option("sides", "How many sides", CommandOptionKind::Number)],
+            ),
+            command("help", "What the bot can do", vec![]),
+            command(
+                "remind",
+                "Remind you later",
+                vec![option("note", "What to remember", CommandOptionKind::Text)],
+            ),
+        ];
+        d.integrations.webhooks = vec![WebhookInfo {
+            id: "wh-deploys".into(),
+            community: d.community.id.clone(),
+            channel: ch.clone(),
+            name: "Deploys".into(),
+            avatar_url: None,
+        }];
+    }
+    let mk = |i: usize, author: &str, content: &str| Message {
+        id: MessageId::new(format!("{ch}-int{i}")),
+        channel: ch.clone(),
+        author: UserId::new(author),
+        content: content.to_owned(),
+        timestamp: now - 3 * MIN + i as Millis * 20_000,
+        edited: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+        delivery: Delivery::Sent,
+        sticker: None,
+        thread: None,
+        webhook: None,
+        command: None,
+    };
+    let mut hook = mk(
+        0,
+        "webhook:wh-deploys",
+        "Deploy #412 finished: all checks green.",
+    );
+    hook.webhook = Some(WebhookSource {
+        id: "wh-deploys".into(),
+        name: "Deploys".into(),
+        avatar_url: None,
+    });
+    let used = CommandUseInfo {
+        bot: bot.clone(),
+        name: "roll".into(),
+        options: vec![("sides".into(), CommandValue::Number(20.0))],
+    };
+    let mut roll = mk(1, "u-ada", &used.text());
+    roll.command = Some(used);
+    s.messages
+        .entry(ch.clone())
+        .or_default()
+        .extend([hook, roll]);
 }
 
 /// Custom emoji, a sticker, emoji-only messages and two pins for the first community.
@@ -3176,6 +3345,8 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         delivery: Delivery::Sent,
         sticker: None,
         thread: None,
+        webhook: None,
+        command: None,
     };
     let mut a = mk(
         0,
@@ -3242,6 +3413,8 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
             delivery: Delivery::Sent,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: None,
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);

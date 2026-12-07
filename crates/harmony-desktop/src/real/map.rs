@@ -8,9 +8,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use harmony_client::chat as sdk;
 
 use crate::backend::{
-    Attachment, Category, CategoryId, Channel, ChannelId, ChannelKind, Community, CommunityDetail,
+    Attachment, BotCommandInfo, Category, CategoryId, Channel, ChannelId, ChannelKind,
+    CommandOptionInfo, CommandOptionKind, CommandUseInfo, CommandValue, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY,
     PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
+    WebhookInfo, WebhookSource,
 };
 use crate::chanperms::{Kind, Overwrite, is_private};
 use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
@@ -403,6 +405,7 @@ pub fn detail_as(
         perms: perms(view),
         owner: Some(UserId::new(&view.community.owner)),
         expressions: crate::backend::Expressions::default(),
+        integrations: crate::backend::Integrations::default(),
     }
 }
 
@@ -412,6 +415,7 @@ const CREATE_INVITE: u64 = 1 << 10;
 const MANAGE_ROLES: u64 = 1 << 9;
 const MANAGE_COMMUNITY: u64 = 1 << 11;
 const MANAGE_EXPRESSIONS: u64 = 1 << 24;
+const MANAGE_WEBHOOKS: u64 = 1 << 30;
 const PIN_MESSAGES: u64 = 1 << 25;
 const KICK_MEMBERS: u64 = 1 << 12;
 const BAN_MEMBERS: u64 = 1 << 13;
@@ -466,6 +470,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         send_in_threads: has(SEND_MESSAGES_IN_THREADS),
         manage_threads: has(MANAGE_THREADS),
         post_announcements: has(POST_ANNOUNCEMENTS),
+        manage_webhooks: has(MANAGE_WEBHOOKS),
     }
 }
 
@@ -624,7 +629,102 @@ pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Messag
             _ => None,
         },
         thread: m.thread_id.as_deref().map(ThreadId::new),
+        webhook: match &m.content {
+            sdk::MessageContent::Ready(b) => b.webhook.as_ref().map(webhook_source),
+            _ => None,
+        },
+        command: match &m.content {
+            sdk::MessageContent::Ready(b) => b.command.as_ref().map(command_use),
+            _ => None,
+        },
     }
+}
+
+/// Who a webhook message is from.
+pub fn webhook_source(w: &sdk::WebhookSource) -> WebhookSource {
+    WebhookSource {
+        id: w.id.clone(),
+        name: w.name.clone(),
+        avatar_url: w.avatar_url.clone(),
+    }
+}
+
+/// A command invocation of a message. Options that are not text or numbers (they are strings,
+/// numbers, FIDs or channel ids on the wire) are shown as the JSON they came as.
+pub fn command_use(c: &sdk::CommandUse) -> CommandUseInfo {
+    CommandUseInfo {
+        bot: UserId::new(&c.bot),
+        name: c.name.clone(),
+        options: c
+            .options
+            .iter()
+            .map(|(k, v)| {
+                let value = match v {
+                    serde_json::Value::String(s) => CommandValue::Text(s.clone()),
+                    serde_json::Value::Number(n) => {
+                        CommandValue::Number(n.as_f64().unwrap_or_default())
+                    }
+                    other => CommandValue::Text(other.to_string()),
+                };
+                (k.clone(), value)
+            })
+            .collect(),
+    }
+}
+
+/// The wire form of a command invocation, to send.
+pub fn command_wire(c: &CommandUseInfo) -> sdk::CommandUse {
+    sdk::CommandUse {
+        bot: c.bot.0.clone(),
+        name: c.name.clone(),
+        options: c
+            .options
+            .iter()
+            .map(|(k, v)| {
+                let value = match v {
+                    CommandValue::Text(t) => serde_json::Value::String(t.clone()),
+                    CommandValue::Number(n) => serde_json::json!(n),
+                };
+                (k.clone(), value)
+            })
+            .collect(),
+    }
+}
+
+pub fn webhook(w: &sdk::Webhook) -> WebhookInfo {
+    WebhookInfo {
+        id: w.id.clone(),
+        community: CommunityId::new(&w.community_id),
+        channel: ChannelId::new(&w.channel_id),
+        name: w.name.clone(),
+        avatar_url: w.avatar_url.clone(),
+    }
+}
+
+/// The commands of the bots, one entry per command.
+pub fn bot_commands(bot: &str, list: &[sdk::BotCommand]) -> Vec<BotCommandInfo> {
+    list.iter()
+        .map(|c| BotCommandInfo {
+            bot: UserId::new(bot),
+            name: c.name.clone(),
+            description: c.description.clone(),
+            options: c
+                .options
+                .iter()
+                .map(|o| CommandOptionInfo {
+                    name: o.name.clone(),
+                    description: o.description.clone(),
+                    kind: match o.kind {
+                        sdk::OptionKind::String => CommandOptionKind::Text,
+                        sdk::OptionKind::Number => CommandOptionKind::Number,
+                        sdk::OptionKind::User => CommandOptionKind::User,
+                        sdk::OptionKind::Channel => CommandOptionKind::Channel,
+                    },
+                    required: o.required,
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// A thread as the UI shows it.
@@ -990,6 +1090,26 @@ mod tests {
             command: None,
             webhook: None,
         })
+    }
+
+    #[test]
+    fn commands_cross_the_wire_both_ways() {
+        let use_ = CommandUseInfo {
+            bot: UserId::new("bot@x.org"),
+            name: "roll".into(),
+            options: vec![
+                ("note".into(), CommandValue::Text("hi".into())),
+                ("sides".into(), CommandValue::Number(6.0)),
+            ],
+        };
+        let wire = command_wire(&use_);
+        assert_eq!(wire.options["sides"], serde_json::json!(6.0));
+        assert_eq!(command_use(&wire), use_);
+    }
+
+    #[test]
+    fn manage_webhooks_is_bit_30() {
+        assert_eq!(MANAGE_WEBHOOKS, 1 << 30);
     }
 
     #[test]

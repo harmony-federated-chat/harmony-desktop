@@ -1560,6 +1560,10 @@ impl Backend for RealBackend {
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
         Box::pin(async move {
             let live = self.live()?;
+            // Webhook pictures (`https` addresses) are never fetched (spec §2.20.1).
+            if id.starts_with("https://") {
+                return Err(BackendError("Web pictures are not loaded.".into()));
+            }
             // `@fid`: a picture of that actor, kept by the actor's own server.
             if let Some(actor) = community.as_ref().and_then(|c| c.0.strip_prefix('@')) {
                 return live.actor_image(actor, &id).await;
@@ -1742,6 +1746,7 @@ impl Backend for RealBackend {
                     .await)?);
             }
             let draft = MessageDraft {
+                command: msg.command.as_ref().map(map::command_wire),
                 text: msg.content,
                 reply_to: msg.reply_to.map(|m| m.0),
                 attachments,
@@ -1794,6 +1799,46 @@ impl Backend for RealBackend {
 
     fn delete_emoji(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
         Box::pin(async move { sdk(self.live()?.client.delete_emoji(&community.0, &id).await) })
+    }
+
+    fn create_webhook(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        name: String,
+        avatar_url: Option<String>,
+    ) -> Fut<'_, crate::backend::CreatedWebhookInfo> {
+        Box::pin(async move {
+            let made = sdk(self
+                .live()?
+                .client
+                .create_webhook(&community.0, &channel.0, &name, avatar_url.as_deref())
+                .await)?;
+            Ok(crate::backend::CreatedWebhookInfo {
+                webhook: map::webhook(&made.webhook),
+                url: made.url,
+            })
+        })
+    }
+
+    fn rename_webhook(
+        &self,
+        community: CommunityId,
+        id: String,
+        name: String,
+    ) -> Fut<'_, crate::backend::WebhookInfo> {
+        Box::pin(async move {
+            let hook = sdk(self
+                .live()?
+                .client
+                .update_webhook(&community.0, &id, Some(&name), None)
+                .await)?;
+            Ok(map::webhook(&hook))
+        })
+    }
+
+    fn delete_webhook(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.delete_webhook(&community.0, &id).await) })
     }
 
     fn create_sticker(

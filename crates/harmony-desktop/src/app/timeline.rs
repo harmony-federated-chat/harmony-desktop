@@ -321,8 +321,18 @@ impl App {
                     if let Some(g) = first {
                         self.demo_moderation = None;
                         let open = self.update_moderation(crate::moderation::ModMsg::Open(g));
-                        let tab = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
-                        return Task::batch([open, tab]);
+                        let shown = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
+                        let mut tasks = vec![open, shown];
+                        // `HARMONY_MOCK_OPEN=webhooks` shows a link just made.
+                        if tab == crate::moderation::ModTab::Webhooks
+                            && std::env::var("HARMONY_MOCK_OPEN").as_deref() == Ok("webhooks")
+                        {
+                            if let Some(m) = &mut self.moderation {
+                                m.hooks.name = "Release bot".into();
+                            }
+                            tasks.push(self.update_hooks(crate::integrations::HooksMsg::Create));
+                        }
+                        return Task::batch(tasks);
                     }
                 }
                 if let Some(chat) = &mut self.chat {

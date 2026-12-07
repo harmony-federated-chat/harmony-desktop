@@ -227,6 +227,24 @@ pub(super) fn composer<'a>(
 pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let suggestions: El<'a> = if let Some(pop) = &app.mention {
         let mut list = Column::new().spacing(2);
+        for (i, c) in pop.commands.iter().enumerate() {
+            let bot = chat.user_name(&c.bot);
+            let line = row![
+                text(format!("/{}", c.name)).size(13).font(BOLD),
+                text(c.description.as_str())
+                    .size(11)
+                    .color(theme::t().text_muted),
+                space::horizontal(),
+                text(bot).size(11).color(theme::t().text_faint),
+            ];
+            list = list.push(
+                button(line.spacing(8).align_y(Alignment::Center))
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .on_press(Msg::MentionPick(i))
+                    .style(theme::flat(i == pop.selected, 6.0)),
+            );
+        }
         for (i, c) in pop.candidates.iter().enumerate() {
             let line = match &c.kind {
                 MentionKind::User(id) => row![
@@ -266,7 +284,7 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         }
         container(list)
             .padding(4)
-            .width(320)
+            .width(if pop.commands.is_empty() { 320 } else { 460 })
             .style(theme::card)
             .into()
     } else {

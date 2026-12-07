@@ -237,6 +237,8 @@ mod tests {
             delivery: Delivery::Sent,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: None,
         }
     }
 

@@ -329,19 +329,29 @@ pub(super) fn message<'a>(
         );
     }
     if header {
-        let mut h = row![
+        // A webhook is not an account: no profile card and no user menu (harmony-chat §2.20.2).
+        let who: El<'a> = if m.webhook.is_some() {
+            text(chat.author_name(m))
+                .size(14)
+                .font(BOLD)
+                .color(name_color)
+                .into()
+        } else {
             author_menu(
                 m,
                 button(
                     text(chat.user_name(&m.author))
                         .size(14)
                         .font(BOLD)
-                        .color(name_color)
+                        .color(name_color),
                 )
                 .padding(0)
                 .on_press(Msg::OpenProfile(m.author.clone()))
-                .style(theme::flat(false, 0.0))
-            ),
+                .style(theme::flat(false, 0.0)),
+            )
+        };
+        let mut h = row![
+            who,
             text(format_time(m.timestamp, app.tz_offset_min))
                 .size(11)
                 .color(theme::t().text_faint),
@@ -350,6 +360,13 @@ pub(super) fn message<'a>(
         .align_y(Alignment::Center);
         if chat.user(&m.author).is_some_and(|u| u.bot) {
             h = h.push(crate::view_profile::chip("BOT", accent));
+        }
+        if m.webhook.is_some() {
+            h = h.push(
+                text("Webhook · not encrypted")
+                    .size(11)
+                    .color(theme::t().warning),
+            );
         }
         if let Some(p) = chat.user(&m.author).and_then(|u| u.persona.as_ref()) {
             h = h.push(crate::view_profile::chip(
@@ -368,6 +385,13 @@ pub(super) fn message<'a>(
     if let Some(s) = &m.sticker {
         let label = chat.sticker(s).map_or("sticker", |x| x.name.as_str());
         body = body.push(crate::view_expressions::picture(app, s, label, 140.0));
+    }
+    if let Some(c) = &m.command {
+        body = body.push(
+            text(format!("/{} used by {}", c.name, chat.user_name(&m.author)))
+                .size(12)
+                .color(theme::t().text_muted),
+        );
     }
     match &m.delivery {
         Delivery::Problem(reason) => {
@@ -505,26 +529,32 @@ pub(super) fn message<'a>(
     }
 
     let left: El<'a> = if header {
-        container(author_menu(
-            m,
-            button(face(
-                app,
-                chat,
-                &m.author,
-                &chat.user_name(&m.author),
-                40.0,
-                None,
-            ))
-            .padding(0)
-            .on_press(Msg::OpenProfile(m.author.clone()))
-            .style(theme::flat(false, 20.0)),
-        ))
-        .width(gutter)
-        .padding(Padding {
-            left: 16.0,
-            ..Padding::ZERO
-        })
-        .into()
+        let picture: El<'a> = if let Some(w) = &m.webhook {
+            let pic = w.avatar_url.as_deref().and_then(|u| app.images.get(u));
+            avatar(pic, &w.name, &w.id, 40.0, None)
+        } else {
+            author_menu(
+                m,
+                button(face(
+                    app,
+                    chat,
+                    &m.author,
+                    &chat.user_name(&m.author),
+                    40.0,
+                    None,
+                ))
+                .padding(0)
+                .on_press(Msg::OpenProfile(m.author.clone()))
+                .style(theme::flat(false, 20.0)),
+            )
+        };
+        container(picture)
+            .width(gutter)
+            .padding(Padding {
+                left: 16.0,
+                ..Padding::ZERO
+            })
+            .into()
     } else {
         let t: El<'a> = if hovered {
             text(format_time(m.timestamp, app.tz_offset_min))
