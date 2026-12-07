@@ -2375,7 +2375,12 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     assert_eq!(thread.origin, Some(origin.id.clone()));
     let reply = alice
         .backend
-        .send_thread_message(channel.clone(), thread.id.clone(), "Thursday?".into(), vec![])
+        .send_thread_message(
+            channel.clone(),
+            thread.id.clone(),
+            "Thursday?".into(),
+            vec![],
+        )
         .await
         .unwrap();
     assert_eq!(reply.thread, Some(thread.id.clone()));
@@ -2405,7 +2410,12 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     let file = alice.backend.upload_attachment(path).await.unwrap();
     let with_file = alice
         .backend
-        .send_thread_message(channel.clone(), thread.id.clone(), "see file".into(), vec![file])
+        .send_thread_message(
+            channel.clone(),
+            thread.id.clone(),
+            "see file".into(),
+            vec![file],
+        )
         .await
         .unwrap();
     assert_eq!(with_file.attachments[0].name, "plan.txt");

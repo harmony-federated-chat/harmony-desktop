@@ -410,11 +410,9 @@ impl App {
                         } else {
                             text
                         };
-                        self.thread_ui
-                            .draft
-                            .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                                Arc::new(text),
-                            )));
+                        self.thread_ui.draft.perform(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(Arc::new(text)),
+                        ));
                         return operation::focus("thread-composer");
                     }
                     PickTarget::React(id) => return self.update(Msg::React(id, text)),

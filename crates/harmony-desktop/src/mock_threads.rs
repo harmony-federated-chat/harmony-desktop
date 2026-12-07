@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    Attachment, BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, Reaction,
-    ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
+    Attachment, BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis,
+    Reaction, ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -317,7 +317,12 @@ impl MockThreads {
         out
     }
 
-    pub fn send(&self, thread: &ThreadId, text: &str, attachments: Vec<Attachment>) -> Res<Message> {
+    pub fn send(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> Res<Message> {
         let mut s = self.lock();
         let me = s.me.0.clone();
         let now = now_ms();

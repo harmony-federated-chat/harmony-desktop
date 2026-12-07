@@ -293,7 +293,10 @@ fn sticker_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
 
 /// The emoji button next to the composer.
 pub fn composer_button<'a>(app: &App, target: crate::expressions::PickTarget) -> El<'a> {
-    let open = app.emoji_picker.as_ref().is_some_and(|p| p.target == target);
+    let open = app
+        .emoji_picker
+        .as_ref()
+        .is_some_and(|p| p.target == target);
     tooltip(
         button(text("\u{1F600}").font(EMOJI).size(20))
             .padding([8, 10])

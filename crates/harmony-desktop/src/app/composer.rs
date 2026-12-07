@@ -3,8 +3,6 @@
 
 //! The composer: typing, mentions, sending, and the actions on a message.
 
-use std::sync::Arc;
-
 use iced::Task;
 use iced::widget::{operation, scrollable, text_editor};
 

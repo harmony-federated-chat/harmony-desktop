@@ -522,9 +522,9 @@ impl App {
                 let files = std::mem::take(&mut self.thread_ui.attachments);
                 return self.call(
                     move |b| {
-                        Box::pin(async move {
-                            b.send_thread_message(channel, id, text, files).await
-                        })
+                        Box::pin(
+                            async move { b.send_thread_message(channel, id, text, files).await },
+                        )
                     },
                     |r| T::Sent(r).into(),
                 );
@@ -1078,7 +1078,8 @@ mod tests {
         assert_eq!(app.thread_ui.attachments[0].name, "b.png");
         // A failed upload shows a toast and adds nothing.
         app.thread_ui.uploading = 1;
-        let _ = app.update(ThreadMsg::Uploaded(Err(crate::backend::BackendError("big".into()))).into());
+        let _ =
+            app.update(ThreadMsg::Uploaded(Err(crate::backend::BackendError("big".into()))).into());
         assert_eq!(app.thread_ui.attachments.len(), 1);
     }
 
@@ -1121,7 +1122,11 @@ mod tests {
             key: Key::Named(named),
             modified_key: Key::Named(named),
             physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
-            modifiers: if shift { Modifiers::SHIFT } else { Modifiers::empty() },
+            modifiers: if shift {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::empty()
+            },
             text: None,
             status: iced::widget::text_editor::Status::Focused { is_hovered: false },
         }
@@ -1142,7 +1147,10 @@ mod tests {
         use iced::widget::text_editor::Binding;
         let keys = thread_keys();
         let enter = crate::compose_keys::binding(key(Named::Enter, false), None, &keys);
-        assert!(matches!(enter, Some(Binding::Custom(Msg::Thread(ThreadMsg::Send)))));
+        assert!(matches!(
+            enter,
+            Some(Binding::Custom(Msg::Thread(ThreadMsg::Send)))
+        ));
         let shift = crate::compose_keys::binding(key(Named::Enter, true), None, &keys);
         assert!(matches!(shift, Some(Binding::Enter)));
         // With suggestions open, Enter picks the selected row.
