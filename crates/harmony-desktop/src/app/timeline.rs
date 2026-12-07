@@ -223,7 +223,21 @@ impl App {
                     // Someone changed the roles, or the member list: show them as they are now.
                     extra = Task::batch([extra, self.load_roles(c.clone())]);
                 }
-                let removed = matches!(ev, Event::CommunityRemoved(_));
+                if let Event::CommunityDeleted { community, name } = &ev
+                    && self
+                        .chat
+                        .as_ref()
+                        .is_some_and(|c| c.current_community() == Some(community))
+                {
+                    self.toast_as(
+                        crate::theme::ToastKind::Info,
+                        format!("{name} was deleted."),
+                    );
+                }
+                let removed = matches!(
+                    ev,
+                    Event::CommunityRemoved(_) | Event::CommunityDeleted { .. }
+                );
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.on_event(ev, now);
                     if removed {

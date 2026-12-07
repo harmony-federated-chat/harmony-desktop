@@ -1840,6 +1840,72 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
     );
 }
 
+/// A community is renamed (another member sees it) and deleted (it goes for both).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_community_is_renamed_and_deleted_through_the_backend() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let mine = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert!(mine.perms.owner && mine.perms.manage_community);
+    let theirs = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(!theirs.perms.owner && !theirs.perms.manage_community);
+    // Only the owner may delete.
+    assert!(bob.backend.delete_community(club.id.clone()).await.is_err());
+
+    alice
+        .backend
+        .update_community(club.id.clone(), "Society".into(), "Chess night".into())
+        .await
+        .unwrap();
+    let id = club.id.clone();
+    bob.expect("rename seen", move |e| {
+        matches!(e, Event::CommunityChanged(c) if *c == id).then_some(())
+    })
+    .await;
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(seen.community.name, "Society");
+    assert_eq!(seen.community.description, "Chess night");
+
+    alice
+        .backend
+        .delete_community(club.id.clone())
+        .await
+        .unwrap();
+    let id = club.id.clone();
+    let name = bob
+        .expect("delete seen", move |e| match e {
+            Event::CommunityDeleted { community, name } if *community == id => Some(name.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(name, "Society");
+    assert!(
+        !bob.backend
+            .list_communities()
+            .await
+            .unwrap()
+            .iter()
+            .any(|c| c.id == club.id)
+    );
+}
+
 /// Channel management through the backend trait: categories are made, channels moved between
 /// them and reordered, renamed and deleted; another member is told each time.
 #[tokio::test(flavor = "multi_thread")]

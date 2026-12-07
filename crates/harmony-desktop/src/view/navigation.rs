@@ -129,7 +129,11 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
             .padding([3, 8])
             .on_press(Msg::OpenDialog(Dialog::CommunitySettings(
                 g.clone(),
-                Form::default()
+                Form {
+                    b: detail.community.name.clone(),
+                    c: detail.community.description.clone(),
+                    ..Form::default()
+                }
             )))
             .style(theme::flat(false, 6.0)),
         button(text("Invite").size(12))
