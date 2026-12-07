@@ -166,6 +166,29 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
     ]
     .spacing(6);
     let mut col = Column::new().spacing(1).padding([0, 8]);
+    // The user's pinned channels, in their order; they stay in their category too.
+    let pinned = chat.pinned_channels(g);
+    if !pinned.is_empty() {
+        col = col.push(
+            container(
+                text("PINNED")
+                    .size(11)
+                    .font(BOLD)
+                    .color(theme::t().text_faint),
+            )
+            .padding([8, 6]),
+        );
+        for ch in pinned {
+            col = col.push(channel_entry(
+                chat,
+                g,
+                detail,
+                ch,
+                None,
+                &MenuTarget::Pinned(ch.id.clone()),
+            ));
+        }
+    }
     for cat in &detail.categories {
         let collapsed = chat.is_collapsed(&cat.id);
         col = col.push(
@@ -213,54 +236,14 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
             if collapsed && !selected && ch.unread == 0 {
                 continue;
             }
-            let strong = ch.unread > 0 || selected;
-            let mut r = row![
-                text("#").size(16).color(theme::t().text_faint),
-                text(ch.name.as_str())
-                    .size(14)
-                    .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
-                    .color(if strong {
-                        theme::t().text
-                    } else {
-                        theme::t().text_muted
-                    })
-                    .width(Length::Fill),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            if ch.private {
-                r = r.push(lock_mark());
-            }
-            if ch.mentions > 0 {
-                r = r.push(pill(ch.mentions));
-            } else if ch.unread > 0 {
-                r = r.push(
-                    container(space::horizontal())
-                        .width(8)
-                        .height(8)
-                        .style(theme::round(theme::t().text, 4.0)),
-                );
-            }
-            let target = MenuTarget::Channel(ch.id.clone());
-            col = col.push(
-                row![
-                    button(r)
-                        .width(Length::Fill)
-                        .padding([5, 10])
-                        .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
-                        .style(theme::flat(selected, 6.0))
-                ]
-                .extend(
-                    detail
-                        .perms
-                        .manage_channels
-                        .then(|| more_button(target.clone())),
-                )
-                .align_y(Alignment::Center),
-            );
-            if detail.perms.manage_channels && chat.channel_menu == Some(target) {
-                col = col.push(channel_menu(g, detail, cat, ch));
-            }
+            col = col.push(channel_entry(
+                chat,
+                g,
+                detail,
+                ch,
+                Some(cat),
+                &MenuTarget::Channel(ch.id.clone()),
+            ));
         }
     }
     if detail.perms.manage_channels {
@@ -365,12 +348,109 @@ fn menu_card<'a>(items: Vec<El<'a>>) -> El<'a> {
     .into()
 }
 
+/// A channel's row in the list, with its menu under it when open. `cat` is the category of a
+/// row inside one; the "Pinned" section has none. A right click opens the menu as well.
+fn channel_entry<'a>(
+    chat: &'a Chat,
+    g: &CommunityId,
+    detail: &'a crate::backend::CommunityDetail,
+    ch: &'a crate::backend::Channel,
+    category: Option<&'a crate::backend::Category>,
+    target: &MenuTarget,
+) -> El<'a> {
+    let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
+    let strong = ch.unread > 0 || selected;
+    let mut r = row![
+        text("#").size(16).color(theme::t().text_faint),
+        text(ch.name.as_str())
+            .size(14)
+            .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
+            .color(if strong {
+                theme::t().text
+            } else {
+                theme::t().text_muted
+            })
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if ch.private {
+        r = r.push(lock_mark());
+    }
+    if ch.mentions > 0 {
+        r = r.push(pill(ch.mentions));
+    } else if ch.unread > 0 {
+        r = r.push(
+            container(space::horizontal())
+                .width(8)
+                .height(8)
+                .style(theme::round(theme::t().text, 4.0)),
+        );
+    }
+    let line = mouse_area(
+        row![
+            button(r)
+                .width(Length::Fill)
+                .padding([5, 10])
+                .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
+                .style(theme::flat(selected, 6.0)),
+            more_button(target.clone()),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .on_right_press(Msg::ChannelMenu(target.clone()));
+    let mut col = Column::new().push(line);
+    if chat.channel_menu.as_ref() == Some(target) {
+        let is_pinned = chat.pinned_channels(g).iter().any(|c| c.id == ch.id);
+        col = col.push(channel_menu(g, detail, category, ch, target, is_pinned));
+    }
+    col.into()
+}
+
 fn channel_menu<'a>(
+    g: &CommunityId,
+    detail: &'a crate::backend::CommunityDetail,
+    category: Option<&'a crate::backend::Category>,
+    ch: &'a crate::backend::Channel,
+    menu: &MenuTarget,
+    is_pinned: bool,
+) -> El<'a> {
+    let pinned = matches!(menu, MenuTarget::Pinned(_));
+    let mut items = vec![];
+    if pinned {
+        items.push(menu_item(
+            "Move up",
+            Msg::MovePinned(g.clone(), ch.id.clone(), Step::Up),
+        ));
+        items.push(menu_item(
+            "Move down",
+            Msg::MovePinned(g.clone(), ch.id.clone(), Step::Down),
+        ));
+        items.push(menu_item(
+            "Unpin",
+            Msg::UnpinChannel(g.clone(), ch.id.clone()),
+        ));
+    } else {
+        // Pinning is the user's own, so everyone has it; the rest needs manage_channels.
+        items.push(if is_pinned {
+            menu_item("Unpin", Msg::UnpinChannel(g.clone(), ch.id.clone()))
+        } else {
+            menu_item("Pin to top", Msg::PinChannel(g.clone(), ch.id.clone()))
+        });
+        if let (true, Some(category)) = (detail.perms.manage_channels, category) {
+            items.extend(manage_items(g, detail, category, ch));
+        }
+    }
+    menu_card(items)
+}
+
+/// The channel management entries of a channel menu.
+fn manage_items<'a>(
     g: &CommunityId,
     detail: &'a crate::backend::CommunityDetail,
     cat: &'a crate::backend::Category,
     ch: &'a crate::backend::Channel,
-) -> El<'a> {
+) -> Vec<El<'a>> {
     let target = MenuTarget::Channel(ch.id.clone());
     let mv = |step| Msg::ChannelMove(g.clone(), target.clone(), step);
     let mut items = vec![
@@ -422,7 +502,7 @@ fn channel_menu<'a>(
             form: Form::default(),
         }),
     ));
-    menu_card(items)
+    items
 }
 
 fn category_menu<'a>(

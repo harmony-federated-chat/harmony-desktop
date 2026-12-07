@@ -375,13 +375,53 @@ impl Live {
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| self.domain.clone())
         };
-        let wanted = super::rail::spaces(entries, host_of);
+        let mut wanted = super::rail::spaces(entries, host_of);
         let current = call(self.client.list_spaces().await)?;
+        super::rail::keep_pins(&mut wanted, &current);
         // The echo of our own changes must not undo the next ones.
         self.saving.fetch_add(1, Ordering::AcqRel);
         let done = self.apply_spaces(&wanted, &current).await;
         self.saving.fetch_sub(1, Ordering::AcqRel);
         done
+    }
+
+    /// The channels the user pinned, per community.
+    pub async fn pinned_channels(&self) -> Result<HashMap<CommunityId, Vec<ChannelId>>> {
+        Ok(super::rail::pins(&call(self.client.list_spaces().await)?))
+    }
+
+    /// Stores the pinned channels of a community on its space in the list.
+    pub async fn save_pinned_channels(
+        &self,
+        community: &CommunityId,
+        channels: &[ChannelId],
+    ) -> Result<()> {
+        let current = call(self.client.list_spaces().await)?;
+        let mut space = if let Some(s) = current
+            .iter()
+            .find(|s| s.kind == "community" && s.id == community.0)
+        {
+            s.clone()
+        } else {
+            let host = self
+                .view(&community.0)
+                .map(|v| v.community.host)
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| self.domain.clone());
+            sdk::Space {
+                key: format!("{host}/{community}"),
+                host,
+                kind: "community".to_owned(),
+                id: community.0.clone(),
+                ..sdk::Space::default()
+            }
+        };
+        space.pinned = channels.iter().map(|c| c.0.clone()).collect();
+        // The echo of our own change must not undo the next one.
+        self.saving.fetch_add(1, Ordering::AcqRel);
+        let done = self.client.put_space(&space).await;
+        self.saving.fetch_sub(1, Ordering::AcqRel);
+        call(done).map(|_| ())
     }
 
     async fn apply_spaces(&self, wanted: &[sdk::Space], current: &[sdk::Space]) -> Result<()> {
@@ -858,6 +898,7 @@ impl Live {
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     if gen_now.load(Ordering::Acquire) == generation {
+                        let _ = ui.send(Event::PinnedChannelsChanged(super::rail::pins(&items)));
                         let _ = ui.send(Event::RailChanged(super::rail::layout(&items)));
                     }
                 });

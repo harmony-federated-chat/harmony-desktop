@@ -926,6 +926,71 @@ fn picture(dir: &std::path::Path, name: &str, rgb: [u8; 3]) -> std::path::PathBu
 }
 
 #[tokio::test]
+async fn pinned_channels_reach_the_users_other_devices() {
+    use crate::backend::RailEntry;
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut phone, fid) = world.desktop("alice").await;
+    let mut desk = world.device(&fid, "alice-desk");
+    phone.sign_in().await;
+    let club = phone.backend.create_community("Club".into()).await.unwrap();
+    let one = phone
+        .backend
+        .create_channel(club.id.clone(), None, "one".into(), String::new())
+        .await
+        .unwrap();
+    let two = phone
+        .backend
+        .create_channel(club.id.clone(), None, "two".into(), String::new())
+        .await
+        .unwrap();
+    desk.sign_in().await;
+
+    // Pins made on one device arrive live on the other, in order.
+    let pins = vec![two.id.clone(), one.id.clone()];
+    phone
+        .backend
+        .save_pinned_channels(club.id.clone(), pins.clone())
+        .await
+        .unwrap();
+    let live = desk
+        .expect("the pins arriving", |e| match e {
+            Event::PinnedChannelsChanged(p) if p.contains_key(&club.id) => Some(p.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(live[&club.id], pins);
+    // A device that signs in later loads them, and a new rail arrangement does not lose them.
+    assert_eq!(
+        desk.backend.load_pinned_channels().await.unwrap()[&club.id],
+        pins
+    );
+    phone
+        .backend
+        .save_rail(vec![RailEntry::Community(club.id.clone())])
+        .await
+        .unwrap();
+    assert_eq!(
+        desk.backend.load_pinned_channels().await.unwrap()[&club.id],
+        pins
+    );
+    // Unpinning everything leaves nothing behind.
+    phone
+        .backend
+        .save_pinned_channels(club.id.clone(), vec![])
+        .await
+        .unwrap();
+    assert!(
+        desk.backend
+            .load_pinned_channels()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     use crate::backend::{Folder, FolderId, RailEntry};

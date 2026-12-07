@@ -89,6 +89,7 @@ struct State {
     scheduled: Vec<(Millis, Scheduled)>,
     /// The arrangement of the rail, as the user left it.
     rail: Vec<RailEntry>,
+    pinned_channels: std::collections::HashMap<CommunityId, Vec<ChannelId>>,
     next_ambient: Millis,
     /// `HARMONY_MOCK_CONTINUITY=1`: show the continuity notes once, for screenshots.
     demo_continuity: Option<crate::backend::HostMode>,
@@ -1304,6 +1305,26 @@ impl Backend for MockBackend {
     fn save_rail(&self, entries: Vec<RailEntry>) -> Fut<'_, ()> {
         Box::pin(async move {
             self.lock().rail = entries;
+            Ok(())
+        })
+    }
+
+    fn load_pinned_channels(
+        &self,
+    ) -> Fut<'_, std::collections::HashMap<CommunityId, Vec<ChannelId>>> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().pinned_channels.clone())
+        })
+    }
+
+    fn save_pinned_channels(
+        &self,
+        community: CommunityId,
+        channels: Vec<ChannelId>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().pinned_channels.insert(community, channels);
             Ok(())
         })
     }
@@ -2593,6 +2614,7 @@ fn seed(now: Millis) -> State {
         communities: vec![],
         joinable: HashMap::new(),
         rail: vec![],
+        pinned_channels: std::collections::HashMap::new(),
         dms: vec![],
         requests: vec![],
         privacy: crate::backend::DmPrivacy {

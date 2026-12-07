@@ -42,6 +42,7 @@ mod mock_threads;
 mod moderation;
 mod navhistory;
 mod picker;
+mod pins;
 mod pointer;
 mod prefs;
 mod qr;

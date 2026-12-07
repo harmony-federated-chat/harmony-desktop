@@ -52,11 +52,13 @@ impl App {
                     let dms = b.list_dms().await?;
                     // The arrangement is a nicety: the rail works without it.
                     let rail = b.load_rail().await.unwrap_or_default();
+                    let pins = b.load_pinned_channels().await.unwrap_or_default();
                     Ok(Initial {
                         communities,
                         details,
                         dms,
                         rail,
+                        pins,
                     })
                 })
             },
@@ -67,6 +69,27 @@ impl App {
             Msg::RequestsLoaded,
         );
         Task::batch([lists, approval, requests])
+    }
+
+    /// Changes the pins of a community with `edit`, shows the result right away and sends it
+    /// to the home server.
+    fn edit_pins(
+        &mut self,
+        g: &CommunityId,
+        edit: impl FnOnce(&mut Chat, &CommunityId) -> Option<Vec<ChannelId>>,
+    ) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        chat.channel_menu = None;
+        let Some(pins) = edit(chat, g) else {
+            return Task::none();
+        };
+        let g = g.clone();
+        self.call(
+            move |b| Box::pin(async move { b.save_pinned_channels(g, pins).await }),
+            Msg::PinnedChannelsSaved,
+        )
     }
 
     /// Shows a new channel order right away and sends it to the host.
@@ -108,6 +131,7 @@ impl App {
                 }
                 chat.set_dms(init.dms);
                 chat.set_rail_layout(init.rail);
+                chat.set_pinned_channels(init.pins);
                 let shot = self.profile_shot.is_some().then(|| {
                     Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
                         Msg::Shot(0)
@@ -196,6 +220,27 @@ impl App {
                                 first.map(|c| MenuTarget::Category(c.id.clone()))
                             };
                             chat.channel_menu = target;
+                        }
+                    }
+                    Ok("pinned-channels") => {
+                        // Two pinned channels, and the menu of the first one.
+                        if let Some(chat) = &mut self.chat
+                            && let Some(g) = chat.current_community().cloned()
+                            && let Some(d) = chat.detail(&g)
+                        {
+                            let ids: Vec<ChannelId> = d
+                                .categories
+                                .iter()
+                                .flat_map(|c| c.channels.iter().map(|ch| ch.id.clone()))
+                                .collect();
+                            for id in ids.iter().rev().take(2).rev() {
+                                chat.pin_channel(&g, id);
+                            }
+                            chat.channel_menu = ids
+                                .iter()
+                                .rev()
+                                .nth(1)
+                                .map(|id| MenuTarget::Pinned(id.clone()));
                         }
                     }
                     Ok("community-delete") => {
@@ -343,11 +388,25 @@ impl App {
                     match &target {
                         MenuTarget::Channel(id) => move_channel(cats, id, step),
                         MenuTarget::Category(id) => move_category(cats, id, step),
+                        MenuTarget::Pinned(_) => None,
                     }
                 }) else {
                     return Task::none();
                 };
                 return self.save_channel_layout(g, cats);
+            }
+            Msg::PinChannel(g, id) => return self.edit_pins(&g, |c, g| c.pin_channel(g, &id)),
+            Msg::UnpinChannel(g, id) => return self.edit_pins(&g, |c, g| c.unpin_channel(g, &id)),
+            Msg::MovePinned(g, id, step) => {
+                return self.edit_pins(&g, |c, g| c.move_pinned(g, &id, step));
+            }
+            Msg::PinnedChannelsLoaded(Ok(pins)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_pinned_channels(pins);
+                }
+            }
+            Msg::PinnedChannelsSaved(Err(e)) => {
+                self.toast(format!("Could not save the pinned channels: {e}"));
             }
             Msg::ChannelMoveTo(g, channel, category) => {
                 let Some(chat) = &mut self.chat else {
