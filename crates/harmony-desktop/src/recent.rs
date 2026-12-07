@@ -62,7 +62,11 @@ impl Recent {
 
     /// The places that still pass `exists`, newest first.
     pub fn shown(&self, exists: impl Fn(&Nav) -> bool) -> Vec<Nav> {
-        self.0.iter().map(Entry::nav).filter(|n| exists(n)).collect()
+        self.0
+            .iter()
+            .map(Entry::nav)
+            .filter(|n| exists(n))
+            .collect()
     }
 }
 
