@@ -105,14 +105,38 @@ async fn two_profiles_chat_on_the_real_stack() {
         ))
         .await
         .unwrap();
-    let dm = alice
+    // Someone new: opening the DM gives a draft, and the first message starts it, as a message
+    // request when Bob doesn't accept DMs from Alice directly (harmony-chat §3.3.1). The app sends
+    // it the same way (`send_first_message`).
+    let draft = alice
         .open_dm(vec![UserId::new(&b_me.handle)])
         .await
         .unwrap();
-    alice
-        .send_message(out(&dm.id, "l4", "Psst, this one is only for you."))
+    assert_eq!(draft.status, crate::backend::DmStatus::Draft);
+    let dm = alice
+        .send_first_message(
+            UserId::new(&b_me.handle),
+            "Psst, this one is only for you.".into(),
+            None,
+        )
         .await
         .unwrap();
+    if dm.status == crate::backend::DmStatus::Waiting {
+        // Bob sees the request with its text, and accepts it.
+        let mut request = None;
+        for _ in 0..50 {
+            let all = bob.list_dm_requests().await.unwrap();
+            request = all.into_iter().find(|r| r.channel == dm.id);
+            if request.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let request = request.expect("Bob gets Alice's message request");
+        assert_eq!(request.text.as_deref(), Some("Psst, this one is only for you."));
+        let opened = bob.accept_dm_request(request.id).await.unwrap();
+        assert_eq!(opened.id, dm.id);
+    }
 
     // Everything reads back from the server, decrypted, on both sides.
     let page = alice
@@ -124,8 +148,18 @@ async fn two_profiles_chat_on_the_real_stack() {
     assert!(texts[1].starts_with("Got it"));
     assert!(page.messages.iter().all(|m| m.delivery == Delivery::Sent));
     assert_eq!(page.messages[1].reply_to.as_ref().unwrap().id, got.id);
-    let page = bob.load_messages(dm.id.clone(), None, 50).await.unwrap();
-    assert_eq!(page.messages[0].content, "Psst, this one is only for you.");
+    // Right after accepting, the keys for the DM may still be on their way (the welcome comes
+    // through the gateway): the message reads as soon as they are in.
+    let mut first = String::new();
+    for _ in 0..75 {
+        let page = bob.load_messages(dm.id.clone(), None, 50).await.unwrap();
+        first = page.messages[0].content.clone();
+        if first == "Psst, this one is only for you." {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(first, "Psst, this one is only for you.", "the keys never arrived");
     assert_eq!(reply.delivery, Delivery::Sent);
     println!("real stack chat ok: {} messages read back", texts.len() + 1);
 }
