@@ -97,6 +97,8 @@ struct State {
     rng: Rng,
     audit: Vec<crate::backend::AuditItem>,
     reports: Vec<crate::backend::ReportItem>,
+    /// The kicks, bans and timeouts done through [`Backend::moderate_member`].
+    mod_log: Vec<ModCall>,
     /// Pinned messages by channel, newest pin first.
     pins: HashMap<ChannelId, Vec<crate::backend::Pin>>,
     rules: Vec<crate::backend::RuleSpec>,
@@ -405,6 +407,15 @@ impl State {
     }
 }
 
+/// One call to [`Backend::moderate_member`], kept for tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModCall {
+    pub community: CommunityId,
+    pub user: UserId,
+    pub action: crate::backend::MemberAction,
+    pub reason: Option<String>,
+}
+
 pub struct MockBackend {
     state: Arc<Mutex<State>>,
     admin: crate::mock_admin::MockAdmin,
@@ -416,6 +427,11 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    /// The member actions done so far, oldest first.
+    pub fn mod_calls(&self) -> Vec<ModCall> {
+        self.lock().mod_log.clone()
+    }
+
     pub fn new() -> Self {
         let state = seed(now_ms());
         let origin = state
@@ -721,6 +737,31 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             Ok(self.lock().reports.clone())
+        })
+    }
+
+    fn moderate_member(
+        &self,
+        community: CommunityId,
+        user: UserId,
+        action: crate::backend::MemberAction,
+        reason: Option<String>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            if !matches!(action, crate::backend::MemberAction::Timeout(_))
+                && let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community)
+            {
+                d.members.retain(|m| m.user != user);
+            }
+            s.mod_log.push(ModCall {
+                community,
+                user,
+                action,
+                reason,
+            });
+            Ok(())
         })
     }
 
@@ -1956,6 +1997,7 @@ impl Backend for MockBackend {
                     owner: true,
                     ..ModPerms::all()
                 },
+                owner: Some(UserId::new("u-me")),
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
             };
@@ -2606,6 +2648,7 @@ fn seed(now: Millis) -> State {
         // HARMONY_MOCK_SIGNED_IN=1 skips the login screen (handy for screenshots and tests).
         audit: demo_audit(now),
         reports: demo_reports(now),
+        mod_log: vec![],
         pins: HashMap::new(),
         rules: vec![],
         role_extra: HashMap::new(),
@@ -2727,6 +2770,7 @@ fn seed(now: Millis) -> State {
                 owner: true,
                 ..ModPerms::all()
             },
+            owner: Some(s.me.id.clone()),
             my_persona: None,
             expressions: crate::backend::Expressions::default(),
         }

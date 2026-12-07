@@ -48,7 +48,7 @@ pub const TIMELINE: &str = "timeline";
 pub const PAGE_SIZE: usize = 40;
 const TOAST_MS: Millis = 6_000;
 
-type Res<T> = Result<T, BackendError>;
+pub(crate) type Res<T> = Result<T, BackendError>;
 
 #[derive(Debug, Clone)]
 pub struct Initial {
@@ -68,6 +68,10 @@ pub enum DialogOk {
     Invite(Invite),
     /// Finished; the text is shown as a notice.
     Note(String),
+    /// A member was kicked, banned or timed out (the text is shown as a notice).
+    Moderated(CommunityId, String),
+    /// Somebody else's message was deleted.
+    Deleted(ChannelId, MessageId),
     /// The persona of a DM changed: show the lists again.
     DmsChanged,
     /// A recovery code, to be shown once.
@@ -285,6 +289,8 @@ pub enum Msg {
     /// A community in common on a profile was clicked: close the profile and open it.
     ProfileCommunity(CommunityId),
     ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
+    /// The menu on a user, and what it leads to (see `usermenu.rs`).
+    UserMenu(crate::usermenu::UserMenuMsg),
     /// Asks which identity to use, if the account has personas.
     AskPersona(PersonaFor),
     PersonasFor(PersonaFor, Res<Vec<crate::backend::PersonaInfo>>),
@@ -419,6 +425,10 @@ pub enum Dialog {
     },
     /// Asks before a sensitive action; the browser confirms it afterwards.
     Confirm(Confirm, Form),
+    /// The menu on a user (right click), opened at the point.
+    UserMenu(UserId, iced::Point),
+    /// Asks before a kick, ban, timeout or somebody else's message is deleted; `a` is the reason.
+    ModConfirm(crate::usermenu::Target, Form),
     /// Name a folder (`a` is the name).
     FolderName(FolderId, Form),
     /// The recovery code, shown once (`None` while it is being made).
@@ -604,7 +614,7 @@ pub struct App {
     demo_moderation: Option<crate::moderation::ModTab>,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MEMBER_ROLES=<user id>`): open that member's profile
     /// in the open community once, with the role checklist.
-    demo_member_roles: Option<UserId>,
+    pub(crate) demo_member_roles: Option<UserId>,
     pub approval: crate::approval::ApprovalUi,
     pub show_members: bool,
     pub accent: usize,
@@ -945,6 +955,7 @@ impl App {
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),
+            Msg::UserMenu(m) => self.update_user_menu(m),
             Msg::Thread(m) => self.update_thread(m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)

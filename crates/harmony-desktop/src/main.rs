@@ -54,6 +54,7 @@ mod roles;
 mod state;
 mod theme;
 mod threads;
+mod usermenu;
 mod view;
 mod view_account;
 mod view_approval;
@@ -65,6 +66,7 @@ mod view_profile;
 mod view_receipts;
 mod view_roles;
 mod view_threads;
+mod view_usermenu;
 
 use std::sync::Arc;
 

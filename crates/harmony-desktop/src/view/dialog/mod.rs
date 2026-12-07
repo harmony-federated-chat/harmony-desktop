@@ -53,12 +53,14 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
         Dialog::StartThread(..) | Dialog::NewPost(..) => thread::dialog(app, chat, d),
         Dialog::ChannelPerms(e) => crate::view_chanperms::dialog(app, e),
+        Dialog::UserMenu(user, at) => crate::view_usermenu::menu(chat, user, *at),
+        Dialog::ModConfirm(what, f) => crate::view_usermenu::confirm(app, what, f),
         Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
     }
 }
 
 /// The text field of a dialog; the main one gets the focus.
-pub(super) fn dialog_input<'a>(
+pub(crate) fn dialog_input<'a>(
     accent: Color,
 ) -> impl Fn(&'a str, &'a str, usize, bool) -> iced::widget::TextInput<'a, Msg> {
     move |placeholder: &'a str, value: &'a str, field: usize, main: bool| {
@@ -75,7 +77,7 @@ pub(super) fn dialog_input<'a>(
 }
 
 /// The Cancel and OK buttons of a dialog.
-pub(super) fn dialog_buttons<'a>(accent: Color) -> impl Fn(&'a str, bool) -> Row<'a, Msg> {
+pub(crate) fn dialog_buttons<'a>(accent: Color) -> impl Fn(&'a str, bool) -> Row<'a, Msg> {
     move |label: &'a str, busy: bool| {
         let mut ok = button(text(if busy { "Working..." } else { label }).font(SEMI))
             .padding([8, 18])
@@ -96,7 +98,7 @@ pub(super) fn dialog_buttons<'a>(accent: Color) -> impl Fn(&'a str, bool) -> Row
 }
 
 /// The error of a form, if any.
-pub(super) fn dialog_err(f: &Form) -> Option<iced::widget::Text<'_>> {
+pub(crate) fn dialog_err(f: &Form) -> Option<iced::widget::Text<'_>> {
     f.error
         .as_deref()
         .map(|e| text(e).size(13).color(theme::t().danger))

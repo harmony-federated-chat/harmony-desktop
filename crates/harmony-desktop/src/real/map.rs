@@ -332,6 +332,7 @@ pub fn detail_as(
             .and_then(|m| m.persona.as_ref())
             .map(|c| c.statement().pid().to_string()),
         perms: perms(view),
+        owner: Some(UserId::new(&view.community.owner)),
         expressions: crate::backend::Expressions::default(),
     }
 }
@@ -388,6 +389,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         manage_expressions: has(MANAGE_EXPRESSIONS),
         // Moderators who can delete messages may pin them too (spec §2.17).
         pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
+        manage_messages: has(MANAGE_MESSAGES),
         mention_everyone: has(MENTION_EVERYONE),
         create_invite: has(CREATE_INVITE),
         owner: false,

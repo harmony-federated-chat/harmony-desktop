@@ -206,6 +206,8 @@ pub struct CommunityDetail {
     pub my_persona: Option<String>,
     /// What this account may do about moderation here.
     pub perms: ModPerms,
+    /// Who owns the community, if known (the owner can't be moderated).
+    pub owner: Option<UserId>,
     /// The community's custom emoji and stickers (harmony-chat §2.16).
     pub expressions: Expressions,
 }
@@ -317,6 +319,8 @@ pub struct ModPerms {
     pub manage_expressions: bool,
     /// May pin and unpin messages (in a DM everybody may).
     pub pin_messages: bool,
+    /// May delete other people's messages (`MANAGE_MESSAGES`).
+    pub manage_messages: bool,
     /// May mention `@everyone` and roles that are not mentionable (`MENTION_EVERYONE`).
     pub mention_everyone: bool,
     /// Owns the community: the only one who may delete it.
@@ -356,6 +360,7 @@ impl ModPerms {
             bypass_slowmode: true,
             manage_expressions: true,
             pin_messages: true,
+            manage_messages: true,
             mention_everyone: true,
             create_invite: true,
             owner: false,
@@ -516,6 +521,15 @@ pub enum ReportAction {
     Kick,
     Ban,
     /// Time the author out for this many seconds.
+    Timeout(u64),
+}
+
+/// What a moderator does to a member from the user menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberAction {
+    Kick,
+    Ban,
+    /// Time out for this many seconds.
     Timeout(u64),
 }
 
@@ -1285,6 +1299,16 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Acts on a report and closes it.
     fn act_on_report(&self, _report: ReportItem, _action: ReportAction) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Kicks, bans or times out a member, with an optional reason.
+    fn moderate_member(
+        &self,
+        _community: CommunityId,
+        _user: UserId,
+        _action: MemberAction,
+        _reason: Option<String>,
+    ) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Sets a channel's slow mode in seconds (0 turns it off).

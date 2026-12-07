@@ -255,6 +255,26 @@ impl Live {
         Ok(())
     }
 
+    pub async fn moderate_member(
+        &self,
+        community: &CommunityId,
+        user: &UserId,
+        action: crate::backend::MemberAction,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        use crate::backend::MemberAction;
+        let c = &self.client;
+        match action {
+            MemberAction::Kick => call(c.kick_member(&community.0, &user.0).await)?,
+            MemberAction::Ban => call(c.ban_member(&community.0, &user.0, reason).await).map(drop)?,
+            MemberAction::Timeout(secs) => {
+                let until = u64::try_from(crate::backend::now_ms()).unwrap_or(0) + secs * 1000;
+                call(c.timeout_member(&community.0, &user.0, until, reason).await).map(drop)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn rules_of(&self, community: &str) -> Result<Vec<RuleSpec>> {
         let view = self.view_or_fetch(community).await?;
         let Some(ch) = view.channels.iter().find(|c| c.kind == "text") else {
