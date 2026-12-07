@@ -95,6 +95,9 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::Switcher { query, selected } => {
             let hits = chat.switcher_results(query);
             let mut list = Column::new().spacing(2);
+            if query.trim().is_empty() && !chat.recent_places().is_empty() {
+                list = list.push(muted("Recent"));
+            }
             for (i, h) in hits.iter().take(9).enumerate() {
                 list = list.push(
                     button(

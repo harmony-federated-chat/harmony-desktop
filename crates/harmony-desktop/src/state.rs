@@ -482,6 +482,8 @@ pub struct Chat {
     timelines: HashMap<ChannelId, Timeline>,
     pub nav: Nav,
     history: crate::navhistory::NavHistory,
+    /// Where the user went last, for the empty quick search; saved per profile.
+    recent: crate::recent::Recent,
     last_channel: HashMap<CommunityId, ChannelId>,
     collapsed: HashSet<CategoryId>,
     /// The open menu of a channel or category in the sidebar.
@@ -519,6 +521,7 @@ impl Chat {
             timelines: HashMap::new(),
             nav: Nav::Home,
             history: crate::navhistory::NavHistory::default(),
+            recent: crate::prefs::load_recent_channels(),
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             channel_menu: None,
@@ -1124,6 +1127,8 @@ impl Chat {
         let fx = go(self);
         if self.nav != prev {
             self.history.push(prev);
+            self.recent.push(&self.nav);
+            crate::prefs::save_recent_channels(&self.recent);
         }
         fx
     }
@@ -1796,8 +1801,38 @@ impl Chat {
 
     // -- quick switcher --
 
+    /// The recently visited channels and DMs that still exist, newest first, without the one
+    /// open now.
+    pub fn recent_places(&self) -> Vec<SwitcherHit> {
+        let shown = self.recent.shown(|n| *n != self.nav && self.nav_exists(n));
+        shown
+            .into_iter()
+            .filter_map(|target| {
+                let (label, context) = match &target {
+                    Nav::Channel(g, c) => (
+                        self.channel(c)?.name.clone(),
+                        self.communities.iter().find(|x| &x.id == g)?.name.clone(),
+                    ),
+                    Nav::Dm(c) => (self.dm(c)?.title(), "Direct message".to_owned()),
+                    Nav::Home => return None,
+                };
+                Some(SwitcherHit {
+                    label,
+                    context,
+                    target,
+                })
+            })
+            .collect()
+    }
+
     pub fn switcher_results(&self, query: &str) -> Vec<SwitcherHit> {
         let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            let recent = self.recent_places();
+            if !recent.is_empty() {
+                return recent;
+            }
+        }
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         let mut out = vec![];
         for c in &self.communities {

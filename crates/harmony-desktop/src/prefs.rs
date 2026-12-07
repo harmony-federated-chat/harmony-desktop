@@ -100,6 +100,32 @@ pub fn save_emoji_usage(u: &crate::emoji_usage::EmojiUsage) {
     }
 }
 
+const RECENT_FILE: &str = "recent_channels.json";
+
+/// The channels and DMs this profile opened last (see `recent`), or none.
+pub fn load_recent_channels() -> crate::recent::Recent {
+    DIR.get()
+        .and_then(|d| std::fs::read(d.join(RECENT_FILE)).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the recent places; failures are logged, never shown.
+pub fn save_recent_channels(r: &crate::recent::Recent) {
+    let Some(d) = DIR.get() else { return };
+    let result = serde_json::to_vec(r)
+        .map_err(std::io::Error::other)
+        .and_then(|json| {
+            std::fs::create_dir_all(d)?;
+            let tmp = d.join(format!("{RECENT_FILE}.tmp"));
+            std::fs::write(&tmp, json)?;
+            std::fs::rename(tmp, d.join(RECENT_FILE))
+        });
+    if let Err(e) = result {
+        eprintln!("harmony-desktop: could not save the recent channels: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
