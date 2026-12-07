@@ -133,7 +133,7 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
                 .color(theme::t().text_muted),
         );
     }
-    button(col.width(Length::Fill).height(Length::Fill))
+    let strip = button(col.width(Length::Fill).height(Length::Fill))
         .padding([10, 0])
         .width(STRIP)
         .height(Length::Fill)
@@ -157,18 +157,24 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
                 },
                 ..button::Style::default()
             }
-        })
+        });
+    // The left edge drags like an open lane's: pulled left, it unfolds the lane.
+    stack![strip, row![grip(lane), space().width(Length::Fill)]].into()
+}
+
+/// The resize grip over a lane's left edge.
+fn grip<'a>(lane: Lane) -> El<'a> {
+    mouse_area(space().width(6).height(Length::Fill))
+        .on_press(Msg::Lane(LaneMsg::DragStart(lane)))
+        .on_double_click(Msg::Lane(LaneMsg::ResetWidth(lane)))
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
         .into()
 }
 
 /// An expanded lane `width` wide with a grip over its left edge: drag to resize, double-click for
 /// the default width.
 fn resizable<'a>(lane: Lane, width: f32, body: El<'a>) -> El<'a> {
-    let grip = mouse_area(space().width(6).height(Length::Fill))
-        .on_press(Msg::Lane(LaneMsg::DragStart(lane)))
-        .on_double_click(Msg::Lane(LaneMsg::ResetWidth(lane)))
-        .interaction(iced::mouse::Interaction::ResizingHorizontally);
-    container(stack![body, row![grip, space().width(Length::Fill)]])
+    container(stack![body, row![grip(lane), space().width(Length::Fill)]])
         .width(width)
         .height(Length::Fill)
         .into()

@@ -70,7 +70,12 @@ pub struct LaneDrag {
     start: f32,
     /// The width at the last move (kept when the drag ends or is cancelled).
     pub last: f32,
+    /// The drag started on a collapsed lane's strip; it unfolds once pulled [`UNFOLD_PULL`] left.
+    pub folded: bool,
 }
+
+/// How far a strip's edge must be pulled left before the lane unfolds (less is a click).
+pub const UNFOLD_PULL: f32 = 12.0;
 
 impl LaneDrag {
     pub fn press(lane: Lane, x: f32, width: f32) -> Self {
@@ -79,6 +84,7 @@ impl LaneDrag {
             origin: x,
             start: width,
             last: width,
+            folded: false,
         }
     }
 
@@ -220,6 +226,32 @@ impl Lanes {
         let w = w.clamp(MIN_WIDTH, max);
         self.widths.set(lane, Some(w));
         w
+    }
+
+    /// A press on a lane's left edge, open or collapsed.
+    pub fn press(&self, lane: Lane, x: f32, room: f32) -> LaneDrag {
+        if self.is_shown(lane, room) {
+            LaneDrag::press(lane, x, self.width(lane))
+        } else {
+            LaneDrag {
+                folded: true,
+                ..LaneDrag::press(lane, x, STRIP)
+            }
+        }
+    }
+
+    /// The pointer moved to `x` during the drag `d`: unfold a collapsed lane once pulled far
+    /// enough, then resize it.
+    pub fn drag(&mut self, d: &mut LaneDrag, x: f32, room: f32) {
+        if d.folded {
+            if d.width_at(x) < STRIP + UNFOLD_PULL {
+                return;
+            }
+            d.folded = false;
+            self.open(d.lane);
+        }
+        d.moved(x);
+        d.last = self.resize(d.lane, d.last, room);
     }
 
     pub fn reset_width(&mut self, lane: Lane) {
@@ -652,6 +684,25 @@ mod tests {
         l.resize(Pins, 500.0, room(3000.0));
         l.reset_width(Pins);
         assert_eq!(l.width(Pins), Pins.width());
+    }
+
+    #[test]
+    fn dragging_a_strips_edge_left_unfolds_the_lane_at_the_dragged_width() {
+        let r = room(3000.0);
+        let mut l = lanes(&[Threads, Pins]);
+        l.collapse(Threads);
+        let mut d = l.press(Threads, 800.0, r);
+        // A small wobble is still a click: the lane stays folded.
+        l.drag(&mut d, 795.0, r);
+        assert!(!l.is_shown(Threads, r));
+        // Pulled far enough, it unfolds; the edge follows the pointer from the strip's width.
+        l.drag(&mut d, 500.0, r);
+        assert!(l.is_shown(Threads, r));
+        assert_eq!(l.width(Threads), STRIP + 300.0);
+        // An open lane's edge resizes as before.
+        let mut d = l.press(Pins, 900.0, r);
+        l.drag(&mut d, 850.0, r);
+        assert_eq!(l.width(Pins), 350.0);
     }
 
     #[test]
