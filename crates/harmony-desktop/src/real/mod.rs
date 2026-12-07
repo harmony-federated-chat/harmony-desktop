@@ -1701,8 +1701,13 @@ impl Backend for RealBackend {
     ) -> Fut<'_, crate::backend::CustomEmoji> {
         Box::pin(async move {
             let live = self.live()?;
-            let (bytes, mime) =
-                expressions::read_picture(&path, expressions::EMOJI_LIMIT, "emoji").await?;
+            let (bytes, mime) = expressions::read_picture(
+                &path,
+                expressions::EMOJI_LIMIT,
+                expressions::EMOJI_SIDE,
+                "emoji",
+            )
+            .await?;
             let made = sdk(live
                 .client
                 .create_emoji(&community.0, &name, &bytes, mime)
@@ -1735,8 +1740,13 @@ impl Backend for RealBackend {
     ) -> Fut<'_, crate::backend::Sticker> {
         Box::pin(async move {
             let live = self.live()?;
-            let (bytes, mime) =
-                expressions::read_picture(&path, expressions::STICKER_LIMIT, "sticker").await?;
+            let (bytes, mime) = expressions::read_picture(
+                &path,
+                expressions::STICKER_LIMIT,
+                expressions::STICKER_SIDE,
+                "sticker",
+            )
+            .await?;
             let description = Some(description.trim()).filter(|d| !d.is_empty());
             let made = sdk(live
                 .client

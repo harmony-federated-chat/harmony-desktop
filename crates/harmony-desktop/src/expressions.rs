@@ -29,8 +29,8 @@ pub const NAME_MAX: usize = 32;
 /// Longest sticker description.
 pub const DESCRIPTION_MAX: usize = 100;
 /// Bytes of an emoji picture and of a sticker picture, and the counts per community (spec §7).
-pub const EMOJI_BYTES: u64 = 256 * 1024;
-pub const STICKER_BYTES: u64 = 512 * 1024;
+pub const EMOJI_BYTES: u64 = 512 * 1024;
+pub const STICKER_BYTES: u64 = 1024 * 1024;
 pub const MAX_STATIC_EMOJI: usize = 50;
 pub const MAX_ANIMATED_EMOJI: usize = 50;
 pub const MAX_STICKERS: usize = 30;
@@ -505,7 +505,7 @@ impl App {
                 t.confirm_delete = None;
                 t.notice = None;
             }
-            E::Name(s) => t.name = s,
+            E::Name(s) => t.name = typed_name(&s),
             E::Description(s) => t.description = s,
             E::ChoosePicture => {
                 t.notice = None;
@@ -639,7 +639,7 @@ impl App {
             }
             E::EditName(s) => {
                 if let Some(e) = &mut t.editing {
-                    e.name = s;
+                    e.name = typed_name(&s);
                 }
             }
             E::EditDescription(s) => {
@@ -824,5 +824,31 @@ pub async fn load_picture(path: PathBuf, limit: u64) -> Result<ChosenImage, Pick
         _ => Err(PickError::Invalid(format!(
             "{name} is not a PNG, GIF or WebP picture."
         ))),
+    }
+}
+
+/// An emoji or sticker name as typed, kept to what names allow (`a-z0-9_`): capitals become small
+/// letters, spaces and dashes become `_`, anything else is dropped.
+pub fn typed_name(typed: &str) -> String {
+    typed
+        .chars()
+        .filter_map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' => Some(c),
+            'A'..='Z' => Some(c.to_ascii_lowercase()),
+            ' ' | '-' => Some('_'),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::typed_name;
+
+    #[test]
+    fn a_typed_name_keeps_to_the_allowed_letters() {
+        assert_eq!(typed_name("Party Parrot"), "party_parrot");
+        assert_eq!(typed_name("blob-Cat2"), "blob_cat2");
+        assert_eq!(typed_name("héllo!:"), "hllo");
     }
 }
