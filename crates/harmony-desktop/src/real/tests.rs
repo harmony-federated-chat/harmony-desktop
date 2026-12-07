@@ -1972,7 +1972,7 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
     );
 }
 
-/// A private channel (`@everyone` denied VIEW_CHANNEL, one role let in) is hidden from a member
+/// A private channel (`@everyone` denied `VIEW_CHANNEL`, one role let in) is hidden from a member
 /// without the role and shown with it. The host also moves the member in and out of the
 /// channel's MLS group when this changes, so a channel never encrypts to someone who cannot see it.
 #[tokio::test(flavor = "multi_thread")]
@@ -2099,8 +2099,8 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
         )
         .await
         .unwrap();
-    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
-    assert!(sees(&seen) && !private(&seen));
+    let public = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(sees(&public) && !private(&public));
 }
 
 /// The page around a message comes from the server's `around` query, with the flags for older

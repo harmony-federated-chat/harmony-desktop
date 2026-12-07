@@ -189,7 +189,11 @@ impl App {
                         {
                             use crate::chanperms::{Kind, Overwrite, Patch};
                             let (id, name) = (ch.id.0.clone(), ch.name.clone());
-                            let role = d.roles.iter().find(|r| r.id.0 != g.0).map(|r| r.id.0.clone());
+                            let role = d
+                                .roles
+                                .iter()
+                                .find(|r| r.id.0 != g.0)
+                                .map(|r| r.id.0.clone());
                             let mut list = vec![Overwrite {
                                 kind: Kind::Role,
                                 id: g.0.clone(),

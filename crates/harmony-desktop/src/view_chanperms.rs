@@ -295,10 +295,12 @@ fn advanced<'a>(e: &'a Editor, accent: iced::Color) -> El<'a> {
         .into()
 }
 
+type SegStyle = Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>;
+
 fn perm_row<'a>(label: &'a str, help: &'a str, bit: u64, now: Tri) -> El<'a> {
     let seg = |text_: &'static str, to: Tri| {
         let on = now == to;
-        let style: Box<dyn Fn(&iced::Theme, button::Status) -> button::Style> = match (to, on) {
+        let style: SegStyle = match (to, on) {
             (Tri::Allow, true) => Box::new(theme::primary(theme::t().accent)),
             (Tri::Deny, true) => Box::new(theme::danger),
             _ => Box::new(theme::flat(on, 6.0)),

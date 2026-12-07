@@ -164,6 +164,7 @@ pub enum ChanPermsMsg {
 }
 
 /// The state of the Permissions dialog.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
     pub community: CommunityId,
@@ -246,10 +247,10 @@ impl Editor {
         if !p.has_parent || on == self.inherit {
             return;
         }
-        if !on {
-            self.list.clone_from(&p.parent);
-        } else {
+        if on {
             self.list.clone_from(&p.overwrites);
+        } else {
+            self.list.clone_from(&p.parent);
         }
         self.inherit = on;
     }
