@@ -320,10 +320,19 @@ pub fn composer_button<'a>(app: &App, target: crate::expressions::PickTarget) ->
         .as_ref()
         .is_some_and(|p| p.target == target);
     tooltip(
-        button(text("\u{1F600}").font(EMOJI).size(20))
-            .padding([8, 8])
-            .on_press(msg(E::OpenPicker(target)))
-            .style(theme::flat(open, 8.0)),
+        button(
+            iced::widget::center(
+                text("\u{1F600}")
+                    .font(EMOJI)
+                    .size(20)
+                    .line_height(iced::widget::text::LineHeight::Relative(1.0)),
+            )
+            .width(32)
+            .height(32),
+        )
+        .padding(0)
+        .on_press(msg(E::OpenPicker(target)))
+        .style(theme::flat(open, 8.0)),
         container(text("Emoji and stickers").size(12))
             .padding([4, 8])
             .style(theme::card),

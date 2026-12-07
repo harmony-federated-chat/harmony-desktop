@@ -148,6 +148,13 @@ impl App {
             ExtraMsg::Compose(id, action) => {
                 self.extras.focus = Some(id);
                 let is_edit = action.is_edit();
+                if matches!(action, text_editor::Action::Click(_)) {
+                    if let Some(x) = self.extras.get_mut(id) {
+                        x.ui.draft.perform(action);
+                    }
+                    // Focus this box only: the main composer, also focused, took Enter first.
+                    return operation::focus(composer_id(id));
+                }
                 if let Some(x) = self.extras.get_mut(id) {
                     x.ui.draft.perform(action);
                     x.ui.mention = self.chat.as_ref().and_then(|chat| {
@@ -577,6 +584,39 @@ mod tests {
         assert!(!app.lane_menu);
         assert_eq!(extra_navs(&app), vec![nav("c")]);
         assert_eq!(ids(&app), vec!["b"]);
+    }
+
+    #[test]
+    fn enter_in_a_dm_lane_sends_like_the_send_button() {
+        use iced::keyboard::key::{Named, Physical};
+        use iced::keyboard::{Key, Modifiers};
+        use iced::widget::text_editor::{Binding, KeyPress, Status};
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(&mut app, id, "hello there");
+        // The key binding the lane's editor uses, with the popup state the view passes it.
+        let x = app.extras.get(id).unwrap();
+        let popup = x.ui.mention.as_ref().map(|p| p.selected);
+        let kp = KeyPress {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            modifiers: Modifiers::empty(),
+            text: None,
+            status: Status::Focused { is_hovered: false },
+        };
+        let keys = crate::view_extras::composer_keys(id);
+        let Some(Binding::Custom(m)) = crate::compose_keys::binding(kp, popup, &keys) else {
+            panic!("Enter is not a custom binding (popup {popup:?})");
+        };
+        let _ = app.update(m);
+        let chat = app.chat.as_ref().unwrap();
+        let t = chat
+            .timeline(&ChannelId::new("b"))
+            .expect("a timeline for b");
+        assert!(t.messages.iter().any(|m| m.content == "hello there"));
+        assert_eq!(app.extras.get(id).unwrap().ui.draft.text().trim(), "");
     }
 
     #[test]

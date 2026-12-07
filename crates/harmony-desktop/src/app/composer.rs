@@ -134,7 +134,14 @@ impl App {
             }
             Msg::Composer(action) => {
                 let is_edit = action.is_edit();
+                // A click focuses this box and unfocuses the others (thread, lanes): two focused
+                // boxes would both take Enter, the first one in the window winning.
+                let clicked = matches!(action, iced::widget::text_editor::Action::Click(_));
                 self.composer.perform(action);
+                if clicked {
+                    self.refresh_mention();
+                    return operation::focus("composer");
+                }
                 self.refresh_mention();
                 if is_edit {
                     let now = now_ms();

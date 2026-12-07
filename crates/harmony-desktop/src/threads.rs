@@ -476,9 +476,14 @@ impl App {
                 Err(e) => self.toast(e.0),
             },
             T::Compose(action) => {
+                let clicked = matches!(action, iced::widget::text_editor::Action::Click(_));
                 self.thread_ui.draft.perform(action);
                 self.thread_ui.mention =
                     crate::compose_keys::mention_popup(chat, &self.thread_ui.draft);
+                if clicked {
+                    // Focus this box only (see the main composer).
+                    return iced::widget::operation::focus("thread-composer");
+                }
             }
             T::Format(f) => crate::compose_keys::apply(&mut self.thread_ui.draft, f),
             T::MentionPick(i) => {

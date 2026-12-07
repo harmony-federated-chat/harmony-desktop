@@ -19,6 +19,16 @@ use crate::state::{Chat, Nav};
 use crate::theme;
 use crate::view::{El, SERIF, avatar, face, muted};
 
+/// What the keys of lane `id`'s composer do (Enter sends, Esc cancels, …).
+pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
+    crate::compose_keys::Keys {
+        submit: msg(ExtraMsg::Send(id)),
+        pick: |i| msg(ExtraMsg::MentionPickFocused(i)),
+        format: |f| msg(ExtraMsg::FormatFocused(f)),
+        cancel: msg(ExtraMsg::Cancel(id)),
+    }
+}
+
 fn msg(m: ExtraMsg) -> Msg {
     Msg::Extra(m)
 }
@@ -320,18 +330,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
                 font: Some(EMOJI),
             }
         })
-        .key_binding(move |kp| {
-            crate::compose_keys::binding(
-                kp,
-                popup_open,
-                &crate::compose_keys::Keys {
-                    submit: msg(ExtraMsg::Send(id)),
-                    pick: |i| msg(ExtraMsg::MentionPickFocused(i)),
-                    format: |f| msg(ExtraMsg::FormatFocused(f)),
-                    cancel: msg(ExtraMsg::Cancel(id)),
-                },
-            )
-        })
+        .key_binding(move |kp| crate::compose_keys::binding(kp, popup_open, &composer_keys(id)))
         .style(theme::editor(accent));
     let attach = tooltip(
         button(text("\u{1F4CE}").font(EMOJI).size(18))
