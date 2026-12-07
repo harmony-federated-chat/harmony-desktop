@@ -64,6 +64,8 @@ fn message(
         delivery: Delivery::Sent,
         sticker: None,
         thread: Some(thread.clone()),
+        webhook: None,
+        command: None,
     }
 }
 

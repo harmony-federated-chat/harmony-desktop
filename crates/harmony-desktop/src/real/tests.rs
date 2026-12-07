@@ -353,6 +353,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -374,6 +375,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -450,6 +452,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -618,6 +621,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -705,6 +709,7 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
             mentions: vec![],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -887,6 +892,7 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
             mentions: vec![UserId::new(&bob_fid)],
             roles: vec![],
             everyone: false,
+            command: None,
         })
         .await
         .unwrap();
@@ -1303,6 +1309,7 @@ fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
         mentions: vec![],
         roles: vec![],
         everyone: false,
+        command: None,
     }
 }
 

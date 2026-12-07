@@ -274,6 +274,8 @@ impl State {
             delivery: Delivery::Sent,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: None,
         };
         self.messages
             .entry(channel.clone())
@@ -1489,6 +1491,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: None,
             });
             s.dms.push(dm.clone());
             Ok(dm)
@@ -1575,6 +1579,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: msg.command,
             };
             s.messages
                 .entry(msg.channel.clone())
@@ -1781,6 +1787,8 @@ impl Backend for MockBackend {
                 delivery: Delivery::Sent,
                 sticker: Some(sticker),
                 thread: None,
+                webhook: None,
+                command: None,
             };
             s.messages.entry(channel).or_default().push(m.clone());
             Ok(m)
@@ -2021,6 +2029,7 @@ impl Backend for MockBackend {
                 owner: Some(UserId::new("u-me")),
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
+                integrations: Default::default(),
             };
             s.communities.push(detail);
             Ok(community)
@@ -2834,6 +2843,7 @@ fn seed(now: Millis) -> State {
             owner: Some(s.me.id.clone()),
             my_persona: None,
             expressions: crate::backend::Expressions::default(),
+            integrations: Default::default(),
         }
     };
     for spec in &specs {
@@ -2939,6 +2949,8 @@ fn seed(now: Millis) -> State {
                 delivery: Delivery::Sent,
                 sticker: None,
                 thread: None,
+                webhook: None,
+                command: None,
             });
         }
         if id == "dm-ada" {
@@ -2962,6 +2974,8 @@ fn seed(now: Millis) -> State {
                     delivery: Delivery::Sent,
                     sticker: None,
                     thread: None,
+                    webhook: None,
+                    command: None,
                 });
             }
         }
@@ -3067,6 +3081,8 @@ fn showcase(s: &mut State, now: Millis) {
         delivery: Delivery::Sent,
         sticker: None,
         thread: None,
+        webhook: None,
+        command: None,
     };
     let mut a = mk(
         0,
@@ -3176,6 +3192,8 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         delivery: Delivery::Sent,
         sticker: None,
         thread: None,
+        webhook: None,
+        command: None,
     };
     let mut a = mk(
         0,
@@ -3242,6 +3260,8 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
             delivery: Delivery::Sent,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: None,
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);

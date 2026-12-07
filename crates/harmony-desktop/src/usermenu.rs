@@ -454,6 +454,7 @@ mod tests {
             owner: Some(UserId::new("eve")),
             my_persona: None,
             expressions: Expressions::default(),
+            integrations: Default::default(),
         });
         chat.nav = Nav::Channel(g, ChannelId::new("c1"));
         chat

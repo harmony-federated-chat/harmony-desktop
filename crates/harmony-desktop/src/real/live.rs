@@ -460,6 +460,29 @@ impl Live {
         }
     }
 
+    /// A picture at an `https` address, for a webhook's avatar. Pictures are small and the
+    /// answer is cut off at 2 MiB; the address is the webhook's, not the user's.
+    pub async fn web_image(&self, url: &str) -> Result<Vec<u8>> {
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let fail = |e: String| crate::backend::BackendError(e);
+        let mut reply = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|e| fail(e.to_string()))? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > LIMIT {
+                return Err(fail("The picture is too large.".to_owned()));
+            }
+        }
+        Ok(bytes)
+    }
+
     /// Fetches the display names of people not seen before.
     async fn learn_names(&self, fids: Vec<String>) {
         let unknown: Vec<String> = {
@@ -521,6 +544,13 @@ impl Live {
         // The emoji and stickers are an extra: a server without them leaves the lists empty.
         let emoji = self.client.list_emoji(id).await.unwrap_or_default();
         let stickers = self.client.list_stickers(id).await.unwrap_or_default();
+        // So are webhooks (for those who manage them) and the bots' commands.
+        let hooks = if map::perms(&view).manage_webhooks {
+            self.client.list_webhooks(id).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let bots = self.client.list_commands(id).await.unwrap_or_default();
         let c = lock(&self.cache);
         let mut detail = map::detail_as(
             &view,
@@ -531,6 +561,13 @@ impl Live {
             &personas,
         );
         detail.expressions = super::expressions::expressions(&emoji, &stickers);
+        detail.integrations = crate::backend::Integrations {
+            webhooks: hooks.iter().map(map::webhook).collect(),
+            commands: bots
+                .iter()
+                .flat_map(|b| map::bot_commands(&b.bot, &b.commands))
+                .collect(),
+        };
         Ok(detail)
     }
 
@@ -995,6 +1032,20 @@ impl Live {
             | E::StickerCreated(sdk::Sticker { community_id, .. })
             | E::StickerUpdated(sdk::Sticker { community_id, .. })
             | E::StickerDeleted { community_id, .. } => self.community_of(Some(&community_id)),
+            E::WebhookUpdated(hook) => vec![Event::WebhookUpdated(map::webhook(&hook))],
+            E::WebhookDeleted { community_id, id } => vec![Event::WebhookDeleted {
+                community: CommunityId::new(community_id),
+                id,
+            }],
+            E::CommandsUpdated {
+                community_id,
+                bot,
+                commands,
+            } => vec![Event::CommandsUpdated {
+                community: CommunityId::new(community_id),
+                commands: map::bot_commands(&bot, &commands),
+                bot: UserId::new(bot),
+            }],
             E::DmCreated(_) | E::DmUpdated(_) | E::DmRemoved { .. } => vec![Event::DmsChanged],
             E::DmRequest(_) => vec![Event::DmRequestsChanged],
             E::ContinuityChanged { host, state } => vec![Event::HostStatus {

@@ -40,6 +40,8 @@ fn msg(id: &str, author: &str, ts: Millis) -> Message {
         delivery: Delivery::Sent,
         sticker: None,
         thread: None,
+        webhook: None,
+        command: None,
     }
 }
 
@@ -95,6 +97,7 @@ fn chat() -> Chat {
             owner: None,
             my_persona: None,
             expressions: Expressions::default(),
+            integrations: Default::default(),
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -697,6 +700,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         owner: None,
         my_persona: None,
         expressions: Expressions::default(),
+        integrations: Default::default(),
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -763,6 +767,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         owner: None,
         my_persona: None,
         expressions: Expressions::default(),
+        integrations: Default::default(),
     });
     let g: CommunityId = "g1".into();
     let shape: Vec<(String, Vec<String>)> = c
@@ -2349,4 +2354,111 @@ fn thread_receipts_hang_under_the_message_in_the_open_thread() {
     assert_eq!(thread_under(&c).len(), 1);
     c.on_event(thread_receipt("t1", "bob", None), T0);
     assert!(thread_under(&c).is_empty());
+}
+
+// ---- webhooks and commands (harmony-chat §2.20) ----
+
+fn bot_cmd(bot: &str, name: &str) -> BotCommandInfo {
+    BotCommandInfo {
+        bot: uid(bot),
+        name: name.to_owned(),
+        description: String::new(),
+        options: vec![CommandOptionInfo {
+            name: "sides".into(),
+            description: String::new(),
+            kind: CommandOptionKind::Number,
+            required: false,
+        }],
+    }
+}
+
+#[test]
+fn command_events_keep_the_commands_of_the_community_live() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(
+        Event::CommandsUpdated {
+            community: "g1".into(),
+            bot: uid("ada"),
+            commands: vec![bot_cmd("ada", "roll")],
+        },
+        T0,
+    );
+    let names = |c: &Chat, q: &str| -> Vec<String> {
+        c.command_candidates(q).into_iter().map(|x| x.name).collect()
+    };
+    assert_eq!(names(&c, "ro"), ["roll"]);
+    // Another community is not affected.
+    open(&mut c, "g2", "c3");
+    assert!(names(&c, "").is_empty());
+}
+
+#[test]
+fn commands_of_a_bot_that_left_are_dropped() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(
+        Event::CommandsUpdated {
+            community: "g1".into(),
+            bot: uid("ghost"),
+            commands: vec![bot_cmd("ghost", "boo")],
+        },
+        T0,
+    );
+    // "ghost" is not among the members of the community.
+    assert!(c.command_candidates("").is_empty());
+    assert!(c.parse_command("/boo").is_none());
+}
+
+#[test]
+fn webhook_events_update_the_list() {
+    let mut c = chat();
+    let hook = |name: &str| WebhookInfo {
+        id: "w1".into(),
+        community: "g1".into(),
+        channel: "c1".into(),
+        name: name.into(),
+        avatar_url: None,
+    };
+    c.on_event(Event::WebhookUpdated(hook("CI")), T0);
+    c.on_event(Event::WebhookUpdated(hook("Builds")), T0);
+    assert_eq!(c.detail(&"g1".into()).unwrap().integrations.webhooks.len(), 1);
+    assert_eq!(c.detail(&"g1".into()).unwrap().integrations.webhooks[0].name, "Builds");
+    c.on_event(Event::WebhookDeleted { community: "g1".into(), id: "w1".into() }, T0);
+    assert!(c.detail(&"g1".into()).unwrap().integrations.webhooks.is_empty());
+}
+
+#[test]
+fn a_command_is_sent_as_a_command_and_unknown_text_as_text() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(
+        Event::CommandsUpdated {
+            community: "g1".into(),
+            bot: uid("ada"),
+            commands: vec![bot_cmd("ada", "roll")],
+        },
+        T0,
+    );
+    let out = c.send("/roll sides:6", None, vec![], T0).unwrap();
+    let cmd = out.command.expect("a command");
+    assert_eq!((cmd.bot, cmd.name.as_str()), (uid("ada"), "roll"));
+    assert_eq!(out.content, "/roll sides:6");
+    let shown = c.timeline(&"c1".into()).unwrap().get(&out.client_id).unwrap().clone();
+    assert!(shown.command.is_some());
+    let plain = c.send("/unknown thing", None, vec![], T0).unwrap();
+    assert!(plain.command.is_none());
+    assert_eq!(plain.content, "/unknown thing");
+}
+
+#[test]
+fn a_webhook_has_a_name_but_no_profile() {
+    let c = chat();
+    let mut m = msg("m1", "webhook:w1", T0);
+    m.webhook = Some(WebhookSource { id: "w1".into(), name: "CI".into(), avatar_url: None });
+    assert_eq!(c.author_name(&m), "CI");
+    assert_eq!(c.user_name(&uid("webhook:w1")), "Webhook");
+    m.webhook = None;
+    m.author = uid("ada");
+    assert_eq!(c.author_name(&m), "ada");
 }

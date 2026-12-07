@@ -12,7 +12,7 @@ use crate::backend::{
     MessagePage, Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt,
     ReceiptSettings, ReplyRef, Role, RoleId, User, UserId, is_placeholder,
 };
-use crate::backend::{CustomEmoji, Pin, Sticker};
+use crate::backend::{BotCommandInfo, CommandUseInfo, CustomEmoji, Pin, Sticker};
 use crate::rail::Rail;
 use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
@@ -965,7 +965,48 @@ impl Chat {
         scoped.or_else(|| self.users.get(id))
     }
 
+    /// The slash commands usable in the open community: those of bots that are still members.
+    fn commands_here(&self) -> Vec<BotCommandInfo> {
+        let Nav::Channel(g, _) = &self.nav else {
+            return Vec::new();
+        };
+        let Some(d) = self.details.get(g) else {
+            return Vec::new();
+        };
+        d.integrations
+            .commands
+            .iter()
+            .filter(|c| d.users.iter().any(|u| u.id == c.bot))
+            .cloned()
+            .collect()
+    }
+
+    /// Bot commands to offer for the word typed after the `/`.
+    pub fn command_candidates(&self, query: &str) -> Vec<BotCommandInfo> {
+        crate::integrations::filter_commands(
+            &self.commands_here(),
+            query,
+            crate::integrations::POPUP_LIMIT,
+        )
+    }
+
+    /// The command the text invokes, if it is a known one.
+    pub fn parse_command(&self, text: &str) -> Option<CommandUseInfo> {
+        crate::integrations::parse_command(&self.commands_here(), text)
+    }
+
+    /// Who a message is from: a webhook's own name, else the user's name.
+    pub fn author_name(&self, m: &Message) -> String {
+        match &m.webhook {
+            Some(w) => w.name.clone(),
+            None => self.user_name(&m.author),
+        }
+    }
+
     pub fn user_name(&self, id: &UserId) -> String {
+        if id.0.starts_with(crate::backend::WEBHOOK_AUTHOR_PREFIX) {
+            return "Webhook".to_owned();
+        }
         self.user(id)
             .map_or_else(|| "Unknown user".to_owned(), |u| u.name.clone())
     }
@@ -1350,7 +1391,15 @@ impl Chat {
     ) -> Option<OutgoingMessage> {
         let channel = self.current_channel()?.clone();
         let resolved = self.resolve_mentions(text.trim());
-        let content = self.expand_shortcodes(&resolved.text);
+        let command = if attachments.is_empty() {
+            self.parse_command(text)
+        } else {
+            None
+        };
+        let content = match &command {
+            Some(c) => c.text(),
+            None => self.expand_shortcodes(&resolved.text),
+        };
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
@@ -1377,6 +1426,8 @@ impl Chat {
             delivery: Delivery::Sending,
             sticker: None,
             thread: None,
+            webhook: None,
+            command: command.clone(),
         };
         self.timelines
             .entry(channel.clone())
@@ -1391,6 +1442,7 @@ impl Chat {
             mentions: resolved.users,
             roles: resolved.roles,
             everyone: resolved.everyone,
+            command,
         })
     }
 
@@ -1435,6 +1487,7 @@ impl Chat {
             mentions,
             roles,
             everyone,
+            command: m.command,
         })
     }
 
@@ -1654,6 +1707,28 @@ impl Chat {
                 vec![]
             }
             Event::PinsChanged(channel) => vec![Effect::LoadPins(channel)],
+            Event::WebhookUpdated(hook) => {
+                if let Some(d) = self.details.get_mut(&hook.community) {
+                    d.integrations.upsert_webhook(hook);
+                }
+                vec![]
+            }
+            Event::WebhookDeleted { community, id } => {
+                if let Some(d) = self.details.get_mut(&community) {
+                    d.integrations.remove_webhook(&id);
+                }
+                vec![]
+            }
+            Event::CommandsUpdated {
+                community,
+                bot,
+                commands,
+            } => {
+                if let Some(d) = self.details.get_mut(&community) {
+                    d.integrations.set_bot_commands(&bot, commands);
+                }
+                vec![]
+            }
             Event::ThreadChanged(info) => {
                 self.threads.upsert_event(info);
                 vec![]
@@ -1996,6 +2071,8 @@ impl Chat {
             delivery: Delivery::Sending,
             sticker: Some(sticker.to_owned()),
             thread: None,
+            webhook: None,
+            command: None,
         };
         self.timelines
             .entry(channel.clone())

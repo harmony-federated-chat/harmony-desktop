@@ -32,6 +32,7 @@ fn out(channel: &ChannelId, id: &str, text: &str) -> OutgoingMessage {
         mentions: vec![],
         roles: vec![],
         everyone: false,
+        command: None,
     }
 }
 

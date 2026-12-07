@@ -445,6 +445,8 @@ mod tests {
             delivery: Delivery::Sent,
             sticker: None,
             thread: Some(ThreadId::new(thread)),
+            webhook: None,
+            command: None,
         }
     }
 
