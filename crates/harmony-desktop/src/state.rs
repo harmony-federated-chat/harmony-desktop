@@ -1546,6 +1546,40 @@ impl Chat {
         })
     }
 
+    /// The message for the open thread of `channel`: mentions and a command resolved as in
+    /// `send`. None when there is nothing to send.
+    pub fn thread_message(
+        &self,
+        channel: &ChannelId,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> Option<OutgoingMessage> {
+        let resolved = self.resolve_mentions(text.trim());
+        let command = if attachments.is_empty() {
+            self.parse_command(text)
+        } else {
+            None
+        };
+        let content = match &command {
+            Some(c) => c.text(),
+            None => self.expand_shortcodes(&resolved.text),
+        };
+        if content.is_empty() && attachments.is_empty() {
+            return None;
+        }
+        Some(OutgoingMessage {
+            channel: channel.clone(),
+            client_id: MessageId::new("thread"),
+            content,
+            reply_to: None,
+            attachments,
+            mentions: resolved.users,
+            roles: resolved.roles,
+            everyone: resolved.everyone,
+            command,
+        })
+    }
+
     pub fn send_result(
         &mut self,
         channel: &ChannelId,

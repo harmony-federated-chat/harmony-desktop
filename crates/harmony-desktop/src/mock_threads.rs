@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
     Attachment, BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis,
-    Reaction, ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
+    OutgoingMessage, Reaction, ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -37,6 +37,7 @@ struct Inner {
     threads: Vec<ThreadInfo>,
     messages: HashMap<ThreadId, Vec<Message>>,
     next: u64,
+    outbox: Vec<OutgoingMessage>,
 }
 
 pub struct MockThreads {
@@ -78,6 +79,7 @@ impl MockThreads {
             threads: vec![],
             messages: HashMap::new(),
             next: 1,
+            outbox: vec![],
         };
         let general = ChannelId::new(GENERAL);
         let forum = ChannelId::new(FORUM);
@@ -317,12 +319,14 @@ impl MockThreads {
         out
     }
 
-    pub fn send(
-        &self,
-        thread: &ThreadId,
-        text: &str,
-        attachments: Vec<Attachment>,
-    ) -> Res<Message> {
+    /// What the host was sent into threads, oldest first (for tests).
+    #[cfg(test)]
+    pub fn outbox(&self) -> Vec<OutgoingMessage> {
+        self.lock().outbox.clone()
+    }
+
+    pub fn send(&self, thread: &ThreadId, out: OutgoingMessage) -> Res<Message> {
+        let text = out.content.as_str();
         let mut s = self.lock();
         let me = s.me.0.clone();
         let now = now_ms();
@@ -343,7 +347,8 @@ impl MockThreads {
             text,
             now,
         );
-        m.attachments = attachments;
+        m.attachments.clone_from(&out.attachments);
+        m.command.clone_from(&out.command);
         t.archived = false;
         t.last_activity = now;
         t.last_message = Some(m.id.clone());
@@ -353,6 +358,7 @@ impl MockThreads {
             .entry(thread.clone())
             .or_default()
             .push(m.clone());
+        s.outbox.push(out);
         Ok(m)
     }
 

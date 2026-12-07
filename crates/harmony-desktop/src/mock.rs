@@ -431,6 +431,12 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    /// What was sent into threads (for tests).
+    #[cfg(test)]
+    pub fn thread_outbox(&self) -> Vec<OutgoingMessage> {
+        self.threads.outbox()
+    }
+
     /// The member actions done so far, oldest first.
     #[cfg(test)]
     pub fn mod_calls(&self) -> Vec<ModCall> {
@@ -2268,16 +2274,10 @@ impl Backend for MockBackend {
         Box::pin(async move { Ok(self.threads.positions(&thread)) })
     }
 
-    fn send_thread_message(
-        &self,
-        _channel: ChannelId,
-        thread: ThreadId,
-        content: String,
-        attachments: Vec<Attachment>,
-    ) -> Fut<'_, Message> {
+    fn send_thread_message(&self, thread: ThreadId, msg: OutgoingMessage) -> Fut<'_, Message> {
         Box::pin(async move {
             self.latency().await;
-            self.threads.send(&thread, &content, attachments)
+            self.threads.send(&thread, msg)
         })
     }
 

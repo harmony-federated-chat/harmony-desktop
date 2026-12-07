@@ -2333,7 +2333,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         return;
     };
     let (mut alice, _) = world.desktop("alice").await;
-    let (mut bob, _) = world.desktop("bob").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
     alice.sign_in().await;
     bob.sign_in().await;
     let club = alice.backend.create_community("Club".into()).await.unwrap();
@@ -2375,12 +2375,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     assert_eq!(thread.origin, Some(origin.id.clone()));
     let reply = alice
         .backend
-        .send_thread_message(
-            channel.clone(),
-            thread.id.clone(),
-            "Thursday?".into(),
-            vec![],
-        )
+        .send_thread_message(thread.id.clone(), outgoing(&channel, "Thursday?", 1))
         .await
         .unwrap();
     assert_eq!(reply.thread, Some(thread.id.clone()));
@@ -2411,10 +2406,11 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     let with_file = alice
         .backend
         .send_thread_message(
-            channel.clone(),
             thread.id.clone(),
-            "see file".into(),
-            vec![file],
+            OutgoingMessage {
+                attachments: vec![file],
+                ..outgoing(&channel, "see file", 2)
+            },
         )
         .await
         .unwrap();
@@ -2436,6 +2432,24 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .unwrap();
     assert_eq!(bytes, b"thread file");
 
+    // A mention in the thread carries its hint: the member's mention count there rises.
+    alice
+        .backend
+        .send_thread_message(
+            thread.id.clone(),
+            OutgoingMessage {
+                mentions: vec![UserId::new(&bob_fid)],
+                ..outgoing(&channel, &format!("<@{bob_fid}> ping"), 4)
+            },
+        )
+        .await
+        .unwrap();
+    let listed = bob.backend.threads(channel.clone(), None).await.unwrap();
+    assert_eq!(
+        listed[0].mention_count, 1,
+        "the host counted the thread mention"
+    );
+
     // Archive and lock.
     let locked = alice
         .backend
@@ -2453,7 +2467,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     assert!(locked.locked && locked.archived);
     assert!(
         bob.backend
-            .send_thread_message(channel.clone(), thread.id.clone(), "late".into(), vec![])
+            .send_thread_message(thread.id.clone(), outgoing(&channel, "late", 3))
             .await
             .is_err(),
         "a locked thread takes no messages from members"

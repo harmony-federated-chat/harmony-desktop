@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, Mentions,
-    MessageDraft, MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
+    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
+    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{
     LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open, parse_one_time,
@@ -1771,18 +1771,7 @@ impl Backend for RealBackend {
             let attachments = self
                 .upload_pending(&live, &msg.channel.0, &msg.attachments)
                 .await?;
-            let draft = MessageDraft {
-                command: msg.command.as_ref().map(map::command_wire),
-                text: msg.content,
-                reply_to: msg.reply_to.map(|m| m.0),
-                attachments,
-                mentions: Mentions {
-                    users: msg.mentions.iter().map(|u| u.0.clone()).collect(),
-                    roles: msg.roles.iter().map(|r| r.0.clone()).collect(),
-                    everyone: msg.everyone,
-                },
-                ..MessageDraft::default()
-            };
+            let draft = map::draft(msg.clone(), attachments);
             live.check_outgoing(&msg.channel.0, &draft.text).await?;
             let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
             Ok(live.ui_message(&sent).await)
@@ -2284,19 +2273,16 @@ impl Backend for RealBackend {
 
     fn send_thread_message(
         &self,
-        channel: ChannelId,
         thread: crate::backend::ThreadId,
-        content: String,
-        attachments: Vec<Attachment>,
+        msg: OutgoingMessage,
     ) -> Fut<'_, Message> {
         Box::pin(async move {
             let live = self.live()?;
-            let attachments = self.upload_pending(&live, &channel.0, &attachments).await?;
-            let draft = MessageDraft {
-                text: content,
-                attachments,
-                ..MessageDraft::default()
-            };
+            let channel = msg.channel.clone();
+            let attachments = self
+                .upload_pending(&live, &channel.0, &msg.attachments)
+                .await?;
+            let draft = map::draft(msg, attachments);
             live.check_outgoing(&channel.0, &draft.text).await?;
             let sent = sdk(live
                 .client

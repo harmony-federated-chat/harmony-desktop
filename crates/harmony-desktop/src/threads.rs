@@ -504,28 +504,26 @@ impl App {
                 }
             }
             T::Send => {
-                // Mentions go out as the ids behind the names, as in channels.
-                let text = chat
-                    .resolve_mentions(self.thread_ui.draft.text().trim())
-                    .text;
                 let Some(open) = &chat.threads.open else {
                     return Task::none();
                 };
-                if (text.is_empty() && self.thread_ui.attachments.is_empty())
-                    || self.thread_ui.uploading > 0
-                {
+                if self.thread_ui.uploading > 0 {
                     return Task::none();
                 }
-                let (channel, id) = (open.channel.clone(), open.id.clone());
+                // Mentions, hints and a command are resolved as for a channel message.
+                let Some(out) = chat.thread_message(
+                    &open.channel,
+                    &self.thread_ui.draft.text(),
+                    self.thread_ui.attachments.clone(),
+                ) else {
+                    return Task::none();
+                };
+                let id = open.id.clone();
                 self.thread_ui.draft = iced::widget::text_editor::Content::new();
                 self.thread_ui.mention = None;
-                let files = std::mem::take(&mut self.thread_ui.attachments);
+                self.thread_ui.attachments.clear();
                 return self.call(
-                    move |b| {
-                        Box::pin(
-                            async move { b.send_thread_message(channel, id, text, files).await },
-                        )
-                    },
+                    move |b| Box::pin(async move { b.send_thread_message(id, out).await }),
                     |r| T::Sent(r).into(),
                 );
             }
@@ -1104,14 +1102,96 @@ mod tests {
         let mock = crate::mock::MockBackend::new();
         let m = mock
             .send_thread_message(
-                ChannelId::new("c1"),
                 ThreadId::new("th-1"),
-                String::new(),
-                vec![file("a.png")],
+                crate::backend::OutgoingMessage {
+                    channel: ChannelId::new("c1"),
+                    client_id: MessageId::new("x"),
+                    content: String::new(),
+                    reply_to: None,
+                    attachments: vec![file("a.png")],
+                    mentions: vec![],
+                    roles: vec![],
+                    everyone: false,
+                    command: None,
+                },
             )
             .await
             .unwrap();
         assert_eq!(m.attachments[0].name, "a.png");
+    }
+
+    // ---- mentions, commands, escape ----
+
+    #[test]
+    fn a_thread_send_carries_the_mention_hints_to_the_backend() {
+        let mut app = app_in_main();
+        app.chat
+            .as_mut()
+            .unwrap()
+            .threads
+            .open
+            .as_mut()
+            .unwrap()
+            .channel = ch();
+        type_into(&mut app, "@everyone look");
+        let out = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .thread_message(&ch(), &app.thread_ui.draft.text(), vec![])
+            .unwrap();
+        assert!(out.everyone, "the hint list is built as for channels");
+        assert_eq!(out.content, "@everyone look");
+    }
+
+    #[tokio::test]
+    async fn the_mock_gets_hints_and_commands_in_the_thread() {
+        use crate::backend::{Backend, CommandUseInfo, OutgoingMessage};
+        let mock = crate::mock::MockBackend::new();
+        let out = OutgoingMessage {
+            channel: ChannelId::new("c1"),
+            client_id: MessageId::new("x"),
+            content: "/poll q:a".into(),
+            reply_to: None,
+            attachments: vec![],
+            mentions: vec![UserId::new("u-ada")],
+            roles: vec![],
+            everyone: true,
+            command: Some(CommandUseInfo {
+                bot: UserId::new("u-bot"),
+                name: "poll".into(),
+                options: vec![],
+            }),
+        };
+        let m = mock
+            .send_thread_message(ThreadId::new("th-1"), out)
+            .await
+            .unwrap();
+        assert_eq!(m.command.as_ref().map(|c| c.name.as_str()), Some("poll"));
+        let sent = mock.thread_outbox();
+        assert_eq!(sent[0].mentions, vec![UserId::new("u-ada")]);
+        assert!(sent[0].everyone);
+    }
+
+    #[test]
+    fn escape_closes_the_thread_popup_before_anything_else() {
+        let mut app = app_in_main();
+        app.thread_ui.mention = Some(crate::app::MentionPopup {
+            query: String::new(),
+            candidates: vec![],
+            commands: vec![],
+            selected: 0,
+        });
+        app.emoji_picker = Some(crate::expressions::Picker {
+            target: crate::expressions::PickTarget::Thread,
+            tab: crate::expressions::PickTab::Emoji,
+            query: String::new(),
+        });
+        let _ = app.update(Msg::Escape);
+        assert!(app.thread_ui.mention.is_none());
+        assert!(app.emoji_picker.is_some(), "one thing per press");
+        let _ = app.update(Msg::Escape);
+        assert!(app.emoji_picker.is_none());
     }
 
     // ---- the composer ----

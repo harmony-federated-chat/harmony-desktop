@@ -1020,6 +1020,7 @@ impl App {
                     .chat
                     .as_mut()
                     .is_some_and(|c| c.chan_drag.take().is_some())
+                    || self.thread_ui.mention.take().is_some()
                 {
                 } else if self.mention.is_some() {
                     self.mention = None;

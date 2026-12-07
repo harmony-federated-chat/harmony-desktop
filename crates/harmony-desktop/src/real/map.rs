@@ -673,6 +673,25 @@ pub fn command_use(c: &sdk::CommandUse) -> CommandUseInfo {
 }
 
 /// The wire form of a command invocation, to send.
+/// The wire draft of an outgoing message, with its files already uploaded.
+pub fn draft(
+    msg: crate::backend::OutgoingMessage,
+    attachments: Vec<harmony_e2ee::attachment::AttachmentRef>,
+) -> sdk::MessageDraft {
+    sdk::MessageDraft {
+        command: msg.command.as_ref().map(command_wire),
+        text: msg.content,
+        reply_to: msg.reply_to.map(|m| m.0),
+        attachments,
+        mentions: sdk::Mentions {
+            users: msg.mentions.iter().map(|u| u.0.clone()).collect(),
+            roles: msg.roles.iter().map(|r| r.0.clone()).collect(),
+            everyone: msg.everyone,
+        },
+        ..sdk::MessageDraft::default()
+    }
+}
+
 pub fn command_wire(c: &CommandUseInfo) -> sdk::CommandUse {
     sdk::CommandUse {
         bot: c.bot.0.clone(),

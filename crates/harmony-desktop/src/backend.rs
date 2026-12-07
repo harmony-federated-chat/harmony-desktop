@@ -2140,14 +2140,9 @@ pub trait Backend: Send + Sync + 'static {
             })
         })
     }
-    /// Sends a message to a thread, with files made by `upload_attachment`.
-    fn send_thread_message(
-        &self,
-        _channel: ChannelId,
-        _thread: ThreadId,
-        _content: String,
-        _attachments: Vec<Attachment>,
-    ) -> Fut<'_, Message> {
+    /// Sends a message to a thread: text, files made by `upload_attachment`, mention hints and
+    /// an optional command, as in a channel (`client_id` and `reply_to` are not used).
+    fn send_thread_message(&self, _thread: ThreadId, _msg: OutgoingMessage) -> Fut<'_, Message> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Renames, archives or locks a thread.
