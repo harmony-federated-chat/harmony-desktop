@@ -200,6 +200,14 @@ impl Live {
         me
     }
 
+    /// Remembers the user's own custom status (a later `me()` and member lists show it).
+    pub fn remember_own_status(&self, status: crate::status::UserStatus) {
+        lock(&self.cache)
+            .people
+            .statuses
+            .insert(self.saved.fid.clone(), status);
+    }
+
     /// Shows `text` to the user as a notice.
     pub fn notice(&self, text: &str) {
         self.emit(Event::Notice(text.to_owned()));
@@ -292,6 +300,10 @@ impl Live {
             c.people
                 .presence
                 .insert(p.fid.clone(), map::presence_from(&p.status));
+            c.people.statuses.insert(
+                p.fid.clone(),
+                map::status_from(p.custom_status.as_ref(), p.activity.as_ref()),
+            );
         }
         if let Some(name) = r.profile.as_ref().and_then(|p| p.display_name.clone()) {
             c.people.names.insert(r.fid.clone(), name);
@@ -1119,13 +1131,38 @@ impl Live {
             }],
             E::Presence(p) => {
                 let presence = map::presence_from(&p.status);
+                let status = map::status_from(p.custom_status.as_ref(), p.activity.as_ref());
+                let own = p.fid == self.saved.fid;
+                {
+                    let mut c = lock(&self.cache);
+                    c.people.presence.insert(p.fid.clone(), presence);
+                    // Our own status comes from `StatusUpdated`: presence leaves it out while
+                    // we are invisible.
+                    if !own {
+                        c.people.statuses.insert(p.fid.clone(), status.clone());
+                    }
+                }
+                let mut events = vec![Event::PresenceChanged {
+                    user: UserId::new(p.fid.clone()),
+                    presence,
+                }];
+                if !own {
+                    events.push(Event::StatusChanged {
+                        user: UserId::new(p.fid),
+                        status,
+                    });
+                }
+                events
+            }
+            E::StatusUpdated(s) => {
+                let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
                 lock(&self.cache)
                     .people
-                    .presence
-                    .insert(p.fid.clone(), presence);
-                vec![Event::PresenceChanged {
-                    user: UserId::new(p.fid),
-                    presence,
+                    .statuses
+                    .insert(self.saved.fid.clone(), status.clone());
+                vec![Event::StatusChanged {
+                    user: UserId::new(self.saved.fid.clone()),
+                    status,
                 }]
             }
             E::KeysUpdated => self.recheck_pending().await,

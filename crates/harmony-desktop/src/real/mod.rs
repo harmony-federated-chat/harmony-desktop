@@ -1989,6 +1989,26 @@ impl Backend for RealBackend {
         })
     }
 
+    fn load_status(&self) -> Fut<'_, crate::status::UserStatus> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let s = sdk(live.client.status().await)?;
+            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
+            live.remember_own_status(status.clone());
+            Ok(status)
+        })
+    }
+
+    fn set_status(&self, status: crate::status::UserStatus) -> Fut<'_, crate::status::UserStatus> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let s = sdk(live.client.set_status(&map::status_update(&status)).await)?;
+            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
+            live.remember_own_status(status.clone());
+            Ok(status)
+        })
+    }
+
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()> {
         Box::pin(async move {
             if channel.0.starts_with(crate::backend::DRAFT_PREFIX) {

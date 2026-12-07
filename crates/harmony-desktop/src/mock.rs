@@ -1920,6 +1920,22 @@ impl Backend for MockBackend {
         })
     }
 
+    fn load_status(&self) -> Fut<'_, crate::status::UserStatus> {
+        Box::pin(async move { Ok(self.lock().me.status.clone()) })
+    }
+
+    fn set_status(&self, status: crate::status::UserStatus) -> Fut<'_, crate::status::UserStatus> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            s.me.status = status.clone();
+            let me = s.me.id.clone();
+            if let Some(u) = s.users.iter_mut().find(|u| u.id == me) {
+                u.status = status.clone();
+            }
+            Ok(status)
+        })
+    }
+
     /// Demo receipts: the other members stopped at different messages near the end.
     fn load_read_receipts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ReadReceipt>> {
         Box::pin(async move {
@@ -2476,7 +2492,14 @@ fn user(id: &str, name: &str, presence: Presence, status: Option<&str>) -> User 
         name: name.to_owned(),
         handle: format!("{id}@harmony.example"),
         presence,
-        status: status.map(str::to_owned),
+        status: crate::status::UserStatus {
+            custom: status.map(|t| crate::status::CustomStatus {
+                emoji: None,
+                text: t.to_owned(),
+                expires_at: None,
+            }),
+            activity: None,
+        },
         // A few people have a picture, the rest show letters.
         avatar: matches!(id, "ada" | "carol" | "sam").then(|| format!("av-{id}")),
         // One of them is a bot.
@@ -2532,7 +2555,7 @@ fn roles(g: &str) -> Vec<Role> {
 
 fn seed(now: Millis) -> State {
     let me = user("sam", "Sam", Presence::Online, Some("Writing docs"));
-    let users = vec![
+    let mut users = vec![
         me.clone(),
         user("ada", "Ada", Presence::Online, Some("Compiling...")),
         user("bob", "Bob", Presence::Idle, None),
@@ -2555,6 +2578,31 @@ fn seed(now: Millis) -> State {
         user("ines", "Ines", Presence::Online, None),
         user("jonas", "Jonas", Presence::Offline, None),
     ];
+    for u in &mut users {
+        match u.id.0.as_str() {
+            "u-bob" => {
+                u.status.activity = Some(crate::status::Activity {
+                    kind: crate::status::ActivityKind::Playing,
+                    text: "Chess".into(),
+                });
+            }
+            "u-carol" => {
+                u.status.custom = Some(crate::status::CustomStatus {
+                    emoji: Some(crate::status::StatusEmoji::Unicode("🌴".into())),
+                    text: "On holiday".into(),
+                    expires_at: None,
+                });
+            }
+            "u-ada" => {
+                u.status.custom = Some(crate::status::CustomStatus {
+                    emoji: Some(crate::status::StatusEmoji::Unicode("💻".into())),
+                    text: "Compiling...".into(),
+                    expires_at: None,
+                });
+            }
+            _ => {}
+        }
+    }
 
     struct Spec<'a> {
         id: &'a str,

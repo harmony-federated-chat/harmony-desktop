@@ -500,6 +500,39 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
         })
         .await;
 
+    // A custom status and an activity reach Alice through presence, and Bob's own devices.
+    use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
+    let status = UserStatus {
+        custom: Some(CustomStatus {
+            emoji: Some(StatusEmoji::Unicode("🙂".into())),
+            text: "Out for lunch".into(),
+            expires_at: Some(crate::backend::now_ms() + 3_600_000),
+        }),
+        activity: Some(Activity {
+            kind: ActivityKind::Playing,
+            text: "Chess".into(),
+        }),
+    };
+    let stored = bob.backend.set_status(status.clone()).await.unwrap();
+    assert_eq!(stored, status);
+    assert_eq!(bob.backend.load_status().await.unwrap(), status);
+    alice
+        .expect("status", |e| {
+            matches!(e, Event::StatusChanged { user, status: s }
+                if user.0 == bob_fid && *s == status)
+            .then_some(())
+        })
+        .await;
+    // Cleared again.
+    bob.backend.set_status(UserStatus::default()).await.unwrap();
+    alice
+        .expect("status cleared", |e| {
+            matches!(e, Event::StatusChanged { user, status: s }
+                if user.0 == bob_fid && *s == UserStatus::default())
+            .then_some(())
+        })
+        .await;
+
     // A new channel shows up in the detail.
     let made = alice
         .backend

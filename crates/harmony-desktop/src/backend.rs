@@ -78,7 +78,8 @@ pub struct User {
     /// Federated address, e.g. `ada@example.org`.
     pub handle: String,
     pub presence: Presence,
-    pub status: Option<String>,
+    /// The custom status and activity (chat spec §2.19).
+    pub status: crate::status::UserStatus,
     /// The id of the profile picture, if there is one (see [`Backend::load_image`]).
     pub avatar: Option<String>,
     /// An automated actor (a bot): shown with a marker.
@@ -1076,6 +1077,7 @@ pub struct SignInRequest {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum LoginStatus {
     SignedOut,
     SignedIn(User),
@@ -1135,6 +1137,12 @@ pub enum Event {
     PresenceChanged {
         user: UserId,
         presence: Presence,
+    },
+    /// Someone's custom status or activity changed (also the user's own, from another device
+    /// or by expiry).
+    StatusChanged {
+        user: UserId,
+        status: crate::status::UserStatus,
     },
     /// Someone else read up to a message (`up_to: None`: they stopped sharing, drop theirs).
     ReadReceipt {
@@ -1801,6 +1809,11 @@ pub trait Backend: Send + Sync + 'static {
     fn focus(&self, _community: Option<CommunityId>) {}
     fn send_typing(&self, channel: ChannelId) -> Fut<'_, ()>;
     fn set_presence(&self, presence: Presence) -> Fut<'_, ()>;
+    /// The user's own custom status and activity.
+    fn load_status(&self) -> Fut<'_, crate::status::UserStatus>;
+    /// Sets the user's custom status and activity as a whole (a part that is `None` is cleared).
+    /// Returns what the host stored.
+    fn set_status(&self, status: crate::status::UserStatus) -> Fut<'_, crate::status::UserStatus>;
     fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> Fut<'_, ()>;
     /// Where the others stopped reading in a channel (the host leaves out people who opted out).
     fn load_read_receipts(&self, _channel: ChannelId) -> Fut<'_, Vec<ReadReceipt>> {

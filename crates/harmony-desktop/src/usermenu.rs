@@ -401,7 +401,7 @@ mod tests {
             name: id.into(),
             handle: format!("{id}@x.org"),
             presence: Presence::Online,
-            status: None,
+            status: crate::status::UserStatus::default(),
             avatar: None,
             bot: false,
             persona: None,

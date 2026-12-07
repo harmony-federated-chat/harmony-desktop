@@ -52,6 +52,7 @@ mod receipts;
 mod richtext;
 mod roles;
 mod state;
+mod status;
 mod theme;
 mod threads;
 mod usermenu;
@@ -65,6 +66,7 @@ mod view_moderation;
 mod view_profile;
 mod view_receipts;
 mod view_roles;
+mod view_status;
 mod view_threads;
 mod view_usermenu;
 

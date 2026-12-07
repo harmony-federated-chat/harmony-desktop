@@ -56,7 +56,7 @@ pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &
     } else {
         color
     };
-    let status = chat.user(u).and_then(|x| x.status.clone());
+    let status = chat.user(u).and_then(|x| x.status.line(app.now));
     let mut line = row![text(name.clone()).size(14).color(color)]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -65,7 +65,7 @@ pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &
     }
     let mut label = column![line];
     if let Some(s) = status {
-        label = label.push(text(s).size(11).color(theme::t().text_faint));
+        label = label.push(super::rich(chat, &s, 11.0, theme::t().text_faint, color));
     }
     mouse_area(
         button(

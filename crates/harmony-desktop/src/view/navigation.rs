@@ -309,7 +309,7 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
     let me = &chat.me;
     let status = me
         .status
-        .clone()
+        .line(app.now)
         .unwrap_or_else(|| me.presence.label().to_owned());
     let _ = accent;
     container(
@@ -320,7 +320,7 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
                     face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
                     column![
                         text(me.name.as_str()).size(14).font(BOLD),
-                        text(status).size(11).color(theme::t().text_muted)
+                        super::rich(chat, &status, 11.0, theme::t().text_muted, accent)
                     ]
                 ]
                 .spacing(10)

@@ -13,6 +13,7 @@ use crate::backend::{
     PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
 };
 use crate::chanperms::{Kind, Overwrite, is_private};
+use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
 
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {
@@ -24,6 +25,8 @@ pub fn local_part(fid: &str) -> &str {
 pub struct People {
     pub names: HashMap<String, String>,
     pub presence: HashMap<String, Presence>,
+    /// Custom status and activity (only of people who are not offline).
+    pub statuses: HashMap<String, UserStatus>,
     /// The picture ids of people who have one.
     pub avatars: HashMap<String, String>,
     /// The automated actors (bots).
@@ -86,7 +89,7 @@ impl People {
                 .unwrap_or_else(|| local_part(fid).to_owned()),
             handle: fid.to_owned(),
             presence: self.presence.get(fid).copied().unwrap_or(Presence::Offline),
-            status: None,
+            status: self.statuses.get(fid).cloned().unwrap_or_default(),
             avatar: self.avatars.get(fid).cloned(),
             bot: self.bots.contains(fid),
             persona: None,
@@ -101,6 +104,72 @@ pub fn presence_from(status: &str) -> Presence {
         "dnd" => Presence::Dnd,
         _ => Presence::Offline,
     }
+}
+
+/// The status the SDK reports as the UI's.
+pub fn status_from(
+    custom: Option<&sdk::CustomStatus>,
+    activity: Option<&sdk::Activity>,
+) -> UserStatus {
+    UserStatus {
+        custom: custom.map(|c| CustomStatus {
+            emoji: c.emoji.as_ref().map(|e| match e {
+                sdk::StatusEmoji::Unicode(u) => StatusEmoji::Unicode(u.clone()),
+                sdk::StatusEmoji::Custom {
+                    community_id,
+                    id,
+                    name,
+                } => StatusEmoji::Custom {
+                    community: community_id.clone(),
+                    id: id.clone(),
+                    name: name.clone(),
+                },
+            }),
+            text: c.text.clone().unwrap_or_default(),
+            expires_at: c.expires_at,
+        }),
+        activity: activity.map(|a| Activity {
+            kind: match a.kind {
+                sdk::ActivityKind::Playing => ActivityKind::Playing,
+                sdk::ActivityKind::Listening => ActivityKind::Listening,
+                sdk::ActivityKind::Watching => ActivityKind::Watching,
+                sdk::ActivityKind::WorkingOn => ActivityKind::WorkingOn,
+            },
+            text: a.text.clone(),
+        }),
+    }
+}
+
+/// What to send to set the whole status (a part that is `None` clears it).
+pub fn status_update(s: &UserStatus) -> sdk::StatusUpdate {
+    let custom = s.custom.as_ref().map(|c| sdk::CustomStatus {
+        emoji: c.emoji.as_ref().map(|e| match e {
+            StatusEmoji::Unicode(u) => sdk::StatusEmoji::Unicode(u.clone()),
+            StatusEmoji::Custom {
+                community,
+                id,
+                name,
+            } => sdk::StatusEmoji::Custom {
+                community_id: community.clone(),
+                id: id.clone(),
+                name: name.clone(),
+            },
+        }),
+        text: Some(c.text.clone()).filter(|t| !t.is_empty()),
+        expires_at: c.expires_at,
+    });
+    let activity = s.activity.as_ref().map(|a| sdk::Activity {
+        kind: match a.kind {
+            ActivityKind::Playing => sdk::ActivityKind::Playing,
+            ActivityKind::Listening => sdk::ActivityKind::Listening,
+            ActivityKind::Watching => sdk::ActivityKind::Watching,
+            ActivityKind::WorkingOn => sdk::ActivityKind::WorkingOn,
+        },
+        text: a.text.clone(),
+    });
+    sdk::StatusUpdate::default()
+        .custom(custom)
+        .activity(activity)
 }
 
 pub fn presence_to_status(p: Presence) -> &'static str {
@@ -456,7 +525,7 @@ pub fn dm_request(r: &sdk::DmRequest) -> crate::backend::DmRequestInfo {
                 .unwrap_or_else(|| local_part(&r.from).to_owned()),
             handle: r.from.clone(),
             presence: Presence::Offline,
-            status: None,
+            status: crate::status::UserStatus::default(),
             avatar: None,
             bot: false,
             persona: None,
@@ -676,6 +745,60 @@ mod tests {
         let cats = categories(&view().channels, &counts);
         let general = &cats[1].channels[0];
         assert_eq!((general.unread, general.mentions), (3, 1));
+    }
+
+    #[test]
+    fn sdk_status_maps_to_the_ui_status_and_back() {
+        let custom = sdk::CustomStatus {
+            emoji: Some(sdk::StatusEmoji::Custom {
+                community_id: "c1".into(),
+                id: "e1".into(),
+                name: "party".into(),
+            }),
+            text: Some("Out".into()),
+            expires_at: Some(42),
+        };
+        let activity = sdk::Activity {
+            kind: sdk::ActivityKind::WorkingOn,
+            text: "Harmony".into(),
+        };
+        let s = status_from(Some(&custom), Some(&activity));
+        let c = s.custom.as_ref().unwrap();
+        assert_eq!((c.text.as_str(), c.expires_at), ("Out", Some(42)));
+        assert_eq!(c.emoji.as_ref().unwrap().glyph(), ":party:");
+        assert_eq!(s.activity.as_ref().unwrap().line(), "Working on Harmony");
+        let update = status_update(&s);
+        let expected = sdk::StatusUpdate::default()
+            .custom(Some(custom))
+            .activity(Some(activity));
+        assert_eq!(update, expected);
+        // No custom text is no `text` on the wire; an empty status clears both parts.
+        assert_eq!(status_from(None, None), UserStatus::default());
+        assert_eq!(
+            status_update(&UserStatus::default()),
+            sdk::StatusUpdate::default().custom(None).activity(None)
+        );
+    }
+
+    #[test]
+    fn people_carry_their_status_into_users() {
+        let mut people = People::default();
+        people.statuses.insert(
+            "ada@x.org".into(),
+            status_from(
+                Some(&sdk::CustomStatus {
+                    emoji: None,
+                    text: Some("Hi".into()),
+                    expires_at: None,
+                }),
+                None,
+            ),
+        );
+        assert_eq!(
+            people.user("ada@x.org").status.line(0).as_deref(),
+            Some("Hi")
+        );
+        assert_eq!(people.user("bob@x.org").status, UserStatus::default());
     }
 
     #[test]
