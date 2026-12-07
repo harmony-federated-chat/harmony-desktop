@@ -262,12 +262,9 @@ pub fn with_add<'a>(
     }
     let mut items = iced::widget::column![].spacing(2);
     for lane in menu {
-        let mut r = iced::widget::row![
-            icon(lane, 16.0, t.text_muted),
-            text(label(lane)).size(13)
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let mut r = iced::widget::row![icon(lane, 16.0, t.text_muted), text(label(lane)).size(13)]
+            .spacing(8)
+            .align_y(Alignment::Center);
         match lane {
             Lane::Pins => {
                 let n = chat.pins(channel).len();
@@ -288,10 +285,7 @@ pub fn with_add<'a>(
                 .style(theme::flat(false, 6.0)),
         );
     }
-    let card = container(items)
-        .width(200)
-        .padding(4)
-        .style(theme::card);
+    let card = container(items).width(200).padding(4).style(theme::card);
     // A click anywhere else closes the menu.
     let backdrop = mouse_area(space().width(Length::Fill).height(Length::Fill))
         .on_press(Msg::Lane(LaneMsg::AddClose));

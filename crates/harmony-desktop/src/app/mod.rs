@@ -1047,11 +1047,11 @@ impl App {
             Msg::Escape => {
                 if self.lane_drag.is_some() {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
-                } else if std::mem::take(&mut self.lane_menu) {
-                } else if self
-                    .chat
-                    .as_mut()
-                    .is_some_and(|c| c.chan_drag.take().is_some())
+                } else if std::mem::take(&mut self.lane_menu)
+                    || self
+                        .chat
+                        .as_mut()
+                        .is_some_and(|c| c.chan_drag.take().is_some())
                     || self.thread_ui.mention.take().is_some()
                 {
                 } else if self.mention.is_some() {
