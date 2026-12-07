@@ -32,6 +32,7 @@ use crate::richtext::Mentionable;
 use crate::state::{Chat, Nav};
 
 mod attachments;
+mod chanperms;
 mod composer;
 mod dialogs;
 mod dms;
@@ -118,6 +119,9 @@ pub enum Msg {
     ChannelMoveTo(CommunityId, ChannelId, crate::backend::CategoryId),
     /// A move, rename or delete finished (or failed); the community is listed again.
     ChannelOpDone(CommunityId, Res<()>),
+    /// Opens the Permissions dialog of a channel or category (its ID, name, whether a category).
+    OpenChanPerms(CommunityId, String, String, bool),
+    ChanPerms(crate::chanperms::ChanPermsMsg),
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
     Jump(Nav),
@@ -415,6 +419,8 @@ pub enum Dialog {
     EditPersona(String, Form),
     /// Choose a persona's avatar (`false`) or banner (`true`).
     PersonaPicture(String, bool, Form),
+    /// Who can see and use a channel or category (harmony-chat §2.5.3).
+    ChannelPerms(Box<crate::chanperms::Editor>),
 }
 
 /// A profile page being shown: what is known at once, and the full view once loaded.
@@ -760,6 +766,13 @@ impl App {
             | Msg::PasskeyOfferAccept
             | Msg::SignOut
             | Msg::SignedOut => self.update_login(msg),
+            Msg::OpenChanPerms(g, id, name, category) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.channel_menu = None;
+                }
+                self.open_chan_perms(g, id, name, category)
+            }
+            Msg::ChanPerms(m) => self.update_chan_perms(m),
             Msg::InviteJoined(..)
             | Msg::Initial(..)
             | Msg::GoHome

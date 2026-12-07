@@ -10,10 +10,10 @@ use serde_json::json;
 
 use super::live::Live;
 use super::{fail, sdk as call};
-use crate::chanperms::ChannelPerms;
 use crate::backend::{
     ADMINISTRATOR, CommunityId, Result, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
 };
+use crate::chanperms::ChannelPerms;
 
 fn color_bits([r, g, b]: [u8; 3]) -> u32 {
     u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
@@ -125,10 +125,11 @@ impl Live {
         let Some(ch) = view.channels.iter().find(|c| c.id == id) else {
             return fail("The channel is gone.");
         };
-        let parent = ch
-            .parent_id
-            .as_deref()
-            .and_then(|p| view.channels.iter().find(|c| c.id == p && c.kind == "category"));
+        let parent = ch.parent_id.as_deref().and_then(|p| {
+            view.channels
+                .iter()
+                .find(|c| c.id == p && c.kind == "category")
+        });
         Ok(ChannelPerms {
             overwrites: super::map::overwrites(&ch.overwrites),
             inherit: ch.inherit_overwrites,

@@ -134,6 +134,35 @@ pub fn subjects(list: &[Overwrite]) -> Vec<(Kind, String)> {
     v
 }
 
+/// What a member picked from the list is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// Let the member see the channel.
+    Viewer,
+    /// Show the member's permissions in the advanced part.
+    Subject,
+}
+
+/// Messages of the Permissions dialog.
+#[derive(Debug, Clone)]
+pub enum ChanPermsMsg {
+    Loaded(Result<ChannelPerms, crate::backend::BackendError>),
+    Private(bool),
+    RoleView(String, bool),
+    RemoveMember(String),
+    Synced(bool),
+    Advanced(bool),
+    Subject(Kind, String),
+    SetPerm(u64, Tri),
+    /// Drop all overwrites of the shown role or member.
+    ClearSubject,
+    Picking(Option<Pick>),
+    Filter(String),
+    Picked(String),
+    Save,
+    Saved(Result<(), crate::backend::BackendError>),
+}
+
 /// The state of the Permissions dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
@@ -155,7 +184,8 @@ pub struct Editor {
     pub advanced: bool,
     /// The role or member whose permissions the advanced part shows.
     pub subject: Option<(Kind, String)>,
-    pub picking_member: bool,
+    /// The member picker is open, for letting someone in or for the advanced part.
+    pub picking: Option<Pick>,
     pub filter: String,
     pub busy: bool,
     pub error: Option<String>,
@@ -183,7 +213,7 @@ impl Editor {
             inherit: false,
             advanced: false,
             subject: None,
-            picking_member: false,
+            picking: None,
             filter: String::new(),
             busy: false,
             error: None,
@@ -199,10 +229,6 @@ impl Editor {
     /// The channel uses its category's overwrites.
     pub fn synced(&self) -> bool {
         self.inherit
-    }
-
-    pub fn has_parent(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|p| p.has_parent)
     }
 
     /// The overwrites in force: the category's while synced.
@@ -252,6 +278,21 @@ impl Editor {
 
     pub fn set_member_view(&mut self, fid: &str, on: bool) {
         self.edit(|l| set_can_view(l, Kind::Member, fid, on));
+    }
+
+    /// Removes every overwrite of a role or member.
+    pub fn clear(&mut self, kind: Kind, id: &str) {
+        self.edit(|l| l.retain(|o| !(o.kind == kind && o.id == id)));
+    }
+
+    /// The members matching the filter, for the picker.
+    pub fn matching_members(&self) -> Vec<&(String, String)> {
+        let q = self.filter.trim().to_lowercase();
+        self.members
+            .iter()
+            .filter(|(f, n)| q.is_empty() || n.to_lowercase().contains(&q) || f.contains(&q))
+            .take(8)
+            .collect()
     }
 
     pub fn set_perm(&mut self, kind: Kind, id: &str, bit: u64, to: Tri) {
@@ -447,10 +488,34 @@ mod tests {
 
     #[test]
     fn nothing_is_edited_before_the_channel_loaded() {
-        let mut e = Editor::new(CommunityId::new(EVERYONE), "c".into(), "c".into(), false, vec![], vec![]);
+        let mut e = Editor::new(
+            CommunityId::new(EVERYONE),
+            "c".into(),
+            "c".into(),
+            false,
+            vec![],
+            vec![],
+        );
         e.set_private(true);
         assert_eq!(e.patch(), None);
         assert!(!e.private());
+    }
+
+    #[test]
+    fn clearing_a_subject_removes_all_its_overwrites() {
+        let mut e = editor(own(vec![ow(Kind::Role, "R1", SEND, VIEW_CHANNEL << 2)]));
+        e.clear(Kind::Role, "R1");
+        assert_eq!(e.patch().unwrap().overwrites, Some(vec![]));
+    }
+
+    #[test]
+    fn the_picker_filters_members_by_name() {
+        let mut e = editor(own(vec![]));
+        assert_eq!(e.matching_members().len(), 1);
+        e.filter = "zz".into();
+        assert!(e.matching_members().is_empty());
+        e.filter = "BO".into();
+        assert_eq!(e.matching_members().len(), 1);
     }
 
     #[test]

@@ -49,6 +49,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         }
         Dialog::Image(..) | Dialog::Switcher { .. } => viewer::dialog(app, chat, d),
         Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
+        Dialog::ChannelPerms(e) => crate::view_chanperms::dialog(app, e),
         Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
     }
 }

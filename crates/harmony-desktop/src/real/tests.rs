@@ -2017,7 +2017,9 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
             .find(|c| c.id == secret.id)
             .is_some_and(|c| c.private)
     };
-    assert!(sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+    assert!(sees(
+        &bob.backend.community_detail(club.id.clone()).await.unwrap()
+    ));
 
     // Private, with the role let in.
     let perms = alice
@@ -2056,9 +2058,15 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
     assert!(!back.inherit);
     assert_eq!(back.overwrites.len(), 2);
     assert!(back.overwrites.contains(&list[0]) && back.overwrites.contains(&list[1]));
-    let owner = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let owner = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     assert!(sees(&owner) && private(&owner), "the owner sees the lock");
-    assert!(!sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+    assert!(!sees(
+        &bob.backend.community_detail(club.id.clone()).await.unwrap()
+    ));
 
     // With the role he sees it, without it he does not.
     let bob_user = UserId::new(&bob_fid);
@@ -2067,13 +2075,17 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
         .set_member_roles(club.id.clone(), bob_user.clone(), vec![insiders.clone()])
         .await
         .unwrap();
-    assert!(sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+    assert!(sees(
+        &bob.backend.community_detail(club.id.clone()).await.unwrap()
+    ));
     alice
         .backend
         .set_member_roles(club.id.clone(), bob_user, vec![])
         .await
         .unwrap();
-    assert!(!sees(&bob.backend.community_detail(club.id.clone()).await.unwrap()));
+    assert!(!sees(
+        &bob.backend.community_detail(club.id.clone()).await.unwrap()
+    ));
 
     // Public again.
     alice
