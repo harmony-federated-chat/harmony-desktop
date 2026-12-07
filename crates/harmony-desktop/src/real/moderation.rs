@@ -266,7 +266,9 @@ impl Live {
         let c = &self.client;
         match action {
             MemberAction::Kick => call(c.kick_member(&community.0, &user.0).await)?,
-            MemberAction::Ban => call(c.ban_member(&community.0, &user.0, reason).await).map(drop)?,
+            MemberAction::Ban => {
+                call(c.ban_member(&community.0, &user.0, reason).await).map(drop)?;
+            }
             MemberAction::Timeout(secs) => {
                 let until = u64::try_from(crate::backend::now_ms()).unwrap_or(0) + secs * 1000;
                 call(c.timeout_member(&community.0, &user.0, until, reason).await).map(drop)?;

@@ -254,9 +254,8 @@ impl App {
                             && let Some(m) = d.members.iter().find(|m| m.user != chat.me.id)
                         {
                             let user = m.user.clone();
-                            hook = self.update(Msg::UserMenu(
-                                crate::usermenu::UserMenuMsg::Open(user),
-                            ));
+                            hook = self
+                                .update(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(user)));
                         }
                     }
                     Ok("channel-drag") => {

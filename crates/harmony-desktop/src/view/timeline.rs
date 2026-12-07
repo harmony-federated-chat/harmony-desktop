@@ -644,9 +644,10 @@ pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
             r = r.push(
                 button(text("Delete").size(12).color(theme::t().danger))
                     .padding([3, 8])
-                    .on_press(Msg::UserMenu(
-                        crate::usermenu::UserMenuMsg::DeleteMessage(m.channel.clone(), m.id.clone()),
-                    ))
+                    .on_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(
+                        m.channel.clone(),
+                        m.id.clone(),
+                    )))
                     .style(theme::flat(false, 6.0)),
             );
         }

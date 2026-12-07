@@ -475,13 +475,9 @@ impl App {
                         f.busy = false;
                         f.error = Some(e.0);
                     }
-                    // Moderation failures are a toast: the person is done with the dialog.
-                    Some(Dialog::ModConfirm(..)) => {
-                        self.dialog = None;
-                        self.toast(e.0);
-                    }
                     // The invite could not be made (e.g. no permission): don't wait forever.
-                    Some(Dialog::Invite(_, None)) => {
+                    // A failed moderation action is a toast too: the person is done with it.
+                    Some(Dialog::Invite(_, None) | Dialog::ModConfirm(..)) => {
                         self.dialog = None;
                         self.toast(e.0);
                     }

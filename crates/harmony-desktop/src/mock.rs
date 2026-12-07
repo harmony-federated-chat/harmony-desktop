@@ -753,7 +753,10 @@ impl Backend for MockBackend {
             self.latency().await;
             let mut s = self.lock();
             if !matches!(action, crate::backend::MemberAction::Timeout(_))
-                && let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community)
+                && let Some(d) = s
+                    .communities
+                    .iter_mut()
+                    .find(|d| d.community.id == community)
             {
                 d.members.retain(|m| m.user != user);
             }

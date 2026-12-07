@@ -11,9 +11,7 @@ use std::sync::Arc;
 use iced::Task;
 
 use crate::app::{App, Dialog, DialogOk, Form, Msg, Res};
-use crate::backend::{
-    Backend, ChannelId, CommunityId, MemberAction, MessageId, ModPerms, UserId,
-};
+use crate::backend::{Backend, ChannelId, CommunityId, MemberAction, MessageId, ModPerms, UserId};
 use crate::state::{Chat, Nav};
 
 /// The lengths offered for a timeout, in seconds, with their labels.
@@ -134,7 +132,9 @@ impl Target {
                 action: MemberAction::Ban,
                 ..
             } => "They leave the community and can't join again until you lift the ban.",
-            Self::Member { .. } => "They can read but not write, react or join voice until it ends.",
+            Self::Member { .. } => {
+                "They can read but not write, react or join voice until it ends."
+            }
             Self::Message { .. } => "It disappears for everyone. This can't be undone.",
         }
     }
@@ -302,10 +302,7 @@ impl App {
         }
         form.busy = true;
         let (what, reason) = (what.clone(), form.a.clone());
-        self.call(
-            move |b| Box::pin(run(b, what, reason)),
-            Msg::DialogDone,
-        )
+        self.call(move |b| Box::pin(run(b, what, reason)), Msg::DialogDone)
     }
 }
 
@@ -338,12 +335,8 @@ mod tests {
     }
 
     fn has_mod_items(v: &[Item]) -> bool {
-        v.iter().any(|i| {
-            matches!(
-                i,
-                Item::Roles | Item::Timeout(_) | Item::Kick | Item::Ban
-            )
-        })
+        v.iter()
+            .any(|i| matches!(i, Item::Roles | Item::Timeout(_) | Item::Kick | Item::Ban))
     }
 
     #[test]
@@ -443,7 +436,12 @@ mod tests {
                 description: String::new(),
             },
             categories: Vec::<Category>::new(),
-            roles: vec![role("mod", 5), role("low", 1), role("high", 7), role("own", 9)],
+            roles: vec![
+                role("mod", 5),
+                role("low", 1),
+                role("high", 7),
+                role("own", 9),
+            ],
             members: vec![
                 member("me", &["mod"]),
                 member("ada", &["low"]),
@@ -513,7 +511,13 @@ mod tests {
         pick(&mut app, "ada", Item::Timeout(3_600));
         assert!(matches!(
             &app.dialog,
-            Some(Dialog::ModConfirm(Target::Member { action: MemberAction::Timeout(3_600), .. }, _))
+            Some(Dialog::ModConfirm(
+                Target::Member {
+                    action: MemberAction::Timeout(3_600),
+                    ..
+                },
+                _
+            ))
         ));
         pick(&mut app, "ada", Item::Roles);
         assert!(matches!(&app.dialog, Some(Dialog::Profile(_))));
@@ -613,7 +617,11 @@ mod tests {
         assert_eq!(calls[1].action, MemberAction::Timeout(600));
         assert_eq!(calls[1].reason, None);
         assert_eq!(calls[2].action, MemberAction::Kick);
-        assert!(calls.iter().all(|c| c.user.0 == "u-ada" && c.community == g));
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.user.0 == "u-ada" && c.community == g)
+        );
     }
 
     #[tokio::test]

@@ -50,7 +50,11 @@ pub fn menu<'a>(chat: &'a Chat, user: &UserId, at: Point) -> El<'a> {
     for item in &lines {
         let danger = matches!(item, Item::Kick | Item::Ban);
         let t = text(label(*item)).size(13);
-        let t = if danger { t.color(theme::t().danger) } else { t };
+        let t = if danger {
+            t.color(theme::t().danger)
+        } else {
+            t
+        };
         col = col.push(
             button(t)
                 .width(Length::Fill)
@@ -92,5 +96,8 @@ pub fn confirm<'a>(app: &'a App, what: &'a Target, f: &'a Form) -> El<'a> {
     if let Some(e) = dialog_err(f) {
         col = col.push(Element::from(e));
     }
-    modal(col.push(dialog_buttons(accent)(button_label, f.busy)).into())
+    modal(
+        col.push(dialog_buttons(accent)(button_label, f.busy))
+            .into(),
+    )
 }
