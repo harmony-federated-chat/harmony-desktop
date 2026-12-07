@@ -408,6 +408,7 @@ impl State {
 }
 
 /// One call to [`Backend::moderate_member`], kept for tests.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModCall {
     pub community: CommunityId,
@@ -428,6 +429,7 @@ const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
     /// The member actions done so far, oldest first.
+    #[cfg(test)]
     pub fn mod_calls(&self) -> Vec<ModCall> {
         self.lock().mod_log.clone()
     }
