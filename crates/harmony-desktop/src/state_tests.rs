@@ -373,8 +373,8 @@ fn incoming_in_other_channel_counts_unread_and_mentions() {
     incoming(&mut c, "c3", "ada", "hey <@me> look", "m2");
     let ch = c.channel(&ChannelId::new("c3")).unwrap();
     assert_eq!((ch.unread, ch.mentions), (2, 1));
-    assert_eq!(c.community_badge(&CommunityId::new("g2")), (2, 1));
-    assert_eq!(c.community_badge(&CommunityId::new("g1")), (0, 0));
+    assert_eq!(c.community_badge(&CommunityId::new("g2"), 0), (2, 1));
+    assert_eq!(c.community_badge(&CommunityId::new("g1"), 0), (0, 0));
 }
 
 #[test]
@@ -437,9 +437,9 @@ fn dm_unread_counts_and_home_badge() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     incoming(&mut c, "d1", "ada", "psst", "m1");
-    assert_eq!(c.dm_unread_total(), 1);
+    assert_eq!(c.dm_unread_total(0), 1);
     c.select_dm(&"d1".into());
-    assert_eq!(c.dm_unread_total(), 0);
+    assert_eq!(c.dm_unread_total(0), 0);
     assert_eq!(c.nav, Nav::Dm("d1".into()));
 }
 
@@ -1204,9 +1204,9 @@ fn a_folder_sums_the_badges_of_its_communities() {
     let f = folder_of_both(&mut chat);
     let folder = chat.rail.folder(&f).unwrap().clone();
     // c2 (g1) and c3, c4 (g2) are unread; one of them mentions.
-    assert_eq!(chat.folder_badge(&folder), (3, 1));
+    assert_eq!(chat.folder_badge(&folder, 0), (3, 1));
     chat.select_channel(&CommunityId::new("g2"), &ChannelId::new("c3"));
-    assert_eq!(chat.folder_badge(&folder), (2, 1));
+    assert_eq!(chat.folder_badge(&folder, 0), (2, 1));
 }
 
 #[test]
@@ -2649,4 +2649,81 @@ fn each_channel_kind_has_its_own_glyph() {
     let g = [K::Text, K::Announcement, K::Forum].map(K::glyph);
     assert_eq!(g[0], "#");
     assert!(g[0] != g[1] && g[1] != g[2] && g[0] != g[2]);
+}
+
+// ---- notification settings (§2.21.3) ----
+
+fn notif(
+    scope: crate::notif::Scope,
+    id: &str,
+    level: Option<crate::notif::Level>,
+    until: Option<i64>,
+) -> Event {
+    Event::NotificationSettingsUpdated(crate::notif::Change {
+        scope,
+        id: id.into(),
+        setting: crate::notif::Setting {
+            level,
+            muted_until: until,
+        },
+    })
+}
+
+#[test]
+fn muted_community_hides_unread_but_not_mentions() {
+    use crate::notif::Scope;
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m1");
+    incoming(&mut c, "c3", "ada", "hey <@me> look", "m2");
+    c.on_event(notif(Scope::Community, "g2", None, Some(1000)), 0);
+    assert_eq!(c.community_badge(&CommunityId::new("g2"), 500), (0, 1));
+    // The mute ends by time.
+    assert_eq!(c.community_badge(&CommunityId::new("g2"), 1000), (2, 1));
+    assert_eq!(
+        c.channel_badge(&CommunityId::new("g2"), &ChannelId::new("c3"), 500),
+        (0, 1)
+    );
+    assert!(c.community_muted(&CommunityId::new("g2"), 500));
+    assert!(c.channel_muted(&CommunityId::new("g2"), &ChannelId::new("c3"), 500));
+}
+
+#[test]
+fn channel_set_to_nothing_hides_its_unread() {
+    use crate::notif::{Level, Scope};
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m1");
+    let (g, ch) = (CommunityId::new("g2"), ChannelId::new("c3"));
+    assert_eq!(c.channel_badge(&g, &ch, 0), (1, 0));
+    c.on_event(notif(Scope::Channel, "c3", Some(Level::None), None), 0);
+    assert_eq!(c.channel_badge(&g, &ch, 0), (0, 0));
+    assert_eq!(c.community_badge(&g, 0), (0, 0));
+    // The community says nothing, the channel overrides it with all.
+    c.on_event(notif(Scope::Community, "g2", Some(Level::None), None), 0);
+    c.on_event(notif(Scope::Channel, "c3", Some(Level::All), None), 0);
+    assert_eq!(c.channel_badge(&g, &ch, 0), (1, 0));
+    // Back to the default: the setting is gone.
+    c.on_event(notif(Scope::Channel, "c3", None, None), 0);
+    assert_eq!(c.channel_badge(&g, &ch, 0), (0, 0));
+}
+
+#[test]
+fn dm_unread_follows_its_setting() {
+    use crate::notif::{Level, Scope};
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "d1", "ada", "psst", "m1");
+    assert_eq!(c.dm_unread_total(0), 1);
+    c.on_event(notif(Scope::Channel, "d1", None, Some(100)), 0);
+    assert_eq!(c.dm_unread_total(50), 0);
+    assert_eq!(c.dm_unread_total(100), 1);
+    c.on_event(notif(Scope::Channel, "d1", Some(Level::None), None), 0);
+    assert_eq!(c.dm_unread_total(0), 0);
+}
+
+#[test]
+fn settings_are_loaded_again_on_resync() {
+    let c = chat();
+    assert!(c.resync().contains(&Effect::LoadNotifications));
 }

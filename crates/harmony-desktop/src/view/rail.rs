@@ -253,7 +253,7 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
 
 pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let home_selected = matches!(chat.nav, Nav::Home | Nav::Dm(_));
-    let home_unread = chat.dm_unread_total();
+    let home_unread = chat.dm_unread_total(app.now);
     let mut col = Column::new()
         .spacing(8)
         .align_x(Alignment::Center)
@@ -278,7 +278,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             }
             crate::backend::RailEntry::Folder(f) => {
                 let open = chat.rail.open_folder().is_some_and(|o| o.id == f.id);
-                let (unread, mentions) = chat.folder_badge(f);
+                let (unread, mentions) = chat.folder_badge(f, app.now);
                 col = col.push(rail_slot(
                     app,
                     folder_face(app, chat, f, open),
@@ -321,11 +321,25 @@ pub(super) fn community_slot<'a>(
     y: f32,
 ) -> El<'a> {
     let selected = chat.current_community() == Some(&c.id);
-    let (unread, mentions) = chat.community_badge(&c.id);
+    let (unread, mentions) = chat.community_badge(&c.id, app.now);
     let radius = if selected { 14.0 } else { 24.0 };
+    let face = community_face(app, c, 48.0, radius, selected, accent);
+    // A muted community is dimmed.
+    let face: El<'a> = if chat.community_muted(&c.id, app.now) {
+        stack![
+            face,
+            container(space::horizontal())
+                .width(48)
+                .height(48)
+                .style(theme::round(Color::from_rgba(0.0, 0.0, 0.0, 0.55), radius)),
+        ]
+        .into()
+    } else {
+        face
+    };
     rail_slot(
         app,
-        community_face(app, c, 48.0, radius, selected, accent),
+        face,
         RailItem::Community(c.id.clone()),
         c.name.clone(),
         selected,
@@ -395,6 +409,10 @@ pub(super) fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
     match item {
         RailItem::Community(c) => {
             let current = chat.rail.folder_of(c).map(|f| f.id.clone());
+            col = col.push(menu_item(
+                "Notifications...",
+                Msg::OpenNotifications(crate::notif::Scope::Community, c.0.clone()),
+            ));
             if chat.rail.folder_count() < MAX_FOLDERS {
                 col = col.push(menu_item(
                     "New folder",

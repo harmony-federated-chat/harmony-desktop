@@ -75,7 +75,7 @@ impl App {
             |b| Box::pin(async move { b.load_status().await }),
             |r| Msg::Status(crate::status::StatusMsg::Loaded(r)),
         );
-        Task::batch([lists, approval, requests, status])
+        Task::batch([lists, approval, requests, status, self.load_notifications()])
     }
 
     /// Changes the pins of a community with `edit`, shows the result right away and sends it
@@ -152,6 +152,9 @@ impl App {
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    Ok("notifications") => {
+                        hook = self.open_notifications_hook();
+                    }
                     Ok("status") => {
                         hook = self.update(Msg::OpenStatus);
                         if let Some(Dialog::Status(f)) = &mut self.dialog {

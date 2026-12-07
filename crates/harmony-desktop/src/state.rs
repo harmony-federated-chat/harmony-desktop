@@ -451,6 +451,8 @@ pub enum Effect {
     },
     /// List the pinned messages of a channel (spec §2.17).
     LoadPins(ChannelId),
+    /// Load the notification settings again (§2.21.3).
+    LoadNotifications,
     /// List the threads of a channel (harmony-chat §2.18).
     LoadThreads(ChannelId),
     /// Open a thread in the panel and load its messages (going back or forward to it).
@@ -518,6 +520,8 @@ pub struct Chat {
     pins: HashMap<ChannelId, Vec<Pin>>,
     /// Threads and forum posts of the channels looked at, and the open thread.
     pub threads: crate::threads::Threads,
+    /// The notification settings of the user (§2.21.3).
+    pub notif: crate::notif::Settings,
 }
 
 impl Chat {
@@ -549,6 +553,7 @@ impl Chat {
             slow_until: HashMap::new(),
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
+            notif: crate::notif::Settings::default(),
         }
     }
 
@@ -708,11 +713,11 @@ impl Chat {
     }
 
     /// (unread, mentions) over all the communities of a folder.
-    pub fn folder_badge(&self, folder: &crate::backend::Folder) -> (u32, u32) {
+    pub fn folder_badge(&self, folder: &crate::backend::Folder, now: Millis) -> (u32, u32) {
         folder
             .communities
             .iter()
-            .map(|c| self.community_badge(c))
+            .map(|c| self.community_badge(c, now))
             .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
     }
 
@@ -1120,18 +1125,46 @@ impl Chat {
         }
     }
 
-    /// (unread, mentions) summed over a community's channels.
-    pub fn community_badge(&self, id: &CommunityId) -> (u32, u32) {
+    /// (unread, mentions) summed over a community's channels, as the notification settings let
+    /// them show (muted channels count only their mentions).
+    pub fn community_badge(&self, id: &CommunityId, now: Millis) -> (u32, u32) {
         self.details.get(id).map_or((0, 0), |d| {
             d.categories
                 .iter()
                 .flat_map(|c| c.channels.iter())
-                .fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions))
+                .map(|c| {
+                    self.notif
+                        .channel_badge(&c.id.0, Some(&id.0), (c.unread, c.mentions), now)
+                })
+                .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
         })
     }
 
-    pub fn dm_unread_total(&self) -> u32 {
-        self.dms.iter().map(|d| d.unread).sum()
+    /// (unread, mentions) of a channel as the notification settings let it show.
+    pub fn channel_badge(&self, g: &CommunityId, id: &ChannelId, now: Millis) -> (u32, u32) {
+        self.channel(id).map_or((0, 0), |c| {
+            self.notif
+                .channel_badge(&id.0, Some(&g.0), (c.unread, c.mentions), now)
+        })
+    }
+
+    /// The unread count of a DM as its notification setting lets it show.
+    pub fn dm_badge(&self, d: &DmChannel, now: Millis) -> u32 {
+        self.notif
+            .channel_badge(&d.id.0, None, (d.unread, 0), now)
+            .0
+    }
+
+    pub fn dm_unread_total(&self, now: Millis) -> u32 {
+        self.dms.iter().map(|d| self.dm_badge(d, now)).sum()
+    }
+
+    pub fn community_muted(&self, g: &CommunityId, now: Millis) -> bool {
+        self.notif.community(&g.0).muted(now)
+    }
+
+    pub fn channel_muted(&self, g: &CommunityId, id: &ChannelId, now: Millis) -> bool {
+        self.notif.muted_in(&id.0, Some(&g.0), now)
     }
 
     // -- navigation --
@@ -1773,6 +1806,10 @@ impl Chat {
                 self.set_pinned_channels(pins);
                 vec![]
             }
+            Event::NotificationSettingsUpdated(change) => {
+                self.notif.apply(&change);
+                vec![]
+            }
             Event::AvatarChanged { user, avatar } => {
                 self.set_avatar(&user, avatar);
                 vec![]
@@ -1888,6 +1925,7 @@ impl Chat {
         channels
             .into_iter()
             .map(|channel| Effect::CatchUp { channel })
+            .chain([Effect::LoadNotifications])
             .collect()
     }
 

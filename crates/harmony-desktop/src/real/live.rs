@@ -397,6 +397,32 @@ impl Live {
         done
     }
 
+    /// Every notification setting of the user.
+    pub async fn notification_settings(&self) -> Result<crate::notif::Settings> {
+        Ok(map::notif_settings(&call(
+            self.client.notification_settings().await,
+        )?))
+    }
+
+    /// Changes the notification setting of a community or channel.
+    pub async fn set_notifications(
+        &self,
+        scope: crate::notif::Scope,
+        id: &str,
+        update: &crate::notif::Update,
+    ) -> Result<crate::notif::Setting> {
+        let update = map::notif_update(update);
+        let set = match scope {
+            crate::notif::Scope::Community => {
+                call(self.client.set_community_notifications(id, &update).await)?
+            }
+            crate::notif::Scope::Channel => {
+                call(self.client.set_channel_notifications(id, &update).await)?
+            }
+        };
+        Ok(map::notif_setting(&set))
+    }
+
     /// The channels the user pinned, per community.
     pub async fn pinned_channels(&self) -> Result<HashMap<CommunityId, Vec<ChannelId>>> {
         Ok(super::rail::pins(&call(self.client.list_spaces().await)?))
@@ -856,6 +882,9 @@ impl Live {
                     return vec![];
                 }
                 self.closed(&reason).await
+            }
+            E::NotificationSettingsUpdated(c) => {
+                vec![Event::NotificationSettingsUpdated(map::notif_change(&c))]
             }
             E::ApprovalNeeded => vec![Event::ApprovalChanged(crate::backend::Approval::Waiting)],
             E::NewSignIn(s) => vec![Event::NewSignIn(super::map::sign_in(s))],

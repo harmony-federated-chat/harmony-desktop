@@ -59,6 +59,11 @@ async fn run(backend: &RealBackend, chat: &mut Chat, fx: Effect) {
                 chat.set_receipts(&channel, list);
             }
         }
+        Effect::LoadNotifications => {
+            if let Ok(all) = backend.load_notification_settings().await {
+                chat.notif = all;
+            }
+        }
         Effect::LoadDms
         | Effect::LoadMessages { .. }
         | Effect::MarkRead { .. }

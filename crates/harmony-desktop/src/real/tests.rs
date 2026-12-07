@@ -2595,3 +2595,63 @@ async fn a_webhook_post_reaches_the_desktop_state_as_a_labelled_message() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn notification_settings_reach_the_users_other_devices() {
+    use crate::notif::{Choice, Level, MuteFor, Scope, update_for};
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut phone, fid) = world.desktop("alice").await;
+    let mut desk = world.device(&fid, "alice-desk");
+    phone.sign_in().await;
+    let club = phone.backend.create_community("Club".into()).await.unwrap();
+    let one = phone
+        .backend
+        .create_channel(club.id.clone(), None, "one".into(), String::new())
+        .await
+        .unwrap();
+    desk.sign_in().await;
+
+    let now = crate::backend::now_ms();
+    phone
+        .backend
+        .set_notifications(
+            Scope::Channel,
+            one.id.0.clone(),
+            update_for(Choice::Level(Some(Level::None)), now),
+        )
+        .await
+        .unwrap();
+    let ch = desk
+        .expect("the channel setting arriving", |e| match e {
+            Event::NotificationSettingsUpdated(c) if c.id == one.id.0 => Some(c.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (ch.scope, ch.setting.level),
+        (Scope::Channel, Some(Level::None))
+    );
+    phone
+        .backend
+        .set_notifications(
+            Scope::Community,
+            club.id.0.clone(),
+            update_for(Choice::Mute(MuteFor::Hours(1)), now),
+        )
+        .await
+        .unwrap();
+    let g = desk
+        .expect("the mute arriving", |e| match e {
+            Event::NotificationSettingsUpdated(c) if c.id == club.id.0 => Some(c.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(g.scope, Scope::Community);
+    assert!(g.setting.muted(now));
+    // A device that signs in later loads both.
+    let all = desk.backend.load_notification_settings().await.unwrap();
+    assert_eq!(all.channel(&one.id.0).level, Some(Level::None));
+    assert!(all.community(&club.id.0).muted(now));
+}

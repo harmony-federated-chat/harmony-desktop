@@ -38,6 +38,7 @@ mod dialogs;
 mod dms;
 mod login;
 mod navigation;
+mod notif;
 mod profile;
 mod rail;
 mod settings;
@@ -139,6 +140,12 @@ pub enum Msg {
     /// Opens the Permissions dialog of a channel or category (its ID, name, whether a category).
     OpenChanPerms(CommunityId, String, String, bool),
     ChanPerms(crate::chanperms::ChanPermsMsg),
+    /// Opens the notification settings of a community or channel (§2.21.3).
+    OpenNotifications(crate::notif::Scope, String),
+    /// A choice in that dialog.
+    NotifChoose(crate::notif::Scope, String, crate::notif::Choice),
+    NotifLoaded(Res<crate::notif::Settings>),
+    NotifSaved(crate::notif::Scope, String, Res<crate::notif::Setting>),
     /// Opens the "Set status" dialog (custom status and activity, chat spec §2.19).
     OpenStatus,
     Status(crate::status::StatusMsg),
@@ -474,6 +481,8 @@ pub enum Dialog {
     ChannelPerms(Box<crate::chanperms::Editor>),
     /// The custom status and activity of the user.
     Status(Box<crate::status::StatusForm>),
+    /// Notification settings of a community or channel.
+    Notifications(crate::notif::Scope, String),
 }
 
 /// A profile page being shown: what is known at once, and the full view once loaded.
@@ -850,6 +859,10 @@ impl App {
             }
             Msg::ChanPerms(m) => self.update_chan_perms(m),
             Msg::OpenStatus | Msg::Status(..) => self.update_status(msg),
+            Msg::OpenNotifications(..)
+            | Msg::NotifChoose(..)
+            | Msg::NotifLoaded(..)
+            | Msg::NotifSaved(..) => self.update_notif(msg),
             Msg::InviteJoined(..)
             | Msg::Initial(..)
             | Msg::GoHome

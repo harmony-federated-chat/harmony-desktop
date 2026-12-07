@@ -90,6 +90,7 @@ struct State {
     /// The arrangement of the rail, as the user left it.
     rail: Vec<RailEntry>,
     pinned_channels: std::collections::HashMap<CommunityId, Vec<ChannelId>>,
+    notifications: crate::notif::Settings,
     next_ambient: Millis,
     /// `HARMONY_MOCK_CONTINUITY=1`: show the continuity notes once, for screenshots.
     demo_continuity: Option<crate::backend::HostMode>,
@@ -1354,6 +1355,37 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.lock().rail = entries;
             Ok(())
+        })
+    }
+
+    fn load_notification_settings(&self) -> Fut<'_, crate::notif::Settings> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().notifications.clone())
+        })
+    }
+
+    fn set_notifications(
+        &self,
+        scope: crate::notif::Scope,
+        id: String,
+        update: crate::notif::Update,
+    ) -> Fut<'_, crate::notif::Setting> {
+        Box::pin(async move {
+            let mut s = self.lock();
+            let mut setting = match scope {
+                crate::notif::Scope::Community => s.notifications.community(&id),
+                crate::notif::Scope::Channel => s.notifications.channel(&id),
+            };
+            if let Some(l) = update.level {
+                setting.level = l;
+            }
+            if let Some(m) = update.muted_until {
+                setting.muted_until = m;
+            }
+            s.notifications
+                .apply(&crate::notif::Change { scope, id, setting });
+            Ok(setting)
         })
     }
 
@@ -2819,6 +2851,7 @@ fn seed(now: Millis) -> State {
         joinable: HashMap::new(),
         rail: vec![],
         pinned_channels: std::collections::HashMap::new(),
+        notifications: crate::notif::Settings::default(),
         dms: vec![],
         requests: vec![],
         privacy: crate::backend::DmPrivacy {
