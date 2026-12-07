@@ -246,6 +246,18 @@ impl App {
                                 .map(|id| MenuTarget::Pinned(id.clone()));
                         }
                     }
+                    Ok("user-menu") => {
+                        // The menu on a member below the signed-in user, with mod items.
+                        if let Some(chat) = &self.chat
+                            && let Some(g) = chat.current_community()
+                            && let Some(d) = chat.detail(g)
+                            && let Some(m) = d.members.iter().find(|m| m.user != chat.me.id)
+                        {
+                            let user = m.user.clone();
+                            hook = self
+                                .update(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(user)));
+                        }
+                    }
                     Ok("channel-drag") => {
                         // The first channel dragged to just above the last one, in the last
                         // category.

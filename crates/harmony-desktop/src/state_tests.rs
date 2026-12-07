@@ -92,6 +92,7 @@ fn chat() -> Chat {
             members: vec![],
             users: vec![user("ada"), user("bob")],
             perms: ModPerms::default(),
+            owner: None,
             my_persona: None,
             expressions: Expressions::default(),
         });
@@ -672,6 +673,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         ],
         users,
         perms: ModPerms::default(),
+        owner: None,
         my_persona: None,
         expressions: Expressions::default(),
     });
@@ -737,6 +739,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         ],
         users: vec![user("amy"), user("bo"), user("cy")],
         perms: ModPerms::default(),
+        owner: None,
         my_persona: None,
         expressions: Expressions::default(),
     });

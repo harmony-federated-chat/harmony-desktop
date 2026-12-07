@@ -330,6 +330,7 @@ impl App {
                     ),
                 }
             }
+            Some(Dialog::ModConfirm(..)) => self.submit_mod_confirm(),
             Some(Dialog::Switcher { query, selected }) => {
                 let hits = chat.switcher_results(query);
                 let target = hits.get(*selected).map(|h| h.target.clone());
@@ -378,6 +379,19 @@ impl App {
                     |b| Box::pin(async move { b.list_dms().await }),
                     Msg::DmsLoaded,
                 )
+            }
+            Ok(DialogOk::Moderated(g, text)) => {
+                self.dialog = None;
+                self.toast_as(crate::theme::ToastKind::Success, text);
+                self.run_effects(vec![Effect::LoadCommunity(g)])
+            }
+            Ok(DialogOk::Deleted(channel, id)) => {
+                self.dialog = None;
+                if let Some(chat) = &mut self.chat {
+                    chat.delete_local(&channel, &id);
+                }
+                self.toast_as(crate::theme::ToastKind::Success, "Message deleted.");
+                Task::none()
             }
             Ok(DialogOk::Note(text)) => {
                 let was_settings_item = matches!(
@@ -462,7 +476,8 @@ impl App {
                         f.error = Some(e.0);
                     }
                     // The invite could not be made (e.g. no permission): don't wait forever.
-                    Some(Dialog::Invite(_, None)) => {
+                    // A failed moderation action is a toast too: the person is done with it.
+                    Some(Dialog::Invite(_, None) | Dialog::ModConfirm(..)) => {
                         self.dialog = None;
                         self.toast(e.0);
                     }
@@ -586,6 +601,7 @@ impl App {
                     | Dialog::Bio(f)
                     | Dialog::EditPersona(_, f)
                     | Dialog::DeleteCommunity(_, _, f)
+                    | Dialog::ModConfirm(_, f)
                     | Dialog::Report { form: f, .. },
                 ) => match field {
                     0 => f.a = value,

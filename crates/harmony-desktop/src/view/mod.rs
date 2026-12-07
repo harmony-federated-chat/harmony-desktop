@@ -24,7 +24,7 @@ use crate::theme::{self, PresenceShape};
 
 mod attachments;
 mod composer;
-mod dialog;
+pub(crate) mod dialog;
 mod login;
 mod members;
 mod navigation;

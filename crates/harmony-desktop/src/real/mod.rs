@@ -692,6 +692,20 @@ impl Backend for RealBackend {
         Box::pin(async move { self.live()?.act(&report, action).await })
     }
 
+    fn moderate_member(
+        &self,
+        community: CommunityId,
+        user: UserId,
+        action: crate::backend::MemberAction,
+        reason: Option<String>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.live()?
+                .moderate_member(&community, &user, action, reason.as_deref())
+                .await
+        })
+    }
+
     fn set_slowmode(&self, channel: ChannelId, seconds: u32) -> Fut<'_, ()> {
         Box::pin(async move {
             sdk(self.live()?.client.set_slowmode(&channel.0, seconds).await).map(drop)

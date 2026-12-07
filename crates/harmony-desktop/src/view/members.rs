@@ -3,7 +3,7 @@
 
 //! The member list.
 
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Msg};
@@ -67,14 +67,17 @@ pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &
     if let Some(s) = status {
         label = label.push(text(s).size(11).color(theme::t().text_faint));
     }
-    button(
-        row![face(app, chat, u, &name, 32.0, Some(p)), label]
-            .spacing(10)
-            .align_y(Alignment::Center),
+    mouse_area(
+        button(
+            row![face(app, chat, u, &name, 32.0, Some(p)), label]
+                .spacing(10)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 8])
+        .on_press(Msg::OpenProfile(u.clone()))
+        .style(theme::flat(false, 6.0)),
     )
-    .width(Length::Fill)
-    .padding([4, 8])
-    .on_press(Msg::OpenProfile(u.clone()))
-    .style(theme::flat(false, 6.0))
+    .on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(u.clone())))
     .into()
 }

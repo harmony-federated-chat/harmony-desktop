@@ -276,6 +276,15 @@ pub(super) fn timeline<'a>(
         .into()
 }
 
+/// Wraps the author's name or avatar so a right click opens the menu on them.
+fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a> {
+    iced::widget::mouse_area(content)
+        .on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(
+            m.author.clone(),
+        )))
+        .into()
+}
+
 pub(super) fn message<'a>(
     app: &'a App,
     chat: &'a Chat,
@@ -321,15 +330,18 @@ pub(super) fn message<'a>(
     }
     if header {
         let mut h = row![
-            button(
-                text(chat.user_name(&m.author))
-                    .size(14)
-                    .font(BOLD)
-                    .color(name_color)
-            )
-            .padding(0)
-            .on_press(Msg::OpenProfile(m.author.clone()))
-            .style(theme::flat(false, 0.0)),
+            author_menu(
+                m,
+                button(
+                    text(chat.user_name(&m.author))
+                        .size(14)
+                        .font(BOLD)
+                        .color(name_color)
+                )
+                .padding(0)
+                .on_press(Msg::OpenProfile(m.author.clone()))
+                .style(theme::flat(false, 0.0))
+            ),
             text(format_time(m.timestamp, app.tz_offset_min))
                 .size(11)
                 .color(theme::t().text_faint),
@@ -493,7 +505,8 @@ pub(super) fn message<'a>(
     }
 
     let left: El<'a> = if header {
-        container(
+        container(author_menu(
+            m,
             button(face(
                 app,
                 chat,
@@ -505,7 +518,7 @@ pub(super) fn message<'a>(
             .padding(0)
             .on_press(Msg::OpenProfile(m.author.clone()))
             .style(theme::flat(false, 20.0)),
-        )
+        ))
         .width(gutter)
         .padding(Padding {
             left: 16.0,
@@ -627,6 +640,17 @@ pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
                 .style(theme::flat(false, 6.0)),
         );
     } else if m.delivery == Delivery::Sent {
+        if chat.can_delete_others(&m.channel) {
+            r = r.push(
+                button(text("Delete").size(12).color(theme::t().danger))
+                    .padding([3, 8])
+                    .on_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(
+                        m.channel.clone(),
+                        m.id.clone(),
+                    )))
+                    .style(theme::flat(false, 6.0)),
+            );
+        }
         r = r.push(
             button(text("Report").size(12))
                 .padding([3, 8])
