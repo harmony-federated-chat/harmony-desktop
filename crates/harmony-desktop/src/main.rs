@@ -36,6 +36,7 @@ mod fonts;
 mod images;
 mod mdview;
 mod mock;
+mod recent;
 mod mock_admin;
 mod mock_automation;
 mod mock_threads;

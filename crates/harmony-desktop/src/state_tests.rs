@@ -628,6 +628,27 @@ fn switcher_matches_channels_communities_and_dms() {
     assert!(ada.iter().any(|h| matches!(h.target, Nav::Dm(_))));
 }
 
+#[test]
+fn empty_search_lists_recent_visits_without_the_current_one() {
+    let mut c = chat();
+    assert!(c.switcher_results("").len() >= 5);
+    c.visit(|c| c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1")));
+    c.visit(|c| c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c2")));
+    c.visit(|c| c.select_channel(&CommunityId::new("g2"), &ChannelId::new("c3")));
+    let hits = c.switcher_results("");
+    let ids: Vec<_> = hits.iter().map(|h| h.target.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            Nav::Channel(CommunityId::new("g1"), ChannelId::new("c2")),
+            Nav::Channel(CommunityId::new("g1"), ChannelId::new("c1")),
+        ]
+    );
+    assert_eq!(hits[1].context, "g1");
+    // A query still searches everything.
+    assert_eq!(c.switcher_results("c3").len(), 1);
+}
+
 // ---- member list ----
 
 #[test]
