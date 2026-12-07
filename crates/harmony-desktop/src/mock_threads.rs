@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, ThreadEdit,
-    ThreadId, ThreadInfo, UserId, now_ms,
+    BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, Reaction,
+    ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -175,6 +175,21 @@ impl MockThreads {
                 last_read: if read { last.map(|m| m.id) } else { None },
                 mention_count: 0,
             });
+            // The demo thread shows reactions under its messages.
+            if id == "th-1" {
+                if let Some(m) = msgs.get_mut(1) {
+                    m.reactions = vec![
+                        Reaction {
+                            emoji: "\u{1F44D}".into(),
+                            users: vec![UserId::new("u-ada"), inner.me.clone()],
+                        },
+                        Reaction {
+                            emoji: "\u{1F389}".into(),
+                            users: vec![UserId::new("u-sam")],
+                        },
+                    ];
+                }
+            }
             inner.messages.insert(tid, msgs);
         }
         Self {
@@ -184,6 +199,20 @@ impl MockThreads {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes a message of any thread; false if there is none with that id.
+    pub fn change_message(&self, id: &MessageId, f: impl FnOnce(&mut Message)) -> bool {
+        let mut s = self.lock();
+        let found = s.messages.values_mut().flatten().find(|m| &m.id == id);
+        found.map(f).is_some()
+    }
+
+    /// Removes a message of any thread.
+    pub fn remove_message(&self, id: &MessageId) {
+        for v in self.lock().messages.values_mut() {
+            v.retain(|m| &m.id != id);
+        }
     }
 
     pub fn list(&self, channel: &ChannelId) -> Vec<ThreadInfo> {

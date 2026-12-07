@@ -277,7 +277,7 @@ pub(super) fn timeline<'a>(
 }
 
 /// Wraps the author's name or avatar so a right click opens the menu on them.
-fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a> {
+pub(crate) fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a> {
     iced::widget::mouse_area(content)
         .on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(
             m.author.clone(),
@@ -462,67 +462,7 @@ pub(super) fn message<'a>(
         body = body.push(link);
     }
     if !m.reactions.is_empty() {
-        let mut rs = Row::new().spacing(6);
-        for r in &m.reactions {
-            let mine = r.users.contains(&chat.me.id);
-            let chip = button(
-                row![
-                    crate::view_expressions::reaction_face(app, chat, &r.emoji, 18.0),
-                    text(format!(" {}", r.users.len())).size(13),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding([2, 8])
-            .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
-            .style(move |_, status| {
-                let hot = matches!(status, button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(
-                        if mine {
-                            theme::with_alpha(accent, 0.22)
-                        } else if hot {
-                            theme::t().bg_selected
-                        } else {
-                            theme::t().bg_raised
-                        }
-                        .into(),
-                    ),
-                    text_color: theme::t().text,
-                    border: iced::Border {
-                        color: if mine { accent } else { theme::t().bg_raised },
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..iced::widget::button::Style::default()
-                }
-            });
-            let who = chat.reactor_names(r);
-            let tip = container(if who.is_empty() {
-                text("Nobody").size(12).into()
-            } else {
-                rich(
-                    chat,
-                    &format!(
-                        "{who} reacted with {}",
-                        crate::expressions::emoji_label(&r.emoji)
-                    ),
-                    12.0,
-                    theme::t().text,
-                    accent,
-                )
-            })
-            .padding([4, 8])
-            .style(theme::card);
-            rs = rs.push(
-                tooltip(
-                    mouse_area(chip).on_enter(Msg::ReactionHover(m.id.clone(), r.emoji.clone())),
-                    tip,
-                    tooltip::Position::Top,
-                )
-                .gap(4),
-            );
-        }
-        body = body.push(rs.wrap());
+        body = body.push(reactions_row(app, chat, m, accent));
     }
     if let Some(readers) = readers {
         body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
@@ -613,7 +553,72 @@ pub(super) fn message<'a>(
         .into()
 }
 
-pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
+/// The reaction chips under a message (also used in the thread panel).
+pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Color) -> El<'a> {
+    let mut rs = Row::new().spacing(6);
+    for r in &m.reactions {
+        let mine = r.users.contains(&chat.me.id);
+        let chip = button(
+            row![
+                crate::view_expressions::reaction_face(app, chat, &r.emoji, 18.0),
+                text(format!(" {}", r.users.len())).size(13),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 8])
+        .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
+        .style(move |_, status| {
+            let hot = matches!(status, button::Status::Hovered);
+            iced::widget::button::Style {
+                background: Some(
+                    if mine {
+                        theme::with_alpha(accent, 0.22)
+                    } else if hot {
+                        theme::t().bg_selected
+                    } else {
+                        theme::t().bg_raised
+                    }
+                    .into(),
+                ),
+                text_color: theme::t().text,
+                border: iced::Border {
+                    color: if mine { accent } else { theme::t().bg_raised },
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..iced::widget::button::Style::default()
+            }
+        });
+        let who = chat.reactor_names(r);
+        let tip = container(if who.is_empty() {
+            text("Nobody").size(12).into()
+        } else {
+            rich(
+                chat,
+                &format!(
+                    "{who} reacted with {}",
+                    crate::expressions::emoji_label(&r.emoji)
+                ),
+                12.0,
+                theme::t().text,
+                accent,
+            )
+        })
+        .padding([4, 8])
+        .style(theme::card);
+        rs = rs.push(
+            tooltip(
+                mouse_area(chip).on_enter(Msg::ReactionHover(m.id.clone(), r.emoji.clone())),
+                tip,
+                tooltip::Position::Top,
+            )
+            .gap(4),
+        );
+    }
+    rs.wrap().into()
+}
+
+pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
     let mut r = Row::new().spacing(2);
     // The user's three favourites (custom emoji only where they can be used).
     let quick = app.emoji_usage.quick(app.now, |e| {
@@ -635,16 +640,20 @@ pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
             )))
             .style(theme::flat(false, 6.0)),
     );
-    r = r.push(
-        button(text("Reply").size(12))
-            .padding([3, 8])
-            .on_press(Msg::Reply(m.id.clone()))
-            .style(theme::flat(false, 6.0)),
-    );
+    // Replying and pinning are for the channel's own messages, not for those inside a thread.
+    let in_thread = m.thread.is_some();
+    if !in_thread {
+        r = r.push(
+            button(text("Reply").size(12))
+                .padding([3, 8])
+                .on_press(Msg::Reply(m.id.clone()))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
     if let Some(b) = crate::view_threads::start_button(chat, m) {
         r = r.push(b);
     }
-    if m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
+    if !in_thread && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
         let pinned = chat.is_pinned(&m.channel, &m.id);
         r = r.push(
             button(text(if pinned { "Unpin" } else { "Pin" }).size(12))

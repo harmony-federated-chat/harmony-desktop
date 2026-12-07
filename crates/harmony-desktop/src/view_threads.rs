@@ -6,7 +6,8 @@
 //! posts. State and messages are in [`crate::threads`].
 
 use iced::widget::{
-    Column, button, column, container, row, rule, scrollable, space, text, text_input,
+    Column, button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
+    text_input,
 };
 use iced::{Alignment, Length, Padding};
 
@@ -283,19 +284,78 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             color: theme::t().text,
             accent,
         };
-        let mut body = column![
-            row![
-                text(chat.user_name(&m.author)).size(12).font(BOLD),
-                muted(format_ago(app.now, m.timestamp)).size(11),
+        let editing = app
+            .thread_ui
+            .edit
+            .as_ref()
+            .filter(|(id, _)| id == &m.id)
+            .map(|(_, t)| t);
+        let content: El<'a> = if let Some(draft) = editing {
+            column![
+                text_input("Edit message", draft)
+                    .on_input(|s| msg(T::EditDraft(s)))
+                    .on_submit(msg(T::EditSave))
+                    .padding(6)
+                    .size(13),
+                row![
+                    button(text("Save").size(11))
+                        .padding([2, 8])
+                        .on_press(msg(T::EditSave))
+                        .style(theme::primary(accent)),
+                    button(text("Cancel").size(11))
+                        .padding([2, 8])
+                        .on_press(msg(T::EditCancel))
+                        .style(theme::flat(false, 6.0)),
+                    muted("Escape to cancel").size(11),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             ]
-            .spacing(6),
-            crate::mdview::render(&ctx, &m.content),
+            .spacing(4)
+            .into()
+        } else {
+            crate::mdview::render(&ctx, &m.content)
+        };
+        let mut name_line = row![
+            crate::view::timeline::author_menu(
+                m,
+                text(chat.user_name(&m.author)).size(12).font(BOLD)
+            ),
+            muted(format_ago(app.now, m.timestamp)).size(11),
         ]
-        .spacing(2);
+        .spacing(6);
+        if m.edited {
+            name_line = name_line.push(muted("(edited)").size(11));
+        }
+        let mut body = column![name_line, content].spacing(2);
+        if !m.reactions.is_empty() {
+            body = body.push(crate::view::timeline::reactions_row(app, chat, m, accent));
+        }
         if let Some(readers) = readers.get(&m.id) {
             body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
         }
-        msgs = msgs.push(body);
+        let hovered = app.hovered.as_ref() == Some(&m.id);
+        let mut layered = stack![
+            container(body)
+                .width(Length::Fill)
+                .padding(2)
+                .style(move |_| container::Style {
+                    background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
+                    ..container::Style::default()
+                })
+        ];
+        if hovered && editing.is_none() && m.delivery == crate::backend::Delivery::Sent {
+            layered = layered.push(
+                container(crate::view::timeline::toolbar(app, chat, m))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End),
+            );
+        }
+        msgs = msgs.push(
+            mouse_area(layered)
+                .on_enter(Msg::Hover(Some(m.id.clone())))
+                .on_exit(Msg::Unhover(m.id.clone())),
+        );
     }
     let composer: El<'a> = if locked && !manage {
         muted("This thread is locked.").into()

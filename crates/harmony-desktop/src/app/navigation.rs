@@ -197,6 +197,8 @@ impl App {
                         });
                         hook = self.update(Msg::SelectChannel(g, c.clone()));
                         if !forum {
+                            // The second message shows its reactions and the hover toolbar.
+                            self.hovered = Some(crate::backend::MessageId::new("th-1-m2"));
                             hook = Task::batch([
                                 hook,
                                 self.update_thread(crate::threads::ThreadMsg::Open(

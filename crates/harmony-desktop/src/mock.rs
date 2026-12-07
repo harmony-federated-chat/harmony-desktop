@@ -1623,11 +1623,23 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
-            let m = s
+            let Some(m) = s
                 .messages
                 .get_mut(&channel)
                 .and_then(|v| v.iter_mut().find(|m| m.id == id))
-                .ok_or_else(|| BackendError("Message not found".into()))?;
+            else {
+                drop(s);
+                // Thread messages are kept apart in the mock.
+                let done = self.threads.change_message(&id, |m| {
+                    m.content = content;
+                    m.edited = true;
+                });
+                return if done {
+                    Ok(())
+                } else {
+                    Err(BackendError("Message not found".into()))
+                };
+            };
             m.content = content;
             m.edited = true;
             Ok(())
@@ -1640,6 +1652,7 @@ impl Backend for MockBackend {
             if let Some(v) = self.lock().messages.get_mut(&channel) {
                 v.retain(|m| m.id != id);
             }
+            self.threads.remove_message(&id);
             Ok(())
         })
     }
@@ -1904,25 +1917,32 @@ impl Backend for MockBackend {
             self.latency().await;
             let mut s = self.lock();
             let me = s.me.id.clone();
-            if let Some(m) = s
+            let found = s
                 .messages
                 .get_mut(&channel)
-                .and_then(|v| v.iter_mut().find(|m| m.id == id))
-            {
-                match (m.reactions.iter().position(|r| r.emoji == emoji), added) {
-                    (Some(i), true) => m.reactions[i].users.push(me),
-                    (None, true) => m.reactions.push(Reaction {
-                        emoji,
-                        users: vec![me],
-                    }),
-                    (Some(i), false) => {
-                        m.reactions[i].users.retain(|u| u != &me);
-                        if m.reactions[i].users.is_empty() {
-                            m.reactions.remove(i);
-                        }
+                .and_then(|v| v.iter_mut().find(|m| m.id == id));
+            let react = |m: &mut Message| match (
+                m.reactions.iter().position(|r| r.emoji == emoji),
+                added,
+            ) {
+                (Some(i), true) => m.reactions[i].users.push(me),
+                (None, true) => m.reactions.push(Reaction {
+                    emoji,
+                    users: vec![me],
+                }),
+                (Some(i), false) => {
+                    m.reactions[i].users.retain(|u| u != &me);
+                    if m.reactions[i].users.is_empty() {
+                        m.reactions.remove(i);
                     }
-                    (None, false) => {}
                 }
+                (None, false) => {}
+            };
+            if let Some(m) = found {
+                react(m);
+            } else {
+                drop(s);
+                self.threads.change_message(&id, react);
             }
             Ok(())
         })

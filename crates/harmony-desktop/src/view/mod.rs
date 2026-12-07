@@ -30,7 +30,7 @@ mod members;
 mod navigation;
 mod rail;
 pub(crate) mod settings;
-mod timeline;
+pub(crate) mod timeline;
 
 use attachments::*;
 use composer::*;
