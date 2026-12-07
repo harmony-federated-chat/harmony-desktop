@@ -532,6 +532,8 @@ pub enum PersonaFor {
 pub enum Confirm {
     SignOutOthers,
     DeleteBackup,
+    /// Deleting the open thread, with all its messages.
+    DeleteThread,
 }
 
 /// The reasons of a report, as the server names them, with the words shown.

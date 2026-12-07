@@ -413,6 +413,11 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     "Every other device loses access to your account. To make sure it is you, your browser opens and asks you to sign in again.",
                     "Continue in browser",
                 ),
+                crate::app::Confirm::DeleteThread => (
+                    "Delete this thread?",
+                    "The thread and all its messages are deleted for everyone. This can't be undone.",
+                    "Delete thread",
+                ),
                 crate::app::Confirm::DeleteBackup => (
                     "Delete the key backup?",
                     "Devices you add later will not get your old messages, and a recovery code stops working. Your browser opens and asks you to sign in again.",

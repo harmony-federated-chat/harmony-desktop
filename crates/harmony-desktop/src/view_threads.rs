@@ -328,10 +328,14 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         } else {
             crate::mdview::render(&ctx, &m.content)
         };
+        // Name and picture open the profile card (right-click: the user menu), as in the main chat.
         let mut name_line = row![
             crate::view::timeline::author_menu(
                 m,
-                text(chat.user_name(&m.author)).size(12).font(BOLD)
+                button(text(chat.user_name(&m.author)).size(12).font(BOLD))
+                    .padding(0)
+                    .on_press(Msg::OpenProfile(m.author.clone()))
+                    .style(theme::flat(false, 0.0)),
             ),
             muted(format_ago(app.now, m.timestamp)).size(11),
         ]
@@ -349,6 +353,21 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         if let Some(readers) = readers.get(&m.id) {
             body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
         }
+        let face = crate::view::timeline::author_menu(
+            m,
+            button(crate::view::face(
+                app,
+                chat,
+                &m.author,
+                &chat.user_name(&m.author),
+                28.0,
+                None,
+            ))
+            .padding(0)
+            .on_press(Msg::OpenProfile(m.author.clone()))
+            .style(theme::flat(false, 14.0)),
+        );
+        let body = row![face, body.width(Length::Fill)].spacing(8);
         let hovered = app.hovered.as_ref() == Some(&m.id);
         let mut layered = stack![
             container(body)

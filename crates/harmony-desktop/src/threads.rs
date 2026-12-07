@@ -360,7 +360,10 @@ pub enum ThreadMsg {
     /// Archive (`true`) or unarchive the open thread.
     Archive(bool),
     Lock(bool),
+    /// Asks to confirm deleting the open thread.
     Delete,
+    /// Deletes the open thread (confirmed).
+    DeleteNow,
     Updated(Res<ThreadInfo>),
     Deleted(ChannelId, ThreadId, Res<()>),
     /// The kind chosen in the new-channel dialog: 0 text, 1 announcement, 2 forum.
@@ -608,6 +611,14 @@ impl App {
                 });
             }
             T::Delete => {
+                if chat.threads.open.is_some() {
+                    self.dialog = Some(crate::app::Dialog::Confirm(
+                        crate::app::Confirm::DeleteThread,
+                        crate::app::Form::default(),
+                    ));
+                }
+            }
+            T::DeleteNow => {
                 let Some(open) = &chat.threads.open else {
                     return Task::none();
                 };
@@ -967,6 +978,29 @@ mod tests {
         assert_eq!(open.messages[1].reactions[0].users, [UserId::new("me")]);
         let _ = app.update(Msg::Delete(MessageId::new("m1")));
         assert_eq!(thread_msg_content(&app, "m1"), None);
+    }
+
+    #[test]
+    fn deleting_a_thread_asks_first() {
+        let mut app = app_with_thread();
+        let _ = app.update(ThreadMsg::Delete.into());
+        // Nothing is gone yet: a confirmation is open.
+        assert!(matches!(
+            app.dialog,
+            Some(crate::app::Dialog::Confirm(
+                crate::app::Confirm::DeleteThread,
+                _
+            ))
+        ));
+        assert!(app.chat.as_ref().unwrap().threads.open.is_some());
+        // Cancelling keeps the thread.
+        let _ = app.update(Msg::CloseDialog);
+        assert!(app.dialog.is_none());
+        assert!(app.chat.as_ref().unwrap().threads.open.is_some());
+        // Confirming closes the dialog and deletes it.
+        let _ = app.update(ThreadMsg::Delete.into());
+        let _ = app.update(Msg::DialogSubmit);
+        assert!(app.dialog.is_none());
     }
 
     // ---- rename ----

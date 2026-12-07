@@ -323,6 +323,10 @@ impl App {
                             }))
                         },
                     ),
+                    Confirm::DeleteThread => {
+                        self.dialog = None;
+                        self.update(crate::threads::ThreadMsg::DeleteNow.into())
+                    }
                     Confirm::DeleteBackup => self.call(
                         move |b| Box::pin(async move { b.delete_key_backup().await }),
                         |r| {
