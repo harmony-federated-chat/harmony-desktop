@@ -632,6 +632,8 @@ pub struct App {
     pub lanes_at: Option<ChannelId>,
     /// What was open in every channel, saved in `lanes.json`.
     pub lane_memory: crate::lanes::Memory,
+    /// A lane's left edge being dragged.
+    pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -720,7 +722,8 @@ impl App {
             moderation: None,
             emoji_picker: None,
             emoji_usage: crate::prefs::load_emoji_usage(),
-            lanes: crate::lanes::Lanes::default(),
+            lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
+            lane_drag: None,
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),
             thread_ui: crate::threads::ThreadUi::default(),
@@ -824,6 +827,20 @@ impl App {
                 _ => None,
             }),
         ];
+        if self.lane_drag.is_some() {
+            subs.push(event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Msg::Lane(LaneMsg::DragMove(position.x)))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                ))
+                | iced::Event::Window(window::Event::Unfocused) => {
+                    Some(Msg::Lane(LaneMsg::DragEnd))
+                }
+                _ => None,
+            }));
+        }
         if self.chat.is_some() {
             subs.push(Subscription::run_with(
                 EventSource(Arc::clone(&self.backend)),
@@ -1025,7 +1042,9 @@ impl App {
                 return iced::exit();
             }
             Msg::Escape => {
-                if self
+                if self.lane_drag.is_some() {
+                    return self.update(Msg::Lane(LaneMsg::DragEnd));
+                } else if self
                     .chat
                     .as_mut()
                     .is_some_and(|c| c.chan_drag.take().is_some())

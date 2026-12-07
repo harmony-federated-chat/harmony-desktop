@@ -5,7 +5,7 @@
 //! same spot, a border), and the strip a collapsed lane becomes. The model is in
 //! [`crate::lanes`], the messages in [`crate::app`].
 
-use iced::widget::{button, column, container, row, rule, text};
+use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text};
 use iced::{Alignment, Length};
 
 use crate::app::{App, LaneMsg, Msg};
@@ -67,7 +67,7 @@ pub fn frame<'a>(lane: Lane, title: El<'a>, extra: Option<El<'a>>, body: El<'a>)
         ]
         .height(Length::Fill),
     )
-    .width(lane.width())
+    .width(Length::Fill)
     .height(Length::Fill)
     .style(lane_style)
     .into()
@@ -123,6 +123,19 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
         .into()
 }
 
+/// An expanded lane `width` wide with a grip over its left edge: drag to resize, double-click for
+/// the default width.
+fn resizable<'a>(lane: Lane, width: f32, body: El<'a>) -> El<'a> {
+    let grip = mouse_area(space().width(6).height(Length::Fill))
+        .on_press(Msg::Lane(LaneMsg::DragStart(lane)))
+        .on_double_click(Msg::Lane(LaneMsg::ResetWidth(lane)))
+        .interaction(iced::mouse::Interaction::ResizingHorizontally);
+    container(stack![body, row![grip, space().width(Length::Fill)]])
+        .width(width)
+        .height(Length::Fill)
+        .into()
+}
+
 /// What each lane counts in its strip.
 fn badge(chat: &Chat, channel: &ChannelId, lane: Lane) -> usize {
     match lane {
@@ -138,13 +151,14 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
     if is_dm {
         set.close(Lane::Members);
     }
+    let widths = set.clone();
     set.layout(App::lane_room())
         .into_iter()
         .filter_map(|p| {
             if p.collapsed {
                 return Some(strip(p.lane, badge(chat, channel, p.lane)));
             }
-            Some(match p.lane {
+            let el = match p.lane {
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {
@@ -156,7 +170,8 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                         crate::view::members::members(app, chat, g),
                     )
                 }
-            })
+            };
+            Some(resizable(p.lane, widths.width(p.lane), el))
         })
         .collect()
 }

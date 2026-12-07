@@ -7,10 +7,10 @@
 use iced::Task;
 
 use super::*;
-use crate::lanes::{Lane, room};
+use crate::lanes::{Lane, LaneDrag, room};
 
 /// A press in a lane's header or strip.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LaneMsg {
     Collapse(Lane),
     /// Also what a click on a strip does.
@@ -18,6 +18,14 @@ pub enum LaneMsg {
     Close(Lane),
     /// The channel name of a thread's breadcrumb: back to the channel (or forum).
     Crumb,
+    /// A press on the left edge of an expanded lane.
+    DragStart(Lane),
+    /// The pointer moved to this x while dragging.
+    DragMove(f32),
+    /// Released (or Escape): the lane keeps the last width.
+    DragEnd,
+    /// A double-click on the edge.
+    ResetWidth(Lane),
 }
 
 impl App {
@@ -61,8 +69,34 @@ impl App {
             LaneMsg::Expand(l) => self.lanes.open(*l),
             LaneMsg::Close(Lane::Threads) | LaneMsg::Crumb => self.close_thread_lane(),
             LaneMsg::Close(l) => self.lanes.close(*l),
+            LaneMsg::DragStart(l) => {
+                let at = crate::pointer::position().x;
+                self.lane_drag = Some(LaneDrag::press(*l, at, self.lanes.width(*l)));
+            }
+            LaneMsg::DragMove(x) => {
+                if let Some(d) = &mut self.lane_drag {
+                    d.moved(*x);
+                    let (lane, w) = (d.lane, d.last);
+                    d.last = self.lanes.resize(lane, w, Self::lane_room());
+                }
+            }
+            LaneMsg::DragEnd => {
+                if self.lane_drag.take().is_some() {
+                    self.save_lane_widths();
+                }
+            }
+            LaneMsg::ResetWidth(l) => {
+                self.lane_drag = None;
+                self.lanes.reset_width(*l);
+                self.save_lane_widths();
+            }
         }
         Task::none()
+    }
+
+    fn save_lane_widths(&mut self) {
+        self.lane_memory.widths = self.lanes.widths;
+        crate::prefs::save_lanes(&self.lane_memory);
     }
 
     /// Keeps the lanes in step with where the user is: on a new channel, saves the lanes of the

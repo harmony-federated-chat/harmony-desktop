@@ -31,6 +31,67 @@ impl Lane {
     }
 }
 
+/// The narrowest and widest a lane can be dragged.
+pub const MIN_WIDTH: f32 = 200.0;
+pub const MAX_WIDTH: f32 = 600.0;
+
+/// The widths the user dragged the lanes to (none: the default), the same in every channel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Widths {
+    threads: Option<f32>,
+    pins: Option<f32>,
+    members: Option<f32>,
+}
+
+impl Widths {
+    pub fn of(&self, lane: Lane) -> Option<f32> {
+        match lane {
+            Lane::Threads => self.threads,
+            Lane::Pins => self.pins,
+            Lane::Members => self.members,
+        }
+    }
+
+    pub fn set(&mut self, lane: Lane, w: Option<f32>) {
+        match lane {
+            Lane::Threads => self.threads = w,
+            Lane::Pins => self.pins = w,
+            Lane::Members => self.members = w,
+        }
+    }
+}
+
+/// A drag of a lane's left edge: where the pointer was pressed and how wide the lane was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneDrag {
+    pub lane: Lane,
+    origin: f32,
+    start: f32,
+    /// The width at the last move (kept when the drag ends or is cancelled).
+    pub last: f32,
+}
+
+impl LaneDrag {
+    pub fn press(lane: Lane, x: f32, width: f32) -> Self {
+        Self {
+            lane,
+            origin: x,
+            start: width,
+            last: width,
+        }
+    }
+
+    /// The width with the pointer at `x` (the lane grows as the edge moves left), not yet clamped.
+    pub fn width_at(&self, x: f32) -> f32 {
+        self.start + self.origin - x
+    }
+
+    pub fn moved(&mut self, x: f32) {
+        self.last = self.width_at(x);
+    }
+}
+
 /// The width of a collapsed lane.
 pub const STRIP: f32 = 36.0;
 /// What the server rail and the channel list take of the window's width.
@@ -63,10 +124,13 @@ pub struct Placed {
 }
 
 /// The open lanes, left to right (the member list is always last).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lanes {
     slots: Vec<Slot>,
     tick: u64,
+    /// Kept in [`Memory`], not per channel.
+    #[serde(skip)]
+    pub widths: Widths,
 }
 
 impl Default for Lanes {
@@ -79,17 +143,50 @@ impl Default for Lanes {
                 used: 0,
             }],
             tick: 0,
+            widths: Widths::default(),
         }
     }
 }
 
 impl Lanes {
+    /// Only the member list, with the dragged widths.
+    pub fn with_widths(widths: Widths) -> Self {
+        Self {
+            widths,
+            ..Self::default()
+        }
+    }
+
     fn slot(&self, lane: Lane) -> Option<&Slot> {
         self.slots.iter().find(|s| s.lane == lane)
     }
 
     pub fn is_open(&self, lane: Lane) -> bool {
         self.slot(lane).is_some()
+    }
+
+    /// The width of the lane when expanded: dragged, or the default.
+    pub fn width(&self, lane: Lane) -> f32 {
+        self.widths.of(lane).unwrap_or_else(|| lane.width())
+    }
+
+    /// Sets the width of an expanded lane, within the limits and leaving the chat [`MIN_CHAT`]
+    /// in `room` (the other lanes keep their drawn width). Returns the width set.
+    pub fn resize(&mut self, lane: Lane, w: f32, room: f32) -> f32 {
+        let others: f32 = self
+            .layout(room)
+            .iter()
+            .filter(|p| p.lane != lane)
+            .map(|p| if p.collapsed { STRIP } else { self.width(p.lane) })
+            .sum();
+        let max = (room - MIN_CHAT - others).min(MAX_WIDTH).max(MIN_WIDTH);
+        let w = w.clamp(MIN_WIDTH, max);
+        self.widths.set(lane, Some(w));
+        w
+    }
+
+    pub fn reset_width(&mut self, lane: Lane) {
+        self.widths.set(lane, None);
     }
 
     fn touch(&mut self) -> u64 {
@@ -154,7 +251,7 @@ impl Lanes {
         let budget = width - MIN_CHAT;
         let mut expanded = Vec::new();
         for (i, s) in by_use.iter().enumerate() {
-            let more = s.lane.width() - STRIP;
+            let more = self.width(s.lane) - STRIP;
             if i > 0 && total + more > budget {
                 break;
             }
@@ -188,10 +285,12 @@ impl Lanes {
 }
 
 /// The lanes of every channel the user opened lanes in.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
     by_channel: HashMap<String, Lanes>,
+    /// The dragged lane widths, the same in every channel.
+    pub widths: Widths,
 }
 
 impl Memory {
@@ -208,7 +307,9 @@ impl Memory {
     /// as it is now and nothing else.
     pub fn restore(&self, channel: &ChannelId, current: &Lanes) -> Lanes {
         if let Some(l) = self.by_channel.get(&channel.0) {
-            return l.clone();
+            let mut l = l.clone();
+            l.widths = current.widths;
+            return l;
         }
         let mut l = current.clone();
         l.close(Lane::Threads);
@@ -441,5 +542,83 @@ mod tests {
             serde_json::from_str::<Memory>("{}").unwrap(),
             Memory::default()
         );
+    }
+
+    #[test]
+    fn a_dragged_width_is_clamped_to_the_limits() {
+        let mut l = lanes(&[Pins]);
+        l.resize(Pins, 50.0, room(3000.0));
+        assert_eq!(l.width(Pins), MIN_WIDTH);
+        l.resize(Pins, 5000.0, room(3000.0));
+        assert_eq!(l.width(Pins), MAX_WIDTH);
+        l.resize(Pins, 350.0, room(3000.0));
+        assert_eq!(l.width(Pins), 350.0);
+        assert_eq!(l.width(Threads), 320.0);
+    }
+
+    #[test]
+    fn a_lane_never_takes_the_chats_minimum() {
+        let mut l = lanes(&[Pins]);
+        // Pins and the strip of nothing else: the chat keeps MIN_CHAT.
+        l.resize(Pins, 600.0, MIN_CHAT + 450.0);
+        assert_eq!(l.width(Pins), 450.0);
+        // Another lane's strip is taken into account.
+        let mut l = lanes(&[Members, Pins]);
+        l.collapse(Members);
+        l.resize(Pins, 600.0, MIN_CHAT + 450.0);
+        assert_eq!(l.width(Pins), 450.0 - STRIP);
+    }
+
+    #[test]
+    fn layout_uses_the_custom_width() {
+        let mut l = lanes(&[Members, Pins]);
+        l.resize(Pins, 500.0, room(3000.0));
+        let w = MIN_CHAT + Pins.width() + Members.width();
+        assert_eq!(shown(&l, w), vec![(Pins, false), (Members, true)]);
+        l.reset_width(Pins);
+        assert_eq!(shown(&l, w), vec![(Pins, false), (Members, false)]);
+    }
+
+    #[test]
+    fn reset_brings_back_the_default_width() {
+        let mut l = lanes(&[Pins]);
+        l.resize(Pins, 500.0, room(3000.0));
+        l.reset_width(Pins);
+        assert_eq!(l.width(Pins), Pins.width());
+    }
+
+    #[test]
+    fn dragging_the_left_edge_left_widens_the_lane() {
+        let mut d = LaneDrag::press(Pins, 800.0, 300.0);
+        assert_eq!(d.lane, Pins);
+        assert_eq!(d.width_at(800.0), 300.0);
+        assert_eq!(d.width_at(700.0), 400.0);
+        assert_eq!(d.width_at(850.0), 250.0);
+        d.moved(700.0);
+        assert_eq!(d.last, 400.0);
+        // Cancelling keeps the last width.
+        assert_eq!(d.last, d.width_at(700.0));
+    }
+
+    #[test]
+    fn widths_are_kept_across_channels_and_round_trip() {
+        let a = ChannelId::new("a");
+        let b = ChannelId::new("b");
+        let mut cur = lanes(&[Pins]);
+        cur.resize(Pins, 420.0, room(3000.0));
+        let mut m = Memory::default();
+        m.remember(&a, &cur);
+        m.widths = cur.widths;
+        // A channel with its own memory still gets the global width.
+        let restored = m.restore(&a, &cur);
+        assert_eq!(restored.width(Pins), 420.0);
+        assert_eq!(m.restore(&b, &cur).width(Pins), 420.0);
+        let json = serde_json::to_string(&m).unwrap();
+        let back: Memory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.widths, m.widths);
+        assert_eq!(back.widths.of(Pins), Some(420.0));
+        // Old files without widths still load.
+        let old: Memory = serde_json::from_str(r#"{"by_channel":{}}"#).unwrap();
+        assert_eq!(old.widths, Widths::default());
     }
 }
