@@ -421,6 +421,13 @@ pub enum Nav {
     Channel(CommunityId, ChannelId),
 }
 
+/// A step in the back/forward history: where the user is, and the thread open beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub nav: Nav,
+    pub thread: Option<crate::backend::ThreadId>,
+}
+
 /// Work the app must do after a state transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -446,6 +453,8 @@ pub enum Effect {
     LoadPins(ChannelId),
     /// List the threads of a channel (harmony-chat §2.18).
     LoadThreads(ChannelId),
+    /// Open a thread in the panel and load its messages (going back or forward to it).
+    OpenThread(ChannelId, crate::backend::ThreadId),
     /// The member read a thread up to a message.
     MarkThreadRead {
         channel: ChannelId,
@@ -486,7 +495,7 @@ pub struct Chat {
     pub dms: Vec<DmChannel>,
     timelines: HashMap<ChannelId, Timeline>,
     pub nav: Nav,
-    history: crate::navhistory::NavHistory,
+    history: crate::navhistory::NavHistory<Place>,
     /// Where the user went last, for the empty quick search; saved per profile.
     recent: crate::recent::Recent,
     last_channel: HashMap<CommunityId, ChannelId>,
@@ -1171,14 +1180,31 @@ impl Chat {
         self.after_open(channel)
     }
 
-    /// Run a navigation the user asked for, and remember where they came from for Back.
+    /// Where the user is: the place, and the thread open in the panel of its channel.
+    fn place(&self) -> Place {
+        let thread = self
+            .threads
+            .open
+            .as_ref()
+            .filter(|o| self.current_channel() == Some(&o.channel))
+            .map(|o| o.id.clone());
+        Place {
+            nav: self.nav.clone(),
+            thread,
+        }
+    }
+
+    /// Run a navigation (or open or close a thread) the user asked for, and remember where
+    /// they came from for Back.
     pub fn visit(&mut self, go: impl FnOnce(&mut Self) -> Vec<Effect>) -> Vec<Effect> {
-        let prev = self.nav.clone();
+        let prev = self.place();
         let fx = go(self);
-        if self.nav != prev {
+        if self.place() != prev {
+            if self.nav != prev.nav {
+                self.recent.push(&self.nav);
+                crate::prefs::save_recent_channels(&self.recent);
+            }
             self.history.push(prev);
-            self.recent.push(&self.nav);
-            crate::prefs::save_recent_channels(&self.recent);
         }
         fx
     }
@@ -1189,6 +1215,25 @@ impl Chat {
 
     pub fn can_forward(&self) -> bool {
         self.history.can_forward()
+    }
+
+    /// Whether the place can still be gone to: its thread, if any, is not deleted.
+    fn place_exists(&self, place: &Place) -> bool {
+        if let (Nav::Channel(_, c), Some(t)) = (&place.nav, &place.thread)
+            && self.threads.get(c, t).is_none()
+        {
+            return false;
+        }
+        self.nav_exists(&place.nav)
+    }
+
+    /// What stands before a place's name in the quick switcher: its channel kind's glyph.
+    pub fn nav_glyph(&self, nav: &Nav) -> &'static str {
+        match nav {
+            Nav::Dm(_) => "@",
+            Nav::Channel(_, c) => self.channel(c).map_or("#", |c| c.kind.glyph()),
+            Nav::Home => "#",
+        }
     }
 
     fn nav_exists(&self, nav: &Nav) -> bool {
@@ -1205,17 +1250,30 @@ impl Chat {
     /// Step back in the history; `None` when there is nowhere to go.
     pub fn go_back(&mut self) -> Option<Vec<Effect>> {
         let mut h = std::mem::take(&mut self.history);
-        let target = h.back(&self.nav, |n| self.nav_exists(n));
+        let target = h.back(&self.place(), |n| self.place_exists(n));
         self.history = h;
-        target.map(|t| self.navigate(&t))
+        target.map(|t| self.navigate_place(&t))
     }
 
     /// Step forward in the history; `None` when there is nowhere to go.
     pub fn go_forward(&mut self) -> Option<Vec<Effect>> {
         let mut h = std::mem::take(&mut self.history);
-        let target = h.forward(&self.nav, |n| self.nav_exists(n));
+        let target = h.forward(&self.place(), |n| self.place_exists(n));
         self.history = h;
-        target.map(|t| self.navigate(&t))
+        target.map(|t| self.navigate_place(&t))
+    }
+
+    /// Go to a place of the history, reopening the thread that was open there.
+    fn navigate_place(&mut self, target: &Place) -> Vec<Effect> {
+        let mut fx = self.navigate(&target.nav);
+        match (&target.nav, &target.thread) {
+            (Nav::Channel(_, c), Some(t)) => {
+                self.threads.open(c, t);
+                fx.push(Effect::OpenThread(c.clone(), t.clone()));
+            }
+            _ => self.threads.close(),
+        }
+        fx
     }
 
     pub fn navigate(&mut self, target: &Nav) -> Vec<Effect> {

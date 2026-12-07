@@ -215,6 +215,14 @@ impl MockThreads {
         }
     }
 
+    /// One page of the channel's threads, newest activity first, older than `before`.
+    pub fn list_page(&self, channel: &ChannelId, before: Option<Millis>) -> Vec<ThreadInfo> {
+        let mut v = self.list(channel);
+        v.retain(|t| before.is_none_or(|b| t.last_activity < b));
+        v.truncate(crate::threads::PAGE_SIZE);
+        v
+    }
+
     pub fn list(&self, channel: &ChannelId) -> Vec<ThreadInfo> {
         let mut v: Vec<ThreadInfo> = self
             .lock()

@@ -11,15 +11,24 @@ use crate::state::Nav;
 /// The most places remembered behind the current one.
 const CAP: usize = 50;
 
-#[derive(Debug, Default, Clone)]
-pub struct NavHistory {
-    back: Vec<Nav>,
-    forward: Vec<Nav>,
+#[derive(Debug, Clone)]
+pub struct NavHistory<T = Nav> {
+    back: Vec<T>,
+    forward: Vec<T>,
 }
 
-impl NavHistory {
+impl<T> Default for NavHistory<T> {
+    fn default() -> Self {
+        Self {
+            back: Vec::new(),
+            forward: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> NavHistory<T> {
     /// The user left `prev` for somewhere new: remember it, and forget what was ahead.
-    pub fn push(&mut self, prev: Nav) {
+    pub fn push(&mut self, prev: T) {
         self.forward.clear();
         if self.back.last() == Some(&prev) {
             return;
@@ -40,7 +49,7 @@ impl NavHistory {
 
     /// Step back from `current` to the nearest place that `exists`; places that are gone are
     /// dropped. `None` (and nothing changes but the dropped places) when there is none.
-    pub fn back(&mut self, current: &Nav, exists: impl Fn(&Nav) -> bool) -> Option<Nav> {
+    pub fn back(&mut self, current: &T, exists: impl Fn(&T) -> bool) -> Option<T> {
         let target = loop {
             let t = self.back.pop()?;
             if exists(&t) && &t != current {
@@ -52,7 +61,7 @@ impl NavHistory {
     }
 
     /// Step forward from `current`, like [`back`](Self::back).
-    pub fn forward(&mut self, current: &Nav, exists: impl Fn(&Nav) -> bool) -> Option<Nav> {
+    pub fn forward(&mut self, current: &T, exists: impl Fn(&T) -> bool) -> Option<T> {
         let target = loop {
             let t = self.forward.pop()?;
             if exists(&t) && &t != current {

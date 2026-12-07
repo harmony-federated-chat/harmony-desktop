@@ -19,6 +19,24 @@ type Res<T> = Result<T, crate::backend::BackendError>;
 /// A thread to mark read: its channel, the thread and the newest message.
 pub type Mark = (ChannelId, ThreadId, MessageId);
 
+/// How many threads the host sends per page (spec §5.17); a full page means there may be more.
+pub const PAGE_SIZE: usize = 50;
+
+/// Whether `me` may rename, archive or delete a thread: its owner, or `MANAGE_THREADS`.
+pub fn can_edit_thread(owner: &UserId, me: &UserId, manage: bool) -> bool {
+    manage || owner == me
+}
+
+/// The edit that renames a thread to `typed`: trimmed, 1 to 100 characters, and changed.
+pub fn rename_edit(current: &str, typed: &str) -> Option<ThreadEdit> {
+    let name = typed.trim();
+    let n = name.chars().count();
+    ((1..=100).contains(&n) && name != current).then(|| ThreadEdit {
+        name: Some(name.to_owned()),
+        ..ThreadEdit::default()
+    })
+}
+
 /// The thread shown in the panel, with its messages (oldest first).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenThread {
@@ -32,13 +50,40 @@ pub struct OpenThread {
 #[derive(Debug, Default)]
 pub struct Threads {
     by_channel: HashMap<ChannelId, Vec<ThreadInfo>>,
+    /// Per channel: the `before` cursor of the next page, when the last page was full.
+    cursor: HashMap<ChannelId, Millis>,
     pub open: Option<OpenThread>,
 }
 
 impl Threads {
     /// Replaces the list of a channel with what the host sent (read positions included).
     pub fn set_list(&mut self, channel: &ChannelId, list: Vec<ThreadInfo>) {
+        self.set_cursor(channel, &list);
         self.by_channel.insert(channel.clone(), list);
+    }
+
+    fn set_cursor(&mut self, channel: &ChannelId, page: &[ThreadInfo]) {
+        let oldest = page.iter().map(|t| t.last_activity).min();
+        match oldest {
+            Some(at) if page.len() >= PAGE_SIZE => self.cursor.insert(channel.clone(), at),
+            _ => self.cursor.remove(channel),
+        };
+    }
+
+    /// Adds an older page to the list (no duplicates) and moves the cursor.
+    pub fn append(&mut self, channel: &ChannelId, page: Vec<ThreadInfo>) {
+        self.set_cursor(channel, &page);
+        let list = self.by_channel.entry(channel.clone()).or_default();
+        for t in page {
+            if !list.iter().any(|x| x.id == t.id) {
+                list.push(t);
+            }
+        }
+    }
+
+    /// The `before` of the next page of the channel's threads; `None` when all are loaded.
+    pub fn next_cursor(&self, channel: &ChannelId) -> Option<Millis> {
+        self.cursor.get(channel).copied()
     }
 
     /// Adds or replaces one thread, read position included (an answer of the host).
@@ -256,6 +301,8 @@ pub struct ThreadUi {
     pub draft: String,
     /// The message being edited in the panel, with the text so far.
     pub edit: Option<(MessageId, String)>,
+    /// The new name being typed for the open thread.
+    pub rename: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +310,16 @@ pub struct ThreadUi {
 pub enum ThreadMsg {
     /// The threads of a channel.
     Listed(ChannelId, Res<Vec<ThreadInfo>>),
+    /// "Load more" at the end of a channel's list.
+    More(ChannelId),
+    /// An older page of a channel's threads.
+    Page(ChannelId, Res<Vec<ThreadInfo>>),
+    /// The open thread, reopened by going back or forward.
+    Reopen(ChannelId, ThreadId),
+    RenameStart,
+    RenameDraft(String),
+    RenameSave,
+    RenameCancel,
     Open(ChannelId, ThreadId),
     Close,
     /// The messages of a thread.
@@ -308,35 +365,58 @@ impl App {
                     chat.threads.set_list(&channel, list);
                 }
             }
-            T::Open(channel, id) => {
-                chat.threads.open(&channel, &id);
-                self.thread_ui.draft.clear();
-                self.thread_ui.edit = None;
-                self.thread_ui.list_open = false;
-                self.pins_open = false;
-                let (tid, pid) = (id.clone(), id.clone());
-                let (pchannel, pthread) = (channel.clone(), id.clone());
-                return Task::batch([
-                    self.call(
-                        move |b| {
-                            Box::pin(async move { b.thread_messages(channel, id, None).await })
-                        },
-                        move |r| T::Loaded(tid.clone(), r).into(),
-                    ),
-                    // Receipts are a nicety: a failure shows nothing.
-                    self.call(
-                        move |b| {
-                            Box::pin(
-                                async move { b.thread_read_positions(pchannel, pthread).await },
-                            )
-                        },
-                        move |r| T::Positions(pid.clone(), r).into(),
-                    ),
-                ]);
+            T::More(channel) => {
+                let Some(before) = chat.threads.next_cursor(&channel) else {
+                    return Task::none();
+                };
+                let ch = channel.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.threads(ch, Some(before)).await }),
+                    move |r| T::Page(channel.clone(), r).into(),
+                );
             }
+            T::Page(channel, result) => match result {
+                Ok(page) => chat.threads.append(&channel, page),
+                Err(e) => self.toast(e.0),
+            },
+            T::RenameStart => {
+                self.thread_ui.rename = chat.threads.open_info().map(|t| t.name.clone());
+            }
+            T::RenameDraft(s) => {
+                if let Some(r) = &mut self.thread_ui.rename {
+                    *r = s;
+                }
+            }
+            T::RenameCancel => self.thread_ui.rename = None,
+            T::RenameSave => {
+                let Some(typed) = self.thread_ui.rename.take() else {
+                    return Task::none();
+                };
+                let Some(edit) = chat
+                    .threads
+                    .open_info()
+                    .and_then(|t| rename_edit(&t.name, &typed))
+                else {
+                    return Task::none();
+                };
+                return self.edit_open_thread(edit);
+            }
+            T::Open(channel, id) => {
+                chat.visit(|chat| {
+                    chat.threads.open(&channel, &id);
+                    vec![]
+                });
+                return self.show_thread(channel, id);
+            }
+            // Back or forward to a thread: the state is open already, the panel needs its messages.
+            T::Reopen(channel, id) => return self.show_thread(channel, id),
             T::Close => {
-                chat.threads.close();
+                chat.visit(|chat| {
+                    chat.threads.close();
+                    vec![]
+                });
                 self.thread_ui.edit = None;
+                self.thread_ui.rename = None;
             }
             T::EditDraft(s) => {
                 if let Some((_, text)) = &mut self.thread_ui.edit {
@@ -416,7 +496,11 @@ impl App {
                 Err(e) => self.toast(e.0),
             },
             T::ToggleList => {
-                let had_open = chat.threads.open.take().is_some();
+                let had_open = chat.threads.open.is_some();
+                chat.visit(|chat| {
+                    chat.threads.close();
+                    vec![]
+                });
                 self.thread_ui.list_open = had_open || !self.thread_ui.list_open;
                 if self.thread_ui.list_open {
                     self.pins_open = false;
@@ -464,6 +548,29 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Resets the panel's inputs and loads the open thread's messages and read positions.
+    fn show_thread(&mut self, channel: ChannelId, id: ThreadId) -> Task<Msg> {
+        use ThreadMsg as T;
+        self.thread_ui.rename = None;
+        self.thread_ui.draft.clear();
+        self.thread_ui.edit = None;
+        self.thread_ui.list_open = false;
+        self.pins_open = false;
+        let (tid, pid) = (id.clone(), id.clone());
+        let (pchannel, pthread) = (channel.clone(), id.clone());
+        Task::batch([
+            self.call(
+                move |b| Box::pin(async move { b.thread_messages(channel, id, None).await }),
+                move |r| T::Loaded(tid.clone(), r).into(),
+            ),
+            // Receipts are a nicety: a failure shows nothing.
+            self.call(
+                move |b| Box::pin(async move { b.thread_read_positions(pchannel, pthread).await }),
+                move |r| T::Positions(pid.clone(), r).into(),
+            ),
+        ])
     }
 
     fn edit_open_thread(&mut self, edit: ThreadEdit) -> Task<Msg> {
@@ -775,5 +882,104 @@ mod tests {
         assert_eq!(open.messages[1].reactions[0].users, [UserId::new("me")]);
         let _ = app.update(Msg::Delete(MessageId::new("m1")));
         assert_eq!(thread_msg_content(&app, "m1"), None);
+    }
+
+    // ---- rename ----
+
+    #[test]
+    fn owner_or_manager_may_edit_a_thread() {
+        let (owner, other) = (UserId::new("a"), UserId::new("b"));
+        assert!(can_edit_thread(&owner, &owner, false));
+        assert!(can_edit_thread(&owner, &other, true));
+        assert!(!can_edit_thread(&owner, &other, false));
+    }
+
+    #[test]
+    fn a_rename_is_trimmed_changed_and_at_most_100_characters() {
+        let name = |e: Option<ThreadEdit>| e.and_then(|e| e.name);
+        assert_eq!(name(rename_edit("old", "  new  ")).as_deref(), Some("new"));
+        assert!(rename_edit("old", "   ").is_none());
+        assert!(rename_edit("old", "old ").is_none());
+        assert!(rename_edit("old", &"x".repeat(101)).is_none());
+        assert!(rename_edit("old", &"x".repeat(100)).is_some());
+        let e = rename_edit("old", "new").unwrap();
+        assert_eq!((e.archived, e.locked), (None, None));
+    }
+
+    #[test]
+    fn a_rename_event_changes_the_name_and_keeps_the_read_position() {
+        let mut set = Threads::default();
+        let mut t = info("a", 10);
+        t.last_read = Some(MessageId::new("m1"));
+        set.set_list(&ch(), vec![t]);
+        let mut renamed = info("a", 10);
+        renamed.name = "better".into();
+        set.upsert_event(renamed);
+        let got = set.get(&ch(), &ThreadId::new("a")).unwrap();
+        assert_eq!(got.name, "better");
+        assert_eq!(got.last_read, Some(MessageId::new("m1")));
+    }
+
+    #[test]
+    fn renaming_in_the_panel() {
+        let mut app = app_with_thread();
+        let t = ThreadId::new("t1");
+        let _ = app.update(ThreadMsg::RenameStart.into());
+        let name = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .threads
+            .open_info()
+            .map(|i| i.name.clone());
+        assert_eq!(app.thread_ui.rename, name);
+        let _ = app.update(ThreadMsg::RenameDraft("fresh".into()).into());
+        assert_eq!(app.thread_ui.rename.as_deref(), Some("fresh"));
+        let _ = app.update(ThreadMsg::RenameSave.into());
+        assert!(app.thread_ui.rename.is_none());
+        let _ = app.update(ThreadMsg::RenameStart.into());
+        let _ = app.update(ThreadMsg::RenameCancel.into());
+        assert!(app.thread_ui.rename.is_none());
+        let _ = t;
+    }
+
+    // ---- paging ----
+
+    fn many(n: i64, from: i64) -> Vec<ThreadInfo> {
+        (0..n)
+            .map(|i| info(&format!("t{}", from - i), from - i))
+            .collect()
+    }
+
+    #[test]
+    fn a_full_page_leaves_a_cursor_and_a_short_one_does_not() {
+        let mut set = Threads::default();
+        assert_eq!(set.next_cursor(&ch()), None);
+        set.set_list(&ch(), many(PAGE_SIZE as i64, 100));
+        assert_eq!(set.next_cursor(&ch()), Some(100 - PAGE_SIZE as i64 + 1));
+        set.append(&ch(), many(3, 40));
+        assert_eq!(set.next_cursor(&ch()), None);
+        assert_eq!(set.of(&ch()).len(), PAGE_SIZE + 3);
+    }
+
+    #[test]
+    fn a_page_appended_twice_adds_no_duplicates() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), many(PAGE_SIZE as i64, 100));
+        set.append(&ch(), many(PAGE_SIZE as i64, 50));
+        set.append(&ch(), many(PAGE_SIZE as i64, 50));
+        assert_eq!(set.of(&ch()).len(), 2 * PAGE_SIZE);
+        // The next page starts below the oldest thread of the last one.
+        assert_eq!(set.next_cursor(&ch()), Some(1));
+    }
+
+    #[test]
+    fn a_newer_event_does_not_move_the_cursor() {
+        let mut set = Threads::default();
+        set.set_list(&ch(), many(PAGE_SIZE as i64, 100));
+        let c = set.next_cursor(&ch());
+        set.upsert_event(info("new", 500));
+        set.upsert_event(info("old", 3));
+        assert_eq!(set.next_cursor(&ch()), c);
     }
 }

@@ -2177,9 +2177,17 @@ impl Backend for RealBackend {
         })
     }
 
-    fn threads(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ThreadInfo>> {
+    fn threads(
+        &self,
+        channel: ChannelId,
+        before: Option<crate::backend::Millis>,
+    ) -> Fut<'_, Vec<crate::backend::ThreadInfo>> {
         Box::pin(async move {
-            let list = sdk(self.live()?.client.list_threads(&channel.0, None).await)?;
+            let list = sdk(self
+                .live()?
+                .client
+                .list_threads_before(&channel.0, None, before)
+                .await)?;
             Ok(list.iter().map(map::thread).collect())
         })
     }
