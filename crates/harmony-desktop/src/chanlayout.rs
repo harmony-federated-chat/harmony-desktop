@@ -146,6 +146,7 @@ pub enum DropAt {
 /// Where a drop of `item` would land with the pointer in `half` of `row`; `None` if nowhere.
 pub fn drop_at(cats: &[Category], item: &DragItem, row: &DragRow, half: Half) -> Option<DropAt> {
     match (item, row) {
+        (DragItem::Category(k), _) if k.0 == NO_CATEGORY => None,
         (DragItem::Channel(_), DragRow::Channel(id, _)) => Some(DropAt::Channel(id.clone(), half)),
         (DragItem::Channel(_), DragRow::Header(c)) => {
             let first_real = cats.iter().find(|c| !is_loose(c));
@@ -559,9 +560,17 @@ mod tests {
 
     #[test]
     fn a_channel_drops_before_or_after_another_in_its_category() {
-        let before = drop_channel(&sample(), &cid("c"), &DropAt::Channel(cid("a"), Half::Upper));
+        let before = drop_channel(
+            &sample(),
+            &cid("c"),
+            &DropAt::Channel(cid("a"), Half::Upper),
+        );
         assert_eq!(ids(&before.unwrap())[1].1, ["c", "a", "b"]);
-        let after = drop_channel(&sample(), &cid("a"), &DropAt::Channel(cid("b"), Half::Lower));
+        let after = drop_channel(
+            &sample(),
+            &cid("a"),
+            &DropAt::Channel(cid("b"), Half::Lower),
+        );
         assert_eq!(ids(&after.unwrap())[1].1, ["b", "a", "c"]);
     }
 
@@ -581,7 +590,11 @@ mod tests {
 
     #[test]
     fn a_channel_drops_into_another_category() {
-        let out = drop_channel(&sample(), &cid("b"), &DropAt::Channel(cid("d"), Half::Upper));
+        let out = drop_channel(
+            &sample(),
+            &cid("b"),
+            &DropAt::Channel(cid("d"), Half::Upper),
+        );
         assert_eq!(ids(&out.unwrap())[2].1, ["b", "d"]);
         let top = drop_channel(&sample(), &cid("b"), &DropAt::CategoryTop(kid("k2"))).unwrap();
         assert_eq!(ids(&top)[1].1, ["a", "c"]);
@@ -610,13 +623,42 @@ mod tests {
 
     #[test]
     fn a_category_drops_before_or_after_another() {
-        let out = drop_category(&sample(), &kid("k2"), &DropAt::Category(kid("k1"), Half::Upper));
+        let out = drop_category(
+            &sample(),
+            &kid("k2"),
+            &DropAt::Category(kid("k1"), Half::Upper),
+        );
         assert_eq!(order(&out.unwrap()), ["-", "k2", "k1"]);
-        let out = drop_category(&sample(), &kid("k1"), &DropAt::Category(kid("k2"), Half::Lower));
+        let out = drop_category(
+            &sample(),
+            &kid("k1"),
+            &DropAt::Category(kid("k2"), Half::Lower),
+        );
         assert_eq!(order(&out.unwrap()), ["-", "k2", "k1"]);
-        assert!(drop_category(&sample(), &kid("k1"), &DropAt::Category(kid("k2"), Half::Upper)).is_none());
-        assert!(drop_category(&sample(), &kid("k1"), &DropAt::Category(kid("k1"), Half::Lower)).is_none());
-        assert!(drop_category(&sample(), &kid("-"), &DropAt::Category(kid("k2"), Half::Lower)).is_none());
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("k1"),
+                &DropAt::Category(kid("k2"), Half::Upper)
+            )
+            .is_none()
+        );
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("k1"),
+                &DropAt::Category(kid("k1"), Half::Lower)
+            )
+            .is_none()
+        );
+        assert!(
+            drop_category(
+                &sample(),
+                &kid("-"),
+                &DropAt::Category(kid("k2"), Half::Lower)
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -645,11 +687,24 @@ mod tests {
         // A category over a channel row counts as that row's category.
         let cat_item = DragItem::Category(kid("k2"));
         assert_eq!(
-            drop_at(&sample(), &cat_item, &DragRow::Channel(cid("a"), kid("k1")), Half::Upper),
+            drop_at(
+                &sample(),
+                &cat_item,
+                &DragRow::Channel(cid("a"), kid("k1")),
+                Half::Upper
+            ),
             Some(DropAt::Category(kid("k1"), Half::Upper))
         );
         // Never over the group without a category.
-        assert_eq!(drop_at(&sample(), &cat_item, &DragRow::Header(kid("-")), Half::Upper), None);
+        assert_eq!(
+            drop_at(
+                &sample(),
+                &cat_item,
+                &DragRow::Header(kid("-")),
+                Half::Upper
+            ),
+            None
+        );
     }
 
     #[test]
@@ -667,6 +722,9 @@ mod tests {
         assert!(d.active);
         assert_eq!(d.clone().release(&item), Release::Cancel, "no target");
         d.hover(Some(DropAt::CategoryTop(kid("k2"))));
-        assert_eq!(d.release(&item), Release::Drop(item, DropAt::CategoryTop(kid("k2"))));
+        assert_eq!(
+            d.release(&item),
+            Release::Drop(item, DropAt::CategoryTop(kid("k2")))
+        );
     }
 }

@@ -122,6 +122,12 @@ pub enum Msg {
         crate::chanlayout::Step,
     ),
     ChannelMoveTo(CommunityId, ChannelId, crate::backend::CategoryId),
+    /// The mouse went down on a channel row or category header (a click, or a drag to come).
+    ChanDragPress(crate::chanlayout::DragItem),
+    /// The pointer is over a row while dragging; `true` in the upper half.
+    ChanDragHover(crate::chanlayout::DragRow, bool),
+    /// The mouse went up over a row or header: ends a click or a drag.
+    ChanDragRelease(crate::chanlayout::DragItem),
     /// A move, rename or delete finished (or failed); the community is listed again.
     ChannelOpDone(CommunityId, Res<()>),
     /// Opens the Permissions dialog of a channel or category (its ID, name, whether a category).
@@ -834,6 +840,9 @@ impl App {
             | Msg::ChannelMenu(..)
             | Msg::ChannelMove(..)
             | Msg::ChannelMoveTo(..)
+            | Msg::ChanDragPress(..)
+            | Msg::ChanDragHover(..)
+            | Msg::ChanDragRelease(..)
             | Msg::ChannelOpDone(..)
             | Msg::PinChannel(..)
             | Msg::UnpinChannel(..)
@@ -972,7 +981,12 @@ impl App {
                 return iced::exit();
             }
             Msg::Escape => {
-                if self.mention.is_some() {
+                if self
+                    .chat
+                    .as_mut()
+                    .is_some_and(|c| c.chan_drag.take().is_some())
+                {
+                } else if self.mention.is_some() {
                     self.mention = None;
                 } else if self.emoji_picker.take().is_some()
                     || self.rail_menu.take().is_some()
