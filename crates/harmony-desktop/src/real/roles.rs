@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::live::Live;
 use super::{fail, sdk as call};
+use crate::chanperms::ChannelPerms;
 use crate::backend::{
     ADMINISTRATOR, CommunityId, Result, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
 };
@@ -115,5 +116,25 @@ impl Live {
                 .await,
         )
         .map(drop)
+    }
+
+    /// The overwrites of a channel or category, with its category's.
+    pub async fn channel_perms(&self, community: &str, id: &str) -> Result<ChannelPerms> {
+        let view = call(self.client.get_community(community).await)?;
+        self.remember_view(view.clone());
+        let Some(ch) = view.channels.iter().find(|c| c.id == id) else {
+            return fail("The channel is gone.");
+        };
+        let parent = ch
+            .parent_id
+            .as_deref()
+            .and_then(|p| view.channels.iter().find(|c| c.id == p && c.kind == "category"));
+        Ok(ChannelPerms {
+            overwrites: super::map::overwrites(&ch.overwrites),
+            inherit: ch.inherit_overwrites,
+            has_parent: parent.is_some(),
+            parent_name: parent.and_then(|p| p.name.clone()).unwrap_or_default(),
+            parent: parent.map_or_else(Vec::new, |p| super::map::overwrites(&p.overwrites)),
+        })
     }
 }

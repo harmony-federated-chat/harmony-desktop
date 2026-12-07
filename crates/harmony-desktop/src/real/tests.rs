@@ -2025,7 +2025,8 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
         .channel_perms(club.id.clone(), secret.id.0.clone())
         .await
         .unwrap();
-    assert!(perms.overwrites.is_empty() && !perms.has_parent);
+    // New channels sit in the default category and are synced with it.
+    assert!(perms.overwrites.is_empty() && perms.has_parent && perms.inherit);
     let ow = |kind, id: &str, allow, deny| Overwrite {
         kind,
         id: id.into(),
@@ -2042,7 +2043,7 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
             secret.id.0.clone(),
             Patch {
                 overwrites: Some(list.clone()),
-                inherit: None,
+                inherit: Some(false),
             },
         )
         .await
@@ -2052,6 +2053,7 @@ async fn a_private_channel_is_hidden_from_members_without_the_role_and_shown_wit
         .channel_perms(club.id.clone(), secret.id.0.clone())
         .await
         .unwrap();
+    assert!(!back.inherit);
     assert_eq!(back.overwrites.len(), 2);
     assert!(back.overwrites.contains(&list[0]) && back.overwrites.contains(&list[1]));
     let owner = alice.backend.community_detail(club.id.clone()).await.unwrap();

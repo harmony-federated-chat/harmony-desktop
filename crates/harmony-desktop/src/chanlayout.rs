@@ -233,6 +233,7 @@ mod tests {
             unread: 0,
             mentions: 0,
             slowmode: 0,
+            private: false,
         }
     }
 

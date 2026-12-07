@@ -82,6 +82,8 @@ struct State {
     /// The waiting device's comparison code, until it is announced.
     code_to_show: Option<&'static str>,
     invites: HashMap<String, CommunityId>,
+    /// Own overwrites and sync setting of channels and categories, by ID.
+    chan_perms: HashMap<String, (Vec<crate::chanperms::Overwrite>, bool)>,
     scheduled: Vec<(Millis, Scheduled)>,
     /// The arrangement of the rail, as the user left it.
     rail: Vec<RailEntry>,
@@ -111,6 +113,25 @@ fn default_role_bits(id: &RoleId) -> u64 {
         BASIC
     } else {
         0
+    }
+}
+
+impl State {
+    /// Sets each channel's lock from the overwrites in force.
+    fn refresh_private(&mut self) {
+        let perms = self.chan_perms.clone();
+        for d in &mut self.communities {
+            let everyone = d.community.id.0.clone();
+            for c in &mut d.categories {
+                let in_cat = c.id.0 != crate::backend::NO_CATEGORY;
+                let parent = perms.get(&c.id.0).map(|p| p.0.clone()).unwrap_or_default();
+                for ch in &mut c.channels {
+                    let (own, sync) = perms.get(&ch.id.0).cloned().unwrap_or((vec![], true));
+                    let list = if sync && in_cat { &parent } else { &own };
+                    ch.private = crate::chanperms::is_private(list, &everyone);
+                }
+            }
+        }
     }
 }
 
@@ -1874,6 +1895,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
+                private: false,
             };
             let detail = CommunityDetail {
                 community: community.clone(),
@@ -1918,6 +1940,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
+                private: false,
             };
             let d = s
                 .communities
@@ -1995,6 +2018,52 @@ impl Backend for MockBackend {
                 .find(|d| d.community.id == community)
                 .ok_or_else(|| BackendError("Community not found".into()))?;
             d.categories = crate::chanlayout::apply(&d.categories, &placements);
+            Ok(())
+        })
+    }
+
+    fn channel_perms(
+        &self,
+        community: CommunityId,
+        id: String,
+    ) -> Fut<'_, crate::chanperms::ChannelPerms> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let d = s
+                .communities
+                .iter()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            let parent = d.categories.iter().find(|c| {
+                c.id.0 != crate::backend::NO_CATEGORY && c.channels.iter().any(|ch| ch.id.0 == id)
+            });
+            let (own, sync) = s.chan_perms.get(&id).cloned().unwrap_or((vec![], true));
+            Ok(crate::chanperms::ChannelPerms {
+                overwrites: own,
+                inherit: sync && parent.is_some(),
+                has_parent: parent.is_some(),
+                parent_name: parent.map(|c| c.name.clone()).unwrap_or_default(),
+                parent: parent
+                    .and_then(|c| s.chan_perms.get(&c.id.0))
+                    .map(|p| p.0.clone())
+                    .unwrap_or_default(),
+            })
+        })
+    }
+
+    fn set_channel_perms(&self, id: String, patch: crate::chanperms::Patch) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let e = s.chan_perms.entry(id).or_insert((vec![], true));
+            if let Some(list) = patch.overwrites {
+                e.0 = list;
+            }
+            if let Some(sync) = patch.inherit {
+                e.1 = sync;
+            }
+            s.refresh_private();
             Ok(())
         })
     }
@@ -2392,6 +2461,7 @@ fn seed(now: Millis) -> State {
             },
         ],
         invites: HashMap::new(),
+        chan_perms: HashMap::new(),
         scheduled: vec![],
         next_ambient: now + 6_000,
         demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY")
@@ -2424,6 +2494,7 @@ fn seed(now: Millis) -> State {
                         unread: 0,
                         mentions: 0,
                         slowmode: 0,
+                        private: false,
                     })
                     .collect(),
             })
