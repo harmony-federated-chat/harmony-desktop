@@ -450,17 +450,8 @@ pub(super) fn message<'a>(
             .align_y(Alignment::Center),
         );
     }
-    if !m.attachments.is_empty() {
-        let mut items = Column::new().spacing(6);
-        let mut chips = Row::new().spacing(6);
-        for a in &m.attachments {
-            if files::is_image(&a.mime) && !a.id.is_empty() {
-                items = items.push(image_attachment(app, a));
-            } else {
-                chips = chips.push(file_chip(app, a, accent));
-            }
-        }
-        body = body.push(items).push(chips.wrap());
+    if let Some(files) = message_files(app, &m.attachments, accent) {
+        body = body.push(files);
     }
     if let Some(link) = crate::view_threads::thread_link(chat, m) {
         body = body.push(link);

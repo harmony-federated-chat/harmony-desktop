@@ -35,6 +35,24 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// The same for the open thread's composer, which keeps its own pending files.
+    pub(crate) fn attach_thread_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            let ui = &mut self.thread_ui;
+            if let Err(e) = files::may_attach(ui.attachments.len(), ui.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            self.thread_ui.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                |r| crate::threads::ThreadMsg::Uploaded(r).into(),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
         Task::batch(effects.into_iter().map(|fx| match fx {
@@ -280,6 +298,11 @@ impl App {
                     );
                 }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    let in_thread = self.thread_ui.hover
+                        && self.chat.as_ref().is_some_and(|c| c.threads.open.is_some());
+                    if in_thread {
+                        return self.attach_thread_paths(vec![path]);
+                    }
                     return self.attach_paths(vec![path]);
                 }
             }

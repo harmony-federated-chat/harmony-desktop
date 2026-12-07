@@ -2273,10 +2273,11 @@ impl Backend for MockBackend {
         _channel: ChannelId,
         thread: ThreadId,
         content: String,
+        attachments: Vec<Attachment>,
     ) -> Fut<'_, Message> {
         Box::pin(async move {
             self.latency().await;
-            self.threads.send(&thread, &content)
+            self.threads.send(&thread, &content, attachments)
         })
     }
 

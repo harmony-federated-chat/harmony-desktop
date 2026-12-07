@@ -6,7 +6,7 @@
 //! posts. State and messages are in [`crate::threads`].
 
 use iced::widget::{
-    Column, button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
+    Column, Row, button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
     text_input,
 };
 use iced::{Alignment, Length, Padding};
@@ -361,6 +361,9 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             name_line = name_line.push(muted("(edited)").size(11));
         }
         let mut body = column![name_line, content].spacing(2);
+        if let Some(files) = crate::view::message_files(app, &m.attachments, accent) {
+            body = body.push(files);
+        }
         if !m.reactions.is_empty() {
             body = body.push(crate::view::timeline::reactions_row(app, chat, m, accent));
         }
@@ -395,7 +398,12 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     } else if !chat.can_send_in_threads(&open.channel) {
         muted("You can't write in threads here.").into()
     } else {
-        row![
+        let attach = button(text("\u{1F4CE}").font(EMOJI).size(16))
+            .padding([6, 8])
+            .on_press(msg(T::Pick))
+            .style(theme::secondary);
+        let bar = row![
+            attach,
             text_input(
                 if archived {
                     "Reply to unarchive"
@@ -414,10 +422,37 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .style(theme::primary(accent)),
         ]
         .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        let ui = &app.thread_ui;
+        if ui.attachments.is_empty() && ui.uploading == 0 {
+            bar.into()
+        } else {
+            let mut chips = Row::new().spacing(6);
+            for (i, a) in ui.attachments.iter().enumerate() {
+                chips = chips.push(
+                    container(
+                        row![
+                            text(a.name.as_str()).size(12),
+                            muted(crate::view::human_size(a.size)).size(11),
+                            button(text("x").size(11))
+                                .padding([0, 5])
+                                .on_press(msg(T::RemoveFile(i)))
+                                .style(theme::flat(false, 4.0)),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(theme::chip),
+                );
+            }
+            if ui.uploading > 0 {
+                chips = chips.push(muted("Uploading..."));
+            }
+            column![chips.wrap(), bar].spacing(6).into()
+        }
     };
-    panel_frame(
+    mouse_area(panel_frame(
         column![
             head,
             tools,
@@ -426,7 +461,10 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ]
         .spacing(10)
         .into(),
-    )
+    ))
+    .on_enter(msg(T::Hover(true)))
+    .on_exit(msg(T::Hover(false)))
+    .into()
 }
 
 /// "Load more" at the end of a list, while the host has older threads.

@@ -448,6 +448,29 @@ impl RealBackend {
         }
     }
 
+    /// Encrypts and uploads the files picked earlier, for a message in `channel`.
+    async fn upload_pending(
+        &self,
+        live: &Live,
+        channel: &str,
+        list: &[Attachment],
+    ) -> Result<Vec<harmony_e2ee::attachment::AttachmentRef>> {
+        let mut out = Vec::new();
+        for a in list {
+            let Some(up) = self.take_upload(a) else {
+                return fail(format!(
+                    "{} is no longer available; attach it again.",
+                    a.name
+                ));
+            };
+            out.push(sdk(live
+                .client
+                .upload_attachment(channel, &up.name, &up.mime, &up.bytes)
+                .await)?);
+        }
+        Ok(out)
+    }
+
     fn take_upload(&self, a: &Attachment) -> Option<Upload> {
         let mut uploads = lock(&self.uploads);
         let pos = uploads
@@ -1745,19 +1768,9 @@ impl Backend for RealBackend {
     fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message> {
         Box::pin(async move {
             let live = self.live()?;
-            let mut attachments = Vec::new();
-            for a in &msg.attachments {
-                let Some(up) = self.take_upload(a) else {
-                    return fail(format!(
-                        "{} is no longer available; attach it again.",
-                        a.name
-                    ));
-                };
-                attachments.push(sdk(live
-                    .client
-                    .upload_attachment(&msg.channel.0, &up.name, &up.mime, &up.bytes)
-                    .await)?);
-            }
+            let attachments = self
+                .upload_pending(&live, &msg.channel.0, &msg.attachments)
+                .await?;
             let draft = MessageDraft {
                 command: msg.command.as_ref().map(map::command_wire),
                 text: msg.content,
@@ -2274,11 +2287,14 @@ impl Backend for RealBackend {
         channel: ChannelId,
         thread: crate::backend::ThreadId,
         content: String,
+        attachments: Vec<Attachment>,
     ) -> Fut<'_, Message> {
         Box::pin(async move {
             let live = self.live()?;
+            let attachments = self.upload_pending(&live, &channel.0, &attachments).await?;
             let draft = MessageDraft {
                 text: content,
+                attachments,
                 ..MessageDraft::default()
             };
             live.check_outgoing(&channel.0, &draft.text).await?;
