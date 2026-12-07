@@ -177,9 +177,15 @@ impl Lanes {
             .layout(room)
             .iter()
             .filter(|p| p.lane != lane)
-            .map(|p| if p.collapsed { STRIP } else { self.width(p.lane) })
+            .map(|p| {
+                if p.collapsed {
+                    STRIP
+                } else {
+                    self.width(p.lane)
+                }
+            })
             .sum();
-        let max = (room - MIN_CHAT - others).min(MAX_WIDTH).max(MIN_WIDTH);
+        let max = (room - MIN_CHAT - others).clamp(MIN_WIDTH, MAX_WIDTH);
         let w = w.clamp(MIN_WIDTH, max);
         self.widths.set(lane, Some(w));
         w
