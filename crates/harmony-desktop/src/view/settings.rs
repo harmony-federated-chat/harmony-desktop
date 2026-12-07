@@ -375,7 +375,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 modes,
                 text("Accent colour").font(BOLD),
                 sw,
-                toggler(app.show_members)
+                toggler(app.lanes.is_open(crate::lanes::Lane::Members))
                     .label("Show the member list in communities")
                     .on_toggle(|_| Msg::ToggleMembers),
             ]

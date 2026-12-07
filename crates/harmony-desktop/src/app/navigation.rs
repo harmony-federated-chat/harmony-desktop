@@ -469,7 +469,7 @@ impl App {
                     chat.toggle_category(&id);
                 }
             }
-            Msg::ToggleMembers => self.show_members = !self.show_members,
+            Msg::ToggleMembers => self.toggle_lane(crate::lanes::Lane::Members),
             Msg::ChannelMenu(target) => {
                 if let Some(chat) = &mut self.chat {
                     chat.toggle_channel_menu(target);

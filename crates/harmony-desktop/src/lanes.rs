@@ -24,15 +24,22 @@ impl Lane {
     /// The width of the lane when expanded.
     pub fn width(self) -> f32 {
         match self {
-            Lane::Threads => 340.0,
-            Lane::Pins => 320.0,
-            Lane::Members => 232.0,
+            Lane::Threads => 320.0,
+            Lane::Pins => 300.0,
+            Lane::Members => 220.0,
         }
     }
 }
 
 /// The width of a collapsed lane.
 pub const STRIP: f32 = 36.0;
+/// What the server rail and the channel list take of the window's width.
+pub const CHROME: f32 = 316.0;
+
+/// The width the lanes and the chat share, in a window `window` wide.
+pub fn room(window: f32) -> f32 {
+    window - CHROME
+}
 /// The chat never gets narrower than this because of lanes.
 pub const MIN_CHAT: f32 = 420.0;
 
@@ -163,6 +170,13 @@ impl Lanes {
             .collect()
     }
 
+    /// A forum shows its posts in the main area, so its thread lane exists only for an open post.
+    pub fn settle(&mut self, forum: bool, thread_open: bool) {
+        if forum && !thread_open {
+            self.close(Lane::Threads);
+        }
+    }
+
     pub fn open_lanes(&self) -> Vec<Lane> {
         self.slots.iter().map(|s| s.lane).collect()
     }
@@ -176,8 +190,13 @@ pub struct Memory {
 }
 
 impl Memory {
-    pub fn remember(&mut self, channel: &ChannelId, lanes: &Lanes) {
+    /// Returns whether anything changed (and so needs saving).
+    pub fn remember(&mut self, channel: &ChannelId, lanes: &Lanes) -> bool {
+        if self.by_channel.get(&channel.0) == Some(lanes) {
+            return false;
+        }
         self.by_channel.insert(channel.0.clone(), lanes.clone());
+        true
     }
 
     /// The lanes to show in `channel`: what was left there, or for a new channel the member list
@@ -283,8 +302,7 @@ mod tests {
     #[test]
     fn the_least_recently_used_lane_collapses_first() {
         let l = lanes(&[Threads, Pins, Members]); // members used last
-        // Chat + threads + pins + members would need 420+340+320+232.
-        let w = 420.0 + 340.0 + 320.0 + 232.0 - 1.0;
+                let w = MIN_CHAT + Threads.width() + Pins.width() + Members.width() - 1.0;
         assert_eq!(
             shown(&l, w),
             vec![(Threads, true), (Pins, false), (Members, false)]
@@ -348,6 +366,22 @@ mod tests {
             shown(&l, w),
             vec![(Threads, true), (Pins, false), (Members, true)]
         );
+    }
+
+    #[test]
+    fn a_forum_has_a_thread_lane_only_for_an_open_post() {
+        let mut l = lanes(&[Threads, Pins]);
+        l.settle(false, false);
+        assert!(l.is_open(Threads));
+        l.settle(true, true);
+        assert!(l.is_open(Threads));
+        l.settle(true, false);
+        assert_eq!(l.open_lanes(), vec![Pins]);
+    }
+
+    #[test]
+    fn the_window_minus_the_rail_and_list_is_the_room() {
+        assert_eq!(room(1000.0), 1000.0 - CHROME);
     }
 
     #[test]

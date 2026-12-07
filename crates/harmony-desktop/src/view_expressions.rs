@@ -20,7 +20,7 @@ use crate::fonts::EMOJI;
 use crate::moderation::ModState;
 use crate::state::Chat;
 use crate::theme;
-use crate::view::{BOLD, El, SERIF, muted};
+use crate::view::{BOLD, El, muted};
 
 fn msg(m: E) -> Msg {
     m.into()
@@ -331,7 +331,7 @@ pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> 
     )
     .padding([5, 10])
     .on_press(msg(E::TogglePins))
-    .style(theme::flat(app.pins_open, 6.0))
+    .style(theme::flat(app.lanes.is_open(crate::lanes::Lane::Pins), 6.0))
     .into()
 }
 
@@ -353,23 +353,12 @@ pub fn pins_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> E
     for p in pins {
         list = list.push(pin_entry(app, chat, p, can));
     }
-    let head = row![
-        text("Pinned messages").size(16).font(SERIF),
-        space::horizontal(),
-        muted(format!("{} of {}", pins.len(), crate::backend::MAX_PINS)).size(12),
-        button(text("x").size(12))
-            .padding([3, 8])
-            .on_press(msg(E::ClosePins))
-            .style(theme::flat(false, 6.0)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    container(column![head, scrollable(list).height(Length::Fill)].spacing(10))
-        .padding(12)
-        .width(320)
-        .height(Length::Fill)
-        .style(theme::bg(theme::t().bg_sidebar))
-        .into()
+    crate::view_lanes::frame(
+        crate::lanes::Lane::Pins,
+        crate::view_lanes::title("Pinned messages"),
+        Some(muted(format!("{} of {}", pins.len(), crate::backend::MAX_PINS)).size(12).into()),
+        scrollable(list).height(Length::Fill).into(),
+    )
 }
 
 fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> {

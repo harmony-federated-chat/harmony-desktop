@@ -95,13 +95,13 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         head = head.push(crate::view_receipts::dm_button(chat, c));
     }
     head = head.push(crate::view_expressions::header_button(app, chat, channel));
-    if !is_dm {
+    if !is_dm && chat.kind_of(channel) != crate::backend::ChannelKind::Forum {
         head = head.push(crate::view_threads::header_button(app, chat, channel));
     }
     if !is_dm {
         head = head.push(
             button(
-                text(if app.show_members {
+                text(if app.lanes.is_open(crate::lanes::Lane::Members) {
                     "Hide members"
                 } else {
                     "Show members"
@@ -110,7 +110,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             )
             .padding([5, 10])
             .on_press(Msg::ToggleMembers)
-            .style(theme::flat(app.show_members, 6.0)),
+            .style(theme::flat(app.lanes.is_open(crate::lanes::Lane::Members), 6.0)),
         );
     }
     let header = container(head)
@@ -157,15 +157,8 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         ]
         .width(Length::Fill)
     ];
-    if app.pins_open {
-        body = body.push(crate::view_expressions::pins_panel(app, chat, channel));
-    } else if chat.threads.open.is_some() || app.thread_ui.list_open {
-        body = body.push(crate::view_threads::panel(app, chat, channel));
-    }
-    if app.show_members && !is_dm {
-        if let Some(g) = chat.current_community() {
-            body = body.push(members(app, chat, g));
-        }
+    for lane in crate::view_lanes::lanes(app, chat, channel, is_dm) {
+        body = body.push(lane);
     }
     column![header, rule::horizontal(1), body.height(Length::Fill)]
         .width(Length::Fill)

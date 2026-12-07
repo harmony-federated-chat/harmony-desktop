@@ -67,6 +67,7 @@ mod view_automation;
 mod view_chanperms;
 mod view_expressions;
 mod view_integrations;
+mod view_lanes;
 mod view_moderation;
 mod view_notif;
 mod view_profile;

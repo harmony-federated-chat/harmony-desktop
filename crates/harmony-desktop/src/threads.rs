@@ -293,8 +293,6 @@ impl Threads {
 /// The panel beside the conversation: the open thread, or the list of the channel's threads.
 #[derive(Debug, Default)]
 pub struct ThreadUi {
-    /// The "Threads" list is shown (when no thread is open).
-    pub list_open: bool,
     /// The list includes archived threads.
     pub show_archived: bool,
     /// What is typed in the thread's composer.
@@ -329,7 +327,6 @@ pub enum ThreadMsg {
     RenameSave,
     RenameCancel,
     Open(ChannelId, ThreadId),
-    Close,
     /// The messages of a thread.
     Loaded(ThreadId, Res<MessagePage>),
     /// Where the others stopped reading it (read receipts).
@@ -355,8 +352,10 @@ pub enum ThreadMsg {
     Picked(Result<crate::picker::Picked, crate::picker::PickError>),
     Uploaded(Res<crate::backend::Attachment>),
     RemoveFile(usize),
-    /// The header's "Threads" button.
+    /// The header's "Threads" button: opens, expands or closes the thread lane.
     ToggleList,
+    /// The "All threads" link of an open thread: back to the list, the lane stays.
+    ShowList,
     ToggleArchived,
     /// Archive (`true`) or unarchive the open thread.
     Archive(bool),
@@ -432,14 +431,6 @@ impl App {
             }
             // Back or forward to a thread: the state is open already, the panel needs its messages.
             T::Reopen(channel, id) => return self.show_thread(channel, id),
-            T::Close => {
-                chat.visit(|chat| {
-                    chat.threads.close();
-                    vec![]
-                });
-                self.thread_ui.edit = None;
-                self.thread_ui.rename = None;
-            }
             T::EditDraft(s) => {
                 if let Some((_, text)) = &mut self.thread_ui.edit {
                     *text = s;
@@ -578,18 +569,25 @@ impl App {
                 Err(e) => self.toast(e.0),
             },
             T::ToggleList => {
-                let had_open = chat.threads.open.is_some();
+                self.toggle_lane(crate::lanes::Lane::Threads);
+                let listing = self.lanes.is_open(crate::lanes::Lane::Threads);
+                if listing
+                    && let Some(c) = self
+                        .chat
+                        .as_ref()
+                        .and_then(|c| c.current_channel().cloned())
+                {
+                    return self.run_effects(vec![Effect::LoadThreads(c)]);
+                }
+            }
+            T::ShowList => {
                 chat.visit(|chat| {
                     chat.threads.close();
                     vec![]
                 });
-                self.thread_ui.list_open = had_open || !self.thread_ui.list_open;
-                if self.thread_ui.list_open {
-                    self.pins_open = false;
-                    if let Some(c) = chat.current_channel().cloned() {
-                        return self.run_effects(vec![Effect::LoadThreads(c)]);
-                    }
-                }
+                self.thread_ui.edit = None;
+                self.thread_ui.rename = None;
+                self.lanes.open(crate::lanes::Lane::Threads);
             }
             T::ToggleArchived => self.thread_ui.show_archived = !self.thread_ui.show_archived,
             T::Archive(on) => {
@@ -639,8 +637,7 @@ impl App {
         self.thread_ui.draft = iced::widget::text_editor::Content::new();
         self.thread_ui.mention = None;
         self.thread_ui.edit = None;
-        self.thread_ui.list_open = false;
-        self.pins_open = false;
+        self.lanes.open(crate::lanes::Lane::Threads);
         let (tid, pid) = (id.clone(), id.clone());
         let (pchannel, pthread) = (channel.clone(), id.clone());
         Task::batch([
