@@ -57,9 +57,11 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
     let form = container(
         column![
             muted("Channel"),
-            iced::widget::scrollable(picker).direction(iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::default()
-            )),
+            iced::widget::scrollable(picker).direction(
+                iced::widget::scrollable::Direction::Horizontal(
+                    iced::widget::scrollable::Scrollbar::default()
+                )
+            ),
             text_input("Name, like Deploys", &t.name)
                 .on_input(|s| msg(H::Name(s)))
                 .on_submit(msg(H::Create))
@@ -70,10 +72,17 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
                 .on_submit(msg(H::Create))
                 .padding(8)
                 .style(theme::input(accent)),
-            button(text(if t.busy { "Making..." } else { "Create webhook" }).size(13))
-                .padding([6, 16])
-                .on_press_maybe((!t.busy).then(|| msg(H::Create)))
-                .style(theme::primary(accent)),
+            button(
+                text(if t.busy {
+                    "Making..."
+                } else {
+                    "Create webhook"
+                })
+                .size(13)
+            )
+            .padding([6, 16])
+            .on_press_maybe((!t.busy).then(|| msg(H::Create)))
+            .style(theme::primary(accent)),
         ]
         .spacing(8),
     )
@@ -94,7 +103,9 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
                         .color(theme::t().warning),
                     muted("This is the only time the link is shown. Copy it now."),
                     row![
-                        text_input("", &made.url).padding(8).style(theme::input(accent)),
+                        text_input("", &made.url)
+                            .padding(8)
+                            .style(theme::input(accent)),
                         button_small("Copy", Some(msg(H::Copy))),
                         button_small("Done", Some(msg(H::Hide))),
                     ]
@@ -119,10 +130,7 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         list = list.push(muted("No webhooks yet."));
     }
     for h in hooks {
-        let pic = h
-            .avatar_url
-            .as_deref()
-            .and_then(|u| app.images.get(u));
+        let pic = h.avatar_url.as_deref().and_then(|u| app.images.get(u));
         let place = channels
             .iter()
             .find(|c| c.id == h.channel)
@@ -167,7 +175,12 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
                     Some(msg(H::AskDelete(h.id.clone()))),
                 ));
         }
-        list = list.push(container(line).padding(10).width(Length::Fill).style(theme::chip));
+        list = list.push(
+            container(line)
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::chip),
+        );
     }
     out.push(list).into()
 }

@@ -1719,11 +1719,17 @@ impl Backend for MockBackend {
                 name,
                 avatar_url,
             };
-            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
                 d.integrations.upsert_webhook(hook.clone());
             }
             Ok(crate::backend::CreatedWebhookInfo {
-                url: format!("https://harmony.example/webhooks/{id}/Zk3v0Qm1Rr8tYh2LwXc9uPaJd4NfBs6e"),
+                url: format!(
+                    "https://harmony.example/webhooks/{id}/Zk3v0Qm1Rr8tYh2LwXc9uPaJd4NfBs6e"
+                ),
                 webhook: hook,
             })
         })
@@ -1753,7 +1759,11 @@ impl Backend for MockBackend {
     fn delete_webhook(&self, community: CommunityId, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             let mut s = self.lock();
-            if let Some(d) = s.communities.iter_mut().find(|d| d.community.id == community) {
+            if let Some(d) = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+            {
                 d.integrations.remove_webhook(&id);
             }
             Ok(())
@@ -2701,6 +2711,7 @@ fn seed(now: Millis) -> State {
                 ("farid", "member"),
                 ("grace", "member"),
                 ("ines", "member"),
+                ("robot", "member"),
             ],
             cats: &[
                 (
@@ -3262,7 +3273,11 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
         webhook: None,
         command: None,
     };
-    let mut hook = mk(0, "webhook:wh-deploys", "Deploy #412 finished: all checks green.");
+    let mut hook = mk(
+        0,
+        "webhook:wh-deploys",
+        "Deploy #412 finished: all checks green.",
+    );
     hook.webhook = Some(WebhookSource {
         id: "wh-deploys".into(),
         name: "Deploys".into(),
@@ -3275,7 +3290,10 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
     };
     let mut roll = mk(1, "u-ada", &used.text());
     roll.command = Some(used);
-    s.messages.entry(ch.clone()).or_default().extend([hook, roll]);
+    s.messages
+        .entry(ch.clone())
+        .or_default()
+        .extend([hook, roll]);
 }
 
 /// Custom emoji, a sticker, emoji-only messages and two pins for the first community.

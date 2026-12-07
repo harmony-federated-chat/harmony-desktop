@@ -2498,11 +2498,7 @@ async fn a_webhook_post_reaches_the_desktop_state_as_a_labelled_message() {
     alice_chat.set_detail(detail);
     let mut bob_chat = Chat::new(b_me);
     bob_chat.set_communities(bob.backend.list_communities().await.unwrap());
-    let seen = bob
-        .backend
-        .community_detail(club.id.clone())
-        .await
-        .unwrap();
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
     assert!(!seen.perms.manage_webhooks);
     assert!(seen.integrations.webhooks.is_empty());
     bob_chat.set_detail(seen);

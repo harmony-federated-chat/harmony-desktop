@@ -549,12 +549,12 @@ pub(super) fn message<'a>(
             )
         };
         container(picture)
-        .width(gutter)
-        .padding(Padding {
-            left: 16.0,
-            ..Padding::ZERO
-        })
-        .into()
+            .width(gutter)
+            .padding(Padding {
+                left: 16.0,
+                ..Padding::ZERO
+            })
+            .into()
     } else {
         let t: El<'a> = if hovered {
             text(format_time(m.timestamp, app.tz_offset_min))

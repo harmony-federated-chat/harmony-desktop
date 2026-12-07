@@ -180,7 +180,9 @@ impl App {
             H::Avatar(a) => t.avatar = a,
             H::Create => {
                 let channel = t.channel.clone().or_else(|| {
-                    self.chat.as_ref().and_then(|c| first_text_channel(c.detail(&community)?))
+                    self.chat
+                        .as_ref()
+                        .and_then(|c| first_text_channel(c.detail(&community)?))
                 });
                 let (Some(channel), false) = (channel, t.busy) else {
                     t.notice = Some("Choose a channel.".to_owned());
@@ -197,9 +199,9 @@ impl App {
                 t.notice = None;
                 return self.call(
                     move |b| {
-                        Box::pin(async move {
-                            b.create_webhook(community, channel, name, avatar).await
-                        })
+                        Box::pin(
+                            async move { b.create_webhook(community, channel, name, avatar).await },
+                        )
                     },
                     |r| H::Created(r).into(),
                 );
@@ -302,7 +304,7 @@ pub fn text_channels(d: &crate::backend::CommunityDetail) -> Vec<&crate::backend
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{CommandOptionInfo, ChannelId, CommunityId};
+    use crate::backend::{ChannelId, CommandOptionInfo, CommunityId};
 
     fn opt(name: &str, kind: CommandOptionKind) -> CommandOptionInfo {
         CommandOptionInfo {
@@ -349,7 +351,10 @@ mod tests {
             cmd("b", "help", vec![]),
         ];
         let names = |q: &str, n| -> Vec<String> {
-            filter_commands(&all, q, n).into_iter().map(|c| c.name).collect()
+            filter_commands(&all, q, n)
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
         };
         assert_eq!(names("ro", 8), ["roll", "reroll"]);
         assert_eq!(names("", 2), ["reroll", "roll"]);
@@ -375,7 +380,10 @@ mod tests {
             u.options,
             [
                 ("sides".to_owned(), CommandValue::Number(6.0)),
-                ("note".to_owned(), CommandValue::Text("for the dragon".into())),
+                (
+                    "note".to_owned(),
+                    CommandValue::Text("for the dragon".into())
+                ),
             ]
         );
         assert_eq!(u.text(), "/roll sides:6 note:for the dragon");
@@ -384,7 +392,11 @@ mod tests {
 
     #[test]
     fn unknown_or_malformed_commands_are_normal_text() {
-        let all = vec![cmd("bot", "roll", vec![opt("sides", CommandOptionKind::Number)])];
+        let all = vec![cmd(
+            "bot",
+            "roll",
+            vec![opt("sides", CommandOptionKind::Number)],
+        )];
         assert!(parse_command(&all, "/nope").is_none());
         assert!(parse_command(&all, "roll").is_none());
         assert!(parse_command(&all, "/roll sides:many").is_none());
@@ -417,7 +429,10 @@ mod tests {
         i.remove_webhook("w2");
         assert_eq!(i.webhooks.len(), 1);
 
-        i.set_bot_commands(&UserId::new("a"), vec![cmd("a", "x", vec![]), cmd("a", "y", vec![])]);
+        i.set_bot_commands(
+            &UserId::new("a"),
+            vec![cmd("a", "x", vec![]), cmd("a", "y", vec![])],
+        );
         i.set_bot_commands(&UserId::new("b"), vec![cmd("b", "z", vec![])]);
         i.set_bot_commands(&UserId::new("a"), vec![cmd("a", "w", vec![])]);
         let names: Vec<_> = i.commands.iter().map(|c| c.name.as_str()).collect();

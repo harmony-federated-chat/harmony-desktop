@@ -168,9 +168,9 @@ impl App {
                         .perform(text_editor::Action::Select(text_editor::Motion::Left));
                 }
                 self.composer
-                    .perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(
-                        picked,
-                    ))));
+                    .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                        Arc::new(picked),
+                    )));
                 return operation::focus("composer");
             }
             Msg::Composer(action) => {

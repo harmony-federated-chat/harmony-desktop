@@ -2385,7 +2385,10 @@ fn command_events_keep_the_commands_of_the_community_live() {
         T0,
     );
     let names = |c: &Chat, q: &str| -> Vec<String> {
-        c.command_candidates(q).into_iter().map(|x| x.name).collect()
+        c.command_candidates(q)
+            .into_iter()
+            .map(|x| x.name)
+            .collect()
     };
     assert_eq!(names(&c, "ro"), ["roll"]);
     // Another community is not affected.
@@ -2422,10 +2425,28 @@ fn webhook_events_update_the_list() {
     };
     c.on_event(Event::WebhookUpdated(hook("CI")), T0);
     c.on_event(Event::WebhookUpdated(hook("Builds")), T0);
-    assert_eq!(c.detail(&"g1".into()).unwrap().integrations.webhooks.len(), 1);
-    assert_eq!(c.detail(&"g1".into()).unwrap().integrations.webhooks[0].name, "Builds");
-    c.on_event(Event::WebhookDeleted { community: "g1".into(), id: "w1".into() }, T0);
-    assert!(c.detail(&"g1".into()).unwrap().integrations.webhooks.is_empty());
+    assert_eq!(
+        c.detail(&"g1".into()).unwrap().integrations.webhooks.len(),
+        1
+    );
+    assert_eq!(
+        c.detail(&"g1".into()).unwrap().integrations.webhooks[0].name,
+        "Builds"
+    );
+    c.on_event(
+        Event::WebhookDeleted {
+            community: "g1".into(),
+            id: "w1".into(),
+        },
+        T0,
+    );
+    assert!(
+        c.detail(&"g1".into())
+            .unwrap()
+            .integrations
+            .webhooks
+            .is_empty()
+    );
 }
 
 #[test]
@@ -2444,7 +2465,12 @@ fn a_command_is_sent_as_a_command_and_unknown_text_as_text() {
     let cmd = out.command.expect("a command");
     assert_eq!((cmd.bot, cmd.name.as_str()), (uid("ada"), "roll"));
     assert_eq!(out.content, "/roll sides:6");
-    let shown = c.timeline(&"c1".into()).unwrap().get(&out.client_id).unwrap().clone();
+    let shown = c
+        .timeline(&"c1".into())
+        .unwrap()
+        .get(&out.client_id)
+        .unwrap()
+        .clone();
     assert!(shown.command.is_some());
     let plain = c.send("/unknown thing", None, vec![], T0).unwrap();
     assert!(plain.command.is_none());
@@ -2455,7 +2481,11 @@ fn a_command_is_sent_as_a_command_and_unknown_text_as_text() {
 fn a_webhook_has_a_name_but_no_profile() {
     let c = chat();
     let mut m = msg("m1", "webhook:w1", T0);
-    m.webhook = Some(WebhookSource { id: "w1".into(), name: "CI".into(), avatar_url: None });
+    m.webhook = Some(WebhookSource {
+        id: "w1".into(),
+        name: "CI".into(),
+        avatar_url: None,
+    });
     assert_eq!(c.author_name(&m), "CI");
     assert_eq!(c.user_name(&uid("webhook:w1")), "Webhook");
     m.webhook = None;
