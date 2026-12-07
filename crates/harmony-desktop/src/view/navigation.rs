@@ -185,7 +185,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 detail,
                 ch,
                 None,
-                MenuTarget::Pinned(ch.id.clone()),
+                &MenuTarget::Pinned(ch.id.clone()),
             ));
         }
     }
@@ -242,7 +242,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 detail,
                 ch,
                 Some(cat),
-                MenuTarget::Channel(ch.id.clone()),
+                &MenuTarget::Channel(ch.id.clone()),
             ));
         }
     }
@@ -355,8 +355,8 @@ fn channel_entry<'a>(
     g: &CommunityId,
     detail: &'a crate::backend::CommunityDetail,
     ch: &'a crate::backend::Channel,
-    cat: Option<&'a crate::backend::Category>,
-    target: MenuTarget,
+    category: Option<&'a crate::backend::Category>,
+    target: &MenuTarget,
 ) -> El<'a> {
     let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
     let strong = ch.unread > 0 || selected;
@@ -400,9 +400,9 @@ fn channel_entry<'a>(
     )
     .on_right_press(Msg::ChannelMenu(target.clone()));
     let mut col = Column::new().push(line);
-    if chat.channel_menu.as_ref() == Some(&target) {
+    if chat.channel_menu.as_ref() == Some(target) {
         let is_pinned = chat.pinned_channels(g).iter().any(|c| c.id == ch.id);
-        col = col.push(channel_menu(g, detail, cat, ch, &target, is_pinned));
+        col = col.push(channel_menu(g, detail, category, ch, target, is_pinned));
     }
     col.into()
 }
@@ -410,7 +410,7 @@ fn channel_entry<'a>(
 fn channel_menu<'a>(
     g: &CommunityId,
     detail: &'a crate::backend::CommunityDetail,
-    cat: Option<&'a crate::backend::Category>,
+    category: Option<&'a crate::backend::Category>,
     ch: &'a crate::backend::Channel,
     menu: &MenuTarget,
     is_pinned: bool,
@@ -437,8 +437,8 @@ fn channel_menu<'a>(
         } else {
             menu_item("Pin to top", Msg::PinChannel(g.clone(), ch.id.clone()))
         });
-        if let (true, Some(cat)) = (detail.perms.manage_channels, cat) {
-            items.extend(manage_items(g, detail, cat, ch));
+        if let (true, Some(category)) = (detail.perms.manage_channels, category) {
+            items.extend(manage_items(g, detail, category, ch));
         }
     }
     menu_card(items)

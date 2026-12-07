@@ -1526,7 +1526,11 @@ impl Backend for RealBackend {
         community: CommunityId,
         channels: Vec<ChannelId>,
     ) -> Fut<'_, ()> {
-        Box::pin(async move { self.live()?.save_pinned_channels(&community, &channels).await })
+        Box::pin(async move {
+            self.live()?
+                .save_pinned_channels(&community, &channels)
+                .await
+        })
     }
 
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {

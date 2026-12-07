@@ -210,14 +210,15 @@ impl App {
                     // Back online: pictures that failed may load now, and other devices may
                     // have rearranged the rail meanwhile.
                     self.images.retry_failed();
-                    extra = self.call(
-                        |b| Box::pin(async move { b.load_rail().await }),
-                        Msg::RailLoaded,
-                    )
-                    .chain(self.call(
-                        |b| Box::pin(async move { b.load_pinned_channels().await }),
-                        Msg::PinnedChannelsLoaded,
-                    ));
+                    extra = self
+                        .call(
+                            |b| Box::pin(async move { b.load_rail().await }),
+                            Msg::RailLoaded,
+                        )
+                        .chain(self.call(
+                            |b| Box::pin(async move { b.load_pinned_channels().await }),
+                            Msg::PinnedChannelsLoaded,
+                        ));
                 }
                 if let Event::CommunityChanged(c) = &ev
                     && self.moderation.as_ref().is_some_and(|m| {

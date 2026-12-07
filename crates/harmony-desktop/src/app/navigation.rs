@@ -236,7 +236,11 @@ impl App {
                             for id in ids.iter().rev().take(2).rev() {
                                 chat.pin_channel(&g, id);
                             }
-                            chat.channel_menu = ids.iter().rev().nth(1).map(|id| MenuTarget::Pinned(id.clone()));
+                            chat.channel_menu = ids
+                                .iter()
+                                .rev()
+                                .nth(1)
+                                .map(|id| MenuTarget::Pinned(id.clone()));
                         }
                     }
                     Ok("community-delete") => {
@@ -390,11 +394,8 @@ impl App {
                     chat.set_pinned_channels(pins);
                 }
             }
-            Msg::PinnedChannelsLoaded(Err(_)) => {}
-            Msg::PinnedChannelsSaved(result) => {
-                if let Err(e) = result {
-                    self.toast(format!("Could not save the pinned channels: {e}"));
-                }
+            Msg::PinnedChannelsSaved(Err(e)) => {
+                self.toast(format!("Could not save the pinned channels: {e}"));
             }
             Msg::ChannelMoveTo(g, channel, category) => {
                 let Some(chat) = &mut self.chat else {

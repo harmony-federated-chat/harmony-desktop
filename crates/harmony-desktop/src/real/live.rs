@@ -391,26 +391,29 @@ impl Live {
     }
 
     /// Stores the pinned channels of a community on its space in the list.
-    pub async fn save_pinned_channels(&self, community: &CommunityId, channels: &[ChannelId]) -> Result<()> {
+    pub async fn save_pinned_channels(
+        &self,
+        community: &CommunityId,
+        channels: &[ChannelId],
+    ) -> Result<()> {
         let current = call(self.client.list_spaces().await)?;
-        let mut space = match current
+        let mut space = if let Some(s) = current
             .iter()
             .find(|s| s.kind == "community" && s.id == community.0)
         {
-            Some(s) => s.clone(),
-            None => {
-                let host = self
-                    .view(&community.0)
-                    .map(|v| v.community.host)
-                    .filter(|h| !h.is_empty())
-                    .unwrap_or_else(|| self.domain.clone());
-                sdk::Space {
-                    key: format!("{host}/{community}"),
-                    host,
-                    kind: "community".to_owned(),
-                    id: community.0.clone(),
-                    ..sdk::Space::default()
-                }
+            s.clone()
+        } else {
+            let host = self
+                .view(&community.0)
+                .map(|v| v.community.host)
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| self.domain.clone());
+            sdk::Space {
+                key: format!("{host}/{community}"),
+                host,
+                kind: "community".to_owned(),
+                id: community.0.clone(),
+                ..sdk::Space::default()
             }
         };
         space.pinned = channels.iter().map(|c| c.0.clone()).collect();

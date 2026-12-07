@@ -962,20 +962,32 @@ async fn pinned_channels_reach_the_users_other_devices() {
         .await;
     assert_eq!(live[&club.id], pins);
     // A device that signs in later loads them, and a new rail arrangement does not lose them.
-    assert_eq!(desk.backend.load_pinned_channels().await.unwrap()[&club.id], pins);
+    assert_eq!(
+        desk.backend.load_pinned_channels().await.unwrap()[&club.id],
+        pins
+    );
     phone
         .backend
         .save_rail(vec![RailEntry::Community(club.id.clone())])
         .await
         .unwrap();
-    assert_eq!(desk.backend.load_pinned_channels().await.unwrap()[&club.id], pins);
+    assert_eq!(
+        desk.backend.load_pinned_channels().await.unwrap()[&club.id],
+        pins
+    );
     // Unpinning everything leaves nothing behind.
     phone
         .backend
         .save_pinned_channels(club.id.clone(), vec![])
         .await
         .unwrap();
-    assert!(desk.backend.load_pinned_channels().await.unwrap().is_empty());
+    assert!(
+        desk.backend
+            .load_pinned_channels()
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

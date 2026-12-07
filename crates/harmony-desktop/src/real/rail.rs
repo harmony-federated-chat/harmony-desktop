@@ -110,7 +110,7 @@ pub fn pins(spaces: &[sdk::Space]) -> HashMap<CommunityId, Vec<ChannelId>> {
         .iter()
         .filter(|s| s.kind == "community" && !s.pinned.is_empty())
         .map(|s| {
-            let ids = s.pinned.iter().map(|c| ChannelId::new(c)).collect();
+            let ids = s.pinned.iter().map(ChannelId::new).collect();
             (CommunityId::new(&s.id), ids)
         })
         .collect()
