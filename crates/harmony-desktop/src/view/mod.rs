@@ -32,7 +32,9 @@ mod rail;
 pub(crate) mod settings;
 pub(crate) mod timeline;
 
-use attachments::*;
+pub(crate) use attachments::message_files;
+pub(crate) use composer::{mention_list, thread_editor};
+
 use composer::*;
 use dialog::*;
 use login::*;
@@ -300,7 +302,7 @@ fn pill<'a>(n: u32) -> El<'a> {
     .into()
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let b = bytes as f64;
     if b < 1024.0 {

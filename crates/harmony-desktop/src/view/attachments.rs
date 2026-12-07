@@ -13,6 +13,27 @@ use crate::theme::{self};
 
 use super::*;
 
+/// The pictures and file chips under a message, in channels and threads alike.
+pub(crate) fn message_files<'a>(
+    app: &'a App,
+    list: &'a [Attachment],
+    accent: Color,
+) -> Option<El<'a>> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut items = iced::widget::Column::new().spacing(6);
+    let mut chips = iced::widget::Row::new().spacing(6);
+    for a in list {
+        if crate::files::is_image(&a.mime) && !a.id.is_empty() {
+            items = items.push(image_attachment(app, a));
+        } else {
+            chips = chips.push(file_chip(app, a, accent));
+        }
+    }
+    Some(column![items, chips.wrap()].into())
+}
+
 /// A picture in the timeline: a thumbnail that opens full size.
 pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
     match app.files.preview(&a.id) {

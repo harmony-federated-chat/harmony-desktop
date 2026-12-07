@@ -202,6 +202,12 @@ impl App {
                         if !forum {
                             // The second message shows its reactions and the hover toolbar.
                             self.hovered = Some(crate::backend::MessageId::new("th-1-m2"));
+                            self.thread_ui.attachments = vec![crate::backend::Attachment {
+                                id: String::new(),
+                                name: "agenda.pdf".into(),
+                                size: 48_213,
+                                mime: "application/pdf".into(),
+                            }];
                             hook = Task::batch([
                                 hook,
                                 self.update_thread(crate::threads::ThreadMsg::Open(

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, Reaction,
-    ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
+    Attachment, BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis,
+    OutgoingMessage, Reaction, ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -37,6 +37,7 @@ struct Inner {
     threads: Vec<ThreadInfo>,
     messages: HashMap<ThreadId, Vec<Message>>,
     next: u64,
+    outbox: Vec<OutgoingMessage>,
 }
 
 pub struct MockThreads {
@@ -78,6 +79,7 @@ impl MockThreads {
             threads: vec![],
             messages: HashMap::new(),
             next: 1,
+            outbox: vec![],
         };
         let general = ChannelId::new(GENERAL);
         let forum = ChannelId::new(FORUM);
@@ -178,6 +180,12 @@ impl MockThreads {
             // The demo thread shows reactions under its messages.
             if id == "th-1" {
                 if let Some(m) = msgs.get_mut(1) {
+                    m.attachments = vec![Attachment {
+                        id: "th-1-img1".into(),
+                        name: "plan.png".into(),
+                        size: 64_000,
+                        mime: "image/png".into(),
+                    }];
                     m.reactions = vec![
                         Reaction {
                             emoji: "\u{1F44D}".into(),
@@ -311,7 +319,14 @@ impl MockThreads {
         out
     }
 
-    pub fn send(&self, thread: &ThreadId, text: &str) -> Res<Message> {
+    /// What the host was sent into threads, oldest first (for tests).
+    #[cfg(test)]
+    pub fn outbox(&self) -> Vec<OutgoingMessage> {
+        self.lock().outbox.clone()
+    }
+
+    pub fn send(&self, thread: &ThreadId, out: OutgoingMessage) -> Res<Message> {
+        let text = out.content.as_str();
         let mut s = self.lock();
         let me = s.me.0.clone();
         let now = now_ms();
@@ -324,7 +339,7 @@ impl MockThreads {
         if t.locked {
             return Err(BackendError("This thread is locked.".into()));
         }
-        let m = message(
+        let mut m = message(
             &format!("{}-s{n}", thread.0),
             thread,
             &t.channel,
@@ -332,6 +347,8 @@ impl MockThreads {
             text,
             now,
         );
+        m.attachments.clone_from(&out.attachments);
+        m.command.clone_from(&out.command);
         t.archived = false;
         t.last_activity = now;
         t.last_message = Some(m.id.clone());
@@ -341,6 +358,7 @@ impl MockThreads {
             .entry(thread.clone())
             .or_default()
             .push(m.clone());
+        s.outbox.push(out);
         Ok(m)
     }
 

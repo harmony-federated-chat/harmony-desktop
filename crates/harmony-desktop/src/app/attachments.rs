@@ -35,6 +35,24 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// The same for the open thread's composer, which keeps its own pending files.
+    pub(crate) fn attach_thread_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            let ui = &mut self.thread_ui;
+            if let Err(e) = files::may_attach(ui.attachments.len(), ui.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            self.thread_ui.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                |r| crate::threads::ThreadMsg::Uploaded(r).into(),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
         Task::batch(effects.into_iter().map(|fx| match fx {
@@ -121,14 +139,19 @@ impl App {
     }
 
     /// Starts fetching the images in the open channel that have no preview yet.
-    pub(super) fn fetch_previews(&mut self) -> Task<Msg> {
+    pub(crate) fn fetch_previews(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
             return Task::none();
         };
         let Some(tl) = chat.current_channel().and_then(|c| chat.timeline(c)) else {
             return Task::none();
         };
-        let wanted = self.files.start_previews(&tl.messages);
+        // The open thread's messages count too.
+        let mut messages = tl.messages.clone();
+        if let Some(open) = &chat.threads.open {
+            messages.extend(open.messages.iter().cloned());
+        }
+        let wanted = self.files.start_previews(&messages);
         Task::batch(wanted.into_iter().map(|a| self.fetch_image(a)))
     }
 
@@ -280,6 +303,11 @@ impl App {
                     );
                 }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    let in_thread = self.thread_ui.hover
+                        && self.chat.as_ref().is_some_and(|c| c.threads.open.is_some());
+                    if in_thread {
+                        return self.attach_thread_paths(vec![path]);
+                    }
                     return self.attach_paths(vec![path]);
                 }
             }

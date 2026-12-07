@@ -6,7 +6,10 @@
 
 use std::sync::Arc;
 
-use iced::widget::text_editor::{Action, Content, Edit, Motion};
+use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Motion};
+
+use crate::app::{MentionPopup, Msg};
+use crate::state::Chat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fmt {
@@ -55,6 +58,81 @@ pub fn apply(content: &mut Content, fmt: Fmt) {
     for _ in 0..inner.chars().count() {
         content.perform(Action::Select(Motion::Left));
     }
+}
+
+/// The messages a composer's keys send; the channel and the thread composer each have their own.
+pub struct Keys {
+    pub submit: Msg,
+    pub pick: fn(usize) -> Msg,
+    pub format: fn(Fmt) -> Msg,
+    pub cancel: Msg,
+}
+
+/// The key bindings of a composer: Enter sends and Shift+Enter breaks the line; with mention
+/// suggestions open (`popup` is the selected row) Enter and Tab pick one.
+pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Binding<Msg>> {
+    use iced::keyboard::{Key, key::Named};
+    match kp.key.as_ref() {
+        Key::Named(Named::Enter | Named::Tab) if popup.is_some() => {
+            Some(Binding::Custom((keys.pick)(popup.unwrap_or(0))))
+        }
+        Key::Named(Named::ArrowUp | Named::ArrowDown) if popup.is_some() => {
+            Some(Binding::Sequence(vec![]))
+        }
+        Key::Character(c) if kp.modifiers.command() => match Fmt::from_key(c) {
+            Some(f) => Some(Binding::Custom((keys.format)(f))),
+            None => Binding::from_key_press(kp),
+        },
+        Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
+        Key::Named(Named::Enter) => Some(Binding::Custom(keys.submit.clone())),
+        Key::Named(Named::Escape) => Some(Binding::Custom(keys.cancel.clone())),
+        _ => Binding::from_key_press(kp),
+    }
+}
+
+/// The suggestions for the `@name` or `/command` before the cursor of a composer.
+pub fn mention_popup(chat: &Chat, content: &Content) -> Option<MentionPopup> {
+    let pos = content.cursor().position;
+    let line = content.line(pos.line)?;
+    let before = line.text.get(..pos.column.min(line.text.len()))?;
+    if pos.line == 0
+        && let Some(query) = crate::integrations::command_query(before)
+    {
+        let commands = chat.command_candidates(query);
+        if !commands.is_empty() {
+            return Some(MentionPopup {
+                query: query.to_owned(),
+                candidates: Vec::new(),
+                commands,
+                selected: 0,
+            });
+        }
+    }
+    let (_, query) = crate::richtext::mention_query(before)?;
+    let candidates = chat.mention_candidates(query);
+    (!candidates.is_empty()).then(|| MentionPopup {
+        query: query.to_owned(),
+        candidates,
+        commands: Vec::new(),
+        selected: 0,
+    })
+}
+
+/// Replaces the typed `@query` (or `/query`) with suggestion `i`. False if there is none.
+pub fn complete_mention(content: &mut Content, pop: &MentionPopup, i: usize) -> bool {
+    let picked = if pop.commands.is_empty() {
+        pop.candidates.get(i).map(|c| format!("@{} ", c.name))
+    } else {
+        pop.commands.get(i).map(|c| format!("/{} ", c.name))
+    };
+    let Some(picked) = picked else {
+        return false;
+    };
+    for _ in 0..=pop.query.chars().count() {
+        content.perform(Action::Select(Motion::Left));
+    }
+    content.perform(Action::Edit(Edit::Paste(Arc::new(picked))));
+    true
 }
 
 #[cfg(test)]

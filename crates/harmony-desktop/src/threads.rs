@@ -298,11 +298,19 @@ pub struct ThreadUi {
     /// The list includes archived threads.
     pub show_archived: bool,
     /// What is typed in the thread's composer.
-    pub draft: String,
+    pub draft: iced::widget::text_editor::Content,
+    /// The `@name` or `/command` suggestions of the thread composer.
+    pub mention: Option<crate::app::MentionPopup>,
     /// The message being edited in the panel, with the text so far.
     pub edit: Option<(MessageId, String)>,
     /// The new name being typed for the open thread.
     pub rename: Option<String>,
+    /// Files picked or dropped for the next thread message (the channel's are `App::attachments`).
+    pub attachments: Vec<crate::backend::Attachment>,
+    /// Files still being read for the thread composer.
+    pub uploading: usize,
+    /// The pointer is over the panel, so a dropped file belongs to the thread.
+    pub hover: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -326,13 +334,27 @@ pub enum ThreadMsg {
     Loaded(ThreadId, Res<MessagePage>),
     /// Where the others stopped reading it (read receipts).
     Positions(ThreadId, Res<Vec<crate::backend::ReadReceipt>>),
-    Draft(String),
+    /// An edit or cursor move in the thread composer.
+    Compose(iced::widget::text_editor::Action),
+    /// A formatting shortcut of the thread composer.
+    Format(crate::compose_keys::Fmt),
+    /// A row of the thread composer's suggestions.
+    MentionPick(usize),
+    /// Escape in the thread composer: closes the suggestions.
+    Cancel,
     /// The text of the message being edited in the panel.
     EditDraft(String),
     EditSave,
     EditCancel,
     Send,
     Sent(Res<Message>),
+    /// The pointer entered or left the panel.
+    Hover(bool),
+    /// The paperclip in the thread composer.
+    Pick,
+    Picked(Result<crate::picker::Picked, crate::picker::PickError>),
+    Uploaded(Res<crate::backend::Attachment>),
+    RemoveFile(usize),
     /// The header's "Threads" button.
     ToggleList,
     ToggleArchived,
@@ -449,7 +471,7 @@ impl App {
             T::Loaded(id, result) => match result {
                 Ok(page) => {
                     let mark = chat.threads.on_page(&id, page);
-                    return self.run_effects(
+                    let read = self.run_effects(
                         mark.into_iter()
                             .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
                                 channel,
@@ -458,32 +480,91 @@ impl App {
                             })
                             .collect(),
                     );
+                    return Task::batch([read, self.fetch_previews()]);
                 }
                 Err(e) => self.toast(e.0),
             },
-            T::Draft(text) => self.thread_ui.draft = text,
+            T::Compose(action) => {
+                self.thread_ui.draft.perform(action);
+                self.thread_ui.mention =
+                    crate::compose_keys::mention_popup(chat, &self.thread_ui.draft);
+            }
+            T::Format(f) => crate::compose_keys::apply(&mut self.thread_ui.draft, f),
+            T::MentionPick(i) => {
+                let Some(pop) = self.thread_ui.mention.take() else {
+                    return Task::none();
+                };
+                if crate::compose_keys::complete_mention(&mut self.thread_ui.draft, &pop, i) {
+                    return iced::widget::operation::focus("thread-composer");
+                }
+            }
+            T::Cancel => {
+                if self.thread_ui.mention.take().is_none() {
+                    self.emoji_picker = None;
+                }
+            }
             T::Send => {
-                let text = self.thread_ui.draft.trim().to_owned();
                 let Some(open) = &chat.threads.open else {
                     return Task::none();
                 };
-                if text.is_empty() {
+                if self.thread_ui.uploading > 0 {
                     return Task::none();
                 }
-                let (channel, id) = (open.channel.clone(), open.id.clone());
-                self.thread_ui.draft.clear();
+                // Mentions, hints and a command are resolved as for a channel message.
+                let Some(out) = chat.thread_message(
+                    &open.channel,
+                    &self.thread_ui.draft.text(),
+                    self.thread_ui.attachments.clone(),
+                ) else {
+                    return Task::none();
+                };
+                let id = open.id.clone();
+                self.thread_ui.draft = iced::widget::text_editor::Content::new();
+                self.thread_ui.mention = None;
+                self.thread_ui.attachments.clear();
                 return self.call(
-                    move |b| {
-                        Box::pin(async move { b.send_thread_message(channel, id, text).await })
-                    },
+                    move |b| Box::pin(async move { b.send_thread_message(id, out).await }),
                     |r| T::Sent(r).into(),
                 );
+            }
+            T::Hover(on) => self.thread_ui.hover = on,
+            T::Pick => {
+                let picker = std::sync::Arc::clone(&self.picker);
+                let (attached, uploading) =
+                    (self.thread_ui.attachments.len(), self.thread_ui.uploading);
+                return Task::perform(
+                    async move {
+                        crate::picker::choose_attachments(&*picker, attached, uploading).await
+                    },
+                    |r| T::Picked(r).into(),
+                );
+            }
+            T::Picked(result) => match result {
+                Ok(picked) => {
+                    for problem in picked.problems {
+                        self.toast(problem);
+                    }
+                    return self.attach_thread_paths(picked.accepted);
+                }
+                Err(e) => self.toast(e.to_string()),
+            },
+            T::Uploaded(r) => {
+                self.thread_ui.uploading = self.thread_ui.uploading.saturating_sub(1);
+                match r {
+                    Ok(a) => self.thread_ui.attachments.push(a),
+                    Err(e) => self.toast(format!("Upload failed: {e}")),
+                }
+            }
+            T::RemoveFile(i) => {
+                if i < self.thread_ui.attachments.len() {
+                    self.thread_ui.attachments.remove(i);
+                }
             }
             T::Sent(result) => match result {
                 Ok(m) => {
                     let me = chat.me.id.clone();
                     let mark = chat.threads.on_message(m, &me);
-                    return self.run_effects(
+                    let read = self.run_effects(
                         mark.into_iter()
                             .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
                                 channel,
@@ -492,6 +573,7 @@ impl App {
                             })
                             .collect(),
                     );
+                    return Task::batch([read, self.fetch_previews()]);
                 }
                 Err(e) => self.toast(e.0),
             },
@@ -554,7 +636,8 @@ impl App {
     fn show_thread(&mut self, channel: ChannelId, id: ThreadId) -> Task<Msg> {
         use ThreadMsg as T;
         self.thread_ui.rename = None;
-        self.thread_ui.draft.clear();
+        self.thread_ui.draft = iced::widget::text_editor::Content::new();
+        self.thread_ui.mention = None;
         self.thread_ui.edit = None;
         self.thread_ui.list_open = false;
         self.pins_open = false;
@@ -941,6 +1024,271 @@ mod tests {
         let _ = app.update(ThreadMsg::RenameCancel.into());
         assert!(app.thread_ui.rename.is_none());
         let _ = t;
+    }
+
+    // ---- attachments ----
+
+    fn file(name: &str) -> crate::backend::Attachment {
+        crate::backend::Attachment {
+            id: String::new(),
+            name: name.into(),
+            size: 10,
+            mime: "image/png".into(),
+        }
+    }
+
+    fn app_in_main() -> App {
+        let mut app = app_with_thread();
+        app.screen = crate::app::Screen::Main;
+        app
+    }
+
+    #[test]
+    fn a_drop_on_the_hovered_thread_panel_goes_to_the_thread() {
+        let mut app = app_in_main();
+        let _ = app.update(ThreadMsg::Hover(true).into());
+        let _ = app.update(Msg::FileDropped("/tmp/a.png".into()));
+        assert_eq!((app.thread_ui.uploading, app.uploading), (1, 0));
+    }
+
+    #[test]
+    fn a_drop_elsewhere_goes_to_the_channel() {
+        let mut app = app_in_main();
+        let _ = app.update(Msg::FileDropped("/tmp/a.png".into()));
+        assert_eq!((app.thread_ui.uploading, app.uploading), (0, 1));
+        // Hovering with no thread open does not count.
+        app.chat.as_mut().unwrap().threads.close();
+        let _ = app.update(ThreadMsg::Hover(true).into());
+        let _ = app.update(Msg::FileDropped("/tmp/b.png".into()));
+        assert_eq!((app.thread_ui.uploading, app.uploading), (0, 2));
+    }
+
+    #[test]
+    fn uploaded_files_wait_in_the_thread_not_the_channel_and_can_be_removed() {
+        let mut app = app_in_main();
+        app.thread_ui.uploading = 2;
+        let _ = app.update(ThreadMsg::Uploaded(Ok(file("a.png"))).into());
+        let _ = app.update(ThreadMsg::Uploaded(Ok(file("b.png"))).into());
+        assert_eq!(app.thread_ui.uploading, 0);
+        assert_eq!(app.thread_ui.attachments.len(), 2);
+        assert!(app.attachments.is_empty());
+        let _ = app.update(ThreadMsg::RemoveFile(0).into());
+        assert_eq!(app.thread_ui.attachments[0].name, "b.png");
+        // A failed upload shows a toast and adds nothing.
+        app.thread_ui.uploading = 1;
+        let _ =
+            app.update(ThreadMsg::Uploaded(Err(crate::backend::BackendError("big".into()))).into());
+        assert_eq!(app.thread_ui.attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_send_carries_the_files_and_clears_them() {
+        let mut app = app_in_main();
+        app.thread_ui.attachments = vec![file("a.png")];
+        app.attachments = vec![file("channel.png")];
+        let _ = app.update(ThreadMsg::Send.into());
+        assert!(app.thread_ui.attachments.is_empty(), "taken by the send");
+        assert_eq!(app.attachments.len(), 1, "the channel's files stay");
+        // While one is still uploading, nothing is sent.
+        app.thread_ui.attachments = vec![file("b.png")];
+        app.thread_ui.uploading = 1;
+        let _ = app.update(ThreadMsg::Send.into());
+        assert_eq!(app.thread_ui.attachments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_mock_thread_keeps_the_attachment() {
+        use crate::backend::Backend;
+        let mock = crate::mock::MockBackend::new();
+        let m = mock
+            .send_thread_message(
+                ThreadId::new("th-1"),
+                crate::backend::OutgoingMessage {
+                    channel: ChannelId::new("c1"),
+                    client_id: MessageId::new("x"),
+                    content: String::new(),
+                    reply_to: None,
+                    attachments: vec![file("a.png")],
+                    mentions: vec![],
+                    roles: vec![],
+                    everyone: false,
+                    command: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(m.attachments[0].name, "a.png");
+    }
+
+    // ---- mentions, commands, escape ----
+
+    #[test]
+    fn a_thread_send_carries_the_mention_hints_to_the_backend() {
+        let mut app = app_in_main();
+        app.chat
+            .as_mut()
+            .unwrap()
+            .threads
+            .open
+            .as_mut()
+            .unwrap()
+            .channel = ch();
+        type_into(&mut app, "@everyone look");
+        let out = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .thread_message(&ch(), &app.thread_ui.draft.text(), vec![])
+            .unwrap();
+        assert!(out.everyone, "the hint list is built as for channels");
+        assert_eq!(out.content, "@everyone look");
+    }
+
+    #[tokio::test]
+    async fn the_mock_gets_hints_and_commands_in_the_thread() {
+        use crate::backend::{Backend, CommandUseInfo, OutgoingMessage};
+        let mock = crate::mock::MockBackend::new();
+        let out = OutgoingMessage {
+            channel: ChannelId::new("c1"),
+            client_id: MessageId::new("x"),
+            content: "/poll q:a".into(),
+            reply_to: None,
+            attachments: vec![],
+            mentions: vec![UserId::new("u-ada")],
+            roles: vec![],
+            everyone: true,
+            command: Some(CommandUseInfo {
+                bot: UserId::new("u-bot"),
+                name: "poll".into(),
+                options: vec![],
+            }),
+        };
+        let m = mock
+            .send_thread_message(ThreadId::new("th-1"), out)
+            .await
+            .unwrap();
+        assert_eq!(m.command.as_ref().map(|c| c.name.as_str()), Some("poll"));
+        let sent = mock.thread_outbox();
+        assert_eq!(sent[0].mentions, vec![UserId::new("u-ada")]);
+        assert!(sent[0].everyone);
+    }
+
+    #[test]
+    fn escape_closes_the_thread_popup_before_anything_else() {
+        let mut app = app_in_main();
+        app.thread_ui.mention = Some(crate::app::MentionPopup {
+            query: String::new(),
+            candidates: vec![],
+            commands: vec![],
+            selected: 0,
+        });
+        app.emoji_picker = Some(crate::expressions::Picker {
+            target: crate::expressions::PickTarget::Thread,
+            tab: crate::expressions::PickTab::Emoji,
+            query: String::new(),
+        });
+        let _ = app.update(Msg::Escape);
+        assert!(app.thread_ui.mention.is_none());
+        assert!(app.emoji_picker.is_some(), "one thing per press");
+        let _ = app.update(Msg::Escape);
+        assert!(app.emoji_picker.is_none());
+    }
+
+    // ---- the composer ----
+
+    fn key(named: iced::keyboard::key::Named, shift: bool) -> iced::widget::text_editor::KeyPress {
+        use iced::keyboard::{Key, Modifiers, key::Physical};
+        iced::widget::text_editor::KeyPress {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            modifiers: if shift {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::empty()
+            },
+            text: None,
+            status: iced::widget::text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    fn thread_keys() -> crate::compose_keys::Keys {
+        crate::compose_keys::Keys {
+            submit: ThreadMsg::Send.into(),
+            pick: |i| ThreadMsg::MentionPick(i).into(),
+            format: |f| ThreadMsg::Format(f).into(),
+            cancel: ThreadMsg::Cancel.into(),
+        }
+    }
+
+    #[test]
+    fn enter_sends_and_shift_enter_breaks_the_line() {
+        use iced::keyboard::key::Named;
+        use iced::widget::text_editor::Binding;
+        let keys = thread_keys();
+        let enter = crate::compose_keys::binding(key(Named::Enter, false), None, &keys);
+        assert!(matches!(
+            enter,
+            Some(Binding::Custom(Msg::Thread(ThreadMsg::Send)))
+        ));
+        let shift = crate::compose_keys::binding(key(Named::Enter, true), None, &keys);
+        assert!(matches!(shift, Some(Binding::Enter)));
+        // With suggestions open, Enter picks the selected row.
+        let pick = crate::compose_keys::binding(key(Named::Enter, false), Some(2), &keys);
+        assert!(matches!(
+            pick,
+            Some(Binding::Custom(Msg::Thread(ThreadMsg::MentionPick(2))))
+        ));
+    }
+
+    fn type_into(app: &mut App, text: &str) {
+        let _ = app.update(
+            ThreadMsg::Compose(iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text.to_owned())),
+            ))
+            .into(),
+        );
+    }
+
+    #[test]
+    fn typing_goes_to_the_thread_draft_not_the_channel_draft() {
+        let mut app = app_in_main();
+        type_into(&mut app, "hello\nthere");
+        assert_eq!(app.thread_ui.draft.text(), "hello\nthere");
+        assert_eq!(app.composer.text().trim(), "");
+        let _ = app.update(ThreadMsg::Send.into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "", "cleared by the send");
+    }
+
+    #[test]
+    fn an_emoji_picked_for_the_thread_lands_in_its_draft() {
+        let mut app = app_in_main();
+        let _ = app.update(
+            crate::expressions::ExprMsg::OpenPicker(crate::expressions::PickTarget::Thread).into(),
+        );
+        let _ = app.update(crate::expressions::ExprMsg::PickEmoji("\u{1F980}".into()).into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "\u{1F980}");
+        assert_eq!(app.composer.text().trim(), "");
+        assert!(app.emoji_picker.is_none());
+    }
+
+    #[test]
+    fn completing_a_mention_replaces_the_typed_name_in_the_thread_draft() {
+        let mut app = app_in_main();
+        type_into(&mut app, "hi @ad");
+        app.thread_ui.mention = Some(crate::app::MentionPopup {
+            query: "ad".into(),
+            candidates: vec![crate::richtext::Mentionable::role(
+                crate::backend::RoleId::new("r1"),
+                "Admins".to_owned(),
+                None,
+            )],
+            commands: vec![],
+            selected: 0,
+        });
+        let _ = app.update(ThreadMsg::MentionPick(0).into());
+        assert_eq!(app.thread_ui.draft.text(), "hi @Admins ");
+        assert!(app.thread_ui.mention.is_none());
     }
 
     // ---- paging ----
