@@ -237,6 +237,9 @@ pub struct Pin {
 /// Pins per channel (spec §7).
 pub const MAX_PINS: usize = 50;
 
+/// The id of the list group for channels without a category.
+pub const NO_CATEGORY: &str = "-";
+
 /// The moderation permissions of this account in one community.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]

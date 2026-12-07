@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use harmony_client::chat as sdk;
 
-use crate::backend::{
+use crate::backend::{NO_CATEGORY, 
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
     Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, PersonaMark, Presence,
     Reaction, ReplyRef, Role, RoleId, User, UserId,
@@ -15,7 +15,6 @@ use crate::backend::{
 
 /// The role every member has, when the server sent none for a member.
 /// The category of channels that have no category.
-const NO_CATEGORY: &str = "-";
 
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {

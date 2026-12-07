@@ -25,6 +25,7 @@ mod app;
 mod approval;
 mod automation;
 mod backend;
+mod chanlayout;
 mod compose_keys;
 mod emoji_data;
 mod expressions;
