@@ -56,6 +56,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::UserMenu(user, at) => crate::view_usermenu::menu(chat, user, *at),
         Dialog::ModConfirm(what, f) => crate::view_usermenu::confirm(app, what, f),
         Dialog::Status(f) => crate::view_status::dialog(app, chat, f),
+        Dialog::Notifications(scope, id) => crate::view_notif::dialog(app, chat, *scope, id),
         Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
     }
 }

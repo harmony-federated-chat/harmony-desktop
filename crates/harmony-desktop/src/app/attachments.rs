@@ -87,6 +87,7 @@ impl App {
                     Msg::ReceiptSettingsLoaded,
                 ),
             ]),
+            Effect::LoadNotifications => self.load_notifications(),
             Effect::LoadPins(channel) => {
                 let ch = channel.clone();
                 self.call(

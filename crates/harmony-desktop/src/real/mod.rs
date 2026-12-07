@@ -1541,6 +1541,19 @@ impl Backend for RealBackend {
         Box::pin(async move { self.live()?.save_rail(&entries).await })
     }
 
+    fn load_notification_settings(&self) -> Fut<'_, crate::notif::Settings> {
+        Box::pin(async move { self.live()?.notification_settings().await })
+    }
+
+    fn set_notifications(
+        &self,
+        scope: crate::notif::Scope,
+        id: String,
+        update: crate::notif::Update,
+    ) -> Fut<'_, crate::notif::Setting> {
+        Box::pin(async move { self.live()?.set_notifications(scope, &id, &update).await })
+    }
+
     fn load_pinned_channels(&self) -> Fut<'_, HashMap<CommunityId, Vec<ChannelId>>> {
         Box::pin(async move { self.live()?.pinned_channels().await })
     }

@@ -1289,6 +1289,8 @@ pub enum Event {
     RailChanged(Vec<RailEntry>),
     /// The user's pinned channels changed, on another device (all communities).
     PinnedChannelsChanged(std::collections::HashMap<CommunityId, Vec<ChannelId>>),
+    /// A notification setting changed, on another device (§2.21.3).
+    NotificationSettingsUpdated(crate::notif::Change),
     /// The profile picture of a user changed (`None`: removed).
     AvatarChanged {
         user: UserId,
@@ -1874,6 +1876,20 @@ pub trait Backend: Send + Sync + 'static {
         _channels: Vec<ChannelId>,
     ) -> Fut<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+    /// Every notification setting of the user (§2.21.3).
+    fn load_notification_settings(&self) -> Fut<'_, crate::notif::Settings> {
+        Box::pin(async { Ok(crate::notif::Settings::default()) })
+    }
+    /// Changes the notification setting of a community or channel (DMs are channels). The
+    /// result is the setting as it is now.
+    fn set_notifications(
+        &self,
+        _scope: crate::notif::Scope,
+        _id: String,
+        _update: crate::notif::Update,
+    ) -> Fut<'_, crate::notif::Setting> {
+        Box::pin(async { Ok(crate::notif::Setting::default()) })
     }
     /// The bytes of a picture (avatar or icon) by id. `community` names the server that
     /// keeps it, for community icons.

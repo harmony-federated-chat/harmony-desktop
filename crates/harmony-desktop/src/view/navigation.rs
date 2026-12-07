@@ -19,7 +19,7 @@ use super::*;
 pub(super) fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let list: El<'a> = match &chat.nav {
         Nav::Home | Nav::Dm(_) => dm_list(app, chat),
-        Nav::Channel(g, _) => channel_list(chat, g, accent),
+        Nav::Channel(g, _) => channel_list(chat, g, accent, app.now),
     };
     container(column![list, user_panel(app, chat, accent)])
         .width(244)
@@ -61,6 +61,7 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
     col = col.push(container(section_title("Direct messages")).padding([6, 8]));
     for d in &chat.dms {
         let selected = chat.nav == Nav::Dm(d.id.clone());
+        let unread = chat.dm_badge(d, app.now);
         let first = d.participants.first();
         let face = if d.is_group() {
             avatar(None, &d.title(), &d.id.0, 32.0, None)
@@ -84,8 +85,8 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         let mut label = column![
             text(d.title())
                 .size(14)
-                .font(if d.unread > 0 { BOLD } else { Font::DEFAULT })
-                .color(if d.unread > 0 || selected {
+                .font(if unread > 0 { BOLD } else { Font::DEFAULT })
+                .color(if unread > 0 || selected {
                     theme::t().text
                 } else {
                     theme::t().text_muted
@@ -97,8 +98,8 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         let mut r = row![face, label.width(Length::Fill)]
             .spacing(10)
             .align_y(Alignment::Center);
-        if d.unread > 0 {
-            r = r.push(pill(d.unread));
+        if unread > 0 {
+            r = r.push(pill(unread));
         }
         col = col.push(
             button(r)
@@ -119,7 +120,12 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
     .into()
 }
 
-pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color) -> El<'a> {
+pub(super) fn channel_list<'a>(
+    chat: &'a Chat,
+    g: &'a CommunityId,
+    accent: Color,
+    now: crate::backend::Millis,
+) -> El<'a> {
     let Some(detail) = chat.detail(g) else {
         return container(muted("Loading..."))
             .padding(16)
@@ -189,6 +195,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 None,
                 &MenuTarget::Pinned(ch.id.clone()),
                 accent,
+                now,
             ));
         }
     }
@@ -268,7 +275,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
         for ch in &cat.channels {
             let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
             // Collapsed categories still show channels that need attention.
-            if collapsed && !selected && ch.unread == 0 {
+            if collapsed && !selected && chat.channel_badge(g, &ch.id, now) == (0, 0) {
                 continue;
             }
             col = col.push(channel_entry(
@@ -279,6 +286,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
                 Some(cat),
                 &MenuTarget::Channel(ch.id.clone()),
                 accent,
+                now,
             ));
         }
         if at == Some(&DropAt::Category(cat.id.clone(), Half::Lower)) {
@@ -387,6 +395,18 @@ fn lock_mark<'a>() -> El<'a> {
     .into()
 }
 
+/// The small crossed-out bell on the row of a muted channel.
+fn bell_off_mark<'a>() -> El<'a> {
+    let color = theme::t().text_faint;
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
+        "../../assets/icons/bell-off.svg"
+    )))
+    .width(12)
+    .height(12)
+    .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+    .into()
+}
+
 /// The "..." button of a channel or category row.
 fn more_button<'a>(target: MenuTarget) -> El<'a> {
     button(text("...").size(14).color(theme::t().text_faint))
@@ -417,15 +437,21 @@ fn channel_entry<'a>(
     category: Option<&'a crate::backend::Category>,
     target: &MenuTarget,
     accent: Color,
+    now: crate::backend::Millis,
 ) -> El<'a> {
     let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
-    let strong = ch.unread > 0 || selected;
+    // Muted channels and channels set to "Nothing" show no unread, only mentions.
+    let (unread, mentions) = chat.channel_badge(g, &ch.id, now);
+    let muted_ch = chat.channel_muted(g, &ch.id, now);
+    let strong = unread > 0 || selected;
     let mut r = row![
         text("#").size(16).color(theme::t().text_faint),
         text(ch.name.as_str())
             .size(14)
-            .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
-            .color(if strong {
+            .font(if unread > 0 { BOLD } else { Font::DEFAULT })
+            .color(if muted_ch && !selected {
+                theme::t().text_faint
+            } else if strong {
                 theme::t().text
             } else {
                 theme::t().text_muted
@@ -437,9 +463,12 @@ fn channel_entry<'a>(
     if ch.private {
         r = r.push(lock_mark());
     }
-    if ch.mentions > 0 {
-        r = r.push(pill(ch.mentions));
-    } else if ch.unread > 0 {
+    if muted_ch {
+        r = r.push(bell_off_mark());
+    }
+    if mentions > 0 {
+        r = r.push(pill(mentions));
+    } else if unread > 0 {
         r = r.push(
             container(space::horizontal())
                 .width(8)
@@ -509,7 +538,10 @@ fn channel_menu<'a>(
     is_pinned: bool,
 ) -> El<'a> {
     let pinned = matches!(menu, MenuTarget::Pinned(_));
-    let mut items = vec![];
+    let mut items = vec![menu_item(
+        "Notifications...",
+        Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
+    )];
     if pinned {
         items.push(menu_item(
             "Move up",
