@@ -362,7 +362,13 @@ pub(super) fn folder_column<'a>(
         let Some(c) = chat.communities.iter().find(|c| &c.id == id) else {
             continue;
         };
-        col = col.push(community_slot(app, chat, c, accent, slot_y(96.0 + NAV_ROW, j)));
+        col = col.push(community_slot(
+            app,
+            chat,
+            c,
+            accent,
+            slot_y(96.0 + NAV_ROW, j),
+        ));
     }
     row![
         container(scrollable(col).height(Length::Fill))

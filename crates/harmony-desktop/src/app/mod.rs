@@ -735,9 +735,9 @@ impl App {
                         _ => None,
                     }
                 }
-                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => {
-                    Some(Msg::NavBack)
-                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Back,
+                )) => Some(Msg::NavBack),
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
                     iced::mouse::Button::Forward,
                 )) => Some(Msg::NavForward),
