@@ -57,7 +57,6 @@ pub fn parse_command(commands: &[BotCommandInfo], text: &str) -> Option<CommandU
     for word in args.split_whitespace() {
         let key = word
             .split_once(':')
-            .map(|(k, v)| (k, v))
             .filter(|(k, _)| command.options.iter().any(|o| o.name == *k));
         match (key, given.last_mut()) {
             (Some((k, v)), _) => given.push((k.to_owned(), v.to_owned())),

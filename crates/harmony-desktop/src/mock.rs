@@ -2098,7 +2098,7 @@ impl Backend for MockBackend {
                 owner: Some(UserId::new("u-me")),
                 my_persona: None,
                 expressions: crate::backend::Expressions::default(),
-                integrations: Default::default(),
+                integrations: crate::backend::Integrations::default(),
             };
             s.communities.push(detail);
             Ok(community)
@@ -2914,7 +2914,7 @@ fn seed(now: Millis) -> State {
             owner: Some(s.me.id.clone()),
             my_persona: None,
             expressions: crate::backend::Expressions::default(),
-            integrations: Default::default(),
+            integrations: crate::backend::Integrations::default(),
         }
     };
     for spec in &specs {

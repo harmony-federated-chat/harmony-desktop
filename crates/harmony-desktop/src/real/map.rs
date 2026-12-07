@@ -405,7 +405,7 @@ pub fn detail_as(
         perms: perms(view),
         owner: Some(UserId::new(&view.community.owner)),
         expressions: crate::backend::Expressions::default(),
-        integrations: Default::default(),
+        integrations: crate::backend::Integrations::default(),
     }
 }
 

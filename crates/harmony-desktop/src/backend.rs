@@ -338,11 +338,13 @@ pub struct CommandUseInfo {
 impl CommandUseInfo {
     /// The fallback text: `/name key:value ...`.
     pub fn text(&self) -> String {
-        let mut out = format!("/{}", self.name);
-        for (k, v) in &self.options {
-            out.push_str(&format!(" {k}:{}", v.shown()));
-        }
-        out
+        let mut parts = vec![format!("/{}", self.name)];
+        parts.extend(
+            self.options
+                .iter()
+                .map(|(k, v)| format!("{k}:{}", v.shown())),
+        );
+        parts.join(" ")
     }
 }
 

@@ -2465,7 +2465,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
 
 /// Webhooks through the backend trait: an owner makes one (the link shows once), her list follows
 /// the events, a post to the link reaches a member's state as a labelled webhook message, and a
-/// member without MANAGE_WEBHOOKS can neither make one nor see the list.
+/// member without `MANAGE_WEBHOOKS` can neither make one nor see the list.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_webhook_post_reaches_the_desktop_state_as_a_labelled_message() {
     let Some(mut world) = World::new().await else {

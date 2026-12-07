@@ -97,7 +97,7 @@ fn chat() -> Chat {
             owner: None,
             my_persona: None,
             expressions: Expressions::default(),
-            integrations: Default::default(),
+            integrations: Integrations::default(),
         });
     }
     chat.set_dms(vec![DmChannel {
@@ -700,7 +700,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
         owner: None,
         my_persona: None,
         expressions: Expressions::default(),
-        integrations: Default::default(),
+        integrations: Integrations::default(),
     });
     let groups = c.member_groups(&"g1".into());
     let shape: Vec<(String, Vec<String>)> = groups
@@ -767,7 +767,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         owner: None,
         my_persona: None,
         expressions: Expressions::default(),
-        integrations: Default::default(),
+        integrations: Integrations::default(),
     });
     let g: CommunityId = "g1".into();
     let shape: Vec<(String, Vec<String>)> = c
