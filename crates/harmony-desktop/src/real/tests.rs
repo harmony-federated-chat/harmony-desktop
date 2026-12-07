@@ -1893,8 +1893,15 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
         .await
         .unwrap();
     bob.expect("category seen", changed(club.id.clone())).await;
-    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
-    assert_eq!(names(&detail).last().unwrap(), &("Fun".into(), vec!["memes".into()]));
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&detail).last().unwrap(),
+        &("Fun".into(), vec!["memes".into()])
+    );
 
     // Move "general" into "Fun" (after "memes"), then the new category to the top.
     let g = general(&detail);
@@ -1909,7 +1916,10 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
     let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
     let fun = seen.categories.iter().find(|c| c.name == "Fun").unwrap();
     assert_eq!(
-        fun.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        fun.channels
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
         ["memes", "general"]
     );
 
@@ -1924,14 +1934,26 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
         .rename_channel(voice.id.0.clone(), "Games".into())
         .await
         .unwrap();
-    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     let games = detail.categories.iter().find(|c| c.id == voice.id).unwrap();
     assert_eq!(games.name, "Games");
     assert!(games.channels.iter().any(|c| c.name == "lobby"));
 
     // Deleting a category frees its channels; deleting a channel removes it.
-    alice.backend.delete_channel(voice.id.0.clone()).await.unwrap();
-    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    alice
+        .backend
+        .delete_channel(voice.id.0.clone())
+        .await
+        .unwrap();
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
     assert!(detail.categories.iter().all(|c| c.id != voice.id));
     let loose = detail
         .categories
@@ -1942,5 +1964,10 @@ async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_
     alice.backend.delete_channel(g.0.clone()).await.unwrap();
     bob.expect("delete seen", changed(club.id.clone())).await;
     let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
-    assert!(seen.categories.iter().flat_map(|c| &c.channels).all(|c| c.id != g));
+    assert!(
+        seen.categories
+            .iter()
+            .flat_map(|c| &c.channels)
+            .all(|c| c.id != g)
+    );
 }

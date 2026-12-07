@@ -97,6 +97,42 @@ impl App {
                 }
                 Task::none()
             }
+            Some(Dialog::NewCategory(_, f) | Dialog::RenameChannel(_, _, f))
+                if !f.busy && f.a.trim().is_empty() =>
+            {
+                f.error = Some("Give it a name.".into());
+                Task::none()
+            }
+            Some(Dialog::NewCategory(g, f)) if !f.busy => {
+                f.busy = true;
+                let (g, name) = (g.clone(), f.a.clone());
+                let g2 = g.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.create_category(g, name).await }),
+                    move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
+                )
+            }
+            Some(Dialog::RenameChannel(g, id, f)) if !f.busy => {
+                f.busy = true;
+                let (g, id, name) = (g.clone(), id.clone(), f.a.clone());
+                self.call(
+                    move |b| Box::pin(async move { b.rename_channel(id, name).await }),
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g.clone()))),
+                )
+            }
+            Some(Dialog::DeleteChannel {
+                community,
+                id,
+                form,
+                ..
+            }) if !form.busy => {
+                form.busy = true;
+                let (g, id) = (community.clone(), id.clone());
+                self.call(
+                    move |b| Box::pin(async move { b.delete_channel(id).await }),
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g.clone()))),
+                )
+            }
             Some(Dialog::Join(f)) if !f.busy => {
                 f.busy = true;
                 let purpose = PersonaFor::Join(f.a.clone());
@@ -311,6 +347,9 @@ impl App {
                         Dialog::Create(f)
                         | Dialog::Join(f)
                         | Dialog::NewChannel(_, f)
+                        | Dialog::NewCategory(_, f)
+                        | Dialog::RenameChannel(_, _, f)
+                        | Dialog::DeleteChannel { form: f, .. }
                         | Dialog::Avatar(f)
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
@@ -374,6 +413,8 @@ impl App {
                         | Dialog::Create(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
+                        | Dialog::NewCategory(..)
+                        | Dialog::RenameChannel(..)
                         | Dialog::FolderName(..)
                         | Dialog::NewPersona(None, _)
                         | Dialog::Avatar(_)
@@ -433,6 +474,8 @@ impl App {
                     Dialog::Create(f)
                     | Dialog::Join(f)
                     | Dialog::NewChannel(_, f)
+                    | Dialog::NewCategory(_, f)
+                    | Dialog::RenameChannel(_, _, f)
                     | Dialog::FolderName(_, f)
                     | Dialog::NewPersona(None, f)
                     | Dialog::Avatar(f)

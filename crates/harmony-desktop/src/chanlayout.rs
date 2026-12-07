@@ -23,6 +23,13 @@ fn is_loose(c: &Category) -> bool {
     c.id.0 == NO_CATEGORY
 }
 
+/// The channel or category whose menu is open in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuTarget {
+    Channel(ChannelId),
+    Category(CategoryId),
+}
+
 /// Which way a channel or category moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -277,26 +284,42 @@ mod tests {
         assert_eq!(ids(&out)[1].1, ["b", "c"]);
         assert_eq!(ids(&out)[2].1, ["d", "a"]);
         assert!(move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("k1")).is_none());
-        assert!(move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("nope")).is_none());
+        assert!(
+            move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("nope")).is_none()
+        );
     }
 
     #[test]
     fn channel_leaves_for_no_category_and_the_group_appears() {
         let cats = vec![cat("k1", &["a", "b"])];
-        let out = move_channel_to(&cats, &ChannelId::new("a"), &CategoryId::new(NO_CATEGORY)).unwrap();
-        assert_eq!(ids(&out), [("-".into(), vec!["a".into()]), ("k1".into(), vec!["b".into()])]);
+        let out =
+            move_channel_to(&cats, &ChannelId::new("a"), &CategoryId::new(NO_CATEGORY)).unwrap();
+        assert_eq!(
+            ids(&out),
+            [
+                ("-".into(), vec!["a".into()]),
+                ("k1".into(), vec!["b".into()])
+            ]
+        );
     }
 
     #[test]
     fn emptied_loose_group_disappears() {
-        let out = move_channel_to(&sample(), &ChannelId::new("lost"), &CategoryId::new("k2")).unwrap();
-        assert_eq!(ids(&out).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["k1", "k2"]);
+        let out =
+            move_channel_to(&sample(), &ChannelId::new("lost"), &CategoryId::new("k2")).unwrap();
+        assert_eq!(
+            ids(&out).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["k1", "k2"]
+        );
     }
 
     #[test]
     fn categories_move_among_themselves() {
         let out = move_category(&sample(), &CategoryId::new("k2"), Step::Up).unwrap();
-        assert_eq!(ids(&out).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["-", "k2", "k1"]);
+        assert_eq!(
+            ids(&out).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["-", "k2", "k1"]
+        );
         assert!(move_category(&sample(), &CategoryId::new("k1"), Step::Up).is_none());
         assert!(move_category(&sample(), &CategoryId::new("k2"), Step::Down).is_none());
         assert!(move_category(&sample(), &CategoryId::new("-"), Step::Down).is_none());
@@ -305,7 +328,13 @@ mod tests {
     #[test]
     fn deleting_a_category_frees_its_channels() {
         let out = remove_category(&sample(), &CategoryId::new("k1")).unwrap();
-        assert_eq!(ids(&out)[0], ("-".into(), vec!["lost".into(), "a".into(), "b".into(), "c".into()]));
+        assert_eq!(
+            ids(&out)[0],
+            (
+                "-".into(),
+                vec!["lost".into(), "a".into(), "b".into(), "c".into()]
+            )
+        );
         let out = remove_category(&[cat("k1", &["a"])], &CategoryId::new("k1")).unwrap();
         assert_eq!(ids(&out), [("-".into(), vec!["a".into()])]);
         assert!(remove_category(&sample(), &CategoryId::new("-")).is_none());
@@ -315,7 +344,10 @@ mod tests {
     fn deleting_a_channel_removes_it() {
         let out = remove_channel(&sample(), &ChannelId::new("lost"));
         assert_eq!(ids(&out).len(), 2);
-        assert_eq!(ids(&remove_channel(&sample(), &ChannelId::new("b")))[1].1, ["a", "c"]);
+        assert_eq!(
+            ids(&remove_channel(&sample(), &ChannelId::new("b")))[1].1,
+            ["a", "c"]
+        );
     }
 
     #[test]
@@ -331,7 +363,8 @@ mod tests {
 
     #[test]
     fn apply_inverts_layout() {
-        let moved = move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("k2")).unwrap();
+        let moved =
+            move_channel_to(&sample(), &ChannelId::new("a"), &CategoryId::new("k2")).unwrap();
         let moved = move_category(&moved, &CategoryId::new("k2"), Step::Up).unwrap();
         assert_eq!(ids(&apply(&sample(), &layout(&moved))), ids(&moved));
     }

@@ -8,7 +8,8 @@ use std::time::Duration;
 use iced::Task;
 use iced::widget::{operation, scrollable, text_editor};
 
-use crate::backend::{Joined, User, UserId};
+use crate::backend::{Joined, NO_CATEGORY, User, UserId};
+use crate::chanlayout::{MenuTarget, layout, move_category, move_channel, move_channel_to};
 use crate::state::{Chat, Effect};
 
 use super::*;
@@ -68,6 +69,23 @@ impl App {
         Task::batch([lists, approval, requests])
     }
 
+    /// Shows a new channel order right away and sends it to the host.
+    fn save_channel_layout(
+        &mut self,
+        g: CommunityId,
+        cats: Vec<crate::backend::Category>,
+    ) -> Task<Msg> {
+        let items = layout(&cats);
+        if let Some(chat) = &mut self.chat {
+            chat.set_categories(&g, cats);
+        }
+        let g2 = g.clone();
+        self.call(
+            move |b| Box::pin(async move { b.set_channel_layout(g, items).await }),
+            move |r| Msg::ChannelOpDone(g2.clone(), r),
+        )
+    }
+
     pub(super) fn update_navigation(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::InviteJoined(Ok(joined)) => match joined {
@@ -99,7 +117,7 @@ impl App {
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`,
-                // `create-community`, `security` or `settings`.
+                // `create-community`, `security`, `settings`, `channel-menu` or `category-menu`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
@@ -141,6 +159,21 @@ impl App {
                     Ok(name @ ("emoji" | "stickers" | "react" | "pins" | "expressions")) => {
                         if let Some(t) = self.open_expression_demo(name) {
                             hook = t;
+                        }
+                    }
+                    Ok(name @ ("channel-menu" | "category-menu")) => {
+                        if let Some(chat) = &mut self.chat
+                            && let Some(g) = chat.current_community().cloned()
+                            && let Some(d) = chat.detail(&g)
+                        {
+                            let cat = d.categories.iter().find(|c| c.id.0 != NO_CATEGORY);
+                            let target = if name == "channel-menu" {
+                                cat.and_then(|c| c.channels.get(1).or(c.channels.first()))
+                                    .map(|c| MenuTarget::Channel(c.id.clone()))
+                            } else {
+                                cat.map(|c| MenuTarget::Category(c.id.clone()))
+                            };
+                            chat.channel_menu = target;
                         }
                     }
                     Ok("settings") => {
@@ -207,6 +240,42 @@ impl App {
                 }
             }
             Msg::ToggleMembers => self.show_members = !self.show_members,
+            Msg::ChannelMenu(target) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.toggle_channel_menu(target);
+                }
+            }
+            Msg::ChannelMove(g, target, step) => {
+                let Some(cats) = self.chat.as_ref().and_then(|c| {
+                    let cats = &c.detail(&g)?.categories;
+                    match &target {
+                        MenuTarget::Channel(id) => move_channel(cats, id, step),
+                        MenuTarget::Category(id) => move_category(cats, id, step),
+                    }
+                }) else {
+                    return Task::none();
+                };
+                return self.save_channel_layout(g, cats);
+            }
+            Msg::ChannelMoveTo(g, channel, category) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                chat.channel_menu = None;
+                let Some(cats) = chat
+                    .detail(&g)
+                    .and_then(|d| move_channel_to(&d.categories, &channel, &category))
+                else {
+                    return Task::none();
+                };
+                return self.save_channel_layout(g, cats);
+            }
+            Msg::ChannelOpDone(g, r) => {
+                if let Err(e) = r {
+                    self.toast(format!("Could not change the channels: {e}"));
+                }
+                return self.run_effects(vec![Effect::LoadCommunity(g)]);
+            }
             Msg::DetailLoaded(Ok(detail), select) => {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
@@ -214,6 +283,10 @@ impl App {
                 let id = detail.community.id.clone();
                 chat.add_community(detail.community.clone());
                 chat.set_detail(detail);
+                // The open channel was deleted (here or by someone else): open another one.
+                if let Some(fx) = chat.reselect_if_gone(&id) {
+                    return self.after_navigation(fx);
+                }
                 if select {
                     let fx = chat.select_community(&id);
                     return self.after_navigation(fx);

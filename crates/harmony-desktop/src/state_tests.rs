@@ -1716,3 +1716,63 @@ fn the_picker_lists_custom_emoji_first_and_searches_by_name() {
         crate::expressions::search_emoji("party", &custom).len()
     );
 }
+
+#[test]
+fn the_channel_menu_opens_toggles_and_closes() {
+    use crate::chanlayout::MenuTarget;
+    let mut chat = chat();
+    let t = MenuTarget::Channel(ChannelId::new("c1"));
+    chat.toggle_channel_menu(t.clone());
+    assert_eq!(chat.channel_menu, Some(t.clone()));
+    chat.toggle_channel_menu(MenuTarget::Category(CategoryId::new("cat-g1")));
+    assert!(matches!(chat.channel_menu, Some(MenuTarget::Category(_))));
+    chat.toggle_channel_menu(MenuTarget::Category(CategoryId::new("cat-g1")));
+    assert_eq!(chat.channel_menu, None);
+}
+
+#[test]
+fn a_new_channel_order_replaces_the_categories_and_keeps_counters() {
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    chat.channel_mut(&ChannelId::new("c2")).unwrap().unread = 1;
+    let mut cats = chat.detail(&g).unwrap().categories.clone();
+    cats[0].channels.reverse();
+    chat.set_categories(&g, cats);
+    let ids: Vec<_> = chat.detail(&g).unwrap().categories[0]
+        .channels
+        .iter()
+        .map(|c| c.id.0.clone())
+        .collect();
+    assert_eq!(ids, ["c2", "c1"]);
+    assert_eq!(chat.channel(&ChannelId::new("c2")).unwrap().unread, 1);
+}
+
+#[test]
+fn deleting_the_open_channel_selects_another_one() {
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    open(&mut chat, "g1", "c1");
+    // Nothing is missing yet.
+    assert!(chat.reselect_if_gone(&g).is_none());
+    let cats = crate::chanlayout::remove_channel(
+        &chat.detail(&g).unwrap().categories,
+        &ChannelId::new("c1"),
+    );
+    chat.set_categories(&g, cats);
+    chat.reselect_if_gone(&g).expect("selected another");
+    assert_eq!(chat.nav, Nav::Channel(g, ChannelId::new("c2")));
+}
+
+#[test]
+fn a_menu_for_a_channel_that_is_gone_is_closed_by_a_refresh() {
+    use crate::chanlayout::MenuTarget;
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    chat.toggle_channel_menu(MenuTarget::Channel(ChannelId::new("c1")));
+    let cats = crate::chanlayout::remove_channel(
+        &chat.detail(&g).unwrap().categories,
+        &ChannelId::new("c1"),
+    );
+    chat.set_categories(&g, cats);
+    assert_eq!(chat.channel_menu, None);
+}

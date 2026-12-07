@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use harmony_client::chat as sdk;
 
-use crate::backend::{NO_CATEGORY, 
+use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, PersonaMark, Presence,
-    Reaction, ReplyRef, Role, RoleId, User, UserId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark,
+    Presence, Reaction, ReplyRef, Role, RoleId, User, UserId,
 };
 
 /// The role every member has, when the server sent none for a member.
