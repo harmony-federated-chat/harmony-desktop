@@ -460,29 +460,6 @@ impl Live {
         }
     }
 
-    /// A picture at an `https` address, for a webhook's avatar. Pictures are small and the
-    /// answer is cut off at 2 MiB; the address is the webhook's, not the user's.
-    pub async fn web_image(&self, url: &str) -> Result<Vec<u8>> {
-        const LIMIT: usize = 2 * 1024 * 1024;
-        let fail = |e: String| crate::backend::BackendError(e);
-        let mut reply = self
-            .http
-            .get(url)
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| fail(e.to_string()))?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = reply.chunk().await.map_err(|e| fail(e.to_string()))? {
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() > LIMIT {
-                return Err(fail("The picture is too large.".to_owned()));
-            }
-        }
-        Ok(bytes)
-    }
-
     /// Fetches the display names of people not seen before.
     async fn learn_names(&self, fids: Vec<String>) {
         let unknown: Vec<String> = {

@@ -2494,7 +2494,7 @@ fn a_webhook_has_a_name_but_no_profile() {
 }
 
 #[test]
-fn webhook_pictures_are_wanted_by_their_address() {
+fn webhook_pictures_are_never_fetched() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     let mut m = msg("m1", "webhook:w1", T0);
@@ -2504,8 +2504,10 @@ fn webhook_pictures_are_wanted_by_their_address() {
         avatar_url: Some("https://ci.example/logo.png".into()),
     });
     c.on_event(Event::MessageNew(m), T0);
+    // Fetching it would tell any web host the reader's address (spec §2.20.1): a letter instead.
     assert!(
         c.wanted_images()
-            .contains(&(None, "https://ci.example/logo.png".to_owned()))
+            .iter()
+            .all(|(_, id)| !id.starts_with("https://"))
     );
 }

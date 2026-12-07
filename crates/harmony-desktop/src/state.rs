@@ -688,17 +688,8 @@ impl Chat {
                 add(self.picture_scope(u), a);
             }
         }
-        // The pictures of webhooks are web addresses of their own, shown in the timelines.
-        let mut hooks: Vec<&str> = self
-            .timelines
-            .values()
-            .flat_map(|t| t.messages.iter())
-            .filter_map(|m| m.webhook.as_ref()?.avatar_url.as_deref())
-            .collect();
-        hooks.sort_unstable();
-        for url in hooks {
-            add(None, url);
-        }
+        // Webhook pictures are web addresses: fetching one would tell that host who reads the
+        // channel (spec §2.20.1), so webhooks get a letter avatar and nothing is fetched.
         out
     }
 

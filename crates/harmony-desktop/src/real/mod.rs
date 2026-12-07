@@ -1560,9 +1560,9 @@ impl Backend for RealBackend {
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
         Box::pin(async move {
             let live = self.live()?;
-            // A webhook's picture is an `https` address of its own (spec §2.20.1).
+            // Webhook pictures (`https` addresses) are never fetched (spec §2.20.1).
             if id.starts_with("https://") {
-                return live.web_image(&id).await;
+                return Err(BackendError("Web pictures are not loaded.".into()));
             }
             // `@fid`: a picture of that actor, kept by the actor's own server.
             if let Some(actor) = community.as_ref().and_then(|c| c.0.strip_prefix('@')) {
