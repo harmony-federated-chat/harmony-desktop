@@ -977,7 +977,26 @@ mod tests {
         let open = app.chat.as_ref().unwrap().threads.open.as_ref().unwrap();
         assert_eq!(open.messages[1].reactions[0].users, [UserId::new("me")]);
         let _ = app.update(Msg::Delete(MessageId::new("m1")));
+        // Deleting asks first; the message stays until confirmed.
+        assert_eq!(thread_msg_content(&app, "m1").as_deref(), Some("m1"));
+        assert!(matches!(
+            app.dialog,
+            Some(crate::app::Dialog::Confirm(
+                crate::app::Confirm::DeleteMessage(_),
+                _
+            ))
+        ));
+        let _ = app.update(Msg::DialogSubmit);
+        assert!(app.dialog.is_none());
         assert_eq!(thread_msg_content(&app, "m1"), None);
+        // With Shift held, it goes at once.
+        let _ = app.update(Msg::Modifiers {
+            ctrl: false,
+            shift: true,
+        });
+        let _ = app.update(Msg::Delete(MessageId::new("m2")));
+        assert!(app.dialog.is_none());
+        assert_eq!(thread_msg_content(&app, "m2"), None);
     }
 
     #[test]

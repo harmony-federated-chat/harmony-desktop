@@ -314,7 +314,11 @@ impl App {
             }
             Some(Dialog::Confirm(what, form)) if !form.busy => {
                 form.busy = true;
-                match what {
+                match what.clone() {
+                    Confirm::DeleteMessage(id) => {
+                        self.dialog = None;
+                        self.delete_message(id)
+                    }
                     Confirm::SignOutOthers => self.call(
                         move |b| Box::pin(async move { b.revoke_other_sessions().await }),
                         |r| {

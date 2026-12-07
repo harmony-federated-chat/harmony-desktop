@@ -214,17 +214,13 @@ impl App {
                 }
             }
             Msg::Delete(id) => {
-                let Some(chat) = &mut self.chat else {
-                    return Task::none();
-                };
-                let Some(ch) = chat.channel_of_message(&id) else {
-                    return Task::none();
-                };
-                chat.delete_local(&ch, &id);
-                return self.call(
-                    move |b| Box::pin(async move { b.delete_message(ch, id).await }),
-                    Msg::Ignored,
-                );
+                if self.shift {
+                    return self.delete_message(id);
+                }
+                self.dialog = Some(Dialog::Confirm(
+                    crate::app::Confirm::DeleteMessage(id),
+                    crate::app::Form::default(),
+                ));
             }
             Msg::React(id, emoji) => {
                 let Some(chat) = &mut self.chat else {
@@ -261,6 +257,23 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+impl App {
+    /// Deletes a message now (asked first, or Shift was held).
+    pub(crate) fn delete_message(&mut self, id: MessageId) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        let Some(ch) = chat.channel_of_message(&id) else {
+            return Task::none();
+        };
+        chat.delete_local(&ch, &id);
+        self.call(
+            move |b| Box::pin(async move { b.delete_message(ch, id).await }),
+            Msg::Ignored,
+        )
     }
 }
 

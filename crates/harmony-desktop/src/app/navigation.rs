@@ -262,6 +262,10 @@ impl App {
                             )),
                         ]);
                     }
+                    // The question before deleting a message (with the Shift hint).
+                    Ok("delete-message") => {
+                        hook = self.update(Msg::Delete(MessageId::new("m-1")));
+                    }
                     Ok("toast") => self.toast_as(
                         crate::theme::ToastKind::Warning,
                         "Slow mode: you can send again in 12 s.",

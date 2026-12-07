@@ -131,6 +131,11 @@ pub enum Msg {
     OpenBeside(Nav),
     /// Ctrl went down or up (a click on a channel then opens it beside).
     Ctrl(bool),
+    /// The modifier keys changed: Ctrl (open beside) and Shift (delete without asking).
+    Modifiers {
+        ctrl: bool,
+        shift: bool,
+    },
     // channel management: menus, moving, categories
     /// Opens or closes the menu of a channel or category in the sidebar.
     ChannelMenu(crate::chanlayout::MenuTarget),
@@ -528,8 +533,10 @@ pub enum PersonaFor {
 }
 
 /// What a [`Dialog::Confirm`] is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
+    /// Deleting a message (Shift+click on Delete skips the question).
+    DeleteMessage(MessageId),
     SignOutOthers,
     DeleteBackup,
     /// Deleting the open thread, with all its messages.
@@ -649,6 +656,8 @@ pub struct App {
     pub pending_extras: Vec<crate::lanes::SavedExtra>,
     /// Ctrl is held.
     pub ctrl: bool,
+    /// Shift is held: Delete on a message deletes it without asking.
+    pub shift: bool,
     /// A lane's left edge being dragged.
     pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The "+" menu at the end of the lane row is showing.
@@ -749,6 +758,7 @@ impl App {
             extras: crate::extras::Extras::default(),
             pending_extras: crate::prefs::load_lanes().extras,
             ctrl: false,
+            shift: false,
             thread_ui: crate::threads::ThreadUi::default(),
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
@@ -826,7 +836,10 @@ impl App {
                     }
                 }
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
-                    Some(Msg::Ctrl(m.control()))
+                    Some(Msg::Modifiers {
+                        ctrl: m.control(),
+                        shift: m.shift(),
+                    })
                 }
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
                     iced::mouse::Button::Back,
@@ -1039,6 +1052,11 @@ impl App {
             Msg::OpenBeside(nav) => self.open_beside(nav),
             Msg::Ctrl(down) => {
                 self.ctrl = down;
+                Task::none()
+            }
+            Msg::Modifiers { ctrl, shift } => {
+                self.ctrl = ctrl;
+                self.shift = shift;
                 Task::none()
             }
             Msg::Shot(..)

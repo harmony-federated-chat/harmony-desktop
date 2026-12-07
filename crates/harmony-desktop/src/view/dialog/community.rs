@@ -408,6 +408,11 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         }
         Dialog::Confirm(what, f) => {
             let (title, body, label) = match what {
+                crate::app::Confirm::DeleteMessage(_) => (
+                    "Delete message?",
+                    "It is deleted for everyone. This can't be undone.",
+                    "Delete",
+                ),
                 crate::app::Confirm::SignOutOthers => (
                     "Sign out all other devices?",
                     "Every other device loses access to your account. To make sure it is you, your browser opens and asks you to sign in again.",
@@ -431,6 +436,13 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                             .then(|| muted("Waiting for you in the browser...").into()),
                     )
                     .extend(err(f).map(Element::from))
+                    .extend(
+                        matches!(what, crate::app::Confirm::DeleteMessage(_)).then(|| {
+                            muted("Tip: hold Shift while clicking Delete to skip this question.")
+                                .size(12)
+                                .into()
+                        }),
+                    )
                     .push(buttons(label, f.busy))
                     .spacing(14)
                     .into(),
