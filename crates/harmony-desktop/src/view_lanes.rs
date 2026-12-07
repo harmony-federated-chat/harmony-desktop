@@ -5,23 +5,34 @@
 //! same spot, a border), and the strip a collapsed lane becomes. The model is in
 //! [`crate::lanes`], the messages in [`crate::app`].
 
-use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text};
+use iced::widget::{
+    button, column, container, mouse_area, row, rule, space, stack, svg, text, tooltip,
+};
 use iced::{Alignment, Length};
 
 use crate::app::{App, LaneMsg, Msg};
 use crate::backend::ChannelId;
-use crate::fonts::EMOJI;
-use crate::lanes::{Lane, STRIP};
+use crate::lanes::{ADD_W, Ctx, Lane, STRIP, addable, plus_dot};
 use crate::state::Chat;
 use crate::theme;
 use crate::view::{BOLD, El, SERIF};
 
-pub fn icon(lane: Lane) -> &'static str {
-    match lane {
-        Lane::Threads => "\u{1F9F5}",
-        Lane::Pins => "\u{1F4CC}",
-        Lane::Members => "\u{1F465}",
-    }
+/// The line icon of a lane, tinted `color` (the SVGs are black).
+pub fn icon<'a>(lane: Lane, size: f32, color: iced::Color) -> El<'a> {
+    let bytes: &'static [u8] = match lane {
+        Lane::Threads => include_bytes!("../assets/icons/thread.svg"),
+        Lane::Pins => include_bytes!("../assets/icons/pin.svg"),
+        Lane::Members => include_bytes!("../assets/icons/people.svg"),
+    };
+    svg_icon(bytes, size, color)
+}
+
+fn svg_icon<'a>(bytes: &'static [u8], size: f32, color: iced::Color) -> El<'a> {
+    svg(svg::Handle::from_memory(bytes))
+        .width(size)
+        .height(size)
+        .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
 }
 
 fn lane_style(_: &iced::Theme) -> container::Style {
@@ -48,7 +59,7 @@ fn head_button<'a>(label: &'static str, m: LaneMsg) -> El<'a> {
 /// A lane: header (icon, `title`, `extra` tools, collapse, close), a rule, then `body`.
 pub fn frame<'a>(lane: Lane, title: El<'a>, extra: Option<El<'a>>, body: El<'a>) -> El<'a> {
     let mut head = row![
-        text(icon(lane)).font(EMOJI).size(14),
+        icon(lane, 16.0, theme::t().text_muted),
         container(title).width(Length::Fill)
     ]
     .spacing(8)
@@ -82,7 +93,7 @@ pub fn title<'a>(s: impl text::IntoFragment<'a>) -> El<'a> {
 pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
     // The expand arrow sits right under the icon, where the eye lands (the whole strip is clickable).
     let mut col = column![
-        text(icon(lane)).font(EMOJI).size(15),
+        icon(lane, 18.0, theme::t().text_muted),
         text("\u{2039}").size(14).color(theme::t().text_muted)
     ]
     .spacing(6)
@@ -174,4 +185,120 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
             Some(resizable(p.lane, widths.width(p.lane), el))
         })
         .collect()
+}
+
+/// What kind of conversation the lanes sit beside.
+pub fn ctx(chat: &Chat, channel: &ChannelId, is_dm: bool) -> Ctx {
+    if is_dm {
+        Ctx::Dm
+    } else if chat.kind_of(channel) == crate::backend::ChannelKind::Forum {
+        Ctx::Forum
+    } else {
+        Ctx::Text
+    }
+}
+
+fn label(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Pins => "Pinned messages",
+        Lane::Threads => "Threads",
+        Lane::Members => "Members",
+    }
+}
+
+/// The lane row `body` with the "+" column at its right end, and the menu over it while open.
+/// With every lane open there is nothing to add: the body alone.
+pub fn with_add<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    channel: &'a ChannelId,
+    ctx: Ctx,
+    body: iced::widget::Row<'a, Msg>,
+) -> El<'a> {
+    let mut set = app.lanes.clone();
+    if ctx == Ctx::Dm {
+        set.close(Lane::Members);
+    }
+    let menu = addable(&set, ctx);
+    if menu.is_empty() {
+        return body.into();
+    }
+    let t = theme::t();
+    let mut plus: El<'a> = svg_icon(
+        include_bytes!("../assets/icons/plus.svg"),
+        18.0,
+        t.text_muted,
+    );
+    if plus_dot(&set, ctx, chat.threads.unread_in(channel)) {
+        plus = stack![
+            plus,
+            container(crate::view_threads::dot())
+                .align_right(Length::Fill)
+                .align_top(Length::Fill)
+        ]
+        .width(18)
+        .height(18)
+        .into();
+    }
+    let add = tooltip(
+        button(container(plus).center_x(Length::Fill))
+            .padding([6, 0])
+            .width(ADD_W - 6.0)
+            .on_press(Msg::Lane(LaneMsg::AddMenu))
+            .style(theme::flat(app.lane_menu, 6.0)),
+        container(text("Open a panel").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        tooltip::Position::Left,
+    )
+    .gap(4);
+    let column = container(add)
+        .width(ADD_W)
+        .height(Length::Fill)
+        .padding([6, 3]);
+    let row = body.push(column);
+    if !app.lane_menu {
+        return row.into();
+    }
+    let mut items = iced::widget::column![].spacing(2);
+    for lane in menu {
+        let mut r = iced::widget::row![icon(lane, 16.0, t.text_muted), text(label(lane)).size(13)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        match lane {
+            Lane::Pins => {
+                let n = chat.pins(channel).len();
+                if n > 0 {
+                    r = r.push(text(n.to_string()).size(12).color(t.text_muted));
+                }
+            }
+            Lane::Threads if chat.threads.unread_in(channel) > 0 => {
+                r = r.push(crate::view_threads::dot());
+            }
+            _ => {}
+        }
+        items = items.push(
+            button(r)
+                .padding([6, 10])
+                .width(Length::Fill)
+                .on_press(Msg::Lane(LaneMsg::Add(lane)))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
+    let card = container(items).width(200).padding(4).style(theme::card);
+    // A click anywhere else closes the menu.
+    let backdrop = mouse_area(space().width(Length::Fill).height(Length::Fill))
+        .on_press(Msg::Lane(LaneMsg::AddClose));
+    stack![
+        row,
+        backdrop,
+        container(card)
+            .align_right(Length::Fill)
+            .padding(iced::Padding {
+                top: 40.0,
+                right: ADD_W,
+                ..iced::Padding::ZERO
+            })
+    ]
+    .into()
 }

@@ -313,32 +313,6 @@ pub fn composer_button<'a>(app: &App, target: crate::expressions::PickTarget) ->
 
 // ---- pins ----
 
-/// The "Pins" button of the channel header.
-pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> {
-    let n = chat.pins(channel).len();
-    button(
-        row![
-            text("\u{1F4CC}").font(EMOJI).size(12),
-            text(if n > 0 {
-                format!("Pins {n}")
-            } else {
-                "Pins".to_owned()
-            })
-            .size(12)
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    )
-    .padding([5, 10])
-    .on_press(msg(E::TogglePins))
-    .style(theme::flat(
-        app.lanes
-            .is_shown(crate::lanes::Lane::Pins, App::lane_room()),
-        6.0,
-    ))
-    .into()
-}
-
 /// The panel of pinned messages beside the conversation.
 pub fn pins_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a> {
     let pins = chat.pins(channel);

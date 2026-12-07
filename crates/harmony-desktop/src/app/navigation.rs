@@ -147,7 +147,7 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
-                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`,
+                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`,
                 // `create-community`, `security`, `settings`, `channel-menu`, `category-menu` or `status`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
@@ -230,6 +230,20 @@ impl App {
                                 crate::backend::ThreadId::new("th-1"),
                             )),
                             self.update_expr(crate::expressions::ExprMsg::TogglePins),
+                        ]);
+                    }
+                    // Only the open thread, with the "+" menu offering the rest.
+                    Ok("lane-add") => {
+                        let c = ChannelId::new(crate::mock_threads::GENERAL);
+                        hook = self.update(Msg::SelectChannel(CommunityId::new("g-hq"), c.clone()));
+                        self.lanes.close(crate::lanes::Lane::Members);
+                        self.lane_menu = true;
+                        hook = Task::batch([
+                            hook,
+                            self.update_thread(crate::threads::ThreadMsg::Open(
+                                c.clone(),
+                                crate::backend::ThreadId::new("th-1"),
+                            )),
                         ]);
                     }
                     Ok("toast") => self.toast_as(

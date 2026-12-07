@@ -634,6 +634,8 @@ pub struct App {
     pub lane_memory: crate::lanes::Memory,
     /// A lane's left edge being dragged.
     pub lane_drag: Option<crate::lanes::LaneDrag>,
+    /// The "+" menu at the end of the lane row is showing.
+    pub lane_menu: bool,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -724,6 +726,7 @@ impl App {
             emoji_usage: crate::prefs::load_emoji_usage(),
             lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
             lane_drag: None,
+            lane_menu: false,
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),
             thread_ui: crate::threads::ThreadUi::default(),
@@ -1044,10 +1047,11 @@ impl App {
             Msg::Escape => {
                 if self.lane_drag.is_some() {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
-                } else if self
-                    .chat
-                    .as_mut()
-                    .is_some_and(|c| c.chan_drag.take().is_some())
+                } else if std::mem::take(&mut self.lane_menu)
+                    || self
+                        .chat
+                        .as_mut()
+                        .is_some_and(|c| c.chan_drag.take().is_some())
                     || self.thread_ui.mention.take().is_some()
                 {
                 } else if self.mention.is_some() {
