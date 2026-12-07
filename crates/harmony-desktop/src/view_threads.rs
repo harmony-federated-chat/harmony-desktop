@@ -1,0 +1,411 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The widgets of threads, forum posts and announcement channels: the "Threads" button, the
+//! link under a message, the panel with the list or the open thread, and the forum's list of
+//! posts. State and messages are in [`crate::threads`].
+
+use iced::widget::{
+    Column, button, column, container, row, rule, scrollable, space, text, text_input,
+};
+use iced::{Alignment, Length, Padding};
+
+use crate::app::{App, Dialog, Form, Msg};
+use crate::backend::{ChannelId, Message, ThreadInfo};
+use crate::fonts::EMOJI;
+use crate::state::{Chat, format_ago};
+use crate::theme;
+use crate::threads::ThreadMsg as T;
+use crate::view::{BOLD, El, SERIF, muted};
+
+fn msg(m: T) -> Msg {
+    m.into()
+}
+
+fn replies(n: u64) -> String {
+    match n {
+        0 => "No replies yet".to_owned(),
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    }
+}
+
+/// The reply count of a thread: forum posts start with their first message, which is no reply.
+fn reply_count(t: &ThreadInfo) -> u64 {
+    if t.origin.is_none() {
+        t.message_count.saturating_sub(1)
+    } else {
+        t.message_count
+    }
+}
+
+fn dot<'a>() -> El<'a> {
+    container(space::horizontal())
+        .width(8)
+        .height(8)
+        .style(|_| container::Style {
+            background: Some(theme::t().danger.into()),
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The "Threads" button of the channel header, with a dot when a thread has news.
+pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> {
+    let open = app.thread_ui.list_open || chat.threads.open.is_some();
+    let mut r = row![
+        text("\u{1F9F5}").font(EMOJI).size(12),
+        text("Threads").size(12)
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    if chat.threads.unread_in(channel) > 0 {
+        r = r.push(dot());
+    }
+    button(r)
+        .padding([5, 10])
+        .on_press(msg(T::ToggleList))
+        .style(theme::flat(open, 6.0))
+        .into()
+}
+
+/// The link under a message that has a thread.
+pub fn thread_link<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
+    let t = chat.threads.of_message(&m.channel, &m.id)?;
+    let mut r = row![
+        text("\u{1F9F5}").font(EMOJI).size(12),
+        text(t.name.clone())
+            .size(12)
+            .font(BOLD)
+            .color(theme::t().text),
+        muted(format!("\u{b7} {}", replies(reply_count(t)))),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if t.is_unread() {
+        r = r.push(dot());
+    }
+    Some(
+        button(r)
+            .padding([2, 6])
+            .on_press(msg(T::Open(m.channel.clone(), t.id.clone())))
+            .style(theme::flat(false, 6.0))
+            .into(),
+    )
+}
+
+/// The "Start thread" button of the message toolbar, if the account may start one here.
+pub fn start_button<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
+    let ok = m.delivery == crate::backend::Delivery::Sent
+        && m.thread.is_none()
+        && chat.can_create_threads(&m.channel)
+        && chat.threads.of_message(&m.channel, &m.id).is_none();
+    ok.then(|| {
+        button(text("Start thread").size(12))
+            .padding([3, 8])
+            .on_press(Msg::OpenDialog(Dialog::StartThread(
+                m.channel.clone(),
+                m.id.clone(),
+                Form::default(),
+            )))
+            .style(theme::flat(false, 6.0))
+            .into()
+    })
+}
+
+fn panel_frame<'a>(content: El<'a>) -> El<'a> {
+    container(content)
+        .padding(12)
+        .width(340)
+        .height(Length::Fill)
+        .style(theme::bg(theme::t().bg_sidebar))
+        .into()
+}
+
+fn close_button<'a>(m: T) -> El<'a> {
+    button(text("x").size(12))
+        .padding([3, 8])
+        .on_press(msg(m))
+        .style(theme::flat(false, 6.0))
+        .into()
+}
+
+/// The panel beside the conversation: the open thread, or the list of the channel's threads.
+pub fn panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a> {
+    if chat.threads.open.is_some() {
+        thread_panel(app, chat)
+    } else {
+        list_panel(app, chat, channel)
+    }
+}
+
+fn thread_entry<'a>(chat: &Chat, t: &ThreadInfo, now: i64) -> El<'a> {
+    let archived = t.is_archived(now);
+    let mut top = row![text(t.name.clone()).size(13).font(BOLD).width(Length::Fill)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if t.is_unread() {
+        top = top.push(dot());
+    }
+    let mut note = format!(
+        "{} \u{b7} {} \u{b7} {}",
+        chat.user_name(&t.owner),
+        replies(reply_count(t)),
+        format_ago(now, t.last_activity)
+    );
+    if archived {
+        note.push_str(" \u{b7} archived");
+    }
+    if t.locked {
+        note.push_str(" \u{b7} locked");
+    }
+    button(column![top, muted(note)].spacing(2))
+        .padding([6, 8])
+        .width(Length::Fill)
+        .on_press(msg(T::Open(t.channel.clone(), t.id.clone())))
+        .style(theme::flat(false, 6.0))
+        .into()
+}
+
+fn list_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a> {
+    let mut list = Column::new().spacing(2);
+    let active = chat.threads.active(channel, app.now);
+    if active.is_empty() {
+        list = list.push(muted("No active threads. Start one from a message's menu."));
+    }
+    for t in active {
+        list = list.push(thread_entry(chat, t, app.now));
+    }
+    if app.thread_ui.show_archived {
+        list = list.push(rule::horizontal(1));
+        let archived = chat.threads.archived(channel, app.now);
+        if archived.is_empty() {
+            list = list.push(muted("No archived threads."));
+        }
+        for t in archived {
+            list = list.push(thread_entry(chat, t, app.now));
+        }
+    }
+    let head = row![
+        text("Threads").size(16).font(SERIF),
+        space::horizontal(),
+        button(
+            text(if app.thread_ui.show_archived {
+                "Hide archived"
+            } else {
+                "Show archived"
+            })
+            .size(11)
+        )
+        .padding([3, 8])
+        .on_press(msg(T::ToggleArchived))
+        .style(theme::flat(app.thread_ui.show_archived, 6.0)),
+        close_button(T::ToggleList),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    panel_frame(
+        column![head, scrollable(list).height(Length::Fill)]
+            .spacing(10)
+            .into(),
+    )
+}
+
+fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
+    let Some(open) = &chat.threads.open else {
+        return space::horizontal().into();
+    };
+    let info = chat.threads.open_info();
+    let manage = chat.can_manage_threads(&open.channel);
+    let owner = info.is_some_and(|t| t.owner == chat.me.id);
+    let locked = info.is_some_and(|t| t.locked);
+    let archived = info.is_some_and(|t| t.is_archived(app.now));
+    let title = info.map_or("Thread", |t| t.name.as_str());
+    let small = |label: &'static str, m: T, danger: bool| -> El<'a> {
+        let t = text(label).size(11);
+        button(if danger {
+            t.color(theme::t().danger)
+        } else {
+            t
+        })
+        .padding([2, 8])
+        .on_press(msg(m))
+        .style(theme::flat(false, 6.0))
+        .into()
+    };
+    let mut tools = row![].spacing(4).align_y(Alignment::Center);
+    if manage || owner {
+        tools = tools.push(small(
+            if archived { "Unarchive" } else { "Archive" },
+            T::Archive(!archived),
+            false,
+        ));
+    }
+    if manage {
+        tools = tools.push(small(
+            if locked { "Unlock" } else { "Lock" },
+            T::Lock(!locked),
+            false,
+        ));
+    }
+    if manage || owner {
+        tools = tools.push(small("Delete", T::Delete, true));
+    }
+    let head = row![
+        text(title).size(16).font(SERIF).width(Length::Fill),
+        close_button(T::Close)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let accent = theme::accent(app.accent);
+    let mut msgs = Column::new().spacing(10).padding(Padding {
+        right: 8.0,
+        ..Padding::ZERO
+    });
+    if !open.loaded {
+        msgs = msgs.push(muted("Loading..."));
+    } else if open.messages.is_empty() {
+        msgs = msgs.push(muted("No messages yet."));
+    }
+    for m in &open.messages {
+        let ctx = crate::mdview::Ctx {
+            chat,
+            images: &app.images,
+            message: &m.id,
+            revealed: &app.revealed,
+            size: 13.0,
+            color: theme::t().text,
+            accent,
+        };
+        msgs = msgs.push(
+            column![
+                row![
+                    text(chat.user_name(&m.author)).size(12).font(BOLD),
+                    muted(format_ago(app.now, m.timestamp)).size(11),
+                ]
+                .spacing(6),
+                crate::mdview::render(&ctx, &m.content),
+            ]
+            .spacing(2),
+        );
+    }
+    let composer: El<'a> = if locked && !manage {
+        muted("This thread is locked.").into()
+    } else if !chat.can_send_in_threads(&open.channel) {
+        muted("You can't write in threads here.").into()
+    } else {
+        row![
+            text_input(
+                if archived {
+                    "Reply to unarchive"
+                } else {
+                    "Message the thread"
+                },
+                &app.thread_ui.draft
+            )
+            .on_input(|s| msg(T::Draft(s)))
+            .on_submit(msg(T::Send))
+            .padding(8)
+            .size(13),
+            button(text("Send").size(12))
+                .padding([7, 12])
+                .on_press(msg(T::Send))
+                .style(theme::primary(accent)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    panel_frame(
+        column![
+            head,
+            tools,
+            scrollable(msgs).anchor_bottom().height(Length::Fill),
+            composer
+        ]
+        .spacing(10)
+        .into(),
+    )
+}
+
+/// The main area of a forum channel: its posts, newest activity first.
+pub fn forum<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a> {
+    let posts = chat.threads.of(channel);
+    let mut list = Column::new().spacing(8).padding([8, 16]);
+    if posts.is_empty() {
+        list = list.push(muted("No posts yet."));
+    }
+    for t in posts {
+        list = list.push(post_card(app, chat, t));
+    }
+    let mut head =
+        row![muted(format!("{} posts", chat.threads.of(channel).len()))].align_y(Alignment::Center);
+    head = head.push(space::horizontal());
+    if chat.can_create_threads(channel) {
+        head = head.push(
+            button(text("New post").size(13))
+                .padding([6, 14])
+                .on_press(Msg::OpenDialog(Dialog::NewPost(
+                    channel.clone(),
+                    Form::default(),
+                )))
+                .style(theme::primary(theme::accent(app.accent))),
+        );
+    }
+    column![
+        container(head).padding([8, 16]),
+        scrollable(list).height(Length::Fill)
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+fn post_card<'a>(app: &'a App, chat: &'a Chat, t: &ThreadInfo) -> El<'a> {
+    let archived = t.is_archived(app.now);
+    let mut top = row![
+        text(t.name.clone())
+            .size(15)
+            .font(SERIF)
+            .width(Length::Fill)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if t.is_unread() {
+        top = top.push(dot());
+    }
+    let mut note = format!(
+        "{} \u{b7} {} \u{b7} active {}",
+        chat.user_name(&t.owner),
+        replies(reply_count(t)),
+        format_ago(app.now, t.last_activity)
+    );
+    if archived {
+        note.push_str(" \u{b7} archived");
+    }
+    if t.locked {
+        note.push_str(" \u{b7} locked");
+    }
+    button(column![top, muted(note)].spacing(3))
+        .padding([10, 12])
+        .width(Length::Fill)
+        .on_press(msg(T::Open(t.channel.clone(), t.id.clone())))
+        .style(theme::secondary)
+        .into()
+}
+
+/// The note that replaces the composer where the account cannot write.
+pub fn composer_note<'a>() -> El<'a> {
+    container(
+        text("Only members with permission to post announcements can write here. You can still react and discuss in threads.")
+        .size(13)
+        .color(theme::t().text_muted),
+    )
+    .padding([14, 16])
+    .width(Length::Fill)
+    .into()
+}

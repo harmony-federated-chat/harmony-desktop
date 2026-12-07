@@ -38,6 +38,7 @@ mod mdview;
 mod mock;
 mod mock_admin;
 mod mock_automation;
+mod mock_threads;
 mod moderation;
 mod picker;
 mod pointer;
@@ -50,6 +51,7 @@ mod richtext;
 mod roles;
 mod state;
 mod theme;
+mod threads;
 mod view;
 mod view_account;
 mod view_approval;
@@ -60,6 +62,7 @@ mod view_moderation;
 mod view_profile;
 mod view_receipts;
 mod view_roles;
+mod view_threads;
 
 use std::sync::Arc;
 

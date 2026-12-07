@@ -39,7 +39,8 @@ id_type!(
     MessageId,
     RoleId,
     SessionId,
-    FolderId
+    FolderId,
+    ThreadId
 );
 
 /// Milliseconds since the Unix epoch.
@@ -160,9 +161,21 @@ pub struct Member {
     pub roles: Vec<RoleId>,
 }
 
+/// What a channel holds (harmony-chat §2.18): a timeline, announcements, or forum posts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChannelKind {
+    #[default]
+    Text,
+    /// Only members with `POST_ANNOUNCEMENTS` write top-level messages.
+    Announcement,
+    /// No timeline: threads are the posts.
+    Forum,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Channel {
     pub id: ChannelId,
+    pub kind: ChannelKind,
     pub name: String,
     pub topic: String,
     pub unread: u32,
@@ -238,6 +251,48 @@ pub struct Pin {
     pub pinned_at: Millis,
 }
 
+/// A thread or forum post (harmony-chat §2.18.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub id: ThreadId,
+    pub channel: ChannelId,
+    pub name: String,
+    pub owner: UserId,
+    /// The channel message it started from (`None` for forum posts).
+    pub origin: Option<MessageId>,
+    /// Archived by a member; see [`ThreadInfo::is_archived`] for the derived state.
+    pub archived: bool,
+    pub locked: bool,
+    pub auto_archive_minutes: u32,
+    pub last_activity: Millis,
+    pub last_message: Option<MessageId>,
+    pub message_count: u64,
+    pub created_at: Millis,
+    /// The signed-in member's read position, and the mentions after it.
+    pub last_read: Option<MessageId>,
+    pub mention_count: u64,
+}
+
+impl ThreadInfo {
+    /// Archived by a member, or by inactivity (hosts don't push the latter, §2.18.4).
+    pub fn is_archived(&self, now: Millis) -> bool {
+        self.archived || now - self.last_activity > Millis::from(self.auto_archive_minutes) * 60_000
+    }
+
+    /// Whether the thread has messages the member has not read.
+    pub fn is_unread(&self) -> bool {
+        self.last_message.is_some() && self.last_message != self.last_read
+    }
+}
+
+/// What to change of a thread; `None` leaves a field alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadEdit {
+    pub name: Option<String>,
+    pub archived: Option<bool>,
+    pub locked: Option<bool>,
+}
+
 /// Pins per channel (spec §7).
 pub const MAX_PINS: usize = 50;
 
@@ -268,6 +323,14 @@ pub struct ModPerms {
     pub owner: bool,
     /// May create invites (`CREATE_INVITE`).
     pub create_invite: bool,
+    /// May start threads and forum posts (`CREATE_THREADS`).
+    pub create_threads: bool,
+    /// May write in threads (`SEND_MESSAGES_IN_THREADS`).
+    pub send_in_threads: bool,
+    /// May rename, archive, lock and delete any thread (`MANAGE_THREADS`).
+    pub manage_threads: bool,
+    /// May write top-level messages in announcement channels (`POST_ANNOUNCEMENTS`).
+    pub post_announcements: bool,
 }
 
 impl ModPerms {
@@ -296,6 +359,10 @@ impl ModPerms {
             mention_everyone: true,
             create_invite: true,
             owner: false,
+            create_threads: true,
+            send_in_threads: true,
+            manage_threads: true,
+            post_announcements: true,
         }
     }
 }
@@ -598,6 +665,8 @@ pub struct Message {
     pub delivery: Delivery,
     /// The id of the sticker this message is (harmony-chat §2.16); `content` is then empty.
     pub sticker: Option<String>,
+    /// The thread the message is in (harmony-chat §2.18.2); `None` for channel messages.
+    pub thread: Option<ThreadId>,
 }
 
 /// One page of history, oldest message first.
@@ -1109,6 +1178,20 @@ pub enum Event {
     CommunityDeleted {
         community: CommunityId,
         name: String,
+    },
+    /// A thread was started or changed (renamed, archived, locked, new message).
+    ThreadChanged(ThreadInfo),
+    /// A thread was deleted.
+    ThreadRemoved {
+        channel: ChannelId,
+        thread: ThreadId,
+    },
+    /// The member's read position in a thread changed (on any device).
+    ThreadRead {
+        channel: ChannelId,
+        thread: ThreadId,
+        last_read: Option<MessageId>,
+        mention_count: u64,
     },
 }
 
@@ -1800,5 +1883,82 @@ pub trait Backend: Send + Sync + 'static {
     fn open_url(&self, _url: String) {}
 
     /// Live events. Called once; the stream lives as long as the app.
+    // Threads, forums and announcements (harmony-chat §2.18)
+    /// The threads of a channel, newest activity first (archived ones included).
+    fn threads(&self, _channel: ChannelId) -> Fut<'_, Vec<ThreadInfo>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    /// Starts a thread from a message of the channel.
+    fn start_thread(
+        &self,
+        _channel: ChannelId,
+        _message: MessageId,
+        _name: String,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Posts to a forum channel: the title and the first message.
+    fn create_forum_post(
+        &self,
+        _channel: ChannelId,
+        _title: String,
+        _content: String,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The messages of a thread, oldest first; `before` pages back.
+    fn thread_messages(
+        &self,
+        _channel: ChannelId,
+        _thread: ThreadId,
+        _before: Option<MessageId>,
+    ) -> Fut<'_, MessagePage> {
+        Box::pin(async {
+            Ok(MessagePage {
+                messages: vec![],
+                has_more: false,
+            })
+        })
+    }
+    /// Sends a message to a thread.
+    fn send_thread_message(
+        &self,
+        _channel: ChannelId,
+        _thread: ThreadId,
+        _content: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Renames, archives or locks a thread.
+    fn update_thread(
+        &self,
+        _channel: ChannelId,
+        _thread: ThreadId,
+        _edit: ThreadEdit,
+    ) -> Fut<'_, ThreadInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn delete_thread(&self, _channel: ChannelId, _thread: ThreadId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn mark_thread_read(
+        &self,
+        _channel: ChannelId,
+        _thread: ThreadId,
+        _up_to: MessageId,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Creates a channel of a kind (text, announcement or forum).
+    fn create_channel_kind(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+        _kind: ChannelKind,
+    ) -> Fut<'_, Channel> {
+        self.create_channel(community, category, name, topic)
+    }
     fn events(&self) -> BoxStream<'static, Event>;
 }

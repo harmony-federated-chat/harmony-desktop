@@ -188,6 +188,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 column![
                     text("New channel").size(20).font(SERIF),
                     muted(format!("In {name}")),
+                    row![
+                        kind_button("Text", 0, f.kind),
+                        kind_button("Announcement", 1, f.kind),
+                        kind_button("Forum", 2, f.kind),
+                    ]
+                    .spacing(6),
                     input("channel-name", &f.a, 0, true),
                     input("Topic (optional)", &f.b, 1, false),
                 ]
@@ -427,4 +433,13 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         }
         _ => unreachable!("routed by view::dialog::dialog"),
     }
+}
+
+/// One of the kinds in the new-channel dialog.
+fn kind_button<'a>(label: &'a str, kind: u8, chosen: u8) -> El<'a> {
+    button(text(label).size(13))
+        .padding([5, 12])
+        .on_press(Msg::Thread(crate::threads::ThreadMsg::ChannelKind(kind)))
+        .style(theme::flat(kind == chosen, 6.0))
+        .into()
 }
