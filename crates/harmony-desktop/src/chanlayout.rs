@@ -234,6 +234,7 @@ mod tests {
             mentions: 0,
             slowmode: 0,
             kind: ChannelKind::Text,
+            private: false,
         }
     }
 

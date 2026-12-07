@@ -196,7 +196,7 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
         if detail.perms.manage_channels
             && chat.channel_menu == Some(MenuTarget::Category(cat.id.clone()))
         {
-            col = col.push(category_menu(g, cat));
+            col = col.push(category_menu(g, detail, cat));
         }
         for ch in &cat.channels {
             let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
@@ -219,6 +219,9 @@ pub(super) fn channel_list<'a>(chat: &'a Chat, g: &'a CommunityId, accent: Color
             ]
             .spacing(8)
             .align_y(Alignment::Center);
+            if ch.private {
+                r = r.push(lock_mark());
+            }
             if ch.mentions > 0 {
                 r = r.push(pill(ch.mentions));
             } else if ch.unread > 0 {
@@ -321,6 +324,18 @@ impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
     }
 }
 
+/// The lock of a private channel.
+fn lock_mark<'a>() -> El<'a> {
+    let color = theme::t().text_faint;
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
+        "../../assets/icons/lock.svg"
+    )))
+    .width(12)
+    .height(12)
+    .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+    .into()
+}
+
 /// The "..." button of a channel or category row.
 fn more_button<'a>(target: MenuTarget) -> El<'a> {
     button(text("...").size(14).color(theme::t().text_faint))
@@ -380,6 +395,12 @@ fn channel_menu<'a>(
             },
         )),
     ));
+    if detail.perms.manage_roles {
+        items.push(menu_item(
+            "Permissions...",
+            Msg::OpenChanPerms(g.clone(), ch.id.0.clone(), ch.name.clone(), false),
+        ));
+    }
     items.push(menu_item(
         "Delete channel...",
         Msg::OpenDialog(Dialog::DeleteChannel {
@@ -395,7 +416,11 @@ fn channel_menu<'a>(
     menu_card(items)
 }
 
-fn category_menu<'a>(g: &CommunityId, cat: &'a crate::backend::Category) -> El<'a> {
+fn category_menu<'a>(
+    g: &CommunityId,
+    detail: &'a crate::backend::CommunityDetail,
+    cat: &'a crate::backend::Category,
+) -> El<'a> {
     let target = MenuTarget::Category(cat.id.clone());
     let mv = |step| Msg::ChannelMove(g.clone(), target.clone(), step);
     let body = if cat.channels.is_empty() {
@@ -406,7 +431,7 @@ fn category_menu<'a>(g: &CommunityId, cat: &'a crate::backend::Category) -> El<'
             cat.channels.len()
         )
     };
-    menu_card(vec![
+    let mut items = vec![
         menu_item("Move up", mv(Step::Up)),
         menu_item("Move down", mv(Step::Down)),
         menu_item(
@@ -420,15 +445,22 @@ fn category_menu<'a>(g: &CommunityId, cat: &'a crate::backend::Category) -> El<'
                 },
             )),
         ),
-        menu_item(
-            "Delete category...",
-            Msg::OpenDialog(Dialog::DeleteChannel {
-                community: g.clone(),
-                id: cat.id.0.clone(),
-                title: format!("Delete {}?", cat.name),
-                body,
-                form: Form::default(),
-            }),
-        ),
-    ])
+    ];
+    if detail.perms.manage_roles {
+        items.push(menu_item(
+            "Permissions...",
+            Msg::OpenChanPerms(g.clone(), cat.id.0.clone(), cat.name.clone(), true),
+        ));
+    }
+    items.push(menu_item(
+        "Delete category...",
+        Msg::OpenDialog(Dialog::DeleteChannel {
+            community: g.clone(),
+            id: cat.id.0.clone(),
+            title: format!("Delete {}?", cat.name),
+            body,
+            form: Form::default(),
+        }),
+    ));
+    menu_card(items)
 }

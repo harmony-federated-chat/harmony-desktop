@@ -52,6 +52,7 @@ fn channel(id: &str) -> Channel {
         mentions: 0,
         slowmode: 0,
         kind: crate::backend::ChannelKind::Text,
+        private: false,
     }
 }
 

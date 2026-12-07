@@ -133,6 +133,9 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g.clone()))),
                 )
             }
+            Some(Dialog::ChannelPerms(_)) => {
+                self.update_chan_perms(crate::chanperms::ChanPermsMsg::Save)
+            }
             Some(Dialog::Join(f)) if !f.busy => {
                 f.busy = true;
                 let purpose = PersonaFor::Join(f.a.clone());

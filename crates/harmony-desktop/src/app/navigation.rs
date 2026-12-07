@@ -198,6 +198,49 @@ impl App {
                             chat.channel_menu = target;
                         }
                     }
+                    Ok("channel-perms") => {
+                        // A private channel for the lock, and its dialog on top.
+                        if let Some(chat) = &self.chat
+                            && let Some(g) = chat.current_community().cloned()
+                            && let Some(d) = chat.detail(&g)
+                            && let Some(cat) = d.categories.iter().find(|c| c.id.0 != NO_CATEGORY)
+                            && let Some(ch) = cat.channels.get(1).or(cat.channels.first())
+                        {
+                            use crate::chanperms::{Kind, Overwrite, Patch};
+                            let (id, name) = (ch.id.0.clone(), ch.name.clone());
+                            let role = d
+                                .roles
+                                .iter()
+                                .find(|r| r.id.0 != g.0)
+                                .map(|r| r.id.0.clone());
+                            let mut list = vec![Overwrite {
+                                kind: Kind::Role,
+                                id: g.0.clone(),
+                                allow: 0,
+                                deny: 1,
+                            }];
+                            list.extend(role.map(|id| Overwrite {
+                                kind: Kind::Role,
+                                id,
+                                allow: 1,
+                                deny: 0,
+                            }));
+                            let (g2, id2) = (g.clone(), id.clone());
+                            let set = self.call(
+                                move |b| {
+                                    Box::pin(async move {
+                                        let patch = Patch {
+                                            overwrites: Some(list),
+                                            inherit: Some(false),
+                                        };
+                                        b.set_channel_perms(id2, patch).await
+                                    })
+                                },
+                                move |r| Msg::ChannelOpDone(g2.clone(), r),
+                            );
+                            hook = set.chain(self.open_chan_perms(g, id, name, false));
+                        }
+                    }
                     Ok("settings") => {
                         self.settings = Some(Settings {
                             tab: SettingsTab::Account,

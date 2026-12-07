@@ -12,6 +12,7 @@ use crate::backend::{
     Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark,
     Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
 };
+use crate::chanperms::{Kind, Overwrite, is_private};
 
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {
@@ -182,6 +183,55 @@ pub fn channel_kind(kind: &str) -> ChannelKind {
     }
 }
 
+/// The overwrites as the dialog edits them; ones with unknown bits or types are kept out.
+pub fn overwrites(list: &[sdk::Overwrite]) -> Vec<Overwrite> {
+    list.iter()
+        .filter_map(|o| {
+            let kind = match o.kind.as_str() {
+                "role" => Kind::Role,
+                "member" => Kind::Member,
+                _ => return None,
+            };
+            Some(Overwrite {
+                kind,
+                id: o.id.clone(),
+                allow: o.allow.parse().unwrap_or(0),
+                deny: o.deny.parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// The overwrites for the host (spec §2.5.3: bitsets are strings).
+pub fn overwrites_json(list: &[Overwrite]) -> serde_json::Value {
+    list.iter()
+        .map(|o| {
+            serde_json::json!({
+                "type": if o.kind == Kind::Role { "role" } else { "member" },
+                "id": o.id,
+                "allow": o.allow.to_string(),
+                "deny": o.deny.to_string(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// `@everyone` cannot see the channel, by the overwrites in force (the category's while synced).
+fn private(c: &sdk::Channel, all: &[sdk::Channel]) -> bool {
+    let parent = c
+        .parent_id
+        .as_deref()
+        .and_then(|p| all.iter().find(|x| x.id == p && x.kind == "category"));
+    let list = match parent {
+        Some(p) if c.inherit_overwrites => &p.overwrites,
+        _ => &c.overwrites,
+    };
+    c.community_id
+        .as_deref()
+        .is_some_and(|g| is_private(&overwrites(list), g))
+}
+
 /// The categories of a community with their text channels, in order. Voice channels are left
 /// out: voice is not built yet.
 pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
@@ -197,6 +247,7 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
             unread,
             mentions,
             slowmode: c.slowmode_seconds,
+            private: private(c, &by_position),
         }
     };
     let mut loose = Vec::new();
