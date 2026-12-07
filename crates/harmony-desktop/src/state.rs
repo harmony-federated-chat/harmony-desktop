@@ -1583,6 +1583,15 @@ impl Chat {
                 }
                 vec![]
             }
+            Event::StatusChanged { user, status } => {
+                if let Some(u) = self.users.get_mut(&user) {
+                    u.status = status.clone();
+                }
+                if user == self.me.id {
+                    self.me.status = status;
+                }
+                vec![]
+            }
             Event::DeliveryChanged {
                 channel,
                 id,

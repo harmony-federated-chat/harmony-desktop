@@ -105,8 +105,15 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             .style(theme::chip),
         );
     }
-    if let Some(s) = user.status.as_ref().filter(|s| !s.is_empty()) {
-        col = col.push(muted(s.clone()));
+    if let Some(c) = user.status.custom_at(app.now) {
+        let line = match &c.emoji {
+            Some(e) => format!("{} {}", e.glyph(), c.text),
+            None => c.text.clone(),
+        };
+        col = col.push(muted(line.trim().to_owned()));
+    }
+    if let Some(a) = &user.status.activity {
+        col = col.push(muted(a.line()));
     }
     if let Some(bio) = v.and_then(|v| v.bio.as_ref()).filter(|b| !b.is_empty()) {
         // Markdown, like a message (chat spec §2.11.1); spoilers reveal per profile.

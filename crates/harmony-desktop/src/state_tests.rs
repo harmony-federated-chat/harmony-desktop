@@ -19,7 +19,7 @@ fn user(id: &str) -> User {
         name: id.to_owned(),
         handle: format!("{id}@example.org"),
         presence: Presence::Online,
-        status: None,
+        status: Default::default(),
         avatar: None,
         bot: false,
         persona: None,
@@ -2225,4 +2225,44 @@ fn a_right_click_on_a_category_opens_its_menu_and_a_second_closes_it() {
     assert_eq!(chat.channel_menu, Some(t.clone()));
     chat.toggle_channel_menu(t);
     assert_eq!(chat.channel_menu, None);
+}
+
+#[test]
+fn status_events_update_users_and_me() {
+    use crate::status::{CustomStatus, UserStatus};
+    let mut c = chat();
+    let s = UserStatus {
+        custom: Some(CustomStatus {
+            emoji: None,
+            text: "Lunch".into(),
+            expires_at: None,
+        }),
+        activity: None,
+    };
+    c.on_event(
+        Event::StatusChanged {
+            user: uid("ada"),
+            status: s.clone(),
+        },
+        T0,
+    );
+    assert_eq!(c.user(&uid("ada")).unwrap().status, s);
+    let me = c.me.id.clone();
+    c.on_event(
+        Event::StatusChanged {
+            user: me,
+            status: s.clone(),
+        },
+        T0,
+    );
+    assert_eq!(c.me.status, s);
+    // Cleared again (a presence update of an offline person has none).
+    c.on_event(
+        Event::StatusChanged {
+            user: uid("ada"),
+            status: UserStatus::default(),
+        },
+        T0,
+    );
+    assert_eq!(c.user(&uid("ada")).unwrap().status, UserStatus::default());
 }

@@ -278,7 +278,7 @@ mod tests {
             name: "Me".into(),
             handle: "me@chat.example.org".into(),
             presence: Presence::Online,
-            status: None,
+            status: Default::default(),
             avatar: None,
             bot: false,
             persona: None,

@@ -56,7 +56,7 @@ pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &
     } else {
         color
     };
-    let status = chat.user(u).and_then(|x| x.status.clone());
+    let status = chat.user(u).and_then(|x| x.status.line(app.now));
     let mut line = row![text(name.clone()).size(14).color(color)]
         .spacing(6)
         .align_y(Alignment::Center);

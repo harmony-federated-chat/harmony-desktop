@@ -309,7 +309,7 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
     let me = &chat.me;
     let status = me
         .status
-        .clone()
+        .line(app.now)
         .unwrap_or_else(|| me.presence.label().to_owned());
     let _ = accent;
     container(

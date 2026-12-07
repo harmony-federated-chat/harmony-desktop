@@ -615,7 +615,7 @@ mod tests {
             name: "Me".to_owned(),
             handle: "me@example.org".to_owned(),
             presence: Presence::Online,
-            status: None,
+            status: Default::default(),
             avatar: None,
             bot: false,
             persona: None,
