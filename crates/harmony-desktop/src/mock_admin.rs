@@ -44,6 +44,7 @@ fn user(id: &str, username: &str, name: &str, email: &str, seen: Option<Millis>)
         name: name.into(),
         email: email.into(),
         is_admin: false,
+        admin_by_config: false,
         disabled: false,
         last_seen: seen,
     }
@@ -62,6 +63,16 @@ impl MockAdmin {
             Some(now - 40 * DAY),
         );
         dora.disabled = true;
+        // Ada is the ADMIN_EMAIL user: administrator whatever the flag.
+        let mut ada = user(
+            "u5",
+            "ada",
+            "Ada Lovelace",
+            "ada@example.org",
+            Some(now - 5 * 60_000),
+        );
+        ada.is_admin = true;
+        ada.admin_by_config = true;
         let is_admin = !std::env::var("HARMONY_MOCK_ADMIN").is_ok_and(|v| v == "0");
         Self(Mutex::new(Inner {
             me: AccountInfo {
@@ -73,13 +84,7 @@ impl MockAdmin {
             },
             users: vec![
                 admin,
-                user(
-                    "u5",
-                    "ada",
-                    "Ada Lovelace",
-                    "ada@example.org",
-                    Some(now - 5 * 60_000),
-                ),
+                ada,
                 user(
                     "u1",
                     "ben",
@@ -254,6 +259,30 @@ impl MockAdmin {
         Ok(u)
     }
 
+    pub fn set_admin(&self, id: &str, admin: bool) -> Res<AdminUser> {
+        let mut s = self.lock();
+        let others = s.users.iter().any(|u| u.id != id && u.is_admin);
+        let u = s
+            .users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .ok_or_else(|| BackendError("No such user.".into()))?;
+        if u.admin_by_config {
+            return Ok(u.clone());
+        }
+        if !admin && !others {
+            return Err(BackendError(
+                "The last server administrator cannot be removed.".into(),
+            ));
+        }
+        u.is_admin = admin;
+        let u = u.clone();
+        if id == "u0" {
+            s.me.is_admin = admin;
+        }
+        Ok(u)
+    }
+
     pub fn delete(&self, id: &str) -> Res<()> {
         let mut s = self.lock();
         if id == "u0" {
@@ -337,6 +366,30 @@ mod tests {
         assert!(m.detail("u1").unwrap().sessions.is_empty());
         assert!(m.set_disabled("u0", true).is_err());
         assert!(m.delete("u0").is_err());
+    }
+
+    #[test]
+    fn server_admin_is_granted_and_removed_but_never_for_the_config_admin() {
+        let m = MockAdmin::new();
+        assert!(m.set_admin("u1", true).unwrap().is_admin);
+        assert!(!m.set_admin("u1", false).unwrap().is_admin);
+        // The ADMIN_EMAIL user stays an administrator whatever the flag.
+        let ada = m.set_admin("u5", false).unwrap();
+        assert!(ada.is_admin && ada.admin_by_config);
+        // Removing yourself works while someone else is an administrator, and the panel closes.
+        assert!(!m.set_admin("u0", false).unwrap().is_admin);
+        assert!(!m.account().is_admin);
+        assert!(m.set_admin("nobody", true).is_err());
+    }
+
+    #[test]
+    fn the_last_administrator_cannot_be_removed() {
+        let m = MockAdmin::new();
+        m.set_admin("u0", false).unwrap();
+        m.set_admin("u1", true).unwrap();
+        // Ada is by config, so ben is not the last one; take ada out of the picture.
+        m.0.lock().unwrap().users.retain(|u| u.id != "u5");
+        assert!(m.set_admin("u1", false).is_err());
     }
 
     #[test]

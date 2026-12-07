@@ -95,6 +95,7 @@ pub fn user(u: AccountUser) -> AdminUser {
         name: u.display_name,
         email: u.email.unwrap_or_default(),
         is_admin: u.is_admin,
+        admin_by_config: u.admin_by_config,
         disabled: u.disabled,
         last_seen: u.last_seen_at.map(|s| map::millis(s.saturating_mul(1000))),
     }
@@ -133,9 +134,11 @@ mod tests {
             display_name: "A".into(),
             email: None,
             is_admin: true,
+            admin_by_config: true,
             disabled: false,
             last_seen_at: Some(1_700_000_000),
         });
+        assert!(u.is_admin && u.admin_by_config);
         assert_eq!(u.email, "");
         assert_eq!(u.last_seen, Some(1_700_000_000_000));
         let l = link(SdkLink {

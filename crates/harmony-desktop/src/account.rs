@@ -225,6 +225,10 @@ pub enum AccountMsg {
     RestoreInput(String),
     Restore,
     Restored(Res<usize>),
+    /// Administration: make the user a server administrator, or remove that.
+    SetAdmin(String, bool),
+    /// You removed your own server administrator status: the panel closes.
+    SelfDemoted(Res<()>),
 }
 
 impl From<AccountMsg> for Msg {
@@ -627,6 +631,47 @@ impl App {
                     |r| AccountMsg::UserChanged(r).into(),
                 );
             }
+            M::SetAdmin(id, admin) => {
+                self.account.admin.armed = None;
+                let me = self.account.admin.selected.as_ref().is_some_and(|d| {
+                    self.account
+                        .info
+                        .as_ref()
+                        .is_some_and(|i| i.username == d.user.username)
+                });
+                self.account.admin.notice = Some(if admin {
+                    "Making them a server administrator...".into()
+                } else {
+                    "Removing server administrator...".into()
+                });
+                let change = move |b: std::sync::Arc<dyn crate::backend::Backend>| {
+                    let f: iced::futures::future::BoxFuture<'static, Res<()>> =
+                        Box::pin(async move { b.admin_set_admin(id, admin).await.map(drop) });
+                    f
+                };
+                return if me && !admin {
+                    self.call(change, |r| AccountMsg::SelfDemoted(r).into())
+                } else {
+                    self.call(change, |r| AccountMsg::UserChanged(r).into())
+                };
+            }
+            M::SelfDemoted(r) => match r {
+                Ok(()) => {
+                    if let Some(i) = &mut self.account.info {
+                        i.is_admin = false;
+                    }
+                    self.account.admin = AdminState::default();
+                    if let Some(s) = &mut self.settings {
+                        s.tab = crate::app::SettingsTab::Account;
+                    }
+                    self.toast_as(
+                        crate::theme::ToastKind::Warning,
+                        "You are no longer a server administrator.",
+                    );
+                    return self.load_account();
+                }
+                Err(e) => self.account.admin.notice = Some(format!("Not changed: {e}")),
+            },
             M::DeleteUser(id) => {
                 self.account.admin.armed = None;
                 self.account.admin.notice =
@@ -833,6 +878,34 @@ mod new_device_tests {
         assert!(app.account.busy && !app.account.confirming_device);
         let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
         assert!(app.account.link.is_some() && !app.account.busy);
+    }
+
+    #[test]
+    fn removing_your_own_admin_closes_the_panel_and_changing_another_keeps_it() {
+        let mut app = app();
+        let me = AdminUserDetail {
+            user: AdminUser {
+                id: "u0".into(),
+                username: "sam".into(),
+                is_admin: true,
+                ..AdminUser::default()
+            },
+            ..AdminUserDetail::default()
+        };
+        app.account.info = Some(AccountInfo {
+            username: "sam".into(),
+            is_admin: true,
+            ..AccountInfo::default()
+        });
+        app.account.admin.selected = Some(me);
+        app.account.admin.armed = Some("adm:u0".into());
+        let _ = app.update_account(AccountMsg::SetAdmin("u0".into(), false));
+        assert!(app.account.admin.armed.is_none() && app.account.admin.notice.is_some());
+        // Someone else's change reloads the user and keeps the panel.
+        assert!(app.account.is_admin() && app.account.admin.selected.is_some());
+        let _ = app.update_account(AccountMsg::SelfDemoted(Ok(())));
+        assert!(!app.account.is_admin());
+        assert!(app.account.admin.selected.is_none());
     }
 
     #[test]

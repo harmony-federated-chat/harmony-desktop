@@ -940,6 +940,8 @@ pub struct AdminUser {
     pub name: String,
     pub email: String,
     pub is_admin: bool,
+    /// Administrator because of the server's `ADMIN_EMAIL`: the flag cannot remove it.
+    pub admin_by_config: bool,
     pub disabled: bool,
     pub last_seen: Option<Millis>,
 }
@@ -1600,6 +1602,10 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Disables (a sensitive action, ends their sessions) or enables a user.
     fn admin_set_disabled(&self, _id: String, _disabled: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Makes a user a server administrator, or removes that.
+    fn admin_set_admin(&self, _id: String, _admin: bool) -> Fut<'_, AdminUser> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Deletes a user. A sensitive action.

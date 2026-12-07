@@ -257,6 +257,16 @@ impl App {
                             hook = set.chain(self.open_chan_perms(g, id, name, false));
                         }
                     }
+                    Ok("admin-user") => {
+                        self.settings = Some(Settings {
+                            tab: SettingsTab::Admin,
+                            sessions: None,
+                            security: None,
+                        });
+                        hook = self.load_admin().chain(Task::done(Msg::Account(
+                            crate::account::AccountMsg::Select("u1".into()),
+                        )));
+                    }
                     Ok("settings") => {
                         self.settings = Some(Settings {
                             tab: SettingsTab::Account,

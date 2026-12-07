@@ -1066,6 +1066,16 @@ impl Backend for RealBackend {
         })
     }
 
+    fn admin_set_admin(&self, id: String, admin: bool) -> Fut<'_, AdminUser> {
+        Box::pin(async move {
+            self.account()?
+                .set_user_admin(&id, admin)
+                .await
+                .map(account::user)
+                .map_err(account::bad)
+        })
+    }
+
     fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
