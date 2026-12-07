@@ -2019,6 +2019,7 @@ impl Backend for RealBackend {
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
+                private: false,
             })
         })
     }
@@ -2059,6 +2060,32 @@ impl Backend for RealBackend {
                 .collect();
             let live = self.live()?;
             sdk(live.client.reposition_channels(&community.0, &items).await).map(drop)
+        })
+    }
+
+    fn channel_perms(
+        &self,
+        community: CommunityId,
+        id: String,
+    ) -> Fut<'_, crate::chanperms::ChannelPerms> {
+        Box::pin(async move { self.live()?.channel_perms(&community.0, &id).await })
+    }
+
+    fn set_channel_perms(&self, id: String, patch: crate::chanperms::Patch) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let mut body = serde_json::Map::new();
+            if let Some(list) = &patch.overwrites {
+                body.insert("overwrites".into(), map::overwrites_json(list));
+            }
+            if let Some(sync) = patch.inherit {
+                body.insert("inherit_overwrites".into(), sync.into());
+            }
+            sdk(live
+                .client
+                .update_channel(&id, &serde_json::Value::Object(body))
+                .await)
+            .map(drop)
         })
     }
 

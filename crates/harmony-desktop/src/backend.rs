@@ -167,6 +167,8 @@ pub struct Channel {
     pub mentions: u32,
     /// Slow mode in seconds, 0 for none.
     pub slowmode: u32,
+    /// `@everyone` cannot see the channel (shown with a lock).
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1703,6 +1705,18 @@ pub trait Backend: Send + Sync + 'static {
         _community: CommunityId,
         _placements: Vec<crate::chanlayout::Placement>,
     ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The overwrites of a channel or category and its sync with the category (spec §2.5.3).
+    fn channel_perms(
+        &self,
+        _community: CommunityId,
+        _id: String,
+    ) -> Fut<'_, crate::chanperms::ChannelPerms> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Saves new overwrites and/or the sync setting of a channel in one call.
+    fn set_channel_perms(&self, _id: String, _patch: crate::chanperms::Patch) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Deletes a channel or a category; the channels of a category lose their category.
