@@ -20,10 +20,9 @@ use crate::view::{BOLD, El, SERIF};
 /// The line icon of a lane, tinted `color` (the SVGs are black).
 pub fn icon<'a>(lane: Lane, size: f32, color: iced::Color) -> El<'a> {
     let bytes: &'static [u8] = match lane {
-        Lane::Threads => include_bytes!("../assets/icons/thread.svg"),
+        Lane::Threads | Lane::Extra(_) => include_bytes!("../assets/icons/thread.svg"),
         Lane::Pins => include_bytes!("../assets/icons/pin.svg"),
         Lane::Members => include_bytes!("../assets/icons/people.svg"),
-        Lane::Extra(_) => include_bytes!("../assets/icons/thread.svg"),
     };
     svg_icon(bytes, size, color)
 }

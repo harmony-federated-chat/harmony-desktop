@@ -239,11 +239,7 @@ impl App {
                         hook = self.update(Msg::SelectChannel(g.clone(), c));
                         let random = Nav::Channel(g, ChannelId::new("g-hq-random"));
                         let dm = Nav::Dm(ChannelId::new("dm-ada"));
-                        hook = Task::batch([
-                            hook,
-                            self.open_beside(random),
-                            self.open_beside(dm),
-                        ]);
+                        hook = Task::batch([hook, self.open_beside(random), self.open_beside(dm)]);
                     }
                     // Only the open thread, with the "+" menu offering the rest.
                     Ok("lane-add") => {

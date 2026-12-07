@@ -23,7 +23,7 @@ pub enum Lane {
 }
 
 /// The width of an extra chat lane when expanded.
-pub const EXTRA_WIDTH: f32 = 420.0;
+pub const EXTRA_WIDTH: f32 = 380.0;
 
 impl Lane {
     /// The width of the lane when expanded.
@@ -291,8 +291,12 @@ impl Lanes {
     /// Takes over the extra chats of `other`: they stay when the channel changes.
     fn take_extras(&mut self, other: &Lanes) {
         self.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
-        self.slots
-            .extend(other.slots.iter().filter(|s| matches!(s.lane, Lane::Extra(_))));
+        self.slots.extend(
+            other
+                .slots
+                .iter()
+                .filter(|s| matches!(s.lane, Lane::Extra(_))),
+        );
         self.tick = self.tick.max(other.tick);
     }
 
@@ -524,13 +528,15 @@ mod tests {
 
     #[test]
     fn the_saved_extras_round_trip_and_old_files_load() {
-        let mut m = Memory::default();
-        m.extras = vec![SavedExtra {
-            id: 3,
-            community: Some("g".into()),
-            channel: "c".into(),
-            collapsed: true,
-        }];
+        let m = Memory {
+            extras: vec![SavedExtra {
+                id: 3,
+                community: Some("g".into()),
+                channel: "c".into(),
+                collapsed: true,
+            }],
+            ..Memory::default()
+        };
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<Memory>(&json).unwrap(), m);
         assert!(

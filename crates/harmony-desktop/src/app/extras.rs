@@ -12,11 +12,11 @@ use iced::widget::{operation, scrollable, text_editor};
 
 use super::*;
 use crate::backend::now_ms;
+use crate::extras::{ExtraMsg, ExtraUi, composer_id, timeline_id};
 use crate::files;
+use crate::lanes::{Lane, SavedExtra};
 use crate::picker;
 use crate::state::Effect;
-use crate::extras::{ExtraMsg, ExtraUi, composer_id, timeline_id};
-use crate::lanes::{Lane, SavedExtra};
 
 /// Whether a saved extra's conversation exists.
 enum Found {
@@ -301,7 +301,6 @@ impl App {
             Nav::Home => Found::No,
             Nav::Dm(c) if chat.dm(c).is_some() => Found::Yes,
             Nav::Dm(_) if chat.dms_loaded => Found::No,
-            Nav::Dm(_) => Found::Wait,
             Nav::Channel(_, c) if chat.channel(c).is_some() => Found::Yes,
             Nav::Channel(g, _) if chat.detail(g).is_some() => Found::No,
             Nav::Channel(g, _) if chat.communities.is_empty() => {
@@ -309,7 +308,7 @@ impl App {
                 Found::Wait
             }
             Nav::Channel(g, _) if !chat.communities.iter().any(|c| &c.id == g) => Found::No,
-            Nav::Channel(..) => Found::Wait,
+            Nav::Dm(_) | Nav::Channel(..) => Found::Wait,
         }
     }
 
@@ -533,8 +532,14 @@ mod tests {
         type_in(&mut app, ids[0], "for b");
         type_in(&mut app, ids[1], "for c");
         assert!(app.composer.text().trim().is_empty());
-        assert_eq!(app.extras.get(ids[0]).unwrap().ui.draft.text().trim(), "for b");
-        assert_eq!(app.extras.get(ids[1]).unwrap().ui.draft.text().trim(), "for c");
+        assert_eq!(
+            app.extras.get(ids[0]).unwrap().ui.draft.text().trim(),
+            "for b"
+        );
+        assert_eq!(
+            app.extras.get(ids[1]).unwrap().ui.draft.text().trim(),
+            "for c"
+        );
         let _ = app.update(Msg::Extra(ExtraMsg::Send(ids[0])));
         let chat = app.chat.as_ref().unwrap();
         let sent = &chat.timeline(&ChannelId::new("b")).unwrap().messages;
@@ -545,8 +550,20 @@ mod tests {
                 .is_none_or(|t| t.messages.is_empty())
         );
         // Only the sent lane's draft was cleared.
-        assert!(app.extras.get(ids[0]).unwrap().ui.draft.text().trim().is_empty());
-        assert_eq!(app.extras.get(ids[1]).unwrap().ui.draft.text().trim(), "for c");
+        assert!(
+            app.extras
+                .get(ids[0])
+                .unwrap()
+                .ui
+                .draft
+                .text()
+                .trim()
+                .is_empty()
+        );
+        assert_eq!(
+            app.extras.get(ids[1]).unwrap().ui.draft.text().trim(),
+            "for c"
+        );
     }
 
     #[test]

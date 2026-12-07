@@ -1152,7 +1152,8 @@ impl Chat {
 
     /// Whether the conversation has news (an unread count or mention) for a folded lane's strip.
     pub fn has_news(&self, channel: &ChannelId) -> bool {
-        self.channel(channel).is_some_and(|c| c.unread + c.mentions > 0)
+        self.channel(channel)
+            .is_some_and(|c| c.unread + c.mentions > 0)
             || self.dm(channel).is_some_and(|d| d.unread > 0)
     }
 

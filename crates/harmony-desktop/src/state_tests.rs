@@ -429,7 +429,10 @@ fn a_message_sent_in_a_watched_channel_is_marked_read_and_found_by_its_channel()
     assert_eq!(out.channel, c3);
     assert_eq!(c.channel_of_message(&out.client_id), Some(c3.clone()));
     // The open channel's timeline got nothing.
-    assert!(c.timeline(&"c1".into()).is_none_or(|t| t.messages.is_empty()));
+    assert!(
+        c.timeline(&"c1".into())
+            .is_none_or(|t| t.messages.is_empty())
+    );
 }
 
 #[test]

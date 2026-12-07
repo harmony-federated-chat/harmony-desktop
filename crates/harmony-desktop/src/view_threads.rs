@@ -397,7 +397,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         );
         let ui = &app.thread_ui;
         if ui.attachments.is_empty() && ui.uploading == 0 {
-            bar.into()
+            bar
         } else {
             let mut chips = Row::new().spacing(6);
             for (i, a) in ui.attachments.iter().enumerate() {

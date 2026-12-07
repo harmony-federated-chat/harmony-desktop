@@ -656,12 +656,12 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
     }
     if m.author == chat.me.id {
         if extra.is_none() {
-        r = r.push(
-            button(text("Edit").size(12))
-                .padding([3, 8])
-                .on_press(Msg::Edit(m.id.clone()))
-                .style(theme::flat(false, 6.0)),
-        );
+            r = r.push(
+                button(text("Edit").size(12))
+                    .padding([3, 8])
+                    .on_press(Msg::Edit(m.id.clone()))
+                    .style(theme::flat(false, 6.0)),
+            );
         }
         r = r.push(
             button(text("Delete").size(12).color(theme::t().danger))

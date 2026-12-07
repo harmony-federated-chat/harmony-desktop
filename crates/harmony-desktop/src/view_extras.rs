@@ -6,7 +6,8 @@
 //! close. The model is in [`crate::extras`], the messages in `app::extras`.
 
 use iced::widget::{
-    Column, Row, button, column, container, row, rule, scrollable, space, text, text_editor, tooltip,
+    Column, Row, button, column, container, row, rule, scrollable, space, text, text_editor,
+    tooltip,
 };
 use iced::{Alignment, Length};
 
@@ -176,11 +177,10 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         return crate::view_threads::composer_note();
     }
     let mut col = Column::new().spacing(6).padding([6, 10]);
-    if let Some(m) = x
-        .ui
-        .reply_to
-        .as_ref()
-        .and_then(|r| chat.timeline(channel).and_then(|t| t.get(r)))
+    if let Some(m) =
+        x.ui.reply_to
+            .as_ref()
+            .and_then(|r| chat.timeline(channel).and_then(|t| t.get(r)))
     {
         col = col.push(
             container(
