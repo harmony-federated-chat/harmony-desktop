@@ -1,0 +1,897 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Extra chat lanes beside the main chat: opening, jumping to, switching and swapping them, their
+//! composers, and bringing them back on start. The model is in [`crate::extras`] and
+//! [`crate::lanes`], the widgets in [`crate::view_extras`].
+
+use std::collections::HashSet;
+
+use iced::Task;
+use iced::widget::{operation, scrollable, text_editor};
+
+use super::*;
+use crate::backend::now_ms;
+use crate::extras::{ExtraMsg, ExtraUi, composer_id, timeline_id};
+use crate::files;
+use crate::lanes::{Lane, SavedExtra};
+use crate::picker;
+use crate::state::Effect;
+
+/// Whether a saved extra's conversation exists.
+enum Found {
+    Yes,
+    No,
+    /// Not known yet: the lists are still loading.
+    Wait,
+}
+
+/// How long a lane that was jumped to keeps its accent border.
+const FLASH_MS: crate::backend::Millis = 1000;
+
+fn blank(nav: &Nav) -> bool {
+    match nav {
+        Nav::Home => true,
+        Nav::Channel(_, c) => c.0.is_empty(),
+        Nav::Dm(_) => false,
+    }
+}
+
+impl App {
+    /// Ctrl+click, middle-click or "Open beside": the conversation in an extra lane, unfolded.
+    pub(crate) fn open_beside(&mut self, nav: Nav) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        chat.channel_menu = None;
+        if blank(&nav) || !chat.nav_exists(&nav) || chat.nav == nav {
+            return Task::none();
+        }
+        if chat.current_channel().is_none() {
+            // Nothing is open yet: the conversation becomes the main chat.
+            return self.update(match nav {
+                Nav::Channel(g, c) => Msg::SelectChannel(g, c),
+                Nav::Dm(c) => Msg::SelectDm(c),
+                Nav::Home => return Task::none(),
+            });
+        }
+        let id = match self.extras.find(&nav) {
+            Some(id) => {
+                self.flash_extra(id);
+                id
+            }
+            None => self.extras.add(nav, None),
+        };
+        self.lanes.open(Lane::Extra(id));
+        Task::none()
+    }
+
+    /// A plain click on a conversation an extra lane already shows: unfold that lane, no copy.
+    pub(crate) fn jump_to_extra(&mut self, nav: &Nav) -> bool {
+        let Some(id) = self.extras.find(nav) else {
+            return false;
+        };
+        self.lanes.open(Lane::Extra(id));
+        self.flash_extra(id);
+        true
+    }
+
+    /// Lights up the lane's border for a moment, so the eye finds the lane a click jumped to.
+    fn flash_extra(&mut self, id: u32) {
+        self.extras.flash = Some((id, now_ms() + FLASH_MS));
+    }
+
+    /// Closes an extra lane and forgets its draft.
+    pub(crate) fn close_extra(&mut self, id: u32) {
+        self.extras.remove(id);
+        self.lanes.close(Lane::Extra(id));
+    }
+
+    /// Swaps an extra lane with the main chat: the old main chat takes the lane's place, and the
+    /// two drafts change places with the conversations.
+    fn make_main(&mut self, id: u32) -> Task<Msg> {
+        let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get(id)) else {
+            return Task::none();
+        };
+        let target = x.nav.clone();
+        let old = chat.nav.clone();
+        let old_draft = std::mem::take(&mut self.composer);
+        let old_editing = self.editing.take();
+        self.mention = None;
+        let fx = chat.visit(|c| match &target {
+            Nav::Channel(g, ch) => c.select_channel(g, ch),
+            Nav::Dm(d) => c.select_dm(d),
+            Nav::Home => vec![],
+        });
+        let task = self.after_navigation(fx);
+        let Some(x) = self.extras.get_mut(id) else {
+            return task;
+        };
+        self.composer = std::mem::take(&mut x.ui.draft);
+        self.editing = x.ui.editing.take();
+        if blank(&old) {
+            self.close_extra(id);
+        } else {
+            x.nav = old;
+            x.ui = ExtraUi {
+                draft: old_draft,
+                editing: old_editing,
+                ..ExtraUi::default()
+            };
+        }
+        self.extras.menu = None;
+        task
+    }
+
+    pub(super) fn update_extra(&mut self, msg: ExtraMsg) -> Task<Msg> {
+        match msg {
+            ExtraMsg::Compose(id, action) => {
+                self.extras.focus = Some(id);
+                let is_edit = action.is_edit();
+                if let Some(x) = self.extras.get_mut(id) {
+                    x.ui.draft.perform(action);
+                    x.ui.mention = self.chat.as_ref().and_then(|chat| {
+                        crate::compose_keys::mention_popup_in(chat, &x.nav, &x.ui.draft)
+                    });
+                }
+                if is_edit && let Some(ch) = self.typing_notice(id) {
+                    return self.call(
+                        move |b| Box::pin(async move { b.send_typing(ch).await }),
+                        Msg::TypingSent,
+                    );
+                }
+            }
+            ExtraMsg::MentionPickFocused(i) => {
+                let Some(id) = self.extras.focus else {
+                    return Task::none();
+                };
+                let Some(x) = self.extras.get_mut(id) else {
+                    return Task::none();
+                };
+                let Some(pop) = x.ui.mention.take() else {
+                    return Task::none();
+                };
+                if crate::compose_keys::complete_mention(&mut x.ui.draft, &pop, i) {
+                    return operation::focus(composer_id(id));
+                }
+            }
+            ExtraMsg::Edit(id, mid) => {
+                let (Some(chat), Some(x)) = (&self.chat, self.extras.get_mut(id)) else {
+                    return Task::none();
+                };
+                let Some(m) = x
+                    .channel()
+                    .and_then(|ch| chat.timeline(ch))
+                    .and_then(|t| t.get(&mid))
+                else {
+                    return Task::none();
+                };
+                x.ui.draft = text_editor::Content::with_text(&chat.mention_text(&m.content));
+                x.ui.draft
+                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                x.ui.editing = Some(mid);
+                x.ui.reply_to = None;
+                self.extras.focus = Some(id);
+                return operation::focus(composer_id(id));
+            }
+            ExtraMsg::Hover(id, on) => {
+                if on {
+                    self.extras.hover = Some(id);
+                } else if self.extras.hover == Some(id) {
+                    self.extras.hover = None;
+                }
+            }
+            ExtraMsg::FormatFocused(f) => {
+                if let Some(x) = self.extras.focus.and_then(|id| self.extras.get_mut(id)) {
+                    crate::compose_keys::apply(&mut x.ui.draft, f);
+                }
+            }
+            ExtraMsg::Reply(id, mid) => {
+                if let Some(x) = self.extras.get_mut(id) {
+                    x.ui.reply_to = Some(mid);
+                    return operation::focus(composer_id(id));
+                }
+            }
+            ExtraMsg::Cancel(id) => {
+                let Some(x) = self.extras.get_mut(id) else {
+                    return Task::none();
+                };
+                if x.ui.mention.take().is_some() {
+                    return Task::none();
+                }
+                if x.ui.editing.take().is_some() {
+                    x.ui.draft = text_editor::Content::new();
+                } else if x.ui.reply_to.take().is_none() {
+                    self.extras.menu = None;
+                    self.emoji_picker = None;
+                }
+            }
+            ExtraMsg::Menu(id) => {
+                self.extras.menu = (self.extras.menu != Some(id)).then_some(id);
+            }
+            ExtraMsg::Switch(id, channel) => {
+                self.extras.menu = None;
+                let (Some(chat), Some(x)) = (&self.chat, self.extras.get(id)) else {
+                    return Task::none();
+                };
+                let Nav::Channel(g, _) = &x.nav else {
+                    return Task::none();
+                };
+                let nav = Nav::Channel(g.clone(), channel);
+                if chat.nav == nav {
+                    return Task::none();
+                }
+                if let Some(other) = self.extras.find(&nav) {
+                    self.lanes.open(Lane::Extra(other));
+                } else if let Some(x) = self.extras.get_mut(id) {
+                    x.nav = nav;
+                    x.ui.reply_to = None;
+                    x.ui.editing = None;
+                    x.ui.mention = None;
+                }
+            }
+            ExtraMsg::MakeMain(id) => return self.make_main(id),
+            ExtraMsg::Send(id) => return self.send_extra(id),
+            ExtraMsg::Pick(id) => {
+                let Some(x) = self.extras.get(id) else {
+                    return Task::none();
+                };
+                let picker = Arc::clone(&self.picker);
+                let (attached, uploading) = (x.ui.attachments.len(), x.ui.uploading);
+                return Task::perform(
+                    async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                    move |r| Msg::Extra(ExtraMsg::Picked(id, r)),
+                );
+            }
+            ExtraMsg::Picked(id, result) => match result {
+                Ok(picked) => {
+                    for problem in picked.problems {
+                        self.toast(problem);
+                    }
+                    return self.attach_extra_paths(id, picked.accepted);
+                }
+                Err(e) => self.toast(e.to_string()),
+            },
+            ExtraMsg::Uploaded(id, r) => {
+                if let Some(x) = self.extras.get_mut(id) {
+                    x.ui.uploading = x.ui.uploading.saturating_sub(1);
+                    match r {
+                        Ok(a) => x.ui.attachments.push(a),
+                        Err(e) => self.toast(format!("Upload failed: {e}")),
+                    }
+                }
+            }
+            ExtraMsg::RemoveFile(id, i) => {
+                if let Some(x) = self.extras.get_mut(id)
+                    && i < x.ui.attachments.len()
+                {
+                    x.ui.attachments.remove(i);
+                }
+            }
+            ExtraMsg::Scrolled(id, vp) => {
+                if vp.absolute_offset_reversed().y < 160.0
+                    && let (Some(chat), Some(ch)) = (
+                        &mut self.chat,
+                        self.extras.get(id).and_then(|x| x.channel().cloned()),
+                    )
+                {
+                    let fx = chat.request_older(&ch);
+                    return self.run_effects(fx);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn attach_extra_paths(&mut self, id: u32, paths: Vec<PathBuf>) -> Task<Msg> {
+        let mut tasks = vec![];
+        for path in paths {
+            let Some(x) = self.extras.get_mut(id) else {
+                break;
+            };
+            if let Err(e) = files::may_attach(x.ui.attachments.len(), x.ui.uploading, 0) {
+                self.toast(e);
+                break;
+            }
+            x.ui.uploading += 1;
+            tasks.push(self.call(
+                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                move |r| Msg::Extra(ExtraMsg::Uploaded(id, r)),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// The channel of lane `id` when a typing notice should go out now: something is typed, and
+    /// the last notice is old enough.
+    fn typing_notice(&mut self, id: u32) -> Option<ChannelId> {
+        let (chat, x) = (self.chat.as_mut()?, self.extras.get(id)?);
+        let ch = x.channel()?.clone();
+        (!x.ui.draft.text().trim().is_empty() && chat.should_send_typing(now_ms())).then_some(ch)
+    }
+
+    fn send_extra(&mut self, id: u32) -> Task<Msg> {
+        let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get_mut(id)) else {
+            return Task::none();
+        };
+        let Some(channel) = x.channel().cloned() else {
+            return Task::none();
+        };
+        // A draft or request DM starts in the main chat.
+        if chat
+            .dm(&channel)
+            .is_some_and(|d| d.status != crate::backend::DmStatus::Open)
+            || x.ui.uploading > 0
+        {
+            return Task::none();
+        }
+        if let Some(mid) = x.ui.editing.take() {
+            let content = chat
+                .resolve_mentions_in(&x.nav, x.ui.draft.text().trim())
+                .text;
+            x.ui.draft = text_editor::Content::new();
+            x.ui.mention = None;
+            if content.is_empty() {
+                return Task::none();
+            }
+            chat.edit_local(&channel, &mid, content.clone());
+            return self.call(
+                move |b| Box::pin(async move { b.edit_message(channel, mid, content).await }),
+                Msg::Ignored,
+            );
+        }
+        let wait = chat.slow_remaining(&channel, now_ms());
+        if wait > 0 {
+            self.toast_as(
+                crate::theme::ToastKind::Warning,
+                format!("Slow mode: you can send again in {wait} s."),
+            );
+            return Task::none();
+        }
+        let text = x.ui.draft.text();
+        let attachments = std::mem::take(&mut x.ui.attachments);
+        let Some(out) = chat.send_in(
+            &channel,
+            &text,
+            x.ui.reply_to.take(),
+            attachments.clone(),
+            now_ms(),
+        ) else {
+            x.ui.attachments = attachments;
+            return Task::none();
+        };
+        x.ui.draft = text_editor::Content::new();
+        x.ui.mention = None;
+        Task::batch([
+            self.dispatch_send(out),
+            operation::snap_to(timeline_id(id), scrollable::RelativeOffset::START),
+        ])
+    }
+
+    /// The extra lanes as they are saved.
+    fn saved_extras(&self) -> Vec<SavedExtra> {
+        self.lanes
+            .extras()
+            .into_iter()
+            .filter_map(|(id, collapsed)| {
+                let x = self.extras.get(id)?;
+                let (community, channel) = match &x.nav {
+                    Nav::Channel(g, c) => (Some(g.0.clone()), c.0.clone()),
+                    Nav::Dm(c) => (None, c.0.clone()),
+                    Nav::Home => return None,
+                };
+                Some(SavedExtra {
+                    id,
+                    community,
+                    channel,
+                    collapsed,
+                })
+            })
+            .collect()
+    }
+
+    fn find_saved(&self, nav: &Nav) -> Found {
+        let Some(chat) = &self.chat else {
+            return Found::Wait;
+        };
+        match nav {
+            Nav::Home => Found::No,
+            Nav::Dm(c) if chat.dm(c).is_some() => Found::Yes,
+            Nav::Dm(_) if chat.dms_loaded => Found::No,
+            Nav::Channel(_, c) if chat.channel(c).is_some() => Found::Yes,
+            Nav::Channel(g, _) if chat.detail(g).is_some() => Found::No,
+            Nav::Channel(g, _) if chat.communities.is_empty() => {
+                let _ = g;
+                Found::Wait
+            }
+            Nav::Channel(g, _) if !chat.communities.iter().any(|c| &c.id == g) => Found::No,
+            Nav::Dm(_) | Nav::Channel(..) => Found::Wait,
+        }
+    }
+
+    /// Brings back the saved extras whose conversation is known now, drops those that are gone,
+    /// and asks for the communities still to load.
+    fn restore_extras(&mut self) -> Task<Msg> {
+        if self.pending_extras.is_empty() || self.chat.is_none() {
+            return Task::none();
+        }
+        let mut asked: HashSet<CommunityId> = HashSet::new();
+        for s in std::mem::take(&mut self.pending_extras) {
+            let channel = ChannelId::new(s.channel.clone());
+            let nav = match &s.community {
+                Some(g) => Nav::Channel(CommunityId::new(g.clone()), channel),
+                None => Nav::Dm(channel),
+            };
+            match self.find_saved(&nav) {
+                Found::Yes => {
+                    if self.extras.find(&nav).is_some() {
+                        continue;
+                    }
+                    let id = self.extras.add(nav, Some(s.id));
+                    self.lanes.open(Lane::Extra(id));
+                    if s.collapsed {
+                        self.lanes.collapse(Lane::Extra(id));
+                    }
+                }
+                Found::No => {}
+                Found::Wait => {
+                    if let Nav::Channel(g, _) = &nav {
+                        asked.insert(g.clone());
+                    }
+                    self.pending_extras.push(s);
+                }
+            }
+        }
+        let fresh: Vec<Effect> = asked
+            .into_iter()
+            .filter(|g| self.extras.asked.insert(g.clone()))
+            .map(Effect::LoadCommunity)
+            .collect();
+        self.run_effects(fresh)
+    }
+
+    /// Keeps the extra lanes in step: restores the saved ones, watches the unfolded ones for the
+    /// read state, and saves the open ones when they change.
+    pub(crate) fn sync_extras(&mut self) -> Task<Msg> {
+        let restore = self.restore_extras();
+        let Some(chat) = &mut self.chat else {
+            return restore;
+        };
+        let want: HashSet<ChannelId> = self
+            .lanes
+            .layout(Self::lane_room())
+            .into_iter()
+            .filter(|p| !p.collapsed)
+            .filter_map(|p| match p.lane {
+                Lane::Extra(id) => self.extras.get(id)?.channel().cloned(),
+                _ => None,
+            })
+            .collect();
+        let fx = chat.set_watching(want);
+        if self.pending_extras.is_empty() {
+            let saved = self.saved_extras();
+            if saved != self.lane_memory.extras {
+                self.lane_memory.extras = saved;
+                crate::prefs::save_lanes(&self.lane_memory);
+            }
+        }
+        Task::batch([restore, self.run_effects(fx)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{DmChannel, DmStatus};
+    use crate::mock::MockBackend;
+    use crate::state::Chat;
+
+    fn dm(id: &str) -> DmChannel {
+        DmChannel {
+            id: ChannelId::new(id),
+            participants: vec![],
+            name: Some(id.into()),
+            unread: 0,
+            last_activity: 0,
+            status: DmStatus::Open,
+            my_persona: None,
+        }
+    }
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = Chat::new(crate::mock::seed_user());
+        chat.set_dms(vec![dm("a"), dm("b"), dm("c")]);
+        app.chat = Some(chat);
+        app.lane_memory = crate::lanes::Memory::default();
+        app.pending_extras.clear();
+        let _ = app.update(Msg::SelectDm(ChannelId::new("a")));
+        app
+    }
+
+    fn nav(c: &str) -> Nav {
+        Nav::Dm(ChannelId::new(c))
+    }
+
+    fn main_of(app: &App) -> Nav {
+        app.chat.as_ref().unwrap().nav.clone()
+    }
+
+    fn extra_navs(app: &App) -> Vec<Nav> {
+        app.lanes
+            .extras()
+            .iter()
+            .map(|(id, _)| app.extras.get(*id).unwrap().nav.clone())
+            .collect()
+    }
+
+    fn type_in(app: &mut App, id: u32, text: &str) {
+        let _ = app.update(Msg::Extra(ExtraMsg::Compose(
+            id,
+            text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text.to_owned()))),
+        )));
+    }
+
+    #[test]
+    fn open_beside_adds_an_extra_lane_and_the_main_chat_stays() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        assert_eq!(main_of(&app), nav("a"));
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
+        let _ = app.update(Msg::OpenBeside(nav("c")));
+        // New extras at the right end.
+        assert_eq!(extra_navs(&app), vec![nav("b"), nav("c")]);
+    }
+
+    #[test]
+    fn ctrl_click_and_plain_click_on_the_sidebar() {
+        let mut app = app();
+        let _ = app.update(Msg::Ctrl(true));
+        let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        assert_eq!(main_of(&app), nav("a"));
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
+        let _ = app.update(Msg::Ctrl(false));
+        let _ = app.update(Msg::SelectDm(ChannelId::new("c")));
+        assert_eq!(main_of(&app), nav("c"));
+        assert_eq!(extra_navs(&app), vec![nav("b")]);
+    }
+
+    #[test]
+    fn a_conversation_already_open_is_jumped_to_not_copied() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(id))));
+        assert!(app.lanes.extras()[0].1);
+        // Opening it again, or clicking it, unfolds it: no second lane.
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        assert_eq!(app.lanes.extras(), vec![(id, false)]);
+        let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(id))));
+        let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        assert_eq!(app.lanes.extras(), vec![(id, false)]);
+        assert_eq!(main_of(&app), nav("a"));
+        // The main chat opened beside itself does nothing.
+        let _ = app.update(Msg::OpenBeside(nav("a")));
+        assert_eq!(app.lanes.extras().len(), 1);
+    }
+
+    #[test]
+    fn make_main_swaps_the_extra_with_the_main_chat() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let _ = app.update(Msg::OpenBeside(nav("c")));
+        let first = app.lanes.extras()[0].0;
+        type_in(&mut app, first, "draft for b");
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(first)));
+        assert_eq!(main_of(&app), nav("b"));
+        // The old main took the lane's place, the order is kept.
+        assert_eq!(extra_navs(&app), vec![nav("a"), nav("c")]);
+        // The drafts moved with their conversations.
+        assert_eq!(app.composer.text().trim(), "draft for b");
+    }
+
+    #[test]
+    fn the_side_lanes_follow_the_new_main_chat() {
+        let mut app = app();
+        let _ = app.update(crate::expressions::ExprMsg::TogglePins.into());
+        assert!(app.lanes.is_open(Lane::Pins));
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(id)));
+        // b never had pins open; the extra lane stays.
+        assert!(!app.lanes.is_open(Lane::Pins));
+        assert_eq!(app.lanes.extras().len(), 1);
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(app.lanes.extras()[0].0)));
+        assert!(app.lanes.is_open(Lane::Pins));
+    }
+
+    #[test]
+    fn closing_an_extra_forgets_it() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        let _ = app.update(Msg::Lane(LaneMsg::Close(Lane::Extra(id))));
+        assert!(app.lanes.extras().is_empty() && app.extras.list.is_empty());
+        // Opening it again is a fresh lane.
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        assert_eq!(app.lanes.extras().len(), 1);
+    }
+
+    #[test]
+    fn each_lane_has_its_own_draft_and_a_send_goes_to_its_conversation() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let _ = app.update(Msg::OpenBeside(nav("c")));
+        let ids: Vec<u32> = app.lanes.extras().iter().map(|e| e.0).collect();
+        type_in(&mut app, ids[0], "for b");
+        type_in(&mut app, ids[1], "for c");
+        assert!(app.composer.text().trim().is_empty());
+        assert_eq!(
+            app.extras.get(ids[0]).unwrap().ui.draft.text().trim(),
+            "for b"
+        );
+        assert_eq!(
+            app.extras.get(ids[1]).unwrap().ui.draft.text().trim(),
+            "for c"
+        );
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(ids[0])));
+        let chat = app.chat.as_ref().unwrap();
+        let sent = &chat.timeline(&ChannelId::new("b")).unwrap().messages;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].content.trim(), "for b");
+        assert!(
+            chat.timeline(&ChannelId::new("c"))
+                .is_none_or(|t| t.messages.is_empty())
+        );
+        // Only the sent lane's draft was cleared.
+        assert!(
+            app.extras
+                .get(ids[0])
+                .unwrap()
+                .ui
+                .draft
+                .text()
+                .trim()
+                .is_empty()
+        );
+        assert_eq!(
+            app.extras.get(ids[1]).unwrap().ui.draft.text().trim(),
+            "for c"
+        );
+    }
+
+    fn ada() -> crate::backend::User {
+        crate::backend::User {
+            id: UserId::new("u-ada"),
+            name: "Ada".into(),
+            handle: "ada@harmony.example".into(),
+            presence: crate::backend::Presence::Online,
+            status: crate::status::UserStatus::default(),
+            avatar: None,
+            bot: false,
+            persona: None,
+        }
+    }
+
+    #[test]
+    fn each_extra_has_its_own_mention_popup_for_its_own_people() {
+        let mut app = app();
+        let mut b = dm("b");
+        b.participants = vec![ada()];
+        app.chat
+            .as_mut()
+            .unwrap()
+            .set_dms(vec![dm("a"), b, dm("c")]);
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(&mut app, id, "hi @ad");
+        let pop = app.extras.get(id).unwrap().ui.mention.as_ref().unwrap();
+        assert_eq!(pop.candidates[0].name, "Ada");
+        assert!(app.mention.is_none(), "the main composer has none");
+        let _ = app.update(Msg::Extra(ExtraMsg::MentionPickFocused(0)));
+        let x = app.extras.get(id).unwrap();
+        assert!(x.ui.mention.is_none());
+        assert_eq!(x.ui.draft.text().trim(), "hi @Ada");
+        // Sending resolves the mention against the lane's conversation, not the main chat's.
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        let chat = app.chat.as_ref().unwrap();
+        let t = chat.timeline(&ChannelId::new("b")).unwrap();
+        assert!(
+            t.messages[0].content.contains("<@u-ada>"),
+            "{}",
+            t.messages[0].content
+        );
+    }
+
+    #[test]
+    fn a_message_is_edited_in_its_lane_and_the_main_composer_is_left_alone() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(&mut app, id, "first");
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        let mid = {
+            let t = app
+                .chat
+                .as_ref()
+                .unwrap()
+                .timeline(&ChannelId::new("b"))
+                .unwrap();
+            t.messages[0].id.clone()
+        };
+        let _ = app.update(Msg::Extra(ExtraMsg::Edit(id, mid.clone())));
+        let x = app.extras.get(id).unwrap();
+        assert_eq!(x.ui.editing, Some(mid));
+        assert_eq!(x.ui.draft.text().trim(), "first");
+        assert!(app.editing.is_none() && app.composer.text().trim().is_empty());
+        let _ = app.update(Msg::Extra(ExtraMsg::Compose(
+            id,
+            text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(" again".into()))),
+        )));
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        let t = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .timeline(&ChannelId::new("b"))
+            .unwrap();
+        assert_eq!(t.messages.len(), 1, "an edit, not a new message");
+        assert_eq!(t.messages[0].content.trim(), "first again");
+        let x = app.extras.get(id).unwrap();
+        assert!(x.ui.editing.is_none() && x.ui.draft.text().trim().is_empty());
+    }
+
+    #[test]
+    fn escape_in_an_extra_cancels_an_edit_and_clears_the_draft() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(&mut app, id, "text");
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        let mid = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .timeline(&ChannelId::new("b"))
+            .unwrap()
+            .messages[0]
+            .id
+            .clone();
+        let _ = app.update(Msg::Extra(ExtraMsg::Edit(id, mid)));
+        let _ = app.update(Msg::Extra(ExtraMsg::Cancel(id)));
+        let x = app.extras.get(id).unwrap();
+        assert!(x.ui.editing.is_none() && x.ui.draft.text().trim().is_empty());
+    }
+
+    #[test]
+    fn a_dropped_file_goes_to_the_lane_under_the_pointer() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let _ = app.update(Msg::OpenBeside(nav("c")));
+        let ids: Vec<u32> = app.lanes.extras().iter().map(|e| e.0).collect();
+        app.screen = Screen::Main;
+        let _ = app.update(Msg::Extra(ExtraMsg::Hover(ids[1], true)));
+        let _ = app.update(Msg::FileDropped("/tmp/a.png".into()));
+        assert_eq!(app.extras.get(ids[1]).unwrap().ui.uploading, 1);
+        assert_eq!(app.extras.get(ids[0]).unwrap().ui.uploading, 0);
+        assert_eq!(app.uploading, 0);
+        // Leaving the lane sends the next drop to the main chat; a stale leave changes nothing.
+        let _ = app.update(Msg::Extra(ExtraMsg::Hover(ids[0], false)));
+        assert_eq!(app.extras.hover, Some(ids[1]));
+        let _ = app.update(Msg::Extra(ExtraMsg::Hover(ids[1], false)));
+        let _ = app.update(Msg::FileDropped("/tmp/b.png".into()));
+        assert_eq!(app.uploading, 1);
+    }
+
+    #[test]
+    fn typing_in_an_extra_sends_a_notice_for_its_channel_at_most_now_and_then() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        assert_eq!(app.typing_notice(id), None, "nothing typed");
+        type_in(&mut app, id, "x");
+        // The notice of the first keystroke already went out, so the next is held back.
+        assert_eq!(app.typing_notice(id), None);
+        app.chat.as_mut().unwrap().prune_typing(0);
+        let mut fresh = crate::state::Chat::new(crate::mock::seed_user());
+        fresh.set_dms(vec![dm("a"), dm("b")]);
+        app.chat = Some(fresh);
+        assert_eq!(app.typing_notice(id), Some(ChannelId::new("b")));
+    }
+
+    #[test]
+    fn jumping_to_an_open_lane_flashes_it() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        assert!(app.extras.flash.is_none());
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        assert_eq!(app.extras.flash.map(|f| f.0), Some(id));
+    }
+
+    #[test]
+    fn the_emoji_picker_opens_at_the_composer_it_was_asked_from() {
+        use crate::expressions::PickTarget as P;
+        use crate::view_expressions::picker_belongs_to as at;
+        assert!(at(&P::Composer, None) && at(&P::Thread, None));
+        assert!(at(&P::React(crate::backend::MessageId::new("m")), None));
+        assert!(!at(&P::Extra(1), None));
+        assert!(at(&P::Extra(1), Some(1)));
+        assert!(!at(&P::Extra(1), Some(2)) && !at(&P::Composer, Some(1)));
+    }
+
+    #[test]
+    fn only_unfolded_extras_are_read() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        let b = ChannelId::new("b");
+        let incoming = |app: &mut App, mid: &str| {
+            let m = crate::backend::Message {
+                id: mid.into(),
+                channel: ChannelId::new("b"),
+                author: crate::backend::UserId::new("someone"),
+                content: "hi".into(),
+                timestamp: 1,
+                edited: false,
+                reply_to: None,
+                reactions: vec![],
+                attachments: vec![],
+                delivery: crate::backend::Delivery::Sent,
+                sticker: None,
+                thread: None,
+                webhook: None,
+                command: None,
+            };
+            let _ = app.update(Msg::Event(crate::backend::Event::MessageNew(m)));
+        };
+        // Unfolded: read, no unread count.
+        let _ = app.update(Msg::Page {
+            channel: b.clone(),
+            older: false,
+            result: Ok(crate::backend::MessagePage {
+                messages: vec![],
+                has_more: false,
+            }),
+        });
+        incoming(&mut app, "m1");
+        assert_eq!(app.chat.as_ref().unwrap().dm(&b).unwrap().unread, 0);
+        // Folded: unread grows and the strip shows the dot.
+        let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(id))));
+        incoming(&mut app, "m2");
+        assert_eq!(app.chat.as_ref().unwrap().dm(&b).unwrap().unread, 1);
+        assert!(app.chat.as_ref().unwrap().has_news(&b));
+        // Unfolded again: cleared.
+        let _ = app.update(Msg::Lane(LaneMsg::Expand(Lane::Extra(id))));
+        assert_eq!(app.chat.as_ref().unwrap().dm(&b).unwrap().unread, 0);
+    }
+
+    #[test]
+    fn extras_are_saved_and_restored_and_missing_ones_dropped() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let _ = app.update(Msg::OpenBeside(nav("c")));
+        let first = app.lanes.extras()[0].0;
+        let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(first))));
+        let saved = app.lane_memory.extras.clone();
+        assert_eq!(saved.len(), 2);
+        assert!(saved[0].collapsed && !saved[1].collapsed);
+        // A new start: the saved lanes come back once the DMs are known; "gone" is dropped.
+        let mut again = self::app();
+        again.lane_memory.extras.clear();
+        again.lanes = crate::lanes::Lanes::default();
+        again.extras = crate::extras::Extras::default();
+        let mut gone = saved[1].clone();
+        gone.channel = "gone".into();
+        gone.id = 9;
+        again.pending_extras = vec![saved[0].clone(), gone];
+        let _ = again.update(Msg::Tick);
+        assert_eq!(extra_navs(&again), vec![nav("b")]);
+        assert_eq!(again.lanes.extras(), vec![(saved[0].id, true)]);
+        assert!(again.pending_extras.is_empty());
+        assert_eq!(again.lane_memory.extras.len(), 1);
+    }
+}

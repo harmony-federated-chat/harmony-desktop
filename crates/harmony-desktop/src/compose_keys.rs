@@ -92,13 +92,22 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
 
 /// The suggestions for the `@name` or `/command` before the cursor of a composer.
 pub fn mention_popup(chat: &Chat, content: &Content) -> Option<MentionPopup> {
+    mention_popup_in(chat, &chat.nav, content)
+}
+
+/// As [`mention_popup`], for the conversation `nav` (an extra lane's).
+pub fn mention_popup_in(
+    chat: &Chat,
+    nav: &crate::state::Nav,
+    content: &Content,
+) -> Option<MentionPopup> {
     let pos = content.cursor().position;
     let line = content.line(pos.line)?;
     let before = line.text.get(..pos.column.min(line.text.len()))?;
     if pos.line == 0
         && let Some(query) = crate::integrations::command_query(before)
     {
-        let commands = chat.command_candidates(query);
+        let commands = chat.command_candidates_in(nav, query);
         if !commands.is_empty() {
             return Some(MentionPopup {
                 query: query.to_owned(),
@@ -109,7 +118,7 @@ pub fn mention_popup(chat: &Chat, content: &Content) -> Option<MentionPopup> {
         }
     }
     let (_, query) = crate::richtext::mention_query(before)?;
-    let candidates = chat.mention_candidates(query);
+    let candidates = chat.mention_candidates_in(nav, query);
     (!candidates.is_empty()).then(|| MentionPopup {
         query: query.to_owned(),
         candidates,

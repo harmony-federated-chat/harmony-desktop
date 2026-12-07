@@ -303,6 +303,9 @@ impl App {
                     );
                 }
                 if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                    if let Some(id) = self.extras.hover {
+                        return self.attach_extra_paths(id, vec![path]);
+                    }
                     let in_thread = self.thread_ui.hover
                         && self.chat.as_ref().is_some_and(|c| c.threads.open.is_some());
                     if in_thread {

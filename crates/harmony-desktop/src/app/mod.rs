@@ -36,6 +36,7 @@ mod chanperms;
 mod composer;
 mod dialogs;
 mod dms;
+mod extras;
 mod lanes;
 pub(crate) use lanes::LaneMsg;
 mod login;
@@ -124,6 +125,12 @@ pub enum Msg {
     ToggleMembers,
     /// A lane header: collapse, expand, close, or the breadcrumb.
     Lane(LaneMsg),
+    /// An extra chat lane beside the main chat.
+    Extra(crate::extras::ExtraMsg),
+    /// Ctrl+click, middle-click or "Open beside" on a channel or DM: an extra lane for it.
+    OpenBeside(Nav),
+    /// Ctrl went down or up (a click on a channel then opens it beside).
+    Ctrl(bool),
     // channel management: menus, moving, categories
     /// Opens or closes the menu of a channel or category in the sidebar.
     ChannelMenu(crate::chanlayout::MenuTarget),
@@ -632,6 +639,12 @@ pub struct App {
     pub lanes_at: Option<ChannelId>,
     /// What was open in every channel, saved in `lanes.json`.
     pub lane_memory: crate::lanes::Memory,
+    /// The extra chat lanes (their conversations and composers).
+    pub extras: crate::extras::Extras,
+    /// Saved extra lanes not yet brought back (their channels are still loading).
+    pub pending_extras: Vec<crate::lanes::SavedExtra>,
+    /// Ctrl is held.
+    pub ctrl: bool,
     /// A lane's left edge being dragged.
     pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The "+" menu at the end of the lane row is showing.
@@ -729,6 +742,9 @@ impl App {
             lane_menu: false,
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),
+            extras: crate::extras::Extras::default(),
+            pending_extras: crate::prefs::load_lanes().extras,
+            ctrl: false,
             thread_ui: crate::threads::ThreadUi::default(),
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
@@ -805,6 +821,9 @@ impl App {
                         _ => None,
                     }
                 }
+                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                    Some(Msg::Ctrl(m.control()))
+                }
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
                     iced::mouse::Button::Back,
                 )) => Some(Msg::NavBack),
@@ -856,7 +875,8 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let task = self.update_msg(msg);
         self.sync_lanes();
-        Task::batch([task, self.fetch_images()])
+        let extras = self.sync_extras();
+        Task::batch([task, extras, self.fetch_images()])
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
@@ -1010,6 +1030,12 @@ impl App {
             Msg::UserMenu(m) => self.update_user_menu(m),
             Msg::Thread(m) => self.update_thread(m),
             Msg::Lane(m) => self.update_lanes(&m),
+            Msg::Extra(m) => self.update_extra(m),
+            Msg::OpenBeside(nav) => self.open_beside(nav),
+            Msg::Ctrl(down) => {
+                self.ctrl = down;
+                Task::none()
+            }
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)
@@ -1053,6 +1079,7 @@ impl App {
                         .as_mut()
                         .is_some_and(|c| c.chan_drag.take().is_some())
                     || self.thread_ui.mention.take().is_some()
+                    || self.extras.menu.take().is_some()
                 {
                 } else if self.mention.is_some() {
                     self.mention = None;

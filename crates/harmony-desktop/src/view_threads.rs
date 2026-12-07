@@ -361,7 +361,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ];
         if hovered && editing.is_none() && m.delivery == crate::backend::Delivery::Sent {
             layered = layered.push(
-                container(crate::view::timeline::toolbar(app, chat, m))
+                container(crate::view::timeline::toolbar(app, chat, m, None))
                     .width(Length::Fill)
                     .align_x(Alignment::End),
             );
@@ -380,9 +380,9 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         let attach = button(text("\u{1F4CE}").font(EMOJI).size(16))
             .padding([6, 8])
             .on_press(msg(T::Pick))
-            .style(theme::secondary);
-        let bar = row![
-            attach,
+            .style(theme::flat(false, 8.0));
+        let bar = crate::view::composer_box(
+            attach.into(),
             crate::view::thread_editor(
                 app,
                 if archived {
@@ -394,12 +394,10 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             ),
             crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Thread),
             crate::view_lanes::send_button(accent, "Send", Some(msg(T::Send)), 16.0),
-        ]
-        .spacing(6)
-        .align_y(Alignment::End);
+        );
         let ui = &app.thread_ui;
         if ui.attachments.is_empty() && ui.uploading == 0 {
-            bar.into()
+            bar
         } else {
             let mut chips = Row::new().spacing(6);
             for (i, a) in ui.attachments.iter().enumerate() {
@@ -429,9 +427,13 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     // The suggestions float over the bottom of the panel, a fixed layer, so that showing them
     // does not rebuild the editor and drop its focus.
     let suggestions: El<'a> = match &app.thread_ui.mention {
-        Some(pop) => container(crate::view::mention_list(app, chat, pop, |i| {
-            msg(T::MentionPick(i))
-        }))
+        Some(pop) => container(crate::view::mention_list(
+            app,
+            chat,
+            pop,
+            |i| msg(T::MentionPick(i)),
+            f32::MAX,
+        ))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End)

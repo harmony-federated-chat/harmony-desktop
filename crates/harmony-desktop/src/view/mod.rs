@@ -33,7 +33,7 @@ pub(crate) mod settings;
 pub(crate) mod timeline;
 
 pub(crate) use attachments::message_files;
-pub(crate) use composer::{mention_list, thread_editor};
+pub(crate) use composer::{composer_box, composer_pad, mention_list, thread_editor};
 
 use composer::*;
 use dialog::*;
@@ -166,7 +166,7 @@ pub(crate) fn rich<'a>(
 }
 
 /// Draws the emoji of the composer in the emoji font.
-struct EmojiHighlighter {
+pub(crate) struct EmojiHighlighter {
     line: usize,
 }
 

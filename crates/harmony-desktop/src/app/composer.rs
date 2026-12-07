@@ -171,7 +171,7 @@ impl App {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
-                let Some(ch) = chat.current_channel().cloned() else {
+                let Some(ch) = chat.channel_of_message(&id) else {
                     return Task::none();
                 };
                 if let Some(out) = chat.retry(&ch, &id) {

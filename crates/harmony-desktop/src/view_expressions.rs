@@ -63,9 +63,23 @@ pub fn reaction_face<'a>(app: &App, chat: &Chat, emoji: &str, size: f32) -> El<'
 const COLUMNS: usize = 9;
 const CELL: f32 = 36.0;
 
-/// The picker floating above the composer, when open.
-pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
-    let Some(p) = &app.emoji_picker else {
+/// Whether the open picker belongs to the main chat (`lane` is `None`) or to extra lane `lane`.
+pub fn picker_belongs_to(target: &crate::expressions::PickTarget, lane: Option<u32>) -> bool {
+    match (target, lane) {
+        (crate::expressions::PickTarget::Extra(t), Some(l)) => *t == l,
+        (crate::expressions::PickTarget::Extra(_), None) | (_, Some(_)) => false,
+        _ => true,
+    }
+}
+
+/// The picker floating above the composer, when open: the main chat's, or that of extra lane
+/// `lane`, which opens at that lane's composer.
+pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat, lane: Option<u32>) -> El<'a> {
+    let Some(p) = app
+        .emoji_picker
+        .as_ref()
+        .filter(|p| picker_belongs_to(&p.target, lane))
+    else {
         return space::vertical().height(0).into();
     };
     let expr = chat.current_expressions();
@@ -128,10 +142,18 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .height(Length::Fill)
         .align_x(Alignment::End)
         .align_y(Alignment::End)
-        .padding(Padding {
-            right: 16.0,
-            bottom: 112.0,
-            ..Padding::ZERO
+        .padding(if lane.is_some() {
+            Padding {
+                right: 4.0,
+                bottom: 64.0,
+                ..Padding::ZERO
+            }
+        } else {
+            Padding {
+                right: 16.0,
+                bottom: 100.0,
+                ..Padding::ZERO
+            }
         });
     iced::widget::stack![outside, placed].into()
 }
@@ -299,7 +321,7 @@ pub fn composer_button<'a>(app: &App, target: crate::expressions::PickTarget) ->
         .is_some_and(|p| p.target == target);
     tooltip(
         button(text("\u{1F600}").font(EMOJI).size(20))
-            .padding([8, 10])
+            .padding([8, 8])
             .on_press(msg(E::OpenPicker(target)))
             .style(theme::flat(open, 8.0)),
         container(text("Emoji and stickers").size(12))

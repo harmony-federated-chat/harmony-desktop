@@ -522,6 +522,10 @@ pub struct Chat {
     pub threads: crate::threads::Threads,
     /// The notification settings of the user (§2.21.3).
     pub notif: crate::notif::Settings,
+    /// Channels shown in an unfolded extra chat lane: read like the open one.
+    watching: HashSet<ChannelId>,
+    /// The direct messages were listed (so a DM that is not among them is gone).
+    pub dms_loaded: bool,
 }
 
 impl Chat {
@@ -554,6 +558,8 @@ impl Chat {
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
             notif: crate::notif::Settings::default(),
+            watching: HashSet::new(),
+            dms_loaded: false,
         }
     }
 
@@ -811,6 +817,7 @@ impl Chat {
             self.users.insert(u.id.clone(), u.as_root());
         }
         self.dms = dms;
+        self.dms_loaded = true;
     }
 
     pub fn add_dm(&mut self, dm: DmChannel) {
@@ -880,8 +887,14 @@ impl Chat {
 
     /// People who can be mentioned where the user is: the members of the open community, or
     /// the other people of the open conversation. Names starting with `query` come first.
+    #[cfg(test)]
     pub fn mention_candidates(&self, query: &str) -> Vec<Mentionable> {
-        let people: Vec<Mentionable> = self.mentionables();
+        self.mention_candidates_in(&self.nav, query)
+    }
+
+    /// As [`Chat::mention_candidates`], for the conversation `nav` (an extra lane's).
+    pub fn mention_candidates_in(&self, nav: &Nav, query: &str) -> Vec<Mentionable> {
+        let people: Vec<Mentionable> = self.mentionables(nav);
         richtext::suggestions(query, &people, 8)
             .into_iter()
             .cloned()
@@ -891,9 +904,9 @@ impl Chat {
     /// People, and in a community also its roles and `@everyone`. Roles that are not
     /// mentionable, and `@everyone`, are offered only with `MENTION_EVERYONE` (spec §2.5.1); the
     /// host enforces the same.
-    fn mentionables(&self) -> Vec<Mentionable> {
-        let mut out = self.mentionable_people();
-        if let Nav::Channel(g, _) = &self.nav {
+    fn mentionables(&self, nav: &Nav) -> Vec<Mentionable> {
+        let mut out = self.mentionable_people(nav);
+        if let Nav::Channel(g, _) = nav {
             if let Some(d) = self.details.get(g) {
                 let all = d.perms.mention_everyone;
                 out.extend(
@@ -910,8 +923,8 @@ impl Chat {
         out
     }
 
-    fn mentionable_people(&self) -> Vec<Mentionable> {
-        let users: Vec<&User> = match &self.nav {
+    fn mentionable_people(&self, nav: &Nav) -> Vec<Mentionable> {
+        let users: Vec<&User> = match nav {
             Nav::Channel(g, _) => self
                 .details
                 .get(g)
@@ -969,7 +982,30 @@ impl Chat {
 
     /// Turns what was typed into the text to send and who it mentions.
     pub fn resolve_mentions(&self, text: &str) -> richtext::Resolved {
-        richtext::resolve(text, &self.mentionables())
+        self.resolve_mentions_in(&self.nav, text)
+    }
+
+    /// As [`Chat::resolve_mentions`], for the conversation `nav`.
+    pub fn resolve_mentions_in(&self, nav: &Nav, text: &str) -> richtext::Resolved {
+        richtext::resolve(text, &self.mentionables(nav))
+    }
+
+    /// The conversation a channel or DM id belongs to (the open one when it is not found).
+    pub fn nav_of(&self, channel: &ChannelId) -> Nav {
+        if self.dm(channel).is_some() {
+            return Nav::Dm(channel.clone());
+        }
+        self.details
+            .iter()
+            .find(|(_, d)| {
+                d.categories
+                    .iter()
+                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+            })
+            .map_or_else(
+                || self.nav.clone(),
+                |(g, _)| Nav::Channel(g.clone(), channel.clone()),
+            )
     }
 
     // -- lookups --
@@ -989,8 +1025,8 @@ impl Chat {
     }
 
     /// The slash commands usable in the open community: those of bots that are still members.
-    fn commands_here(&self) -> Vec<BotCommandInfo> {
-        let Nav::Channel(g, _) = &self.nav else {
+    fn commands_here(&self, nav: &Nav) -> Vec<BotCommandInfo> {
+        let Nav::Channel(g, _) = nav else {
             return Vec::new();
         };
         let Some(d) = self.details.get(g) else {
@@ -1005,9 +1041,15 @@ impl Chat {
     }
 
     /// Bot commands to offer for the word typed after the `/`.
+    #[cfg(test)]
     pub fn command_candidates(&self, query: &str) -> Vec<BotCommandInfo> {
+        self.command_candidates_in(&self.nav, query)
+    }
+
+    /// As [`Chat::command_candidates`], for the conversation `nav`.
+    pub fn command_candidates_in(&self, nav: &Nav, query: &str) -> Vec<BotCommandInfo> {
         crate::integrations::filter_commands(
-            &self.commands_here(),
+            &self.commands_here(nav),
             query,
             crate::integrations::POPUP_LIMIT,
         )
@@ -1015,7 +1057,12 @@ impl Chat {
 
     /// The command the text invokes, if it is a known one.
     pub fn parse_command(&self, text: &str) -> Option<CommandUseInfo> {
-        crate::integrations::parse_command(&self.commands_here(), text)
+        self.parse_command_in(&self.nav, text)
+    }
+
+    /// As [`Chat::parse_command`], for the conversation `nav`.
+    pub fn parse_command_in(&self, nav: &Nav, text: &str) -> Option<CommandUseInfo> {
+        crate::integrations::parse_command(&self.commands_here(nav), text)
     }
 
     /// Who a message is from: a webhook's own name, else the user's name.
@@ -1116,6 +1163,38 @@ impl Chat {
             Nav::Home => None,
             Nav::Dm(c) | Nav::Channel(_, c) => Some(c),
         }
+    }
+
+    /// Whether the user is looking at the channel: it is the open one or shows in an extra lane.
+    fn is_viewing(&self, channel: &ChannelId) -> bool {
+        self.current_channel() == Some(channel) || self.watching.contains(channel)
+    }
+
+    /// Sets which channels are shown unfolded in extra lanes. A channel newly shown is opened
+    /// like a selected one: its unread count clears, its messages load or are marked read.
+    pub fn set_watching(&mut self, want: HashSet<ChannelId>) -> Vec<Effect> {
+        let mut new: Vec<ChannelId> = want.difference(&self.watching).cloned().collect();
+        new.sort();
+        self.watching = want;
+        let mut fx = vec![];
+        for channel in new {
+            if let Some(ch) = self.channel_mut(&channel) {
+                ch.unread = 0;
+                ch.mentions = 0;
+            }
+            if let Some(d) = self.dms.iter_mut().find(|d| d.id == channel) {
+                d.unread = 0;
+            }
+            fx.extend(self.after_open(&channel));
+        }
+        fx
+    }
+
+    /// Whether the conversation has news (an unread count or mention) for a folded lane's strip.
+    pub fn has_news(&self, channel: &ChannelId) -> bool {
+        self.channel(channel)
+            .is_some_and(|c| c.unread + c.mentions > 0)
+            || self.dm(channel).is_some_and(|d| d.unread > 0)
     }
 
     pub fn current_community(&self) -> Option<&CommunityId> {
@@ -1269,7 +1348,7 @@ impl Chat {
         }
     }
 
-    fn nav_exists(&self, nav: &Nav) -> bool {
+    pub fn nav_exists(&self, nav: &Nav) -> bool {
         match nav {
             Nav::Home => true,
             Nav::Dm(c) => self.dm(c).is_some(),
@@ -1383,6 +1462,7 @@ impl Chat {
                 crate::chanlayout::MenuTarget::Channel(c)
                 | crate::chanlayout::MenuTarget::Pinned(c),
             ) => self.channel(c).is_none(),
+            Some(crate::chanlayout::MenuTarget::Dm(c)) => self.dm(c).is_none(),
             Some(crate::chanlayout::MenuTarget::Category(k)) => !self
                 .details
                 .values()
@@ -1417,7 +1497,7 @@ impl Chat {
             return vec![];
         }
         tl.apply_initial(page);
-        if self.current_channel() == Some(channel) {
+        if self.is_viewing(channel) {
             if let Some(last) = self.timelines[channel].messages.last() {
                 return vec![Effect::MarkRead {
                     channel: channel.clone(),
@@ -1490,9 +1570,23 @@ impl Chat {
         now: Millis,
     ) -> Option<OutgoingMessage> {
         let channel = self.current_channel()?.clone();
-        let resolved = self.resolve_mentions(text.trim());
+        self.send_in(&channel, text, reply_to, attachments, now)
+    }
+
+    /// The same for a message in any channel shown (the extra chat lanes write in theirs).
+    pub fn send_in(
+        &mut self,
+        channel: &ChannelId,
+        text: &str,
+        reply_to: Option<MessageId>,
+        attachments: Vec<Attachment>,
+        now: Millis,
+    ) -> Option<OutgoingMessage> {
+        let channel = channel.clone();
+        let nav = self.nav_of(&channel);
+        let resolved = self.resolve_mentions_in(&nav, text.trim());
         let command = if attachments.is_empty() {
-            self.parse_command(text)
+            self.parse_command_in(&nav, text)
         } else {
             None
         };
@@ -1591,7 +1685,7 @@ impl Chat {
             Ok(sent) => {
                 let id = sent.id.clone();
                 tl.reconcile(client_id, sent);
-                if self.current_channel() == Some(channel) {
+                if self.is_viewing(channel) {
                     return vec![Effect::MarkRead {
                         channel: channel.clone(),
                         up_to: id,
@@ -1637,7 +1731,12 @@ impl Chat {
         if self.threads.message(id).is_some() {
             return self.threads.open.as_ref().map(|o| o.channel.clone());
         }
-        self.current_channel().cloned()
+        // A message of an extra lane's channel is found by its timeline.
+        self.timelines
+            .iter()
+            .find(|(_, t)| t.get(id).is_some())
+            .map(|(c, _)| c.clone())
+            .or_else(|| self.current_channel().cloned())
     }
 
     pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
@@ -1967,7 +2066,7 @@ impl Chat {
     pub fn on_caught_up(&mut self, channel: &ChannelId, page: MessagePage) -> Vec<Effect> {
         let tl = self.timelines.entry(channel.clone()).or_default();
         tl.merge_recent(page);
-        if self.current_channel() == Some(channel) {
+        if self.is_viewing(channel) {
             if let Some(last) = self.timelines[channel]
                 .messages
                 .iter()
@@ -2002,7 +2101,7 @@ impl Chat {
             .remove(&(m.channel.clone(), m.author.clone()));
         let channel = m.channel.clone();
         let mine = m.author == self.me.id;
-        let viewing = self.current_channel() == Some(&channel);
+        let viewing = self.is_viewing(&channel);
         let mention = !mine
             && (richtext::mentions_user(&m.content, &self.me.id, &self.my_roles_in(&channel))
                 || m.content.contains(&format!("@{}", self.me.name)));
