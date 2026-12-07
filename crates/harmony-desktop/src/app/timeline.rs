@@ -5,13 +5,123 @@
 
 use iced::Task;
 
-use crate::backend::{Event, MessageId, now_ms};
+use crate::backend::{AroundPage, Event, MessageId, MessagePage, now_ms};
 use crate::files::{self};
 use crate::state::Nav;
 
 use super::*;
 
+/// The messages of a jump to a message.
+#[derive(Debug, Clone)]
+pub enum JumpMsg {
+    /// Go to this message of the open channel.
+    To(MessageId),
+    /// The page around the message arrived.
+    Around {
+        channel: ChannelId,
+        id: MessageId,
+        result: Res<AroundPage>,
+    },
+    /// Back to the latest messages.
+    Present,
+    PresentLoaded(ChannelId, Res<MessagePage>),
+    /// The test hook `HARMONY_MOCK_OPEN=jump`: go to the message in the middle of the page.
+    Demo,
+}
+
+/// Messages loaded around a jump target.
+const AROUND_SIZE: usize = 50;
+
 impl App {
+    fn scroll_to(y: f32) -> Task<Msg> {
+        iced::widget::operation::snap_to(TIMELINE, scrollable::RelativeOffset { x: 0.0, y })
+    }
+
+    fn message_gone(&mut self) {
+        self.toast_as(
+            crate::theme::ToastKind::Info,
+            "That message is no longer available.",
+        );
+    }
+
+    pub(super) fn update_jump(&mut self, msg: JumpMsg) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        let Some(channel) = chat.current_channel().cloned() else {
+            return Task::none();
+        };
+        match msg {
+            JumpMsg::Demo => {
+                let Some(tl) = chat.timeline(&channel) else {
+                    return Task::none();
+                };
+                let Some(m) = tl.messages.get(tl.messages.len() / 2) else {
+                    return Task::none();
+                };
+                let id = m.id.clone();
+                return self.update_jump(JumpMsg::To(id));
+            }
+            JumpMsg::To(id) => match chat.jump_to(&channel, &id, self.now) {
+                crate::state::Jump::Scroll(y) => return Self::scroll_to(y),
+                crate::state::Jump::Load => {
+                    return self.call(
+                        {
+                            let (ch, id) = (channel.clone(), id.clone());
+                            move |b| {
+                                Box::pin(
+                                    async move { b.messages_around(ch, id, AROUND_SIZE).await },
+                                )
+                            }
+                        },
+                        move |result| {
+                            Msg::Locate(JumpMsg::Around {
+                                channel: channel.clone(),
+                                id: id.clone(),
+                                result,
+                            })
+                        },
+                    );
+                }
+            },
+            JumpMsg::Around {
+                channel: ch,
+                id,
+                result,
+            } => {
+                let now = self.now;
+                match result.map(|p| chat.on_around(&ch, &id, p, now)) {
+                    Ok(Some(y)) if ch == channel => {
+                        return Task::batch([Self::scroll_to(y), self.fetch_previews()]);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => self.message_gone(),
+                }
+            }
+            JumpMsg::Present => {
+                return self.call(
+                    {
+                        let ch = channel.clone();
+                        move |b| Box::pin(async move { b.load_messages(ch, None, PAGE_SIZE).await })
+                    },
+                    move |r| Msg::Locate(JumpMsg::PresentLoaded(channel.clone(), r)),
+                );
+            }
+            JumpMsg::PresentLoaded(ch, result) => match result {
+                Ok(page) => {
+                    let fx = chat.apply_latest(&ch, page);
+                    return Task::batch([
+                        self.run_effects(fx),
+                        self.fetch_previews(),
+                        Self::scroll_to(1.0),
+                    ]);
+                }
+                Err(e) => self.toast(format!("Could not load messages: {e}")),
+            },
+        }
+        Task::none()
+    }
+
     pub(super) fn update_timeline(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Page {

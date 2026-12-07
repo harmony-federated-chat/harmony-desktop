@@ -43,10 +43,10 @@ use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, AuditPage,
-    Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel, ChannelId,
-    Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut,
-    Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, AroundPage, Attachment,
+    AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
+    ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event,
+    Fut, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
     OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Result, RoleId, RolePatch,
     RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest,
     SignupLinkInfo, User, UserId,
@@ -1630,6 +1630,32 @@ impl Backend for RealBackend {
             Ok(MessagePage {
                 messages,
                 has_more: page.has_more_before,
+            })
+        })
+    }
+
+    fn messages_around(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        limit: usize,
+    ) -> Fut<'_, AroundPage> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let query = MessageQuery {
+                around: Some(id.0),
+                limit: Some(u32::try_from(limit.clamp(1, 100)).unwrap_or(50)),
+                ..MessageQuery::default()
+            };
+            let page = sdk(live.client.list_messages(&channel.0, &query).await)?;
+            let mut messages = Vec::with_capacity(page.items.len());
+            for m in &page.items {
+                messages.push(live.ui_message(m).await);
+            }
+            Ok(AroundPage {
+                messages,
+                has_older: page.has_more_before,
+                has_newer: page.has_more_after,
             })
         })
     }

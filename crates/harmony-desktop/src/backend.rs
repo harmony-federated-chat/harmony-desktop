@@ -598,6 +598,16 @@ pub struct MessagePage {
     pub has_more: bool,
 }
 
+/// The page of history around one message (jump to message), oldest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AroundPage {
+    pub messages: Vec<Message>,
+    /// Whether older messages exist before the first one.
+    pub has_older: bool,
+    /// Whether newer messages exist after the last one.
+    pub has_newer: bool,
+}
+
 /// A message to send. `client_id` is the id of the optimistic local copy.
 #[derive(Debug, Clone)]
 pub struct OutgoingMessage {
@@ -1599,6 +1609,13 @@ pub trait Backend: Send + Sync + 'static {
         before: Option<MessageId>,
         limit: usize,
     ) -> Fut<'_, MessagePage>;
+    /// The page of messages around `id` (§5.9.1 `around`); the page lacks `id` if it is gone.
+    fn messages_around(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        limit: usize,
+    ) -> Fut<'_, AroundPage>;
     /// Returns the stored message (with its server id).
     fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message>;
     fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()>;

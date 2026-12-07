@@ -1776,3 +1776,124 @@ fn a_menu_for_a_channel_that_is_gone_is_closed_by_a_refresh() {
     chat.set_categories(&g, cats);
     assert_eq!(chat.channel_menu, None);
 }
+
+// ---- jump to message ----
+
+fn around(ids: &[&str], older: bool, newer: bool) -> AroundPage {
+    AroundPage {
+        messages: ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| msg(id, "ada", T0 + i as Millis * MIN))
+            .collect(),
+        has_older: older,
+        has_newer: newer,
+    }
+}
+
+#[test]
+fn a_message_already_loaded_is_scrolled_to_and_highlighted() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(
+        &"c1".into(),
+        page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]),
+        false,
+    );
+    let Jump::Scroll(y) = c.jump_to(&"c1".into(), &"2".into(), T0) else {
+        panic!("loaded message must not be fetched");
+    };
+    assert!((y - 0.5).abs() < 1e-6, "{y}");
+    let tl = c.timeline(&"c1".into()).unwrap();
+    assert_eq!(tl.highlighted(T0 + 1000), Some(&MessageId::new("2")));
+}
+
+#[test]
+fn a_message_not_loaded_asks_for_the_page_around_it() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("5", T0)]), false);
+    assert!(matches!(
+        c.jump_to(&"c1".into(), &"2".into(), T0),
+        Jump::Load
+    ));
+}
+
+#[test]
+fn the_around_page_replaces_the_loaded_window_and_keeps_paging() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("8", T0), ("9", T0 + MIN)]), false);
+    let y = c.on_around(
+        &"c1".into(),
+        &"2".into(),
+        around(&["1", "2", "3", "4"], true, true),
+        T0 + 5 * MIN,
+    );
+    assert!(y.is_some());
+    let tl = c.timeline(&"c1".into()).unwrap();
+    let ids: Vec<&str> = tl.messages.iter().map(|m| m.id.0.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3", "4"]);
+    assert!(tl.has_more && tl.has_newer);
+    assert_eq!(tl.highlighted(T0 + 5 * MIN), Some(&MessageId::new("2")));
+    // Older pages still load from the first message of the window.
+    let fx = c.request_older(&"c1".into());
+    assert_eq!(
+        fx,
+        vec![Effect::LoadMessages {
+            channel: "c1".into(),
+            before: Some("1".into())
+        }]
+    );
+}
+
+#[test]
+fn the_highlight_fades_after_three_seconds() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("1", T0), ("2", T0 + MIN)]), false);
+    let _ = c.jump_to(&"c1".into(), &"1".into(), T0);
+    let tl = c.timeline(&"c1".into()).unwrap();
+    assert!(tl.highlighted(T0 + 2_999).is_some());
+    assert!(tl.highlighted(T0 + 3_000).is_none());
+}
+
+#[test]
+fn an_around_page_without_the_message_means_it_is_gone() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("8", T0)]), false);
+    let y = c.on_around(
+        &"c1".into(),
+        &"2".into(),
+        around(&["5", "6"], true, true),
+        T0,
+    );
+    assert!(y.is_none());
+    // The loaded window is left alone.
+    let tl = c.timeline(&"c1".into()).unwrap();
+    assert_eq!(tl.messages.len(), 1);
+    assert!(!tl.has_newer);
+}
+
+#[test]
+fn the_latest_page_ends_the_around_window() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_around(
+        &"c1".into(),
+        &"2".into(),
+        around(&["1", "2"], false, true),
+        T0,
+    );
+    assert!(c.timeline(&"c1".into()).unwrap().has_newer);
+    // Live messages are not appended after a gap.
+    incoming(&mut c, "c1", "ada", "later", "m9");
+    assert_eq!(c.timeline(&"c1".into()).unwrap().messages.len(), 2);
+    c.apply_latest(&"c1".into(), page(&[("8", T0), ("9", T0 + MIN)]));
+    let tl = c.timeline(&"c1".into()).unwrap();
+    let ids: Vec<&str> = tl.messages.iter().map(|m| m.id.0.as_str()).collect();
+    assert_eq!(ids, ["8", "9"]);
+    assert!(!tl.has_newer);
+    assert!(tl.highlighted(T0).is_none());
+}

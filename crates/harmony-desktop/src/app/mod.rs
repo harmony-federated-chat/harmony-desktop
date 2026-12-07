@@ -41,6 +41,7 @@ mod profile;
 mod rail;
 mod settings;
 mod timeline;
+pub use timeline::JumpMsg;
 
 pub const TIMELINE: &str = "timeline";
 pub const PAGE_SIZE: usize = 40;
@@ -284,6 +285,8 @@ pub enum Msg {
     Escape,
     DismissToast,
     Ignored(Res<()>),
+    /// Jump to a message (pins, reply quotes) and back to the present.
+    Locate(timeline::JumpMsg),
 }
 
 /// What the context menu of the rail can do.
@@ -862,6 +865,7 @@ impl App {
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Expr(m) => self.update_expr(m),
+            Msg::Locate(m) => self.update_jump(m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)

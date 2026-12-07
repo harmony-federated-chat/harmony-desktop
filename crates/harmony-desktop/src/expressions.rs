@@ -751,6 +751,14 @@ impl App {
                     .clone();
                 PickTarget::React(id)
             }
+            "jump" => {
+                // The history is still loading: jump to a message in the middle of it a
+                // moment later, as the pins panel would.
+                return Some(Task::perform(
+                    async { tokio::time::sleep(std::time::Duration::from_millis(600)).await },
+                    |()| Msg::Locate(crate::app::JumpMsg::Demo),
+                ));
+            }
             "pins" => {
                 self.pins_open = true;
                 let ch = self.chat.as_ref()?.current_channel()?.clone();

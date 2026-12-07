@@ -18,6 +18,7 @@ use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
     CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
 };
+use crate::backend::{AroundPage, ModPerms, RailEntry};
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, InviteInfo, LoginStatus,
@@ -25,7 +26,6 @@ use crate::backend::{
     Reaction, ReplyRef, Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User,
     UserId, now_ms,
 };
-use crate::backend::{ModPerms, RailEntry};
 
 const MIN: Millis = 60_000;
 const HOUR: Millis = 60 * MIN;
@@ -1408,6 +1408,33 @@ impl Backend for MockBackend {
             Ok(MessagePage {
                 messages: all[start..end].to_vec(),
                 has_more: start > 0,
+            })
+        })
+    }
+
+    fn messages_around(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        limit: usize,
+    ) -> Fut<'_, AroundPage> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let all = s.messages.get(&channel).map_or(&[][..], Vec::as_slice);
+            let Some(at) = all.iter().position(|m| m.id == id) else {
+                return Ok(AroundPage {
+                    messages: vec![],
+                    has_older: false,
+                    has_newer: false,
+                });
+            };
+            let start = at.saturating_sub(limit / 2);
+            let end = (start + limit).min(all.len());
+            Ok(AroundPage {
+                messages: all[start..end].to_vec(),
+                has_older: start > 0,
+                has_newer: end < all.len(),
             })
         })
     }
