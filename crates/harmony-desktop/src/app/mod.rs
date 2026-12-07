@@ -129,8 +129,6 @@ pub enum Msg {
     Extra(crate::extras::ExtraMsg),
     /// Ctrl+click, middle-click or "Open beside" on a channel or DM: an extra lane for it.
     OpenBeside(Nav),
-    /// Ctrl went down or up (a click on a channel then opens it beside).
-    Ctrl(bool),
     /// The modifier keys changed: Ctrl (open beside) and Shift (delete without asking).
     Modifiers {
         ctrl: bool,
@@ -1050,10 +1048,6 @@ impl App {
             Msg::Lane(m) => self.update_lanes(&m),
             Msg::Extra(m) => self.update_extra(m),
             Msg::OpenBeside(nav) => self.open_beside(nav),
-            Msg::Ctrl(down) => {
-                self.ctrl = down;
-                Task::none()
-            }
             Msg::Modifiers { ctrl, shift } => {
                 self.ctrl = ctrl;
                 self.shift = shift;

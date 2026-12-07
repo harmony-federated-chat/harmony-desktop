@@ -669,11 +669,17 @@ mod tests {
     #[test]
     fn ctrl_click_and_plain_click_on_the_sidebar() {
         let mut app = app();
-        let _ = app.update(Msg::Ctrl(true));
+        let _ = app.update(Msg::Modifiers {
+            ctrl: true,
+            shift: false,
+        });
         let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
         assert_eq!(main_of(&app), nav("a"));
         assert_eq!(extra_navs(&app), vec![nav("b")]);
-        let _ = app.update(Msg::Ctrl(false));
+        let _ = app.update(Msg::Modifiers {
+            ctrl: false,
+            shift: false,
+        });
         let _ = app.update(Msg::SelectDm(ChannelId::new("c")));
         assert_eq!(main_of(&app), nav("c"));
         assert_eq!(extra_navs(&app), vec![nav("b")]);
@@ -691,9 +697,15 @@ mod tests {
         assert_eq!(app.lanes.extras(), vec![(id, false)]);
         // Ctrl+click on it jumps to the lane too.
         let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Extra(id))));
-        let _ = app.update(Msg::Ctrl(true));
+        let _ = app.update(Msg::Modifiers {
+            ctrl: true,
+            shift: false,
+        });
         let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
-        let _ = app.update(Msg::Ctrl(false));
+        let _ = app.update(Msg::Modifiers {
+            ctrl: false,
+            shift: false,
+        });
         assert_eq!(app.lanes.extras(), vec![(id, false)]);
         assert_eq!(main_of(&app), nav("a"));
         // A plain click in the sidebar makes it the main chat, swapping with the main chat.
