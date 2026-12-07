@@ -93,6 +93,9 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     }
     head = head.push(crate::view_expressions::header_button(app, chat, channel));
     if !is_dm {
+        head = head.push(crate::view_threads::header_button(app, chat, channel));
+    }
+    if !is_dm {
         head = head.push(
             button(
                 text(if app.show_members {
@@ -118,8 +121,13 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     if !notes.is_empty() {
         timeline_col = timeline_col.push(status_banner(&notes));
     }
-    let mut timeline_col = timeline_col.push(timeline(app, chat, channel, accent));
-    if chat.timeline(channel).is_some_and(|t| t.has_newer) {
+    let forum = chat.kind_of(channel) == crate::backend::ChannelKind::Forum;
+    let mut timeline_col = if forum {
+        timeline_col.push(crate::view_threads::forum(app, chat, channel))
+    } else {
+        timeline_col.push(timeline(app, chat, channel, accent))
+    };
+    if !forum && chat.timeline(channel).is_some_and(|t| t.has_newer) {
         timeline_col = timeline_col.push(
             container(
                 button(text("Jump to present").size(12))
@@ -131,7 +139,13 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .padding([4, 0]),
         );
     }
-    let timeline_col = timeline_col.push(composer(app, chat, channel, accent));
+    let timeline_col = if forum {
+        timeline_col
+    } else if chat.can_post_in(channel) {
+        timeline_col.push(composer(app, chat, channel, accent))
+    } else {
+        timeline_col.push(crate::view_threads::composer_note())
+    };
     let mut body = row![
         stack![
             timeline_col,
@@ -142,6 +156,8 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     ];
     if app.pins_open {
         body = body.push(crate::view_expressions::pins_panel(app, chat, channel));
+    } else if chat.threads.open.is_some() || app.thread_ui.list_open {
+        body = body.push(crate::view_threads::panel(app, chat, channel));
     }
     if app.show_members && !is_dm {
         if let Some(g) = chat.current_community() {
@@ -406,6 +422,9 @@ pub(super) fn message<'a>(
         }
         body = body.push(items).push(chips.wrap());
     }
+    if let Some(link) = crate::view_threads::thread_link(chat, m) {
+        body = body.push(link);
+    }
     if !m.reactions.is_empty() {
         let mut rs = Row::new().spacing(6);
         for r in &m.reactions {
@@ -579,6 +598,9 @@ pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
             .on_press(Msg::Reply(m.id.clone()))
             .style(theme::flat(false, 6.0)),
     );
+    if let Some(b) = crate::view_threads::start_button(chat, m) {
+        r = r.push(b);
+    }
     if m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
         let pinned = chat.is_pinned(&m.channel, &m.id);
         r = r.push(

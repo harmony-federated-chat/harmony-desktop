@@ -1999,6 +1999,23 @@ impl Backend for RealBackend {
         name: String,
         topic: String,
     ) -> Fut<'_, Channel> {
+        self.create_channel_kind(
+            community,
+            category,
+            name,
+            topic,
+            crate::backend::ChannelKind::Text,
+        )
+    }
+
+    fn create_channel_kind(
+        &self,
+        community: CommunityId,
+        category: Option<CategoryId>,
+        name: String,
+        topic: String,
+        kind: crate::backend::ChannelKind,
+    ) -> Fut<'_, Channel> {
         Box::pin(async move {
             let live = self.live()?;
             let parent = match category {
@@ -2006,7 +2023,12 @@ impl Backend for RealBackend {
                 _ => live.default_category(&community.0).await,
             };
             let new = NewChannel {
-                kind: "text".to_owned(),
+                kind: match kind {
+                    crate::backend::ChannelKind::Text => "text",
+                    crate::backend::ChannelKind::Announcement => "announcement",
+                    crate::backend::ChannelKind::Forum => "forum",
+                }
+                .to_owned(),
                 name: name.trim().to_lowercase().replace(' ', "-"),
                 topic: Some(topic.trim().to_owned()).filter(|t| !t.is_empty()),
                 parent_id: parent,
@@ -2014,12 +2036,151 @@ impl Backend for RealBackend {
             let created = sdk(live.client.create_channel(&community.0, &new).await)?;
             Ok(Channel {
                 id: ChannelId::new(&created.id),
+                kind: map::channel_kind(&created.kind),
                 name: created.name.unwrap_or_default(),
                 topic: created.topic.unwrap_or_default(),
                 unread: 0,
                 mentions: 0,
                 slowmode: 0,
             })
+        })
+    }
+
+    fn threads(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::ThreadInfo>> {
+        Box::pin(async move {
+            let list = sdk(self.live()?.client.list_threads(&channel.0, None).await)?;
+            Ok(list.iter().map(map::thread).collect())
+        })
+    }
+
+    fn start_thread(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        name: String,
+    ) -> Fut<'_, crate::backend::ThreadInfo> {
+        Box::pin(async move {
+            let client = &self.live()?.client;
+            let t = sdk(client.start_thread(&channel.0, &message.0, &name, None).await)?;
+            Ok(map::thread(&t))
+        })
+    }
+
+    fn create_forum_post(
+        &self,
+        channel: ChannelId,
+        title: String,
+        content: String,
+    ) -> Fut<'_, crate::backend::ThreadInfo> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let draft = MessageDraft {
+                text: content,
+                ..MessageDraft::default()
+            };
+            live.check_outgoing(&channel.0, &draft.text).await?;
+            let (t, _) = sdk(live
+                .client
+                .create_forum_post(&channel.0, &title, &draft, None)
+                .await)?;
+            Ok(map::thread(&t))
+        })
+    }
+
+    fn thread_messages(
+        &self,
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+        before: Option<MessageId>,
+    ) -> Fut<'_, MessagePage> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let query = MessageQuery {
+                before: before.map(|b| b.0),
+                limit: Some(50),
+                ..MessageQuery::default()
+            };
+            let page = sdk(live
+                .client
+                .list_thread_messages(&channel.0, &thread.0, &query)
+                .await)?;
+            let mut messages = Vec::with_capacity(page.items.len());
+            for m in &page.items {
+                messages.push(live.ui_message(m).await);
+            }
+            Ok(MessagePage {
+                messages,
+                has_more: page.has_more_before,
+            })
+        })
+    }
+
+    fn send_thread_message(
+        &self,
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+        content: String,
+    ) -> Fut<'_, Message> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let draft = MessageDraft {
+                text: content,
+                ..MessageDraft::default()
+            };
+            live.check_outgoing(&channel.0, &draft.text).await?;
+            let sent = sdk(live
+                .client
+                .send_thread_message(&channel.0, &thread.0, &draft)
+                .await)?;
+            Ok(live.ui_message(&sent).await)
+        })
+    }
+
+    fn update_thread(
+        &self,
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+        edit: crate::backend::ThreadEdit,
+    ) -> Fut<'_, crate::backend::ThreadInfo> {
+        Box::pin(async move {
+            let patch = harmony_client::chat::ThreadPatch {
+                name: edit.name,
+                archived: edit.archived,
+                locked: edit.locked,
+                ..harmony_client::chat::ThreadPatch::default()
+            };
+            let t = sdk(self
+                .live()?
+                .client
+                .update_thread(&channel.0, &thread.0, &patch)
+                .await)?;
+            Ok(map::thread(&t))
+        })
+    }
+
+    fn delete_thread(&self, channel: ChannelId, thread: crate::backend::ThreadId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .delete_thread(&channel.0, &thread.0)
+                .await)
+        })
+    }
+
+    fn mark_thread_read(
+        &self,
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+        up_to: MessageId,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .mark_thread_read(&channel.0, &thread.0, &up_to.0)
+                .await)?;
+            Ok(())
         })
     }
 

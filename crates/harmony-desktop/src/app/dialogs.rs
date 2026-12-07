@@ -141,12 +141,43 @@ impl App {
                     move |r| Msg::PersonasFor(purpose.clone(), r),
                 )
             }
+            Some(Dialog::StartThread(_, _, f) | Dialog::NewPost(_, f))
+                if !f.busy && f.a.trim().is_empty() =>
+            {
+                f.error = Some("Give it a name.".into());
+                Task::none()
+            }
+            Some(Dialog::StartThread(ch, id, f)) if !f.busy => {
+                f.busy = true;
+                let (ch, id, name) = (ch.clone(), id.clone(), f.a.trim().to_owned());
+                self.call(
+                    move |b| Box::pin(async move { b.start_thread(ch, id, name).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Thread)),
+                )
+            }
+            Some(Dialog::NewPost(ch, f)) if !f.busy => {
+                f.busy = true;
+                let (ch, title, body) = (ch.clone(), f.a.trim().to_owned(), f.b.trim().to_owned());
+                self.call(
+                    move |b| Box::pin(async move { b.create_forum_post(ch, title, body).await }),
+                    |r| Msg::DialogDone(r.map(DialogOk::Thread)),
+                )
+            }
             Some(Dialog::NewChannel(g, f)) if !f.busy => {
                 f.busy = true;
                 let (g, name, topic) = (g.clone(), f.a.clone(), f.b.clone());
+                let kind = match f.kind {
+                    1 => crate::backend::ChannelKind::Announcement,
+                    2 => crate::backend::ChannelKind::Forum,
+                    _ => crate::backend::ChannelKind::Text,
+                };
                 let g2 = g.clone();
                 self.call(
-                    move |b| Box::pin(async move { b.create_channel(g, None, name, topic).await }),
+                    move |b| {
+                        Box::pin(async move {
+                            b.create_channel_kind(g, None, name, topic, kind).await
+                        })
+                    },
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
             }
@@ -287,6 +318,14 @@ impl App {
                 self.dialog = None;
                 self.update(Msg::InviteJoined(Ok(joined)))
             }
+            Ok(DialogOk::Thread(info)) => {
+                self.dialog = None;
+                let (channel, id) = (info.channel.clone(), info.id.clone());
+                if let Some(chat) = &mut self.chat {
+                    chat.threads.upsert(info);
+                }
+                self.update_thread(crate::threads::ThreadMsg::Open(channel, id))
+            }
             Ok(DialogOk::Channel(g)) => {
                 self.dialog = None;
                 self.run_effects(vec![Effect::LoadCommunity(g)])
@@ -347,6 +386,8 @@ impl App {
                         Dialog::Create(f)
                         | Dialog::Join(f)
                         | Dialog::NewChannel(_, f)
+                        | Dialog::StartThread(_, _, f)
+                        | Dialog::NewPost(_, f)
                         | Dialog::NewCategory(_, f)
                         | Dialog::RenameChannel(_, _, f)
                         | Dialog::DeleteChannel { form: f, .. }
@@ -413,6 +454,8 @@ impl App {
                         | Dialog::Create(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
+                        | Dialog::StartThread(..)
+                        | Dialog::NewPost(..)
                         | Dialog::NewCategory(..)
                         | Dialog::RenameChannel(..)
                         | Dialog::FolderName(..)
@@ -474,6 +517,8 @@ impl App {
                     Dialog::Create(f)
                     | Dialog::Join(f)
                     | Dialog::NewChannel(_, f)
+                    | Dialog::StartThread(_, _, f)
+                    | Dialog::NewPost(_, f)
                     | Dialog::NewCategory(_, f)
                     | Dialog::RenameChannel(_, _, f)
                     | Dialog::FolderName(_, f)

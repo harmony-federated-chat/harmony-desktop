@@ -8,7 +8,7 @@
 //! The list has an optional first group with the id [`NO_CATEGORY`] for channels without a
 //! category, then the real categories in order.
 
-use crate::backend::{Category, CategoryId, Channel, ChannelId, NO_CATEGORY};
+use crate::backend::{Category, CategoryId, Channel, ChannelId, ChannelKind, NO_CATEGORY};
 
 /// Where one channel or category goes: its sort position among its siblings and its category.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +233,7 @@ mod tests {
             unread: 0,
             mentions: 0,
             slowmode: 0,
+            kind: ChannelKind::Text,
         }
     }
 

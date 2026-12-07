@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use harmony_client::chat as sdk;
 
 use crate::backend::{
-    Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
+    Attachment, Category, CategoryId, Channel, ChannelId, ChannelKind, Community, CommunityDetail, CommunityId,
     Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark,
-    Presence, Reaction, ReplyRef, Role, RoleId, User, UserId,
+    Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
 };
 
 /// `ada` of `ada@example.org`.
@@ -171,7 +171,15 @@ pub fn role(r: &sdk::Role) -> Role {
 pub type Counts = HashMap<String, (u32, u32)>;
 
 fn is_text(kind: &str) -> bool {
-    matches!(kind, "text" | "announcement")
+    matches!(kind, "text" | "announcement" | "forum")
+}
+
+pub fn channel_kind(kind: &str) -> ChannelKind {
+    match kind {
+        "announcement" => ChannelKind::Announcement,
+        "forum" => ChannelKind::Forum,
+        _ => ChannelKind::Text,
+    }
 }
 
 /// The categories of a community with their text channels, in order. Voice channels are left
@@ -183,6 +191,7 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
         let (unread, mentions) = counts.get(&c.id).copied().unwrap_or((0, 0));
         Channel {
             id: ChannelId::new(&c.id),
+            kind: channel_kind(&c.kind),
             name: c.name.clone().unwrap_or_else(|| "channel".to_owned()),
             topic: c.topic.clone().unwrap_or_default(),
             unread,
@@ -286,6 +295,10 @@ const BAN_MEMBERS: u64 = 1 << 13;
 const MODERATE_REPORTS: u64 = 1 << 16;
 const VIEW_AUDIT_LOG: u64 = 1 << 17;
 const MENTION_EVERYONE: u64 = 1 << 6;
+const CREATE_THREADS: u64 = 1 << 26;
+const SEND_MESSAGES_IN_THREADS: u64 = 1 << 27;
+const MANAGE_THREADS: u64 = 1 << 28;
+const POST_ANNOUNCEMENTS: u64 = 1 << 29;
 const ADMINISTRATOR: u64 = 1 << 31;
 
 /// What the caller may do about moderation in a community: the owner and administrators
@@ -319,6 +332,10 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         // Moderators who can delete messages may pin them too (spec §2.17).
         pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
         mention_everyone: has(MENTION_EVERYONE),
+        create_threads: has(CREATE_THREADS),
+        send_in_threads: has(SEND_MESSAGES_IN_THREADS),
+        manage_threads: has(MANAGE_THREADS),
+        post_announcements: has(POST_ANNOUNCEMENTS),
     }
 }
 
@@ -476,6 +493,27 @@ pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Messag
             sdk::MessageContent::Ready(b) => b.sticker.clone(),
             _ => None,
         },
+        thread: m.thread_id.as_deref().map(ThreadId::new),
+    }
+}
+
+/// A thread as the UI shows it.
+pub fn thread(t: &sdk::Thread) -> ThreadInfo {
+    ThreadInfo {
+        id: ThreadId::new(&t.id),
+        channel: ChannelId::new(&t.channel_id),
+        name: t.name.clone(),
+        owner: UserId::new(&t.owner),
+        origin: t.origin_message_id.as_deref().map(MessageId::new),
+        archived: t.archived,
+        locked: t.locked,
+        auto_archive_minutes: t.auto_archive_minutes,
+        last_activity: millis(t.last_activity_at),
+        last_message: t.last_message_id.as_deref().map(MessageId::new),
+        message_count: t.message_count,
+        created_at: millis(t.created_at),
+        last_read: t.last_read_id.as_deref().map(MessageId::new),
+        mention_count: t.mention_count,
     }
 }
 

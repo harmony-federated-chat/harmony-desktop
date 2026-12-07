@@ -439,6 +439,14 @@ pub enum Effect {
     },
     /// List the pinned messages of a channel (spec §2.17).
     LoadPins(ChannelId),
+    /// List the threads of a channel (harmony-chat §2.18).
+    LoadThreads(ChannelId),
+    /// The member read a thread up to a message.
+    MarkThreadRead {
+        channel: ChannelId,
+        thread: crate::backend::ThreadId,
+        up_to: MessageId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -487,6 +495,8 @@ pub struct Chat {
     slow_until: HashMap<ChannelId, Millis>,
     /// The pinned messages of the channels looked at, newest pin first.
     pins: HashMap<ChannelId, Vec<Pin>>,
+    /// Threads and forum posts of the channels looked at, and the open thread.
+    pub threads: crate::threads::Threads,
 }
 
 impl Chat {
@@ -513,6 +523,7 @@ impl Chat {
             host_modes: std::collections::BTreeMap::new(),
             slow_until: HashMap::new(),
             pins: HashMap::new(),
+            threads: crate::threads::Threads::default(),
         }
     }
 
@@ -1056,6 +1067,9 @@ impl Chat {
             });
             fx.push(Effect::LoadPins(channel.clone()));
         }
+        if self.channel(channel).is_some() {
+            fx.push(Effect::LoadThreads(channel.clone()));
+        }
         fx
     }
 
@@ -1216,6 +1230,7 @@ impl Chat {
             attachments: attachments.clone(),
             delivery: Delivery::Sending,
             sticker: None,
+            thread: None,
         };
         self.timelines
             .entry(channel.clone())
@@ -1278,12 +1293,14 @@ impl Chat {
     }
 
     pub fn edit_local(&mut self, channel: &ChannelId, id: &MessageId, content: String) {
+        self.threads.edit(id, &content);
         if let Some(t) = self.timelines.get_mut(channel) {
             t.edit(id, content);
         }
     }
 
     pub fn delete_local(&mut self, channel: &ChannelId, id: &MessageId) {
+        self.threads.delete_message(id);
         if let Some(t) = self.timelines.get_mut(channel) {
             t.delete(id);
         }
@@ -1454,6 +1471,23 @@ impl Chat {
                 vec![]
             }
             Event::PinsChanged(channel) => vec![Effect::LoadPins(channel)],
+            Event::ThreadChanged(info) => {
+                self.threads.upsert_event(info);
+                vec![]
+            }
+            Event::ThreadRemoved { channel, thread } => {
+                self.threads.remove(&channel, &thread);
+                vec![]
+            }
+            Event::ThreadRead {
+                thread,
+                last_read,
+                mention_count,
+                ..
+            } => {
+                self.threads.set_read(&thread, last_read, mention_count);
+                vec![]
+            }
             Event::Resync => self.resync(),
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
@@ -1541,6 +1575,19 @@ impl Chat {
     }
 
     fn incoming(&mut self, m: Message) -> Vec<Effect> {
+        // Thread messages stay out of the channel's timeline and its unread counts (§2.18.7).
+        if m.thread.is_some() {
+            return self
+                .threads
+                .on_message(m, &self.me.id)
+                .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
+                    channel,
+                    thread,
+                    up_to,
+                })
+                .into_iter()
+                .collect();
+        }
         self.typing
             .seen
             .remove(&(m.channel.clone(), m.author.clone()));
@@ -1735,6 +1782,7 @@ impl Chat {
             attachments: vec![],
             delivery: Delivery::Sending,
             sticker: Some(sticker.to_owned()),
+            thread: None,
         };
         self.timelines
             .entry(channel.clone())
@@ -1758,6 +1806,35 @@ impl Chat {
             return true;
         }
         self.perms_of_channel(channel).pin_messages
+    }
+
+    /// What a channel holds; DMs and unknown channels are text.
+    pub fn kind_of(&self, channel: &ChannelId) -> crate::backend::ChannelKind {
+        self.channel(channel).map_or(crate::backend::ChannelKind::Text, |c| c.kind)
+    }
+
+    /// Whether the account may write top-level messages in the channel: announcement channels
+    /// need `POST_ANNOUNCEMENTS`, forums take no top-level messages (§2.18.5, §2.18.6).
+    pub fn can_post_in(&self, channel: &ChannelId) -> bool {
+        use crate::backend::ChannelKind as K;
+        match self.kind_of(channel) {
+            K::Text => true,
+            K::Announcement => self.perms_of_channel(channel).post_announcements,
+            K::Forum => false,
+        }
+    }
+
+    pub fn can_create_threads(&self, channel: &ChannelId) -> bool {
+        self.dm(channel).is_none() && self.perms_of_channel(channel).create_threads
+    }
+
+    pub fn can_manage_threads(&self, channel: &ChannelId) -> bool {
+        self.perms_of_channel(channel).manage_threads
+    }
+
+    /// Whether the account may write in threads of the channel.
+    pub fn can_send_in_threads(&self, channel: &ChannelId) -> bool {
+        self.perms_of_channel(channel).send_in_threads
     }
 
     pub fn set_pins(&mut self, channel: &ChannelId, pins: Vec<Pin>) {

@@ -39,6 +39,7 @@ fn msg(id: &str, author: &str, ts: Millis) -> Message {
         attachments: vec![],
         delivery: Delivery::Sent,
         sticker: None,
+        thread: None,
     }
 }
 
@@ -50,6 +51,7 @@ fn channel(id: &str) -> Channel {
         unread: 0,
         mentions: 0,
         slowmode: 0,
+        kind: crate::backend::ChannelKind::Text,
     }
 }
 
