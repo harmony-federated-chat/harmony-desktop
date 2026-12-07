@@ -118,8 +118,20 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     if !notes.is_empty() {
         timeline_col = timeline_col.push(status_banner(&notes));
     }
+    let mut timeline_col = timeline_col.push(timeline(app, chat, channel, accent));
+    if chat.timeline(channel).is_some_and(|t| t.has_newer) {
+        timeline_col = timeline_col.push(
+            container(
+                button(text("Jump to present").size(12))
+                    .padding([5, 12])
+                    .on_press(Msg::Locate(crate::app::JumpMsg::Present))
+                    .style(theme::secondary),
+            )
+            .center_x(Length::Fill)
+            .padding([4, 0]),
+        );
+    }
     let timeline_col = timeline_col
-        .push(timeline(app, chat, channel, accent))
         .push(composer(app, chat, channel, accent));
     let mut body = row![
         stack![
@@ -258,6 +270,10 @@ pub(super) fn message<'a>(
     readers: Option<&[crate::receipts::Reader]>,
 ) -> El<'a> {
     let hovered = app.hovered.as_ref() == Some(&m.id);
+    let jumped = chat
+        .timeline(&m.channel)
+        .and_then(|t| t.highlighted(app.now))
+        == Some(&m.id);
     let pinned = chat.is_pinned(&m.channel, &m.id);
     let gutter = 56.0;
     let name_color = chat
@@ -270,17 +286,22 @@ pub(super) fn message<'a>(
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if let Some(r) = &m.reply_to {
         body = body.push(
-            row![
-                text("↳").size(13).color(theme::t().text_faint),
-                text(chat.user_name(&r.author))
-                    .size(12)
-                    .font(BOLD)
-                    .color(theme::t().text_muted),
-                text(r.snippet.as_str())
-                    .size(12)
-                    .color(theme::t().text_faint),
-            ]
-            .spacing(6),
+            button(
+                row![
+                    text("↳").size(13).color(theme::t().text_faint),
+                    text(chat.user_name(&r.author))
+                        .size(12)
+                        .font(BOLD)
+                        .color(theme::t().text_muted),
+                    text(r.snippet.as_str())
+                        .size(12)
+                        .color(theme::t().text_faint),
+                ]
+                .spacing(6),
+            )
+            .padding(0)
+            .on_press(Msg::Locate(crate::app::JumpMsg::To(r.id.clone())))
+            .style(theme::flat(false, 0.0)),
         );
     }
     if header {
@@ -504,7 +525,11 @@ pub(super) fn message<'a>(
         .padding(row_pad)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
+            background: if jumped {
+                Some(theme::t().warning.scale_alpha(0.22).into())
+            } else {
+                hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into())
+            },
             ..container::Style::default()
         });
 

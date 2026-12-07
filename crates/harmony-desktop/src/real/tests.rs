@@ -1839,3 +1839,51 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
             .is_empty()
     );
 }
+
+/// The page around a message comes from the server's `around` query, with the flags for older
+/// and newer history; a message that does not exist is not in its page.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_around_lists_the_page_around_a_message() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    alice.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let mut ids = Vec::new();
+    for n in 0..7 {
+        let sent = alice
+            .backend
+            .send_message(outgoing(&channel, &format!("line {n}"), n))
+            .await
+            .unwrap();
+        ids.push(sent.id);
+    }
+    let page = alice
+        .backend
+        .messages_around(channel.clone(), ids[1].clone(), 4)
+        .await
+        .unwrap();
+    assert!(page.messages.iter().any(|m| m.id == ids[1]));
+    assert!(page.messages.len() <= 4, "{}", page.messages.len());
+    assert!(page.has_newer, "newer messages exist");
+    let page = alice
+        .backend
+        .messages_around(channel.clone(), ids[6].clone(), 4)
+        .await
+        .unwrap();
+    assert!(!page.has_newer);
+    assert!(page.has_older);
+    let gone = alice
+        .backend
+        .messages_around(channel.clone(), MessageId::new("nope"), 4)
+        .await;
+    assert!(gone.is_err() || gone.unwrap().messages.iter().all(|m| m.id.0 != "nope"));
+}

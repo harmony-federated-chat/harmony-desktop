@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
-    Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
+    AroundPage, Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Event, HostMode, Member, Message, MessageId, MessagePage,
     Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt, ReceiptSettings, ReplyRef,
     Role, RoleId, User, UserId, is_placeholder,
@@ -127,6 +127,22 @@ pub struct Timeline {
     pub has_more: bool,
     pub loading_older: bool,
     pub loaded: bool,
+    /// Newer messages exist than the last one shown: the window came from a jump to a message.
+    pub has_newer: bool,
+    /// The message a jump landed on, and when its highlight ends.
+    pub highlight: Option<(MessageId, Millis)>,
+}
+
+/// How long a message stays highlighted after a jump to it.
+pub const HIGHLIGHT_MS: Millis = 3_000;
+
+/// What a jump to a message needs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Jump {
+    /// Already loaded: scroll to this relative offset (0 = top, 1 = bottom).
+    Scroll(f32),
+    /// Load the page around it first.
+    Load,
 }
 
 impl Timeline {
@@ -187,9 +203,50 @@ impl Timeline {
         self.loading_older = false;
     }
 
-    /// Returns `false` if the message was already present.
+    /// Replaces the window with the page around `id`. Returns the scroll offset, or `None` if
+    /// the page lacks the message (nothing changes then).
+    pub fn apply_around(&mut self, id: &MessageId, page: AroundPage, now: Millis) -> Option<f32> {
+        if !page.messages.iter().any(|m| &m.id == id) {
+            return None;
+        }
+        self.messages = page.messages;
+        self.has_more = page.has_older;
+        self.has_newer = page.has_newer;
+        self.loading_older = false;
+        self.loaded = true;
+        self.mark(id, now)
+    }
+
+    /// Highlights `id` and returns where to scroll to it.
+    fn mark(&mut self, id: &MessageId, now: Millis) -> Option<f32> {
+        let y = self.scroll_offset(id)?;
+        self.highlight = Some((id.clone(), now + HIGHLIGHT_MS));
+        Some(y)
+    }
+
+    /// The relative scroll offset of a message, from its place in the list.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn scroll_offset(&self, id: &MessageId) -> Option<f32> {
+        let i = self.messages.iter().position(|m| &m.id == id)?;
+        Some(if self.messages.len() < 2 {
+            1.0
+        } else {
+            i as f32 / (self.messages.len() - 1) as f32
+        })
+    }
+
+    /// The message to draw highlighted at `now`.
+    pub fn highlighted(&self, now: Millis) -> Option<&MessageId> {
+        self.highlight
+            .as_ref()
+            .filter(|(_, until)| now < *until)
+            .map(|(id, _)| id)
+    }
+
+    /// Returns `false` if the message was already present, or the window ends before newer
+    /// messages (they come with the jump back to the present).
     pub fn push_incoming(&mut self, msg: Message) -> bool {
-        if self.messages.iter().any(|m| m.id == msg.id) {
+        if self.has_newer || self.messages.iter().any(|m| m.id == msg.id) {
             return false;
         }
         self.messages.push(msg);
@@ -1026,6 +1083,38 @@ impl Chat {
             }
         }
         vec![]
+    }
+
+    /// A jump to message `id`: highlights and locates it if loaded, else asks for its page.
+    pub fn jump_to(&mut self, channel: &ChannelId, id: &MessageId, now: Millis) -> Jump {
+        self.timelines
+            .get_mut(channel)
+            .and_then(|t| t.mark(id, now))
+            .map_or(Jump::Load, Jump::Scroll)
+    }
+
+    /// The page around `id` arrived. `None` if it is not in it (deleted or unreachable).
+    pub fn on_around(
+        &mut self,
+        channel: &ChannelId,
+        id: &MessageId,
+        page: AroundPage,
+        now: Millis,
+    ) -> Option<f32> {
+        self.timelines
+            .entry(channel.clone())
+            .or_default()
+            .apply_around(id, page, now)
+    }
+
+    /// The latest page replaces a window that came from a jump.
+    pub fn apply_latest(&mut self, channel: &ChannelId, page: MessagePage) -> Vec<Effect> {
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.messages.clear();
+            t.has_newer = false;
+            t.highlight = None;
+        }
+        self.on_page(channel, page, false)
     }
 
     /// Called when the user scrolls near the top of the current timeline.

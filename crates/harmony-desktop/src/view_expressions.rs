@@ -401,15 +401,24 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
                 .style(theme::flat(false, 6.0)),
         );
     }
+    let head = button(
+        row![
+            text(chat.user_name(&m.author)).size(13).font(BOLD),
+            text(crate::state::format_time(m.timestamp, app.tz_offset_min))
+                .size(11)
+                .color(theme::t().text_faint),
+            space::horizontal(),
+            text("Jump").size(11).color(theme::t().text_muted),
+        ]
+        .spacing(8),
+    )
+    .padding(0)
+    .width(Length::Fill)
+    .on_press(Msg::Locate(crate::app::JumpMsg::To(m.id.clone())))
+    .style(theme::flat(false, 0.0));
     container(
         column![
-            row![
-                text(chat.user_name(&m.author)).size(13).font(BOLD),
-                text(crate::state::format_time(m.timestamp, app.tz_offset_min))
-                    .size(11)
-                    .color(theme::t().text_faint)
-            ]
-            .spacing(8),
+            head,
             body,
             foot
         ]
