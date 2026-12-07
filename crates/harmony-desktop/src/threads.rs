@@ -275,7 +275,9 @@ impl App {
                     // Receipts are a nicety: a failure shows nothing.
                     self.call(
                         move |b| {
-                            Box::pin(async move { b.thread_read_positions(pchannel, pthread).await })
+                            Box::pin(
+                                async move { b.thread_read_positions(pchannel, pthread).await },
+                            )
                         },
                         move |r| T::Positions(pid.clone(), r).into(),
                     ),
