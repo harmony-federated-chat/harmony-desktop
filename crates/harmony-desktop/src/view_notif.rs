@@ -23,10 +23,10 @@ fn title(chat: &Chat, scope: Scope, id: &str) -> String {
             .map_or_else(|| "Community".to_owned(), |c| c.name.clone()),
         Scope::Channel => chat.channel(&ChannelId::new(id)).map_or_else(
             || {
-                chat.dms
-                    .iter()
-                    .find(|d| d.id.0 == id)
-                    .map_or_else(|| "Conversation".to_owned(), crate::backend::DmChannel::title)
+                chat.dms.iter().find(|d| d.id.0 == id).map_or_else(
+                    || "Conversation".to_owned(),
+                    crate::backend::DmChannel::title,
+                )
             },
             |c| format!("#{}", c.name),
         ),
@@ -56,14 +56,24 @@ pub(crate) fn dialog<'a>(app: &'a App, chat: &'a Chat, scope: Scope, id: &str) -
     };
     let mut levels = Column::new().spacing(2);
     let channel = scope == Scope::Channel;
-    let default = if channel { "Default (as the community)" } else { "Default (mentions only)" };
+    let default = if channel {
+        "Default (as the community)"
+    } else {
+        "Default (mentions only)"
+    };
     for (label, level) in [
         ("All messages", Some(Level::All)),
         ("Mentions only", Some(Level::Mentions)),
         ("Nothing", Some(Level::None)),
         (default, None),
     ] {
-        levels = levels.push(choice_row(label, set.level == level, scope, id, Choice::Level(level)));
+        levels = levels.push(choice_row(
+            label,
+            set.level == level,
+            scope,
+            id,
+            Choice::Level(level),
+        ));
     }
     let mut mutes = Column::new().spacing(2);
     for (m, label) in MUTES {
@@ -81,14 +91,12 @@ pub(crate) fn dialog<'a>(app: &'a App, chat: &'a Chat, scope: Scope, id: &str) -
         body = body.push(muted(mute_note(until, app.now)));
         body = body.push(choice_row("Unmute", false, scope, id, Choice::Unmute));
     }
-    body = body.push(mutes).push(
-        row![
-            iced::widget::space::horizontal(),
-            button(text("Close"))
-                .padding([8, 14])
-                .on_press(Msg::CloseDialog)
-                .style(theme::secondary),
-        ],
-    );
+    body = body.push(mutes).push(row![
+        iced::widget::space::horizontal(),
+        button(text("Close"))
+            .padding([8, 14])
+            .on_press(Msg::CloseDialog)
+            .style(theme::secondary),
+    ]);
     modal(body.into())
 }

@@ -2577,7 +2577,12 @@ fn my_reaction_on_a_thread_message_is_toggled_locally() {
 
 // ---- notification settings (§2.21.3) ----
 
-fn notif(scope: crate::notif::Scope, id: &str, level: Option<crate::notif::Level>, until: Option<i64>) -> Event {
+fn notif(
+    scope: crate::notif::Scope,
+    id: &str,
+    level: Option<crate::notif::Level>,
+    until: Option<i64>,
+) -> Event {
     Event::NotificationSettingsUpdated(crate::notif::Change {
         scope,
         id: id.into(),

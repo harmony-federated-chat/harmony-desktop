@@ -1123,7 +1123,10 @@ impl Chat {
             d.categories
                 .iter()
                 .flat_map(|c| c.channels.iter())
-                .map(|c| self.notif.channel_badge(&c.id.0, Some(&id.0), (c.unread, c.mentions), now))
+                .map(|c| {
+                    self.notif
+                        .channel_badge(&c.id.0, Some(&id.0), (c.unread, c.mentions), now)
+                })
                 .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
         })
     }
@@ -1138,7 +1141,9 @@ impl Chat {
 
     /// The unread count of a DM as its notification setting lets it show.
     pub fn dm_badge(&self, d: &DmChannel, now: Millis) -> u32 {
-        self.notif.channel_badge(&d.id.0, None, (d.unread, 0), now).0
+        self.notif
+            .channel_badge(&d.id.0, None, (d.unread, 0), now)
+            .0
     }
 
     pub fn dm_unread_total(&self, now: Millis) -> u32 {

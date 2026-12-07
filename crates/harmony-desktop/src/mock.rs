@@ -1383,11 +1383,8 @@ impl Backend for MockBackend {
             if let Some(m) = update.muted_until {
                 setting.muted_until = m;
             }
-            s.notifications.apply(&crate::notif::Change {
-                scope,
-                id,
-                setting,
-            });
+            s.notifications
+                .apply(&crate::notif::Change { scope, id, setting });
             Ok(setting)
         })
     }
