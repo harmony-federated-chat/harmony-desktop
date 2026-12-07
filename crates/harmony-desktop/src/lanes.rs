@@ -346,6 +346,9 @@ impl Lanes {
                 .iter()
                 .filter(|s| matches!(s.lane, Lane::Extra(_))),
         );
+        // Keep the row order (the member list rightmost); the sort is stable, so the extras keep
+        // theirs.
+        self.slots.sort_by_key(|s| s.lane.rank());
         self.tick = self.tick.max(other.tick);
     }
 
@@ -658,6 +661,21 @@ mod tests {
         // Extra chats go left of the member list: it is always the rightmost lane.
         l.open(Extra(7));
         assert_eq!(l.open_lanes(), vec![Pins, Threads, Extra(7), Members]);
+    }
+
+    #[test]
+    fn extras_carried_to_another_channel_stay_left_of_the_member_list() {
+        let mut m = Memory::default();
+        let a = ChannelId::new("a");
+        let b = ChannelId::new("b");
+        // Channel b was left with the member list open.
+        m.remember(&b, &lanes(&[Members]));
+        let mut now = lanes(&[Members]);
+        now.open(Extra(1));
+        now.open(Extra(2));
+        m.remember(&a, &now);
+        let there = m.restore(&b, &now);
+        assert_eq!(there.open_lanes(), vec![Extra(1), Extra(2), Members]);
     }
 
     #[test]
