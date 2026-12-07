@@ -36,12 +36,13 @@ impl Lane {
         }
     }
 
-    /// Where it sits in the row: side lanes, then the member list, then the extra chats.
+    /// Where it sits in the row: side lanes, then the extra chats, and the member list always
+    /// rightmost (Henrik, 2026-12-07; until lanes can be reordered).
     fn rank(self) -> u8 {
         match self {
             Lane::Threads | Lane::Pins => 0,
-            Lane::Members => 1,
-            Lane::Extra(_) => 2,
+            Lane::Extra(_) => 1,
+            Lane::Members => 2,
         }
     }
 }
@@ -498,13 +499,13 @@ mod tests {
     }
 
     #[test]
-    fn extras_open_at_the_right_end_after_the_member_list() {
+    fn extras_open_in_order_left_of_the_member_list() {
         let mut l = lanes(&[Pins, Members]);
         l.open(ex(1));
         l.open(ex(2));
-        assert_eq!(l.open_lanes(), vec![Pins, Members, ex(1), ex(2)]);
+        assert_eq!(l.open_lanes(), vec![Pins, ex(1), ex(2), Members]);
         l.open(Threads);
-        assert_eq!(l.open_lanes(), vec![Pins, Threads, Members, ex(1), ex(2)]);
+        assert_eq!(l.open_lanes(), vec![Pins, Threads, ex(1), ex(2), Members]);
         l.close(ex(1));
         assert_eq!(l.extras(), vec![(2, false)]);
     }
@@ -654,6 +655,9 @@ mod tests {
         l.close(Members);
         l.open(Members);
         assert_eq!(l.open_lanes(), vec![Pins, Threads, Members]);
+        // Extra chats go left of the member list: it is always the rightmost lane.
+        l.open(Extra(7));
+        assert_eq!(l.open_lanes(), vec![Pins, Threads, Extra(7), Members]);
     }
 
     #[test]
