@@ -33,6 +33,7 @@ pub(crate) mod settings;
 pub(crate) mod timeline;
 
 pub(crate) use attachments::message_files;
+pub(crate) use composer::{mention_list, thread_editor};
 
 use composer::*;
 use dialog::*;

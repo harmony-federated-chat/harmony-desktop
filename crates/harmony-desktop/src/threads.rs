@@ -298,7 +298,9 @@ pub struct ThreadUi {
     /// The list includes archived threads.
     pub show_archived: bool,
     /// What is typed in the thread's composer.
-    pub draft: String,
+    pub draft: iced::widget::text_editor::Content,
+    /// The `@name` or `/command` suggestions of the thread composer.
+    pub mention: Option<crate::app::MentionPopup>,
     /// The message being edited in the panel, with the text so far.
     pub edit: Option<(MessageId, String)>,
     /// The new name being typed for the open thread.
@@ -332,7 +334,14 @@ pub enum ThreadMsg {
     Loaded(ThreadId, Res<MessagePage>),
     /// Where the others stopped reading it (read receipts).
     Positions(ThreadId, Res<Vec<crate::backend::ReadReceipt>>),
-    Draft(String),
+    /// An edit or cursor move in the thread composer.
+    Compose(iced::widget::text_editor::Action),
+    /// A formatting shortcut of the thread composer.
+    Format(crate::compose_keys::Fmt),
+    /// A row of the thread composer's suggestions.
+    MentionPick(usize),
+    /// Escape in the thread composer: closes the suggestions.
+    Cancel,
     /// The text of the message being edited in the panel.
     EditDraft(String),
     EditSave,
@@ -475,9 +484,30 @@ impl App {
                 }
                 Err(e) => self.toast(e.0),
             },
-            T::Draft(text) => self.thread_ui.draft = text,
+            T::Compose(action) => {
+                self.thread_ui.draft.perform(action);
+                self.thread_ui.mention =
+                    crate::compose_keys::mention_popup(chat, &self.thread_ui.draft);
+            }
+            T::Format(f) => crate::compose_keys::apply(&mut self.thread_ui.draft, f),
+            T::MentionPick(i) => {
+                let Some(pop) = self.thread_ui.mention.take() else {
+                    return Task::none();
+                };
+                if crate::compose_keys::complete_mention(&mut self.thread_ui.draft, &pop, i) {
+                    return iced::widget::operation::focus("thread-composer");
+                }
+            }
+            T::Cancel => {
+                if self.thread_ui.mention.take().is_none() {
+                    self.emoji_picker = None;
+                }
+            }
             T::Send => {
-                let text = self.thread_ui.draft.trim().to_owned();
+                // Mentions go out as the ids behind the names, as in channels.
+                let text = chat
+                    .resolve_mentions(self.thread_ui.draft.text().trim())
+                    .text;
                 let Some(open) = &chat.threads.open else {
                     return Task::none();
                 };
@@ -487,7 +517,8 @@ impl App {
                     return Task::none();
                 }
                 let (channel, id) = (open.channel.clone(), open.id.clone());
-                self.thread_ui.draft.clear();
+                self.thread_ui.draft = iced::widget::text_editor::Content::new();
+                self.thread_ui.mention = None;
                 let files = std::mem::take(&mut self.thread_ui.attachments);
                 return self.call(
                     move |b| {
@@ -607,7 +638,8 @@ impl App {
     fn show_thread(&mut self, channel: ChannelId, id: ThreadId) -> Task<Msg> {
         use ThreadMsg as T;
         self.thread_ui.rename = None;
-        self.thread_ui.draft.clear();
+        self.thread_ui.draft = iced::widget::text_editor::Content::new();
+        self.thread_ui.mention = None;
         self.thread_ui.edit = None;
         self.thread_ui.list_open = false;
         self.pins_open = false;
@@ -1079,6 +1111,96 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(m.attachments[0].name, "a.png");
+    }
+
+    // ---- the composer ----
+
+    fn key(named: iced::keyboard::key::Named, shift: bool) -> iced::widget::text_editor::KeyPress {
+        use iced::keyboard::{Key, Modifiers, key::Physical};
+        iced::widget::text_editor::KeyPress {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            modifiers: if shift { Modifiers::SHIFT } else { Modifiers::empty() },
+            text: None,
+            status: iced::widget::text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    fn thread_keys() -> crate::compose_keys::Keys {
+        crate::compose_keys::Keys {
+            submit: ThreadMsg::Send.into(),
+            pick: |i| ThreadMsg::MentionPick(i).into(),
+            format: |f| ThreadMsg::Format(f).into(),
+            cancel: ThreadMsg::Cancel.into(),
+        }
+    }
+
+    #[test]
+    fn enter_sends_and_shift_enter_breaks_the_line() {
+        use iced::keyboard::key::Named;
+        use iced::widget::text_editor::Binding;
+        let keys = thread_keys();
+        let enter = crate::compose_keys::binding(key(Named::Enter, false), None, &keys);
+        assert!(matches!(enter, Some(Binding::Custom(Msg::Thread(ThreadMsg::Send)))));
+        let shift = crate::compose_keys::binding(key(Named::Enter, true), None, &keys);
+        assert!(matches!(shift, Some(Binding::Enter)));
+        // With suggestions open, Enter picks the selected row.
+        let pick = crate::compose_keys::binding(key(Named::Enter, false), Some(2), &keys);
+        assert!(matches!(
+            pick,
+            Some(Binding::Custom(Msg::Thread(ThreadMsg::MentionPick(2))))
+        ));
+    }
+
+    fn type_into(app: &mut App, text: &str) {
+        let _ = app.update(
+            ThreadMsg::Compose(iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text.to_owned())),
+            ))
+            .into(),
+        );
+    }
+
+    #[test]
+    fn typing_goes_to_the_thread_draft_not_the_channel_draft() {
+        let mut app = app_in_main();
+        type_into(&mut app, "hello\nthere");
+        assert_eq!(app.thread_ui.draft.text(), "hello\nthere");
+        assert_eq!(app.composer.text().trim(), "");
+        let _ = app.update(ThreadMsg::Send.into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "", "cleared by the send");
+    }
+
+    #[test]
+    fn an_emoji_picked_for_the_thread_lands_in_its_draft() {
+        let mut app = app_in_main();
+        let _ = app.update(
+            crate::expressions::ExprMsg::OpenPicker(crate::expressions::PickTarget::Thread).into(),
+        );
+        let _ = app.update(crate::expressions::ExprMsg::PickEmoji("\u{1F980}".into()).into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "\u{1F980}");
+        assert_eq!(app.composer.text().trim(), "");
+        assert!(app.emoji_picker.is_none());
+    }
+
+    #[test]
+    fn completing_a_mention_replaces_the_typed_name_in_the_thread_draft() {
+        let mut app = app_in_main();
+        type_into(&mut app, "hi @ad");
+        app.thread_ui.mention = Some(crate::app::MentionPopup {
+            query: "ad".into(),
+            candidates: vec![crate::richtext::Mentionable::role(
+                crate::backend::RoleId::new("r1"),
+                "Admins".to_owned(),
+                None,
+            )],
+            commands: vec![],
+            selected: 0,
+        });
+        let _ = app.update(ThreadMsg::MentionPick(0).into());
+        assert_eq!(app.thread_ui.draft.text(), "hi @Admins ");
+        assert!(app.thread_ui.mention.is_none());
     }
 
     // ---- paging ----

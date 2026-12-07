@@ -404,25 +404,23 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .style(theme::secondary);
         let bar = row![
             attach,
-            text_input(
+            crate::view::thread_editor(
+                app,
                 if archived {
                     "Reply to unarchive"
                 } else {
                     "Message the thread"
                 },
-                &app.thread_ui.draft
-            )
-            .on_input(|s| msg(T::Draft(s)))
-            .on_submit(msg(T::Send))
-            .padding(8)
-            .size(13),
+                accent,
+            ),
+            crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Thread),
             button(text("Send").size(12))
                 .padding([7, 12])
                 .on_press(msg(T::Send))
                 .style(theme::primary(accent)),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::End);
         let ui = &app.thread_ui;
         if ui.attachments.is_empty() && ui.uploading == 0 {
             bar.into()
@@ -452,16 +450,35 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             column![chips.wrap(), bar].spacing(6).into()
         }
     };
-    mouse_area(panel_frame(
-        column![
-            head,
-            tools,
-            scrollable(msgs).anchor_bottom().height(Length::Fill),
-            composer
-        ]
-        .spacing(10)
+    // The suggestions float over the bottom of the panel, a fixed layer, so that showing them
+    // does not rebuild the editor and drop its focus.
+    let suggestions: El<'a> = match &app.thread_ui.mention {
+        Some(pop) => container(crate::view::mention_list(app, chat, pop, |i| {
+            msg(T::MentionPick(i))
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            bottom: 64.0,
+            ..Padding::ZERO
+        })
         .into(),
-    ))
+        None => space::vertical().height(0).into(),
+    };
+    mouse_area(stack![
+        panel_frame(
+            column![
+                head,
+                tools,
+                scrollable(msgs).anchor_bottom().height(Length::Fill),
+                composer
+            ]
+            .spacing(10)
+            .into(),
+        ),
+        suggestions
+    ])
     .on_enter(msg(T::Hover(true)))
     .on_exit(msg(T::Hover(false)))
     .into()

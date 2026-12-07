@@ -158,27 +158,16 @@ pub(super) fn composer<'a>(
             font: Some(EMOJI),
         })
         .key_binding(move |kp| {
-            use iced::keyboard::{Key, key::Named};
-            use text_editor::Binding;
-            match kp.key.as_ref() {
-                // With suggestions open, these pick or move through them.
-                Key::Named(Named::Enter | Named::Tab) if popup_open.is_some() => {
-                    Some(Binding::Custom(Msg::MentionPick(popup_open.unwrap_or(0))))
-                }
-                Key::Named(Named::ArrowUp | Named::ArrowDown) if popup_open.is_some() => {
-                    Some(Binding::Sequence(vec![]))
-                }
-                Key::Character(c) if kp.modifiers.command() => {
-                    match crate::compose_keys::Fmt::from_key(c) {
-                        Some(f) => Some(Binding::Custom(Msg::Format(f))),
-                        None => Binding::from_key_press(kp),
-                    }
-                }
-                Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
-                Key::Named(Named::Enter) => Some(Binding::Custom(Msg::Submit)),
-                Key::Named(Named::Escape) => Some(Binding::Custom(Msg::CancelCompose)),
-                _ => Binding::from_key_press(kp),
-            }
+            crate::compose_keys::binding(
+                kp,
+                popup_open,
+                &crate::compose_keys::Keys {
+                    submit: Msg::Submit,
+                    pick: Msg::MentionPick,
+                    format: Msg::Format,
+                    cancel: Msg::CancelCompose,
+                },
+            )
         })
         .style(theme::editor(accent));
     let attach = tooltip(
@@ -195,7 +184,7 @@ pub(super) fn composer<'a>(
     col = col.push(
         row![
             editor,
-            crate::view_expressions::composer_button(app),
+            crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
             attach
         ]
         .spacing(8)
@@ -220,73 +209,83 @@ pub(super) fn composer<'a>(
     base.into()
 }
 
+/// The rows of mention or command suggestions; `pick` makes the message of a row's button.
+pub(crate) fn mention_list<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    pop: &'a crate::app::MentionPopup,
+    pick: fn(usize) -> Msg,
+) -> El<'a> {
+    let mut list = Column::new().spacing(2);
+    for (i, c) in pop.commands.iter().enumerate() {
+        let bot = chat.user_name(&c.bot);
+        let line = row![
+            text(format!("/{}", c.name)).size(13).font(BOLD),
+            text(c.description.as_str())
+                .size(11)
+                .color(theme::t().text_muted),
+            space::horizontal(),
+            text(bot).size(11).color(theme::t().text_faint),
+        ];
+        list = list.push(
+            button(line.spacing(8).align_y(Alignment::Center))
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press(pick(i))
+                .style(theme::flat(i == pop.selected, 6.0)),
+        );
+    }
+    for (i, c) in pop.candidates.iter().enumerate() {
+        let line = match &c.kind {
+            MentionKind::User(id) => row![
+                face(app, chat, id, &c.name, 22.0, None),
+                text(c.name.as_str()).size(13),
+                text(id.0.as_str()).size(11).color(theme::t().text_faint),
+            ],
+            MentionKind::Role(_) => {
+                let (fg, _) = theme::role_mention(c.color, theme::t().text_link);
+                row![
+                    container(space::horizontal())
+                        .width(14)
+                        .height(14)
+                        .style(theme::bg(
+                            c.color.map_or(theme::t().text_faint, |[r, g, b]| {
+                                Color::from_rgb8(r, g, b)
+                            })
+                        )),
+                    text(c.name.as_str()).size(13).color(fg),
+                    text("Role").size(11).color(theme::t().text_faint),
+                ]
+            }
+            MentionKind::Everyone => row![
+                text("@everyone").size(13),
+                text("Notify everyone here")
+                    .size(11)
+                    .color(theme::t().text_faint),
+            ],
+        };
+        list = list.push(
+            button(line.spacing(8).align_y(Alignment::Center))
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press(pick(i))
+                .style(theme::flat(i == pop.selected, 6.0)),
+        );
+    }
+    container(list)
+        .padding(4)
+        .width(if pop.commands.is_empty() { 320 } else { 460 })
+        .style(theme::card)
+        .into()
+}
+
 /// The @mention suggestions, floating over the bottom of the timeline just above the composer.
 /// They are a stack layer over the whole conversation column, not a child of the composer: the
 /// composer is too short to hold them, and changing the column's children made the editor lose
 /// its focus.
 pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let suggestions: El<'a> = if let Some(pop) = &app.mention {
-        let mut list = Column::new().spacing(2);
-        for (i, c) in pop.commands.iter().enumerate() {
-            let bot = chat.user_name(&c.bot);
-            let line = row![
-                text(format!("/{}", c.name)).size(13).font(BOLD),
-                text(c.description.as_str())
-                    .size(11)
-                    .color(theme::t().text_muted),
-                space::horizontal(),
-                text(bot).size(11).color(theme::t().text_faint),
-            ];
-            list = list.push(
-                button(line.spacing(8).align_y(Alignment::Center))
-                    .width(Length::Fill)
-                    .padding([4, 8])
-                    .on_press(Msg::MentionPick(i))
-                    .style(theme::flat(i == pop.selected, 6.0)),
-            );
-        }
-        for (i, c) in pop.candidates.iter().enumerate() {
-            let line = match &c.kind {
-                MentionKind::User(id) => row![
-                    face(app, chat, id, &c.name, 22.0, None),
-                    text(c.name.as_str()).size(13),
-                    text(id.0.as_str()).size(11).color(theme::t().text_faint),
-                ],
-                MentionKind::Role(_) => {
-                    let (fg, _) = theme::role_mention(c.color, theme::t().text_link);
-                    row![
-                        container(space::horizontal())
-                            .width(14)
-                            .height(14)
-                            .style(theme::bg(
-                                c.color.map_or(theme::t().text_faint, |[r, g, b]| {
-                                    Color::from_rgb8(r, g, b)
-                                })
-                            )),
-                        text(c.name.as_str()).size(13).color(fg),
-                        text("Role").size(11).color(theme::t().text_faint),
-                    ]
-                }
-                MentionKind::Everyone => row![
-                    text("@everyone").size(13),
-                    text("Notify everyone here")
-                        .size(11)
-                        .color(theme::t().text_faint),
-                ],
-            };
-            list = list.push(
-                button(line.spacing(8).align_y(Alignment::Center))
-                    .width(Length::Fill)
-                    .padding([4, 8])
-                    .on_press(Msg::MentionPick(i))
-                    .style(theme::flat(i == pop.selected, 6.0)),
-            );
-        }
-        container(list)
-            .padding(4)
-            .width(if pop.commands.is_empty() { 320 } else { 460 })
-            .style(theme::card)
-            .into()
+        mention_list(app, chat, pop, Msg::MentionPick)
     } else {
         space::vertical().height(0).into()
     };
@@ -299,5 +298,38 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             bottom: 112.0,
             ..Padding::ZERO
         })
+        .into()
+}
+
+/// The thread panel's editor: the channel composer's keys and look, with its own draft.
+pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Color) -> El<'a> {
+    use crate::threads::ThreadMsg as T;
+    let popup_open = app.thread_ui.mention.as_ref().map(|p| p.selected);
+    text_editor(&app.thread_ui.draft)
+        .id("thread-composer")
+        .placeholder(placeholder)
+        .on_action(|a| T::Compose(a).into())
+        .height(iced::Length::Shrink)
+        .min_height(36)
+        .max_height(120)
+        .padding(8)
+        .size(13)
+        .highlight_with::<EmojiHighlighter>((), |(), _| iced::advanced::text::highlighter::Format {
+            color: None,
+            font: Some(EMOJI),
+        })
+        .key_binding(move |kp| {
+            crate::compose_keys::binding(
+                kp,
+                popup_open,
+                &crate::compose_keys::Keys {
+                    submit: T::Send.into(),
+                    pick: |i| T::MentionPick(i).into(),
+                    format: |f| T::Format(f).into(),
+                    cancel: T::Cancel.into(),
+                },
+            )
+        })
+        .style(theme::editor(accent))
         .into()
 }

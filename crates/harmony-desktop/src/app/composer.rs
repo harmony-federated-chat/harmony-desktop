@@ -9,7 +9,6 @@ use iced::Task;
 use iced::widget::{operation, scrollable, text_editor};
 
 use crate::backend::now_ms;
-use crate::richtext::{self};
 use crate::state::Nav;
 
 use super::*;
@@ -17,34 +16,10 @@ use super::*;
 impl App {
     /// Recomputes the mention suggestions from the text before the cursor.
     pub(super) fn refresh_mention(&mut self) {
-        let popup = (|| {
-            let chat = self.chat.as_ref()?;
-            let pos = self.composer.cursor().position;
-            let line = self.composer.line(pos.line)?;
-            let before = line.text.get(..pos.column.min(line.text.len()))?;
-            if pos.line == 0
-                && let Some(query) = crate::integrations::command_query(before)
-            {
-                let commands = chat.command_candidates(query);
-                if !commands.is_empty() {
-                    return Some(MentionPopup {
-                        query: query.to_owned(),
-                        candidates: Vec::new(),
-                        commands,
-                        selected: 0,
-                    });
-                }
-            }
-            let (_, query) = richtext::mention_query(before)?;
-            let candidates = chat.mention_candidates(query);
-            (!candidates.is_empty()).then(|| MentionPopup {
-                query: query.to_owned(),
-                candidates,
-                commands: Vec::new(),
-                selected: 0,
-            })
-        })();
-        self.mention = popup;
+        self.mention = self
+            .chat
+            .as_ref()
+            .and_then(|chat| crate::compose_keys::mention_popup(chat, &self.composer));
     }
 
     pub(super) fn dispatch_send(&self, out: crate::backend::OutgoingMessage) -> Task<Msg> {
@@ -154,23 +129,9 @@ impl App {
                 let Some(pop) = self.mention.take() else {
                     return Task::none();
                 };
-                // Select the typed "@query" (or "/query") and replace it with the full name.
-                let picked = if pop.commands.is_empty() {
-                    pop.candidates.get(i).map(|c| format!("@{} ", c.name))
-                } else {
-                    pop.commands.get(i).map(|c| format!("/{} ", c.name))
-                };
-                let Some(picked) = picked else {
+                if !crate::compose_keys::complete_mention(&mut self.composer, &pop, i) {
                     return Task::none();
-                };
-                for _ in 0..=pop.query.chars().count() {
-                    self.composer
-                        .perform(text_editor::Action::Select(text_editor::Motion::Left));
                 }
-                self.composer
-                    .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                        Arc::new(picked),
-                    )));
                 return operation::focus("composer");
             }
             Msg::Composer(action) => {

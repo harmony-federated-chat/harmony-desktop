@@ -179,6 +179,8 @@ pub fn parse_token(text: &str) -> Option<(&str, &str)> {
 pub enum PickTarget {
     /// Put it into the message being written.
     Composer,
+    /// Put it into the open thread's message.
+    Thread,
     /// React to this message with it.
     React(MessageId),
 }
@@ -400,6 +402,20 @@ impl App {
                                 Arc::new(text),
                             )));
                         return operation::focus("composer");
+                    }
+                    PickTarget::Thread => {
+                        self.note_emoji(&text);
+                        let text = if parse_token(&text).is_some() {
+                            format!("{text} ")
+                        } else {
+                            text
+                        };
+                        self.thread_ui
+                            .draft
+                            .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                                Arc::new(text),
+                            )));
+                        return operation::focus("thread-composer");
                     }
                     PickTarget::React(id) => return self.update(Msg::React(id, text)),
                 }
