@@ -393,10 +393,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 accent,
             ),
             crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Thread),
-            button(text("Send").size(12))
-                .padding([7, 12])
-                .on_press(msg(T::Send))
-                .style(theme::primary(accent)),
+            crate::view_lanes::send_button(accent, "Send", Some(msg(T::Send)), 16.0),
         ]
         .spacing(6)
         .align_y(Alignment::End);

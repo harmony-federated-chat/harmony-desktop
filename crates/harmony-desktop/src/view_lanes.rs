@@ -35,6 +35,33 @@ fn svg_icon<'a>(bytes: &'static [u8], size: f32, color: iced::Color) -> El<'a> {
         .into()
 }
 
+/// The send button of a composer: a paper-plane icon on the accent; `on_press` is `None` while sending
+/// is not allowed (slow mode). `label` is its tooltip ("Send", "Save").
+pub fn send_button<'a>(
+    accent: iced::Color,
+    label: &'static str,
+    on_press: Option<crate::app::Msg>,
+    size: f32,
+) -> El<'a> {
+    let b = iced::widget::button(svg_icon(
+        include_bytes!("../assets/icons/send.svg"),
+        size,
+        theme::t().text_on_accent,
+    ))
+    .padding([(size * 0.6).round(), (size * 0.8).round()])
+    .on_press_maybe(on_press)
+    .style(theme::primary(accent));
+    iced::widget::tooltip(
+        b,
+        container(iced::widget::text(label).size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(4)
+    .into()
+}
+
 fn lane_style(_: &iced::Theme) -> container::Style {
     let t = theme::t();
     container::Style {

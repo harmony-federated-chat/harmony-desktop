@@ -181,16 +181,27 @@ pub(super) fn composer<'a>(
         tooltip::Position::Top,
     )
     .gap(4);
+    let wait = chat.slow_remaining(channel, app.now);
+    let send = crate::view_lanes::send_button(
+        accent,
+        if app.editing.is_some() {
+            "Save"
+        } else {
+            "Send"
+        },
+        (wait == 0).then_some(Msg::Submit),
+        20.0,
+    );
     col = col.push(
         row![
             editor,
             crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
-            attach
+            attach,
+            send
         ]
         .spacing(8)
         .align_y(Alignment::End),
     );
-    let wait = chat.slow_remaining(channel, app.now);
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
         text(format!("Slow mode: you can send again in {wait} s."))
