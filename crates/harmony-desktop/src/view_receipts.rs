@@ -77,6 +77,7 @@ pub(crate) fn readers_dialog<'a>(
         .current_channel()
         .map(|c| chat.readers_under(c))
         .and_then(|mut m| m.remove(id))
+        .or_else(|| chat.thread_readers_under().remove(id))
         .unwrap_or_default();
     let mut list = Column::new().spacing(8);
     if readers.is_empty() {

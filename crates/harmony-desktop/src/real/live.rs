@@ -1118,6 +1118,16 @@ impl Live {
                 channel: ChannelId::new(channel_id),
                 user: UserId::new(fid),
             }],
+            E::ThreadReadReceipt {
+                thread_id,
+                fid,
+                last_read_id,
+                ..
+            } if fid != me => vec![Event::ThreadReadReceipt {
+                thread: crate::backend::ThreadId::new(thread_id),
+                user: UserId::new(fid),
+                up_to: last_read_id.map(MessageId::new),
+            }],
             E::ReadReceipt {
                 channel_id,
                 fid,

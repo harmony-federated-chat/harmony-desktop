@@ -2290,3 +2290,63 @@ fn status_events_update_users_and_me() {
     );
     assert_eq!(c.user(&uid("ada")).unwrap().status, UserStatus::default());
 }
+
+fn thread_receipt(thread: &str, user: &str, up_to: Option<&str>) -> Event {
+    Event::ThreadReadReceipt {
+        thread: crate::backend::ThreadId::new(thread),
+        user: uid(user),
+        up_to: up_to.map(MessageId::new),
+    }
+}
+
+fn thread_under(chat: &Chat) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<_> = chat
+        .thread_readers_under()
+        .into_iter()
+        .map(|(m, rs)| (m.0, rs.into_iter().map(|r| r.user.0).collect::<Vec<_>>()))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn thread_receipts_hang_under_the_message_in_the_open_thread() {
+    let mut c = chat();
+    c.threads.open(&"c1".into(), &"t1".into());
+    c.threads.on_page(
+        &"t1".into(),
+        MessagePage {
+            messages: vec![
+                thread_msg("m5", "c1", "t1", "ada"),
+                thread_msg("m6", "c1", "t1", "me"),
+                thread_msg("m7", "c1", "t1", "ada"),
+            ],
+            has_more: false,
+        },
+    );
+    c.set_thread_receipts(
+        &"t1".into(),
+        vec![crate::backend::ReadReceipt {
+            user: uid("bob"),
+            up_to: MessageId::new("m6"),
+            at: None,
+        }],
+    );
+    assert_eq!(
+        thread_under(&c),
+        [("m6".to_owned(), vec!["bob".to_owned()])]
+    );
+    // Positions only move forward, a new one moves the avatar, a retraction removes it.
+    c.on_event(thread_receipt("t1", "bob", Some("m7")), T0);
+    c.on_event(thread_receipt("t1", "bob", Some("m5")), T0);
+    assert_eq!(
+        thread_under(&c),
+        [("m7".to_owned(), vec!["bob".to_owned()])]
+    );
+    // Not me, and not another thread's readers.
+    c.on_event(thread_receipt("t1", "me", Some("m7")), T0);
+    c.on_event(thread_receipt("t2", "ada", Some("m7")), T0);
+    assert_eq!(thread_under(&c).len(), 1);
+    c.on_event(thread_receipt("t1", "bob", None), T0);
+    assert!(thread_under(&c).is_empty());
+}

@@ -252,6 +252,26 @@ impl MockThreads {
         }
     }
 
+    /// Demo receipts: some members stopped at the last message, a few at the one before.
+    pub fn positions(&self, thread: &ThreadId) -> Vec<crate::backend::ReadReceipt> {
+        let s = self.lock();
+        let all = s.messages.get(thread).map_or(&[][..], Vec::as_slice);
+        let mut out = Vec::new();
+        for (i, (who, back)) in [("u-bob", 0), ("u-carol", 0), ("u-eve", 1), ("u-grace", 1)]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(m) = all.len().checked_sub(back + 1).and_then(|k| all.get(k)) {
+                out.push(crate::backend::ReadReceipt {
+                    user: UserId::new(who),
+                    up_to: m.id.clone(),
+                    at: Some(m.timestamp + 30_000 * (i64::try_from(i).unwrap_or(0) + 1)),
+                });
+            }
+        }
+        out
+    }
+
     pub fn send(&self, thread: &ThreadId, text: &str) -> Res<Message> {
         let mut s = self.lock();
         let me = s.me.0.clone();
