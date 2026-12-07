@@ -698,6 +698,12 @@ impl Chat {
                 add(Some(c.id.clone()), icon);
             }
         }
+        // The open community's banner, above its channel list.
+        if let Some(g) = self.current_community()
+            && let Some(banner) = self.detail(g).and_then(|d| d.community.banner.as_deref())
+        {
+            add(Some(g.clone()), banner);
+        }
         let mut people: Vec<&User> = self.users.values().collect();
         // Persona pictures: in the places that show them (communities and DMs).
         people.extend(self.persona_users.values().flat_map(HashMap::values));

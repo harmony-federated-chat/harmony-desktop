@@ -1293,6 +1293,20 @@ fn a_rail_layout_from_another_device_replaces_ours() {
 }
 
 #[test]
+fn the_open_communitys_banner_is_wanted() {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.community.banner = Some("ban-1".into());
+    chat.set_detail(detail);
+    // Shown above the channel list: wanted while the community is open.
+    open(&mut chat, "g1", "c1");
+    assert!(
+        chat.wanted_images()
+            .contains(&(Some(CommunityId::new("g1")), "ban-1".to_owned()))
+    );
+}
+
+#[test]
 fn a_changed_icon_or_avatar_is_picked_up() {
     let mut chat = chat();
     assert!(chat.wanted_images().is_empty());

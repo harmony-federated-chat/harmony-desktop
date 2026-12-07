@@ -19,7 +19,7 @@ use super::*;
 pub(super) fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let list: El<'a> = match &chat.nav {
         Nav::Home | Nav::Dm(_) => dm_list(app, chat),
-        Nav::Channel(g, _) => channel_list(chat, g, accent, app.now),
+        Nav::Channel(g, _) => channel_list(app, chat, g, accent, app.now),
     };
     container(column![list, user_panel(app, chat, accent)])
         .width(244)
@@ -132,6 +132,7 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
 }
 
 pub(super) fn channel_list<'a>(
+    app: &'a App,
     chat: &'a Chat,
     g: &'a CommunityId,
     accent: Color,
@@ -315,13 +316,27 @@ pub(super) fn channel_list<'a>(
                 .style(theme::flat(false, 4.0)),
         );
     }
-    column![
-        container(header).padding([10, 16]).width(Length::Fill),
-        rule::horizontal(1),
-        scrollable(col).height(Length::Fill)
-    ]
-    .height(Length::Fill)
-    .into()
+    // The community's banner above the name, edge to edge, once its picture is in.
+    let banner = detail
+        .community
+        .banner
+        .as_deref()
+        .and_then(|id| app.images.get(id))
+        .map(|h| {
+            Element::from(
+                iced::widget::image(h.clone())
+                    .width(Length::Fill)
+                    .height(BANNER_H)
+                    .content_fit(iced::ContentFit::Cover),
+            )
+        });
+    Column::new()
+        .push(banner)
+        .push(container(header).padding([10, 16]).width(Length::Fill))
+        .push(rule::horizontal(1))
+        .push(scrollable(col).height(Length::Fill))
+        .height(Length::Fill)
+        .into()
 }
 
 pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
@@ -374,6 +389,9 @@ impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
 }
 
 /// The lock of a private channel.
+/// The height of the community banner above the channel list.
+const BANNER_H: f32 = 96.0;
+
 /// About half the height of a channel row or category header, in pixels: above it in a row is
 /// the upper half.
 const HALF_ROW: f32 = 14.0;
