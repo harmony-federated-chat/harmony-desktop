@@ -138,7 +138,9 @@ impl App {
                             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         self.refresh_mention();
                     }
-                    Ok(name @ ("emoji" | "stickers" | "react" | "pins" | "expressions" | "jump")) => {
+                    Ok(
+                        name @ ("emoji" | "stickers" | "react" | "pins" | "expressions" | "jump"),
+                    ) => {
                         if let Some(t) = self.open_expression_demo(name) {
                             hook = t;
                         }

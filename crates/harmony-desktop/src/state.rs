@@ -121,6 +121,7 @@ pub fn group_messages(messages: &[Message], offset_min: i32) -> Vec<Item> {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Timeline {
     /// Oldest first.
     pub messages: Vec<Message>,
