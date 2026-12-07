@@ -2355,6 +2355,7 @@ dependencies = [
 name = "harmony-e2ee"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",
  "getrandom 0.2.17",
@@ -2366,6 +2367,7 @@ dependencies = [
  "openmls_libcrux_crypto",
  "openmls_memory_storage",
  "openmls_traits",
+ "p256",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "serde",
