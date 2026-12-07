@@ -2561,7 +2561,16 @@ fn my_reaction_on_a_thread_message_is_toggled_locally() {
             has_more: false,
         },
     );
-    assert_eq!(c.toggle_reaction(&"c1".into(), &"m5".into(), "x"), Some(true));
-    assert_eq!(c.threads.open.as_ref().unwrap().messages[0].reactions.len(), 1);
-    assert_eq!(c.toggle_reaction(&"c1".into(), &"m5".into(), "x"), Some(false));
+    assert_eq!(
+        c.toggle_reaction(&"c1".into(), &"m5".into(), "x"),
+        Some(true)
+    );
+    assert_eq!(
+        c.threads.open.as_ref().unwrap().messages[0].reactions.len(),
+        1
+    );
+    assert_eq!(
+        c.toggle_reaction(&"c1".into(), &"m5".into(), "x"),
+        Some(false)
+    );
 }

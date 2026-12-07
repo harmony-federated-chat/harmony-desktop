@@ -689,7 +689,11 @@ mod tests {
     #[test]
     fn reactions_reach_the_open_thread_and_toggle() {
         let mut set = open_with_two();
-        let (m1, ada, me) = (MessageId::new("m1"), UserId::new("u-ada"), UserId::new("me"));
+        let (m1, ada, me) = (
+            MessageId::new("m1"),
+            UserId::new("u-ada"),
+            UserId::new("me"),
+        );
         assert!(set.apply_reaction(&m1, "x", &ada, true));
         // Idempotent, as in the timeline.
         assert!(!set.apply_reaction(&m1, "x", &ada, true));
@@ -739,7 +743,10 @@ mod tests {
     fn editing_a_thread_message_in_the_panel() {
         let mut app = app_with_thread();
         let _ = app.update(Msg::Edit(MessageId::new("m1")));
-        assert_eq!(app.thread_ui.edit, Some((MessageId::new("m1"), "m1".to_owned())));
+        assert_eq!(
+            app.thread_ui.edit,
+            Some((MessageId::new("m1"), "m1".to_owned()))
+        );
         let _ = app.update(ThreadMsg::EditDraft("better".into()).into());
         let _ = app.update(ThreadMsg::EditSave.into());
         assert!(app.thread_ui.edit.is_none());

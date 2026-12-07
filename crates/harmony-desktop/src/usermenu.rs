@@ -580,13 +580,13 @@ mod tests {
 
     #[test]
     fn a_moderator_deletes_somebody_elses_thread_message_after_the_confirm() {
-        let mut c = chat(ModPerms {
+        let mut cht = chat(ModPerms {
             manage_messages: true,
             ..ModPerms::default()
         });
-        let g = CommunityId::new("g1");
-        let mut d = c.detail(&g).unwrap().clone();
-        d.categories.push(Category {
+        let gid = CommunityId::new("g1");
+        let mut det = cht.detail(&gid).unwrap().clone();
+        det.categories.push(Category {
             id: crate::backend::CategoryId::new("cat"),
             name: "T".into(),
             channels: vec![crate::backend::Channel {
@@ -600,10 +600,10 @@ mod tests {
                 private: false,
             }],
         });
-        c.set_detail(d);
-        let t = crate::backend::ThreadId::new("t1");
-        c.threads.open(&ChannelId::new("c1"), &t);
-        let m = crate::backend::Message {
+        cht.set_detail(det);
+        let tid = crate::backend::ThreadId::new("t1");
+        cht.threads.open(&ChannelId::new("c1"), &tid);
+        let msg = crate::backend::Message {
             id: MessageId::new("m9"),
             channel: ChannelId::new("c1"),
             author: UserId::new("ada"),
@@ -615,18 +615,18 @@ mod tests {
             attachments: vec![],
             delivery: crate::backend::Delivery::Sent,
             sticker: None,
-            thread: Some(t.clone()),
+            thread: Some(tid.clone()),
             webhook: None,
             command: None,
         };
-        c.threads.on_page(
-            &t,
+        cht.threads.on_page(
+            &tid,
             crate::backend::MessagePage {
-                messages: vec![m],
+                messages: vec![msg],
                 has_more: false,
             },
         );
-        let mut app = app_with(c);
+        let mut app = app_with(cht);
         let _ = app.update(Msg::UserMenu(UserMenuMsg::DeleteMessage(
             ChannelId::new("c1"),
             MessageId::new("m9"),

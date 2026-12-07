@@ -335,12 +335,15 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
         }
         let hovered = app.hovered.as_ref() == Some(&m.id);
-        let mut layered = stack![container(body).width(Length::Fill).padding(2).style(
-            move |_| container::Style {
-                background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
-                ..container::Style::default()
-            }
-        )];
+        let mut layered = stack![
+            container(body)
+                .width(Length::Fill)
+                .padding(2)
+                .style(move |_| container::Style {
+                    background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
+                    ..container::Style::default()
+                })
+        ];
         if hovered && editing.is_none() && m.delivery == crate::backend::Delivery::Sent {
             layered = layered.push(
                 container(crate::view::timeline::toolbar(app, chat, m))

@@ -8,9 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, ThreadEdit,
-    ThreadId, ThreadInfo, UserId, now_ms,
-    Reaction,
+    BackendError, ChannelId, Delivery, Message, MessageId, MessagePage, Millis, Reaction,
+    ThreadEdit, ThreadId, ThreadInfo, UserId, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -205,11 +204,7 @@ impl MockThreads {
     /// Changes a message of any thread; false if there is none with that id.
     pub fn change_message(&self, id: &MessageId, f: impl FnOnce(&mut Message)) -> bool {
         let mut s = self.lock();
-        let found = s
-            .messages
-            .values_mut()
-            .flatten()
-            .find(|m| &m.id == id);
+        let found = s.messages.values_mut().flatten().find(|m| &m.id == id);
         found.map(f).is_some()
     }
 

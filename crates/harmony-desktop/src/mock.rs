@@ -1921,21 +1921,22 @@ impl Backend for MockBackend {
                 .messages
                 .get_mut(&channel)
                 .and_then(|v| v.iter_mut().find(|m| m.id == id));
-            let react = |m: &mut Message| {
-                match (m.reactions.iter().position(|r| r.emoji == emoji), added) {
-                    (Some(i), true) => m.reactions[i].users.push(me),
-                    (None, true) => m.reactions.push(Reaction {
-                        emoji,
-                        users: vec![me],
-                    }),
-                    (Some(i), false) => {
-                        m.reactions[i].users.retain(|u| u != &me);
-                        if m.reactions[i].users.is_empty() {
-                            m.reactions.remove(i);
-                        }
+            let react = |m: &mut Message| match (
+                m.reactions.iter().position(|r| r.emoji == emoji),
+                added,
+            ) {
+                (Some(i), true) => m.reactions[i].users.push(me),
+                (None, true) => m.reactions.push(Reaction {
+                    emoji,
+                    users: vec![me],
+                }),
+                (Some(i), false) => {
+                    m.reactions[i].users.retain(|u| u != &me);
+                    if m.reactions[i].users.is_empty() {
+                        m.reactions.remove(i);
                     }
-                    (None, false) => {}
-                };
+                }
+                (None, false) => {}
             };
             if let Some(m) = found {
                 react(m);
