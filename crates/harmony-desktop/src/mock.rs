@@ -2508,7 +2508,7 @@ fn roles(g: &str) -> Vec<Role> {
 
 fn seed(now: Millis) -> State {
     let me = user("sam", "Sam", Presence::Online, Some("Writing docs"));
-    let users = vec![
+    let mut users = vec![
         me.clone(),
         user("ada", "Ada", Presence::Online, Some("Compiling...")),
         user("bob", "Bob", Presence::Idle, None),
@@ -2531,6 +2531,31 @@ fn seed(now: Millis) -> State {
         user("ines", "Ines", Presence::Online, None),
         user("jonas", "Jonas", Presence::Offline, None),
     ];
+    for u in &mut users {
+        match u.id.0.as_str() {
+            "u-bob" => {
+                u.status.activity = Some(crate::status::Activity {
+                    kind: crate::status::ActivityKind::Playing,
+                    text: "Chess".into(),
+                });
+            }
+            "u-carol" => {
+                u.status.custom = Some(crate::status::CustomStatus {
+                    emoji: Some(crate::status::StatusEmoji::Unicode("🌴".into())),
+                    text: "On holiday".into(),
+                    expires_at: None,
+                });
+            }
+            "u-ada" => {
+                u.status.custom = Some(crate::status::CustomStatus {
+                    emoji: Some(crate::status::StatusEmoji::Unicode("💻".into())),
+                    text: "Compiling...".into(),
+                    expires_at: None,
+                });
+            }
+            _ => {}
+        }
+    }
 
     struct Spec<'a> {
         id: &'a str,

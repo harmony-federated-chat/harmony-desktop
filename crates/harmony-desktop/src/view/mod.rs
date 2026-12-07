@@ -107,7 +107,13 @@ pub fn view(app: &App) -> El<'_> {
 
 /// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are
 /// highlighted (more strongly when they are of the viewer); text without either is plain.
-fn rich<'a>(chat: &Chat, content: &str, size: f32, color: Color, _accent: Color) -> El<'a> {
+pub(crate) fn rich<'a>(
+    chat: &Chat,
+    content: &str,
+    size: f32,
+    color: Color,
+    _accent: Color,
+) -> El<'a> {
     let tokens = richtext::tokenize(content);
     if tokens.iter().all(|t| matches!(t, Token::Text(_))) {
         return text(content.to_owned()).size(size).color(color).into();

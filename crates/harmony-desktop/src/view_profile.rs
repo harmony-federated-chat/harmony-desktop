@@ -110,7 +110,13 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             Some(e) => format!("{} {}", e.glyph(), c.text),
             None => c.text.clone(),
         };
-        col = col.push(muted(line.trim().to_owned()));
+        col = col.push(crate::view::rich(
+            chat,
+            line.trim(),
+            13.0,
+            theme::t().text_muted,
+            accent,
+        ));
     }
     if let Some(a) = &user.status.activity {
         col = col.push(muted(a.line()));
@@ -203,6 +209,10 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             column![
                 text("Status").font(SEMI).size(13),
                 crate::view::settings::presence_picker(chat.me.presence).wrap(),
+                button(text("Set custom status").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::OpenStatus)
+                    .style(theme::secondary),
             ]
             .spacing(4),
         );

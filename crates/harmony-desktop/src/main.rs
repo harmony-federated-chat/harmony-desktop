@@ -65,6 +65,7 @@ mod view_moderation;
 mod view_profile;
 mod view_receipts;
 mod view_roles;
+mod view_status;
 mod view_threads;
 
 use std::sync::Arc;

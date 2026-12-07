@@ -65,7 +65,7 @@ pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &
     }
     let mut label = column![line];
     if let Some(s) = status {
-        label = label.push(text(s).size(11).color(theme::t().text_faint));
+        label = label.push(super::rich(chat, &s, 11.0, theme::t().text_faint, color));
     }
     button(
         row![face(app, chat, u, &name, 32.0, Some(p)), label]

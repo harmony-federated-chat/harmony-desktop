@@ -143,6 +143,9 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|()| DialogOk::Channel(g.clone()))),
                 )
             }
+            Some(Dialog::Status(_)) => {
+                self.update_status(Msg::Status(crate::status::StatusMsg::Save))
+            }
             Some(Dialog::ChannelPerms(_)) => {
                 self.update_chan_perms(crate::chanperms::ChanPermsMsg::Save)
             }

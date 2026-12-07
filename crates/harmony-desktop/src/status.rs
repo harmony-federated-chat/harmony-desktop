@@ -198,7 +198,9 @@ impl StatusForm {
     pub fn to_status(&self, now: Millis, offset_min: i32) -> Result<UserStatus, String> {
         let text = self.text.trim();
         if text.chars().count() > MAX_TEXT {
-            return Err(format!("The status can have at most {MAX_TEXT} characters."));
+            return Err(format!(
+                "The status can have at most {MAX_TEXT} characters."
+            ));
         }
         let custom = (self.emoji.is_some() || !text.is_empty()).then(|| CustomStatus {
             emoji: self.emoji.clone(),
@@ -213,7 +215,9 @@ impl StatusForm {
                     return Err("Write what the activity is, or choose none.".to_owned());
                 }
                 if t.chars().count() > MAX_TEXT {
-                    return Err(format!("The activity can have at most {MAX_TEXT} characters."));
+                    return Err(format!(
+                        "The activity can have at most {MAX_TEXT} characters."
+                    ));
                 }
                 Some(Activity {
                     kind,
@@ -223,6 +227,26 @@ impl StatusForm {
         };
         Ok(UserStatus { custom, activity })
     }
+}
+
+/// What the dialog's controls send.
+#[derive(Debug, Clone)]
+pub enum StatusMsg {
+    Text(String),
+    ToggleChooser,
+    EmojiQuery(String),
+    /// The text a picked emoji has: a Unicode emoji, or the `<:name:id>` token of a custom one.
+    PickEmoji(String),
+    ClearEmoji,
+    Expiry(Expiry),
+    Kind(Option<ActivityKind>),
+    ActivityText(String),
+    Save,
+    /// Clears the custom status and the activity.
+    Clear,
+    Saved(Result<UserStatus, crate::backend::BackendError>),
+    /// The own status loaded at sign-in.
+    Loaded(Result<UserStatus, crate::backend::BackendError>),
 }
 
 #[cfg(test)]
@@ -307,7 +331,10 @@ mod tests {
         assert_eq!(c.text, "Out");
         assert_eq!(c.expires_at, Some(NOW + 3_600_000));
         let a = s.activity.unwrap();
-        assert_eq!((a.kind, a.text.as_str()), (ActivityKind::WorkingOn, "Harmony"));
+        assert_eq!(
+            (a.kind, a.text.as_str()),
+            (ActivityKind::WorkingOn, "Harmony")
+        );
     }
 
     #[test]

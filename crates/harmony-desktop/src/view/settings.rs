@@ -92,6 +92,10 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .padding([6, 12])
                         .on_press(Msg::EditBio)
                         .style(theme::secondary),
+                    button(text("Set status").size(13))
+                        .padding([6, 12])
+                        .on_press(Msg::OpenStatus)
+                        .style(theme::secondary),
                     button(text("My profile").size(13))
                         .padding([6, 12])
                         .on_press(Msg::OpenProfile(chat.me.id.clone()))

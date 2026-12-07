@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use harmony_client::chat as sdk;
 
-use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
 use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, ChannelKind, Community, CommunityDetail,
     CommunityId, Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY,
     PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
 };
 use crate::chanperms::{Kind, Overwrite, is_private};
+use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
 
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {
@@ -107,7 +107,10 @@ pub fn presence_from(status: &str) -> Presence {
 }
 
 /// The status the SDK reports as the UI's.
-pub fn status_from(custom: Option<&sdk::CustomStatus>, activity: Option<&sdk::Activity>) -> UserStatus {
+pub fn status_from(
+    custom: Option<&sdk::CustomStatus>,
+    activity: Option<&sdk::Activity>,
+) -> UserStatus {
     UserStatus {
         custom: custom.map(|c| CustomStatus {
             emoji: c.emoji.as_ref().map(|e| match e {
@@ -164,7 +167,9 @@ pub fn status_update(s: &UserStatus) -> sdk::StatusUpdate {
         },
         text: a.text.clone(),
     });
-    sdk::StatusUpdate::default().custom(custom).activity(activity)
+    sdk::StatusUpdate::default()
+        .custom(custom)
+        .activity(activity)
 }
 
 pub fn presence_to_status(p: Presence) -> &'static str {
@@ -787,7 +792,10 @@ mod tests {
                 None,
             ),
         );
-        assert_eq!(people.user("ada@x.org").status.line(0).as_deref(), Some("Hi"));
+        assert_eq!(
+            people.user("ada@x.org").status.line(0).as_deref(),
+            Some("Hi")
+        );
         assert_eq!(people.user("bob@x.org").status, UserStatus::default());
     }
 

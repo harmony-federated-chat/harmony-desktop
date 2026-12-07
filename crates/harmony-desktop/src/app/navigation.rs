@@ -71,7 +71,11 @@ impl App {
             |b| Box::pin(async move { b.list_dm_requests().await }),
             Msg::RequestsLoaded,
         );
-        Task::batch([lists, approval, requests])
+        let status = self.call(
+            |b| Box::pin(async move { b.load_status().await }),
+            |r| Msg::Status(crate::status::StatusMsg::Loaded(r)),
+        );
+        Task::batch([lists, approval, requests, status])
     }
 
     /// Changes the pins of a community with `edit`, shows the result right away and sends it
@@ -144,10 +148,20 @@ impl App {
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`,
-                // `create-community`, `security`, `settings`, `channel-menu` or `category-menu`.
+                // `create-community`, `security`, `settings`, `channel-menu`, `category-menu` or `status`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    Ok("status") => {
+                        hook = self.update(Msg::OpenStatus);
+                        if let Some(Dialog::Status(f)) = &mut self.dialog {
+                            use crate::status::{ActivityKind, Expiry, StatusEmoji};
+                            f.emoji = Some(StatusEmoji::Unicode("🎧".into()));
+                            f.expiry = Expiry::Hour4;
+                            f.kind = Some(ActivityKind::Listening);
+                            f.activity_text = "lo-fi beats".into();
+                        }
+                    }
                     Ok("create-community") => {
                         hook = self.update(Msg::OpenDialog(Dialog::Create(Form::default())));
                     }

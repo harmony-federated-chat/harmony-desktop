@@ -41,6 +41,7 @@ mod navigation;
 mod profile;
 mod rail;
 mod settings;
+mod status;
 mod timeline;
 pub use timeline::JumpMsg;
 
@@ -133,6 +134,9 @@ pub enum Msg {
     /// Opens the Permissions dialog of a channel or category (its ID, name, whether a category).
     OpenChanPerms(CommunityId, String, String, bool),
     ChanPerms(crate::chanperms::ChanPermsMsg),
+    /// Opens the "Set status" dialog (custom status and activity, chat spec §2.19).
+    OpenStatus,
+    Status(crate::status::StatusMsg),
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
     Jump(Nav),
@@ -457,6 +461,8 @@ pub enum Dialog {
     NewPost(ChannelId, Form),
     /// Who can see and use a channel or category (harmony-chat §2.5.3).
     ChannelPerms(Box<crate::chanperms::Editor>),
+    /// The custom status and activity of the user.
+    Status(Box<crate::status::StatusForm>),
 }
 
 /// A profile page being shown: what is known at once, and the full view once loaded.
@@ -829,6 +835,7 @@ impl App {
                 self.open_chan_perms(g, id, name, category)
             }
             Msg::ChanPerms(m) => self.update_chan_perms(m),
+            Msg::OpenStatus | Msg::Status(..) => self.update_status(msg),
             Msg::InviteJoined(..)
             | Msg::Initial(..)
             | Msg::GoHome

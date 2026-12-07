@@ -53,6 +53,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
         Dialog::StartThread(..) | Dialog::NewPost(..) => thread::dialog(app, chat, d),
         Dialog::ChannelPerms(e) => crate::view_chanperms::dialog(app, e),
+        Dialog::Status(f) => crate::view_status::dialog(app, chat, f),
         Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
     }
 }
