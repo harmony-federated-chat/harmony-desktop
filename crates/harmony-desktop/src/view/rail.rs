@@ -503,9 +503,9 @@ pub(super) fn rail_button<'a>(
     base: Color,
 ) -> El<'a> {
     let art: &'static [u8] = if selected {
-        include_bytes!("../../../../assets/brand/icon-dm-selected.svg")
+        include_bytes!("../../assets/brand/icon-dm-selected.svg")
     } else {
-        include_bytes!("../../../../assets/brand/icon-dm.svg")
+        include_bytes!("../../assets/brand/icon-dm.svg")
     };
     let icon = button(center(
         svg(svg::Handle::from_memory(art)).width(28).height(28),

@@ -14,8 +14,8 @@ use super::*;
 /// The logo with the wordmark, in the colours of the theme in use.
 pub(super) fn lockup<'a>() -> El<'a> {
     let art: &'static [u8] = match theme::mode() {
-        ThemeMode::Dark => include_bytes!("../../../../assets/brand/lockup.svg"),
-        ThemeMode::Light => include_bytes!("../../../../assets/brand/lockup-light.svg"),
+        ThemeMode::Dark => include_bytes!("../../assets/brand/lockup.svg"),
+        ThemeMode::Light => include_bytes!("../../assets/brand/lockup-light.svg"),
     };
     svg(svg::Handle::from_memory(art)).width(240).into()
 }

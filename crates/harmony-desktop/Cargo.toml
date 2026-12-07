@@ -20,11 +20,11 @@ iced = { version = "0.14", default-features = false, features = [
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Async sleeps for the mock backend (iced's tokio feature already brings the runtime in).
 tokio = { version = "1", features = ["time", "sync", "rt", "rt-multi-thread", "fs"] }
-harmony-client = { path = "../harmony-client" }
-harmony-core = { path = "../harmony-core" }
-harmony-e2ee = { path = "../harmony-e2ee" }
+harmony-client = { workspace = true }
+harmony-core = { workspace = true }
+harmony-e2ee = { workspace = true }
 # The Markdown subset of messages (chat spec §2.9.6), shared with the web client.
-harmony-markdown = { path = "../harmony-markdown" }
+harmony-markdown = { workspace = true }
 reqwest = { version = "0.12", default-features = false }
 # Opens files and addresses with the system's handler (xdg-open, ShellExecute, `open`).
 open = "5"
@@ -48,8 +48,8 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
-harmony-core = { path = "../harmony-core", features = ["test-utils"] }
-harmony-server = { path = "../harmony-server" }
+harmony-core = { workspace = true, features = ["test-utils"] }
+harmony-server = { workspace = true }
 axum = "0.8"
 tempfile = "3"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }

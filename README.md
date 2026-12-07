@@ -1,0 +1,57 @@
+<!--
+SPDX-FileCopyrightText: 2026 Harmony contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# harmony-desktop
+
+The Harmony desktop chat client (Rust, [iced](https://iced.rs)), for Linux; the code is kept portable to Windows and macOS. Harmony is end-to-end encrypted, federated community chat.
+Part of the [harmony-federated-chat](https://github.com/harmony-federated-chat) organisation.
+
+## Layout and dependencies
+
+The app is one crate, `crates/harmony-desktop`. It depends on the libraries and (for tests) the server of the
+[harmony](https://github.com/harmony-federated-chat/harmony) repository, pinned by commit in the root `Cargo.toml`
+(`[workspace.dependencies]`, `rev = ...`). To move to a newer harmony, change the `rev` and run `cargo update`.
+
+Local builds use a sibling checkout instead, so `cargo test` works offline:
+
+```sh
+git clone git@github.com:harmony-federated-chat/harmony.git      # next to this repository
+git clone git@github.com:harmony-federated-chat/harmony-desktop.git
+cd harmony-desktop
+make dev-image          # the dev container (Rust, mingw, reuse, the iced system libraries)
+make lint               # fmt, clippy -D warnings, reuse lint
+make test               # cargo test
+make desktop            # release build into dist/
+```
+
+The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in the container and mounts
+`containers/cargo-local.toml` as the container's cargo config; it patches the git dependencies to that checkout.
+`Cargo.lock` therefore records path sources for the harmony crates when built this way; outside the container
+(for example in CI) cargo fetches the pinned commit over ssh. Use `CARGO_TARGET_VOL=` for a separate target cache.
+
+`make test-db-only T="-p harmony-desktop real::tests::roles"` runs the backend tests against a throwaway PostgreSQL.
+
+`make desktop-smoke` and `make desktop-fed-smoke` (`scripts/`) are end-to-end runs against the core compose
+stack. They still come from the monorepo and assume that stack's files in the same tree; adapting them to the
+sibling `../harmony` checkout is open work.
+
+## Design assets
+
+The app has its own committed copies of what it needs from
+[harmony-design](https://github.com/harmony-federated-chat/harmony-design): `crates/harmony-desktop/assets/design/tokens.json`,
+`assets/brand/*.svg`, `assets/fonts/` and `assets/icons/`. The Rust colour tokens (`src/tokens_gen.rs`) are generated:
+in harmony-design run `python3 scripts/gen-desktop-tokens.py --desktop ../harmony-desktop` (also copies tokens.json),
+then `cargo fmt --all` here. A test fails if `tokens_gen.rs` and `tokens.json` disagree. Fonts and icons are
+rebuilt with `scripts/build-fonts.py` and `scripts/build-app-icon.py` there; see its README.
+
+## Other repositories
+
+[harmony](https://github.com/harmony-federated-chat/harmony) (libraries, server),
+[harmony-spec](https://github.com/harmony-federated-chat/harmony-spec),
+[harmony-web](https://github.com/harmony-federated-chat/harmony-web),
+[harmony-deploy](https://github.com/harmony-federated-chat/harmony-deploy),
+[harmony-design](https://github.com/harmony-federated-chat/harmony-design).
+
+Licence: Apache-2.0 OR MIT; bundled fonts have their own licences (see `REUSE.toml`).

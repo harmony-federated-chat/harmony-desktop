@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Colours and widget styles. The look is calm and flat with one accent colour, in a dark and a
-//! light theme. The colours are the roles of the design system (`docs/design/tokens.json`): a
+//! light theme. The colours are the roles of the design system (`assets/design/tokens.json`): a
 //! [`Tokens`] value per theme, generated into `tokens_gen.rs` by `scripts/gen-desktop-tokens.py`.
 //! [`t`] gives the tokens of the theme in use; every style function reads from it.
 
@@ -570,7 +570,7 @@ mod tests {
     static MODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn json() -> Value {
-        serde_json::from_str(include_str!("../../../docs/design/tokens.json")).unwrap()
+        serde_json::from_str(include_str!("../assets/design/tokens.json")).unwrap()
     }
 
     /// A palette name or `#rrggbb[aa]` literal as a colour.
