@@ -219,6 +219,7 @@ impl App {
                     }
                     // Three lanes at once: the open thread, the pins and the members.
                     Ok("lanes") => {
+                        self.lanes.widths.set(crate::lanes::Lane::Pins, Some(420.0));
                         let c = ChannelId::new(crate::mock_threads::GENERAL);
                         hook = self.update(Msg::SelectChannel(CommunityId::new("g-hq"), c.clone()));
                         self.hovered = Some(crate::backend::MessageId::new("th-1-m2"));
