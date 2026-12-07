@@ -26,6 +26,7 @@ mod stack;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -1514,6 +1515,18 @@ impl Backend for RealBackend {
 
     fn save_rail(&self, entries: Vec<RailEntry>) -> Fut<'_, ()> {
         Box::pin(async move { self.live()?.save_rail(&entries).await })
+    }
+
+    fn load_pinned_channels(&self) -> Fut<'_, HashMap<CommunityId, Vec<ChannelId>>> {
+        Box::pin(async move { self.live()?.pinned_channels().await })
+    }
+
+    fn save_pinned_channels(
+        &self,
+        community: CommunityId,
+        channels: Vec<ChannelId>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move { self.live()?.save_pinned_channels(&community, &channels).await })
     }
 
     fn load_image(&self, community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {

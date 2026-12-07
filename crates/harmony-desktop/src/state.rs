@@ -477,6 +477,8 @@ pub struct Chat {
     collapsed: HashSet<CategoryId>,
     /// The open menu of a channel or category in the sidebar.
     pub channel_menu: Option<crate::chanlayout::MenuTarget>,
+    /// The channels the user pinned, per community, in their order (may name gone channels).
+    pinned: HashMap<CommunityId, Vec<ChannelId>>,
     typing: Typing,
     pub receipts: Receipts,
     last_typing_sent: Option<Millis>,
@@ -506,6 +508,7 @@ impl Chat {
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             channel_menu: None,
+            pinned: HashMap::new(),
             typing: Typing::default(),
             receipts: Receipts::new(),
             last_typing_sent: None,
@@ -542,6 +545,77 @@ impl Chat {
     pub fn set_rail_layout(&mut self, layout: Vec<crate::backend::RailEntry>) {
         let ids: Vec<CommunityId> = self.communities.iter().map(|c| c.id.clone()).collect();
         self.rail.set_layout(layout, &ids);
+    }
+
+    /// Takes the pinned channels the backend remembers (all communities).
+    pub fn set_pinned_channels(&mut self, pins: HashMap<CommunityId, Vec<ChannelId>>) {
+        self.pinned = pins;
+    }
+
+    /// The pins of a community that still name a channel the user sees, in their order.
+    fn live_pins(&self, g: &CommunityId) -> Vec<ChannelId> {
+        let Some(detail) = self.details.get(g) else {
+            return vec![];
+        };
+        let pins = self.pinned.get(g).map_or(&[][..], Vec::as_slice);
+        crate::pins::existing(pins, |id| {
+            detail
+                .categories
+                .iter()
+                .any(|c| c.channels.iter().any(|ch| &ch.id == id))
+        })
+    }
+
+    /// The channels of the "Pinned" section of a community, in the user's order.
+    pub fn pinned_channels(&self, g: &CommunityId) -> Vec<&Channel> {
+        let Some(detail) = self.details.get(g) else {
+            return vec![];
+        };
+        self.live_pins(g)
+            .iter()
+            .filter_map(|id| {
+                detail
+                    .categories
+                    .iter()
+                    .flat_map(|c| c.channels.iter())
+                    .find(|ch| &ch.id == id)
+            })
+            .collect()
+    }
+
+    /// Applies `edit` to the live pins of a community. If it changed them, remembers the new
+    /// list and returns it, to be saved.
+    fn edit_pins(
+        &mut self,
+        g: &CommunityId,
+        edit: impl FnOnce(&mut Vec<ChannelId>) -> bool,
+    ) -> Option<Vec<ChannelId>> {
+        let mut pins = self.live_pins(g);
+        if !edit(&mut pins) {
+            return None;
+        }
+        self.pinned.insert(g.clone(), pins.clone());
+        Some(pins)
+    }
+
+    /// Pins a channel (at the end of the section). The new list to save, if it changed.
+    pub fn pin_channel(&mut self, g: &CommunityId, id: &ChannelId) -> Option<Vec<ChannelId>> {
+        self.edit_pins(g, |p| crate::pins::pin(p, id))
+    }
+
+    /// Unpins a channel. The new list to save, if it changed.
+    pub fn unpin_channel(&mut self, g: &CommunityId, id: &ChannelId) -> Option<Vec<ChannelId>> {
+        self.edit_pins(g, |p| crate::pins::unpin(p, id))
+    }
+
+    /// Moves a pinned channel up or down in the section. The new list to save, if it changed.
+    pub fn move_pinned(
+        &mut self,
+        g: &CommunityId,
+        id: &ChannelId,
+        step: crate::chanlayout::Step,
+    ) -> Option<Vec<ChannelId>> {
+        self.edit_pins(g, |p| crate::pins::move_pin(p, id, step))
     }
 
     /// Sets or removes a user's profile picture.
@@ -1095,7 +1169,10 @@ impl Chat {
         };
         detail.categories = categories;
         let gone = match &self.channel_menu {
-            Some(crate::chanlayout::MenuTarget::Channel(c)) => self.channel(c).is_none(),
+            Some(
+                crate::chanlayout::MenuTarget::Channel(c)
+                | crate::chanlayout::MenuTarget::Pinned(c),
+            ) => self.channel(c).is_none(),
             Some(crate::chanlayout::MenuTarget::Category(k)) => !self
                 .details
                 .values()
@@ -1454,6 +1531,10 @@ impl Chat {
             Event::CommunityDeleted { community, .. } => self.delete_community(&community),
             Event::RailChanged(layout) => {
                 self.set_rail_layout(layout);
+                vec![]
+            }
+            Event::PinnedChannelsChanged(pins) => {
+                self.set_pinned_channels(pins);
                 vec![]
             }
             Event::AvatarChanged { user, avatar } => {

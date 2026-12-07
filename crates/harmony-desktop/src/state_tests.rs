@@ -1949,3 +1949,63 @@ fn the_latest_page_ends_the_around_window() {
     assert!(!tl.has_newer);
     assert!(tl.highlighted(T0).is_none());
 }
+
+fn cid(s: &str) -> ChannelId {
+    ChannelId::new(s)
+}
+
+#[test]
+fn pinning_puts_a_channel_in_the_pinned_section_and_returns_what_to_save() {
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    assert_eq!(chat.pin_channel(&g, &cid("c2")), Some(vec![cid("c2")]));
+    assert_eq!(chat.pin_channel(&g, &cid("c1")), Some(vec![cid("c2"), cid("c1")]));
+    assert_eq!(chat.pin_channel(&g, &cid("c1")), None, "already pinned");
+    let names: Vec<&str> = chat.pinned_channels(&g).iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["c2", "c1"]);
+    // The channel stays in its category, and other communities are not affected.
+    assert_eq!(chat.detail(&g).unwrap().categories[0].channels.len(), 2);
+    assert!(chat.pinned_channels(&CommunityId::new("g2")).is_empty());
+}
+
+#[test]
+fn pins_are_moved_and_unpinned() {
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    chat.pin_channel(&g, &cid("c1"));
+    chat.pin_channel(&g, &cid("c2"));
+    assert_eq!(
+        chat.move_pinned(&g, &cid("c2"), crate::chanlayout::Step::Up),
+        Some(vec![cid("c2"), cid("c1")])
+    );
+    assert_eq!(chat.move_pinned(&g, &cid("c2"), crate::chanlayout::Step::Up), None);
+    assert_eq!(chat.unpin_channel(&g, &cid("c2")), Some(vec![cid("c1")]));
+    assert_eq!(chat.unpin_channel(&g, &cid("c2")), None);
+}
+
+#[test]
+fn deleted_channels_drop_out_of_the_pinned_section() {
+    let mut chat = chat();
+    let g = CommunityId::new("g1");
+    chat.on_event(
+        Event::PinnedChannelsChanged(HashMap::from([(g.clone(), vec![cid("gone"), cid("c2")])])),
+        T0,
+    );
+    let names: Vec<&str> = chat.pinned_channels(&g).iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["c2"]);
+    // What is saved next has no dead entries either.
+    assert_eq!(chat.pin_channel(&g, &cid("c1")), Some(vec![cid("c2"), cid("c1")]));
+}
+
+#[test]
+fn pins_from_another_device_replace_ours() {
+    let mut chat = chat();
+    let g = CommunityId::new("g2");
+    chat.pin_channel(&g, &cid("c3"));
+    chat.on_event(
+        Event::PinnedChannelsChanged(HashMap::from([(g.clone(), vec![cid("c4")])])),
+        T0,
+    );
+    let names: Vec<&str> = chat.pinned_channels(&g).iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["c4"]);
+}

@@ -213,7 +213,11 @@ impl App {
                     extra = self.call(
                         |b| Box::pin(async move { b.load_rail().await }),
                         Msg::RailLoaded,
-                    );
+                    )
+                    .chain(self.call(
+                        |b| Box::pin(async move { b.load_pinned_channels().await }),
+                        Msg::PinnedChannelsLoaded,
+                    ));
                 }
                 if let Event::CommunityChanged(c) = &ev
                     && self.moderation.as_ref().is_some_and(|m| {

@@ -1072,6 +1072,8 @@ pub enum Event {
     Resync,
     /// The user's arrangement of the server rail changed, on another device.
     RailChanged(Vec<RailEntry>),
+    /// The user's pinned channels changed, on another device (all communities).
+    PinnedChannelsChanged(std::collections::HashMap<CommunityId, Vec<ChannelId>>),
     /// The profile picture of a user changed (`None`: removed).
     AvatarChanged {
         user: UserId,
@@ -1601,6 +1603,20 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Remembers the arrangement of the rail, for the user's other devices.
     fn save_rail(&self, _entries: Vec<RailEntry>) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// The channels the user pinned, per community, in their order.
+    fn load_pinned_channels(
+        &self,
+    ) -> Fut<'_, std::collections::HashMap<CommunityId, Vec<ChannelId>>> {
+        Box::pin(async { Ok(std::collections::HashMap::new()) })
+    }
+    /// Remembers the pinned channels of one community, for the user's other devices.
+    fn save_pinned_channels(
+        &self,
+        _community: CommunityId,
+        _channels: Vec<ChannelId>,
+    ) -> Fut<'_, ()> {
         Box::pin(async { Ok(()) })
     }
     /// The bytes of a picture (avatar or icon) by id. `community` names the server that

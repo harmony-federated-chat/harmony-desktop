@@ -40,6 +40,7 @@ mod mock_admin;
 mod mock_automation;
 mod moderation;
 mod picker;
+mod pins;
 mod pointer;
 mod prefs;
 mod qr;

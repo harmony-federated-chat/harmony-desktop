@@ -6,7 +6,9 @@
 
 use harmony_client::chat as sdk;
 
-use crate::backend::{CommunityId, Folder, FolderId, RailEntry};
+use std::collections::HashMap;
+
+use crate::backend::{ChannelId, CommunityId, Folder, FolderId, RailEntry};
 
 /// `#rrggbb` for a colour.
 pub fn hex(color: [u8; 3]) -> String {
@@ -74,6 +76,7 @@ pub fn spaces(entries: &[RailEntry], host_of: impl Fn(&CommunityId) -> String) -
             name: None,
             color: None,
             folder: folder.map(|f| f.0.clone()),
+            pinned: vec![],
         }
     };
     let mut out = vec![];
@@ -90,6 +93,7 @@ pub fn spaces(entries: &[RailEntry], host_of: impl Fn(&CommunityId) -> String) -
                     name: f.name.clone(),
                     color: f.color.map(hex),
                     folder: None,
+                    pinned: vec![],
                 });
                 for (j, c) in f.communities.iter().enumerate() {
                     out.push(community(c, j, Some(&f.id)));
@@ -98,6 +102,28 @@ pub fn spaces(entries: &[RailEntry], host_of: impl Fn(&CommunityId) -> String) -
         }
     }
     out
+}
+
+/// The pinned channels of each community (v0.2), as the space list has them.
+pub fn pins(spaces: &[sdk::Space]) -> HashMap<CommunityId, Vec<ChannelId>> {
+    spaces
+        .iter()
+        .filter(|s| s.kind == "community" && !s.pinned.is_empty())
+        .map(|s| {
+            let ids = s.pinned.iter().map(|c| ChannelId::new(c)).collect();
+            (CommunityId::new(&s.id), ids)
+        })
+        .collect()
+}
+
+/// Gives the spaces of a new arrangement the pins the current list has: the arrangement does
+/// not know them, and `PUT` replaces the whole space.
+pub fn keep_pins(wanted: &mut [sdk::Space], current: &[sdk::Space]) {
+    for space in wanted.iter_mut().filter(|s| s.kind == "community") {
+        if let Some(old) = current.iter().find(|c| c.key == space.key) {
+            space.pinned.clone_from(&old.pinned);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -157,5 +183,22 @@ mod tests {
             },
         ];
         assert_eq!(layout(&list), vec![RailEntry::Community(c("a"))]);
+    }
+
+    #[test]
+    fn pins_come_from_the_community_spaces_and_survive_a_rearrangement() {
+        let entries = vec![RailEntry::Community(c("a")), RailEntry::Community(c("b"))];
+        let mut current = spaces(&entries, |_| "example.org".to_owned());
+        current[0].pinned = vec!["x".into(), "y".into()];
+        let found = pins(&current);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&c("a")], [ChannelId::new("x"), ChannelId::new("y")]);
+        // The same arrangement in another order: the pins stay with their community.
+        let mut wanted = spaces(&[entries[1].clone(), entries[0].clone()], |_| {
+            "example.org".to_owned()
+        });
+        assert!(pins(&wanted).is_empty());
+        keep_pins(&mut wanted, &current);
+        assert_eq!(pins(&wanted), found);
     }
 }

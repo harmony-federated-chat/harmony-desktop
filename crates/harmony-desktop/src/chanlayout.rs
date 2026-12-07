@@ -28,6 +28,8 @@ fn is_loose(c: &Category) -> bool {
 pub enum MenuTarget {
     Channel(ChannelId),
     Category(CategoryId),
+    /// A channel's row in the "Pinned" section (its menu has Move up/down and Unpin).
+    Pinned(ChannelId),
 }
 
 /// Which way a channel or category moves.

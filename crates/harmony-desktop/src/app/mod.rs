@@ -56,6 +56,7 @@ pub struct Initial {
     pub details: Vec<CommunityDetail>,
     pub dms: Vec<DmChannel>,
     pub rail: Vec<RailEntry>,
+    pub pins: std::collections::HashMap<CommunityId, Vec<ChannelId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -293,6 +294,14 @@ pub enum Msg {
     Ignored(Res<()>),
     /// Jump to a message (pins, reply quotes) and back to the present.
     Locate(timeline::JumpMsg),
+    // pinned channels (per user, synced)
+    /// Pins a channel to the top of the community's channel list.
+    PinChannel(CommunityId, ChannelId),
+    UnpinChannel(CommunityId, ChannelId),
+    /// Moves a channel up or down inside the "Pinned" section.
+    MovePinned(CommunityId, ChannelId, crate::chanlayout::Step),
+    PinnedChannelsLoaded(Res<std::collections::HashMap<CommunityId, Vec<ChannelId>>>),
+    PinnedChannelsSaved(Res<()>),
 }
 
 /// What the context menu of the rail can do.
@@ -793,6 +802,11 @@ impl App {
             | Msg::ChannelMove(..)
             | Msg::ChannelMoveTo(..)
             | Msg::ChannelOpDone(..)
+            | Msg::PinChannel(..)
+            | Msg::UnpinChannel(..)
+            | Msg::MovePinned(..)
+            | Msg::PinnedChannelsLoaded(..)
+            | Msg::PinnedChannelsSaved(..)
             | Msg::DetailLoaded(..)
             | Msg::DmsLoaded(..)
             | Msg::Jump(..)
