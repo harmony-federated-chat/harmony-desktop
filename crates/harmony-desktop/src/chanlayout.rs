@@ -71,7 +71,7 @@ pub fn move_channel_to(
     if &cats[from].id == target {
         return None;
     }
-    if &target.0 != NO_CATEGORY && !cats.iter().any(|c| &c.id == target) {
+    if target.0 != NO_CATEGORY && !cats.iter().any(|c| &c.id == target) {
         return None;
     }
     let mut out = cats.to_vec();

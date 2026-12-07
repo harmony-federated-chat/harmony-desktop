@@ -13,9 +13,6 @@ use crate::backend::{
     Presence, Reaction, ReplyRef, Role, RoleId, User, UserId,
 };
 
-/// The role every member has, when the server sent none for a member.
-/// The category of channels that have no category.
-
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {
     fid.split('@').next().unwrap_or(fid)

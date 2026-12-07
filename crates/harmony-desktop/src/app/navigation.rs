@@ -166,12 +166,13 @@ impl App {
                             && let Some(g) = chat.current_community().cloned()
                             && let Some(d) = chat.detail(&g)
                         {
-                            let cat = d.categories.iter().find(|c| c.id.0 != NO_CATEGORY);
+                            let first = d.categories.iter().find(|c| c.id.0 != NO_CATEGORY);
                             let target = if name == "channel-menu" {
-                                cat.and_then(|c| c.channels.get(1).or(c.channels.first()))
+                                first
+                                    .and_then(|c| c.channels.get(1).or(c.channels.first()))
                                     .map(|c| MenuTarget::Channel(c.id.clone()))
                             } else {
-                                cat.map(|c| MenuTarget::Category(c.id.clone()))
+                                first.map(|c| MenuTarget::Category(c.id.clone()))
                             };
                             chat.channel_menu = target;
                         }
