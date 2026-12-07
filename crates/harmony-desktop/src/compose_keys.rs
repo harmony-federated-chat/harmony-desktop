@@ -72,6 +72,11 @@ pub struct Keys {
 /// suggestions open (`popup` is the selected row) Enter and Tab pick one.
 pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Binding<Msg>> {
     use iced::keyboard::{Key, key::Named};
+    // iced asks every text editor in the window, focused or not. Only the focused one may act:
+    // otherwise the first composer in the window takes Enter and sends its own draft.
+    if !matches!(kp.status, iced::widget::text_editor::Status::Focused { .. }) {
+        return None;
+    }
     match kp.key.as_ref() {
         Key::Named(Named::Enter | Named::Tab) if popup.is_some() => {
             Some(Binding::Custom((keys.pick)(popup.unwrap_or(0))))

@@ -1224,6 +1224,18 @@ mod tests {
     }
 
     #[test]
+    fn an_unfocused_composer_ignores_keys() {
+        // iced asks every text editor in the window about a key press, focused or not: an
+        // unfocused composer must not send (it would take Enter from the focused one).
+        use iced::keyboard::key::Named;
+        let keys = thread_keys();
+        let mut kp = key(Named::Enter, false);
+        kp.status = iced::widget::text_editor::Status::Active;
+        assert!(crate::compose_keys::binding(kp.clone(), None, &keys).is_none());
+        assert!(crate::compose_keys::binding(kp, Some(0), &keys).is_none());
+    }
+
+    #[test]
     fn enter_sends_and_shift_enter_breaks_the_line() {
         use iced::keyboard::key::Named;
         use iced::widget::text_editor::Binding;
