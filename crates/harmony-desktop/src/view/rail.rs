@@ -217,18 +217,19 @@ pub(super) fn rail_slot<'a>(
     .into()
 }
 
-/// Height of the back and forward row plus the gap below it: it moves the slots down.
-const NAV_ROW: f32 = 32.0;
+/// Height of the back and forward strip at the top of the rail: it moves the slots down.
+const NAV_ROW: f32 = 28.0;
 
-/// Back and forward, at the top of the rail; greyed out when there is nowhere to go.
+/// Back and forward: a thin strip across the top of the rail in a slightly lighter shade, with
+/// two square flat buttons; greyed out when there is nowhere to go.
 fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
     let arrow = |glyph: &'static str, tip: &'static str, msg: Msg, on: bool| -> El<'a> {
-        let b = button(center(text(glyph).size(20)))
-            .width(32)
-            .height(24)
+        let b = button(center(text(glyph).size(18)))
+            .width(Length::Fill)
+            .height(NAV_ROW)
             .padding(0)
             .on_press_maybe(on.then_some(msg))
-            .style(theme::rail_nav);
+            .style(theme::rail_strip_nav);
         tooltip(
             b,
             container(text(tip).size(12))
@@ -238,7 +239,7 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
         )
         .into()
     };
-    row![
+    container(row![
         arrow("\u{2039}", "Back (Alt+Left)", Msg::NavBack, chat.can_back()),
         arrow(
             "\u{203A}",
@@ -246,8 +247,10 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
             Msg::NavForward,
             chat.can_forward()
         ),
-    ]
-    .spacing(4)
+    ])
+    .width(72)
+    .height(NAV_ROW)
+    .style(theme::bg(theme::rail_strip_bg()))
     .into()
 }
 
@@ -258,7 +261,6 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         .spacing(8)
         .align_x(Alignment::Center)
         .padding([10, 0]);
-    col = col.push(nav_buttons(chat));
     col = col.push(rail_button(
         home_selected,
         (home_unread > 0 && !home_selected).then_some(0),
@@ -306,11 +308,14 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             .height(Length::Fill),
     )
     .on_release(Msg::RailReleaseEnd);
-    container(stack![backdrop, scrollable(col).height(Length::Fill)])
-        .width(72)
-        .height(Length::Fill)
-        .style(theme::bg(theme::rail_bg()))
-        .into()
+    container(column![
+        nav_buttons(chat),
+        stack![backdrop, scrollable(col).height(Length::Fill)]
+    ])
+    .width(72)
+    .height(Length::Fill)
+    .style(theme::bg(theme::rail_bg()))
+    .into()
 }
 
 pub(super) fn community_slot<'a>(

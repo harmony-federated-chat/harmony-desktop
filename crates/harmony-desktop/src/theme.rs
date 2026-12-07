@@ -523,6 +523,21 @@ pub fn editor(accent: Color) -> impl Fn(&Theme, text_editor::Status) -> text_edi
 }
 
 /// The back and forward arrows at the top of the rail: bare, brighter on hover, dim when off.
+/// The back/forward strip at the top of the rail: the rail's colour, a little lighter.
+pub fn rail_strip_bg() -> Color {
+    let r = rail_bg();
+    let up = |c: f32| c + (1.0 - c) * 0.05;
+    Color::from_rgb(up(r.r), up(r.g), up(r.b))
+}
+
+/// A back/forward button in the rail's strip: square and flat, shaded on hover.
+pub fn rail_strip_nav(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        border: border::rounded(0),
+        ..rail_nav(theme, status)
+    }
+}
+
 pub fn rail_nav(_: &Theme, status: button::Status) -> button::Style {
     let t = t();
     let (background, text_color) = match status {
