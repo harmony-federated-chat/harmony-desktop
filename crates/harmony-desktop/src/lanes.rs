@@ -421,6 +421,9 @@ mod tests {
         let json = serde_json::to_string(&m).unwrap();
         let back: Memory = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
-        assert_eq!(serde_json::from_str::<Memory>("{}").unwrap(), Memory::default());
+        assert_eq!(
+            serde_json::from_str::<Memory>("{}").unwrap(),
+            Memory::default()
+        );
     }
 }
