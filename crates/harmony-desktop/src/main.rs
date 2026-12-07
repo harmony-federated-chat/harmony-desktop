@@ -39,6 +39,7 @@ mod mock;
 mod mock_admin;
 mod mock_automation;
 mod moderation;
+mod navhistory;
 mod picker;
 mod pointer;
 mod prefs;

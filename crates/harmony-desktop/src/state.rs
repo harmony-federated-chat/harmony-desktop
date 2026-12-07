@@ -473,6 +473,7 @@ pub struct Chat {
     pub dms: Vec<DmChannel>,
     timelines: HashMap<ChannelId, Timeline>,
     pub nav: Nav,
+    history: crate::navhistory::NavHistory,
     last_channel: HashMap<CommunityId, ChannelId>,
     collapsed: HashSet<CategoryId>,
     /// The open menu of a channel or category in the sidebar.
@@ -503,6 +504,7 @@ impl Chat {
             dms: vec![],
             timelines: HashMap::new(),
             nav: Nav::Home,
+            history: Default::default(),
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
             channel_menu: None,
@@ -1012,6 +1014,51 @@ impl Chat {
             d.unread = 0;
         }
         self.after_open(channel)
+    }
+
+    /// Run a navigation the user asked for, and remember where they came from for Back.
+    pub fn visit(&mut self, go: impl FnOnce(&mut Self) -> Vec<Effect>) -> Vec<Effect> {
+        let prev = self.nav.clone();
+        let fx = go(self);
+        if self.nav != prev {
+            self.history.push(prev);
+        }
+        fx
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.history.can_back()
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.history.can_forward()
+    }
+
+    fn nav_exists(&self, nav: &Nav) -> bool {
+        match nav {
+            Nav::Home => true,
+            Nav::Dm(c) => self.dm(c).is_some(),
+            Nav::Channel(g, c) => {
+                self.communities.iter().any(|x| &x.id == g)
+                    && (c.0.is_empty() || self.channel(c).is_some())
+            }
+        }
+    }
+
+    /// Step back in the history; `None` when there is nowhere to go.
+    pub fn go_back(&mut self) -> Option<Vec<Effect>> {
+        let mut h = std::mem::take(&mut self.history);
+        let target = h.back(&self.nav, |n| self.nav_exists(n));
+        self.history = h;
+        target.map(|t| self.navigate(&t))
+    }
+
+    /// Step forward in the history; `None` when there is nowhere to go.
+    pub fn go_forward(&mut self) -> Option<Vec<Effect>> {
+        let mut h = std::mem::take(&mut self.history);
+        let target = h.forward(&self.nav, |n| self.nav_exists(n));
+        self.history = h;
+        target.map(|t| self.navigate(&t))
     }
 
     pub fn navigate(&mut self, target: &Nav) -> Vec<Effect> {
