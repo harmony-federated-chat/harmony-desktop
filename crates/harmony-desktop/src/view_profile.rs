@@ -58,10 +58,8 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         None => container(space::horizontal())
             .width(Length::Fill)
             .height(110)
-            .style(theme::round(
-                theme::avatar_color(&user.handle),
-                BANNER_RADIUS,
-            ))
+            // No banner: a calm wash of the accent colour, in both themes.
+            .style(theme::round(theme::with_alpha(accent, 0.55), BANNER_RADIUS))
             .into(),
     };
     let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
