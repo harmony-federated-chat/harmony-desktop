@@ -329,6 +329,7 @@ pub fn detail_as(
 
 const MANAGE_MESSAGES: u64 = 1 << 7;
 const MANAGE_CHANNELS: u64 = 1 << 8;
+const CREATE_INVITE: u64 = 1 << 10;
 const MANAGE_ROLES: u64 = 1 << 9;
 const MANAGE_COMMUNITY: u64 = 1 << 11;
 const MANAGE_EXPRESSIONS: u64 = 1 << 24;
@@ -375,6 +376,7 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         // Moderators who can delete messages may pin them too (spec §2.17).
         pin_messages: has(PIN_MESSAGES) || has(MANAGE_MESSAGES),
         mention_everyone: has(MENTION_EVERYONE),
+        create_invite: has(CREATE_INVITE),
         owner: false,
     }
 }
@@ -905,6 +907,25 @@ mod tests {
     #[test]
     fn a_channel_helper_builds() {
         assert_eq!(ch("a", "text", "n", None, 0).name.as_deref(), Some("n"));
+    }
+
+    #[test]
+    fn the_create_invite_bit_decides_who_may_invite() {
+        let with = |bits: &str| -> ModPerms {
+            perms(
+                &serde_json::from_value(serde_json::json!({
+                    "community": { "id": "c1", "host": "x.org", "name": "Club", "owner": "ada@x.org" },
+                    "channels": [],
+                    "roles": [
+                        { "id": "c1", "community_id": "c1", "name": "@everyone", "position": 0, "permissions": bits }
+                    ],
+                    "me": { "community_id": "c1", "fid": "bob@x.org", "roles": [] }
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(with("1024").create_invite);
+        assert!(!with("2").create_invite);
     }
 
     #[test]

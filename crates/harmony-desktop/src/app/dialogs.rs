@@ -423,6 +423,11 @@ impl App {
                         f.busy = false;
                         f.error = Some(e.0);
                     }
+                    // The invite could not be made (e.g. no permission): don't wait forever.
+                    Some(Dialog::Invite(_, None)) => {
+                        self.dialog = None;
+                        self.toast(e.0);
+                    }
                     _ => self.toast(e.0),
                 }
                 Task::none()
@@ -595,5 +600,28 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod invite_error_tests {
+    use super::*;
+    use crate::backend::{BackendError, CommunityId};
+    use crate::mock::MockBackend;
+
+    #[test]
+    fn a_refused_invite_closes_the_dialog_and_says_why() {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.dialog = Some(Dialog::Invite(CommunityId::new("g"), None));
+        let _ = app.update(Msg::DialogDone(Err(BackendError("Not allowed.".into()))));
+        assert!(app.dialog.is_none(), "no endless Creating...");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(t, ..)| t == "Not allowed.")
+        );
     }
 }

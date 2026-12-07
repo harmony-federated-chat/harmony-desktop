@@ -266,6 +266,8 @@ pub struct ModPerms {
     pub mention_everyone: bool,
     /// Owns the community: the only one who may delete it.
     pub owner: bool,
+    /// May create invites (`CREATE_INVITE`).
+    pub create_invite: bool,
 }
 
 impl ModPerms {
@@ -292,6 +294,7 @@ impl ModPerms {
             manage_expressions: true,
             pin_messages: true,
             mention_everyone: true,
+            create_invite: true,
             owner: false,
         }
     }
