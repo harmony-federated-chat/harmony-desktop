@@ -906,6 +906,12 @@ impl Live {
                 cache.home.retain(|v| v.community.id != community_id);
                 cache.foreign.retain(|v| v.community.id != community_id);
                 drop(cache);
+                if reason == "deleted" {
+                    return vec![Event::CommunityDeleted {
+                        community: CommunityId::new(&community_id),
+                        name: name.unwrap_or_else(|| "A community".into()),
+                    }];
+                }
                 vec![
                     Event::CommunityRemoved(CommunityId::new(&community_id)),
                     Event::Notice(format!(

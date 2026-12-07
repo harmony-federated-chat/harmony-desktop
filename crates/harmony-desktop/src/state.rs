@@ -612,6 +612,16 @@ impl Chat {
     /// Forgets a community this account is no longer in. If it was open, moves on to the next
     /// community, or to the first conversation.
     pub fn remove_community(&mut self, id: &CommunityId) -> Vec<Effect> {
+        self.drop_community(id, false)
+    }
+
+    /// The community was deleted: like leaving it, but the view goes Home instead of to the next
+    /// community, because nothing that was there is left to continue with.
+    pub fn delete_community(&mut self, id: &CommunityId) -> Vec<Effect> {
+        self.drop_community(id, true)
+    }
+
+    fn drop_community(&mut self, id: &CommunityId, home: bool) -> Vec<Effect> {
         let was_open = self.current_community() == Some(id);
         self.communities.retain(|c| &c.id != id);
         self.sync_rail();
@@ -622,6 +632,10 @@ impl Chat {
             }
         }
         if !was_open {
+            return vec![];
+        }
+        if home {
+            self.go_home();
             return vec![];
         }
         if let Some(next) = self.communities.first().map(|c| c.id.clone()) {
@@ -1484,6 +1498,7 @@ impl Chat {
             }
             Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
             Event::CommunityRemoved(id) => self.remove_community(&id),
+            Event::CommunityDeleted { community, .. } => self.delete_community(&community),
             Event::RailChanged(layout) => {
                 self.set_rail_layout(layout);
                 vec![]
