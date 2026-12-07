@@ -244,11 +244,9 @@ impl App {
                             sessions: None,
                             security: None,
                         });
-                        hook = self
-                            .load_admin()
-                            .chain(Task::done(Msg::Account(crate::account::AccountMsg::Select(
-                                "u1".into(),
-                            ))));
+                        hook = self.load_admin().chain(Task::done(Msg::Account(
+                            crate::account::AccountMsg::Select("u1".into()),
+                        )));
                     }
                     Ok("settings") => {
                         self.settings = Some(Settings {
