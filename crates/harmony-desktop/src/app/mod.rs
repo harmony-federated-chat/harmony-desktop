@@ -525,6 +525,8 @@ pub struct App {
     pub moderation: Option<crate::moderation::ModState>,
     /// The emoji picker, when open.
     pub emoji_picker: Option<crate::expressions::Picker>,
+    /// The emoji this user picks most, for the quick reactions and the picker.
+    pub emoji_usage: crate::emoji_usage::EmojiUsage,
     /// Whether the panel of pinned messages is open.
     pub pins_open: bool,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -613,6 +615,7 @@ impl App {
             automation: crate::automation::AutomationState::default(),
             moderation: None,
             emoji_picker: None,
+            emoji_usage: crate::prefs::load_emoji_usage(),
             pins_open: false,
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()

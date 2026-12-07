@@ -145,6 +145,30 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
             .into();
     }
     let mut col = Column::new().spacing(2);
+    // With nothing typed, the user's own favourites come first (two rows).
+    if query.trim().is_empty() {
+        let custom = chat.picker_emoji();
+        let frequent: Vec<Pick> = app
+            .emoji_usage
+            .top(COLUMNS * 2, app.now, |_| true)
+            .into_iter()
+            .filter_map(|e| match parse_token(&e) {
+                Some((_, id)) => custom
+                    .iter()
+                    .find(|c| c.id == id)
+                    .cloned()
+                    .map(Pick::Custom),
+                None => crate::emoji_data::UNICODE
+                    .iter()
+                    .find(|(g, _)| *g == e)
+                    .map(|(g, w)| Pick::Unicode(g, w)),
+            })
+            .collect();
+        if !frequent.is_empty() {
+            col = col.push(section("Frequently used"));
+            col = push_rows(app, col, &frequent.iter().collect::<Vec<_>>());
+        }
+    }
     let (custom, unicode): (Vec<&Pick>, Vec<&Pick>) =
         picks.iter().partition(|p| matches!(p, Pick::Custom(_)));
     if !custom.is_empty() {
