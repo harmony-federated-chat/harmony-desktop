@@ -987,6 +987,8 @@ mod tests {
             silent: false,
             verification: Verification::CurrentVerified,
             sticker: None,
+            command: None,
+            webhook: None,
         })
     }
 
