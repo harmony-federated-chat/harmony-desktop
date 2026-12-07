@@ -99,9 +99,13 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         head = head.push(crate::view_threads::header_button(app, chat, channel));
     }
     if !is_dm {
+        // A lane folded to a strip is not "shown": the button offers to show it.
+        let members_shown = app
+            .lanes
+            .is_shown(crate::lanes::Lane::Members, App::lane_room());
         head = head.push(
             button(
-                text(if app.lanes.is_open(crate::lanes::Lane::Members) {
+                text(if members_shown {
                     "Hide members"
                 } else {
                     "Show members"
@@ -110,10 +114,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             )
             .padding([5, 10])
             .on_press(Msg::ToggleMembers)
-            .style(theme::flat(
-                app.lanes.is_open(crate::lanes::Lane::Members),
-                6.0,
-            )),
+            .style(theme::flat(members_shown, 6.0)),
         );
     }
     let header = container(head)

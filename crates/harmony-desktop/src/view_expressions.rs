@@ -332,7 +332,8 @@ pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> 
     .padding([5, 10])
     .on_press(msg(E::TogglePins))
     .style(theme::flat(
-        app.lanes.is_open(crate::lanes::Lane::Pins),
+        app.lanes
+            .is_shown(crate::lanes::Lane::Pins, App::lane_room()),
         6.0,
     ))
     .into()

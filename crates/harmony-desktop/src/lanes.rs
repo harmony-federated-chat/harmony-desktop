@@ -125,14 +125,17 @@ impl Lanes {
         }
     }
 
+    /// Whether the lane is drawn expanded (open, and not folded to a strip) in a window `width` wide.
+    pub fn is_shown(&self, lane: Lane, width: f32) -> bool {
+        self.layout(width)
+            .iter()
+            .any(|p| p.lane == lane && !p.collapsed)
+    }
+
     /// What a header button does in a window `width` wide: open a closed lane, expand a collapsed
     /// one (by the user or for lack of room), close a shown one.
     pub fn toggle(&mut self, lane: Lane, width: f32) {
-        let shown = self
-            .layout(width)
-            .iter()
-            .any(|p| p.lane == lane && !p.collapsed);
-        if shown {
+        if self.is_shown(lane, width) {
             self.close(lane);
         } else {
             self.open(lane);
@@ -229,6 +232,19 @@ mod tests {
     }
     fn shown(l: &Lanes, w: f32) -> Vec<(Lane, bool)> {
         l.layout(w).iter().map(|p| (p.lane, p.collapsed)).collect()
+    }
+
+    #[test]
+    fn a_collapsed_lane_is_not_shown_so_its_button_offers_to_show_it() {
+        let mut l = lanes(&[Members]);
+        assert!(l.is_shown(Members, 2000.0));
+        l.collapse(Members);
+        assert!(l.is_open(Members));
+        assert!(!l.is_shown(Members, 2000.0));
+        // Folded for lack of room counts as not shown too.
+        let l = lanes(&[Members, Pins, Threads]);
+        assert!(!l.is_shown(Members, MIN_CHAT + Threads.width()));
+        assert!(!lanes(&[]).is_shown(Members, 2000.0));
     }
 
     #[test]

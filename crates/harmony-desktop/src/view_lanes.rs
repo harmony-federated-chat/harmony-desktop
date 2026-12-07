@@ -5,7 +5,7 @@
 //! same spot, a border), and the strip a collapsed lane becomes. The model is in
 //! [`crate::lanes`], the messages in [`crate::app`].
 
-use iced::widget::{button, column, container, row, rule, space, text};
+use iced::widget::{button, column, container, row, rule, text};
 use iced::{Alignment, Length};
 
 use crate::app::{App, LaneMsg, Msg};
@@ -80,9 +80,13 @@ pub fn title<'a>(s: impl text::IntoFragment<'a>) -> El<'a> {
 
 /// A collapsed lane: its icon and a count, one click to expand.
 pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
-    let mut col = column![text(icon(lane)).font(EMOJI).size(15)]
-        .spacing(6)
-        .align_x(Alignment::Center);
+    // The expand arrow sits right under the icon, where the eye lands (the whole strip is clickable).
+    let mut col = column![
+        text(icon(lane)).font(EMOJI).size(15),
+        text("\u{2039}").size(14).color(theme::t().text_muted)
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
     if badge > 0 {
         col = col.push(
             text(badge.to_string())
@@ -91,8 +95,6 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
                 .color(theme::t().text_muted),
         );
     }
-    col = col.push(space::vertical());
-    col = col.push(text("\u{2039}").size(14).color(theme::t().text_muted));
     button(col.width(Length::Fill).height(Length::Fill))
         .padding([10, 0])
         .width(STRIP)

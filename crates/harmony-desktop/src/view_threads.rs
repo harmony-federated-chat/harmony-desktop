@@ -58,7 +58,9 @@ fn dot<'a>() -> El<'a> {
 
 /// The "Threads" button of the channel header, with a dot when a thread has news.
 pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> {
-    let open = app.lanes.is_open(crate::lanes::Lane::Threads);
+    let open = app
+        .lanes
+        .is_shown(crate::lanes::Lane::Threads, App::lane_room());
     let mut r = row![
         text("\u{1F9F5}").font(EMOJI).size(12),
         text("Threads").size(12)
