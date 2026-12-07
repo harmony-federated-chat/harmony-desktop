@@ -116,7 +116,7 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
-                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`,
+                // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`,
                 // `create-community`, `security`, `settings`, `channel-menu` or `category-menu`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
@@ -144,6 +144,25 @@ impl App {
                         let me = self.chat.as_ref().map(|c| c.me.id.clone());
                         if let Some(me) = me {
                             hook = self.update(Msg::OpenProfile(me));
+                        }
+                    }
+                    Ok(name @ ("thread" | "forum")) => {
+                        let g = CommunityId::new("g-hq");
+                        let forum = name == "forum";
+                        let c = ChannelId::new(if forum {
+                            crate::mock_threads::FORUM
+                        } else {
+                            crate::mock_threads::GENERAL
+                        });
+                        hook = self.update(Msg::SelectChannel(g, c.clone()));
+                        if !forum {
+                            hook = Task::batch([
+                                hook,
+                                self.update_thread(crate::threads::ThreadMsg::Open(
+                                    c,
+                                    crate::backend::ThreadId::new("th-1"),
+                                )),
+                            ]);
                         }
                     }
                     Ok("toast") => self.toast_as(
