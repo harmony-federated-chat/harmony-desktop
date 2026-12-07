@@ -133,7 +133,10 @@ async fn two_profiles_chat_on_the_real_stack() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let request = request.expect("Bob gets Alice's message request");
-        assert_eq!(request.text.as_deref(), Some("Psst, this one is only for you."));
+        assert_eq!(
+            request.text.as_deref(),
+            Some("Psst, this one is only for you.")
+        );
         let opened = bob.accept_dm_request(request.id).await.unwrap();
         assert_eq!(opened.id, dm.id);
     }
@@ -159,7 +162,10 @@ async fn two_profiles_chat_on_the_real_stack() {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(first, "Psst, this one is only for you.", "the keys never arrived");
+    assert_eq!(
+        first, "Psst, this one is only for you.",
+        "the keys never arrived"
+    );
     assert_eq!(reply.delivery, Delivery::Sent);
     println!("real stack chat ok: {} messages read back", texts.len() + 1);
 }
