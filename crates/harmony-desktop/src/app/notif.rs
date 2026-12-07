@@ -32,7 +32,6 @@ impl App {
                     chat.notif = all;
                 }
             }
-            Msg::NotifLoaded(Err(_)) => {}
             Msg::NotifChoose(scope, id, choice) => {
                 let update = update_for(choice, self.now);
                 let id2 = id.clone();

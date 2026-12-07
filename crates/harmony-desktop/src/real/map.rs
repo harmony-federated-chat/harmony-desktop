@@ -774,6 +774,72 @@ pub fn sign_in(s: sdk::SignIn) -> crate::backend::SignInNotice {
     }
 }
 
+fn level_from(l: Option<sdk::NotificationLevel>) -> Option<crate::notif::Level> {
+    use crate::notif::Level;
+    l.map(|l| match l {
+        sdk::NotificationLevel::All => Level::All,
+        sdk::NotificationLevel::Mentions => Level::Mentions,
+        sdk::NotificationLevel::None => Level::None,
+    })
+}
+
+fn level_to(l: crate::notif::Level) -> sdk::NotificationLevel {
+    use crate::notif::Level;
+    match l {
+        Level::All => sdk::NotificationLevel::All,
+        Level::Mentions => sdk::NotificationLevel::Mentions,
+        Level::None => sdk::NotificationLevel::None,
+    }
+}
+
+pub fn notif_setting(s: &sdk::NotificationSetting) -> crate::notif::Setting {
+    crate::notif::Setting {
+        level: level_from(s.level),
+        muted_until: s.muted_until,
+    }
+}
+
+pub fn notif_settings(all: &sdk::NotificationSettings) -> crate::notif::Settings {
+    crate::notif::Settings {
+        communities: all
+            .communities
+            .iter()
+            .filter_map(|s| Some((s.community_id.clone()?, notif_setting(s))))
+            .collect(),
+        channels: all
+            .channels
+            .iter()
+            .filter_map(|s| Some((s.channel_id.clone()?, notif_setting(s))))
+            .collect(),
+    }
+}
+
+pub fn notif_change(c: &sdk::NotificationSettingChange) -> crate::notif::Change {
+    crate::notif::Change {
+        scope: if c.scope == "community" {
+            crate::notif::Scope::Community
+        } else {
+            crate::notif::Scope::Channel
+        },
+        id: c.id.clone(),
+        setting: crate::notif::Setting {
+            level: level_from(c.level),
+            muted_until: c.muted_until,
+        },
+    }
+}
+
+pub fn notif_update(u: &crate::notif::Update) -> sdk::NotificationUpdate {
+    let mut out = sdk::NotificationUpdate::default();
+    if let Some(l) = u.level {
+        out = out.level(l.map(level_to));
+    }
+    if let Some(m) = u.muted_until {
+        out = out.muted_until(m);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use harmony_client::chat::{Mentions, MessageBody, Pending};
@@ -1237,70 +1303,4 @@ mod tests {
         );
         assert!(with("ada@x.org", "0").mention_everyone, "owner");
     }
-}
-
-fn level_from(l: Option<sdk::NotificationLevel>) -> Option<crate::notif::Level> {
-    use crate::notif::Level;
-    l.map(|l| match l {
-        sdk::NotificationLevel::All => Level::All,
-        sdk::NotificationLevel::Mentions => Level::Mentions,
-        sdk::NotificationLevel::None => Level::None,
-    })
-}
-
-fn level_to(l: crate::notif::Level) -> sdk::NotificationLevel {
-    use crate::notif::Level;
-    match l {
-        Level::All => sdk::NotificationLevel::All,
-        Level::Mentions => sdk::NotificationLevel::Mentions,
-        Level::None => sdk::NotificationLevel::None,
-    }
-}
-
-pub fn notif_setting(s: &sdk::NotificationSetting) -> crate::notif::Setting {
-    crate::notif::Setting {
-        level: level_from(s.level),
-        muted_until: s.muted_until,
-    }
-}
-
-pub fn notif_settings(all: &sdk::NotificationSettings) -> crate::notif::Settings {
-    crate::notif::Settings {
-        communities: all
-            .communities
-            .iter()
-            .filter_map(|s| Some((s.community_id.clone()?, notif_setting(s))))
-            .collect(),
-        channels: all
-            .channels
-            .iter()
-            .filter_map(|s| Some((s.channel_id.clone()?, notif_setting(s))))
-            .collect(),
-    }
-}
-
-pub fn notif_change(c: &sdk::NotificationSettingChange) -> crate::notif::Change {
-    crate::notif::Change {
-        scope: if c.scope == "community" {
-            crate::notif::Scope::Community
-        } else {
-            crate::notif::Scope::Channel
-        },
-        id: c.id.clone(),
-        setting: crate::notif::Setting {
-            level: level_from(c.level),
-            muted_until: c.muted_until,
-        },
-    }
-}
-
-pub fn notif_update(u: &crate::notif::Update) -> sdk::NotificationUpdate {
-    let mut out = sdk::NotificationUpdate::default();
-    if let Some(l) = u.level {
-        out = out.level(l.map(level_to));
-    }
-    if let Some(m) = u.muted_until {
-        out = out.muted_until(m);
-    }
-    out
 }

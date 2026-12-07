@@ -429,6 +429,7 @@ fn menu_card<'a>(items: Vec<El<'a>>) -> El<'a> {
 
 /// A channel's row in the list, with its menu under it when open. `cat` is the category of a
 /// row inside one; the "Pinned" section has none. A right click opens the menu as well.
+#[allow(clippy::too_many_arguments)]
 fn channel_entry<'a>(
     chat: &'a Chat,
     g: &CommunityId,
