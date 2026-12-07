@@ -2184,8 +2184,8 @@ impl Backend for MockBackend {
         })
     }
 
-    fn threads(&self, channel: ChannelId) -> Fut<'_, Vec<ThreadInfo>> {
-        Box::pin(async move { Ok(self.threads.list(&channel)) })
+    fn threads(&self, channel: ChannelId, before: Option<Millis>) -> Fut<'_, Vec<ThreadInfo>> {
+        Box::pin(async move { Ok(self.threads.list_page(&channel, before)) })
     }
 
     fn start_thread(

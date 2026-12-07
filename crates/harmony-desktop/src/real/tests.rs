@@ -2394,7 +2394,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .unwrap();
     assert!(main.messages.iter().all(|m| m.thread.is_none()));
     assert_eq!(main.messages.len(), 1);
-    let listed = bob.backend.threads(channel.clone()).await.unwrap();
+    let listed = bob.backend.threads(channel.clone(), None).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].message_count, 1);
 
@@ -2440,7 +2440,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .await
         .unwrap();
     assert_eq!(post.origin, None);
-    let posts = alice.backend.threads(forum.id.clone()).await.unwrap();
+    let posts = alice.backend.threads(forum.id.clone(), None).await.unwrap();
     assert_eq!(posts.len(), 1);
     let seen = alice
         .backend
@@ -2460,7 +2460,7 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .delete_thread(channel.clone(), thread.id.clone())
         .await
         .unwrap();
-    assert!(alice.backend.threads(channel).await.unwrap().is_empty());
+    assert!(alice.backend.threads(channel, None).await.unwrap().is_empty());
 }
 
 /// Webhooks through the backend trait: an owner makes one (the link shows once), her list follows

@@ -173,6 +173,17 @@ pub enum ChannelKind {
     Forum,
 }
 
+impl ChannelKind {
+    /// What stands before the channel's name in lists and headers.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Text => "#",
+            Self::Announcement => "!",
+            Self::Forum => "\u{2261}",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Channel {
     pub id: ChannelId,
@@ -2076,7 +2087,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Live events. Called once; the stream lives as long as the app.
     // Threads, forums and announcements (harmony-chat §2.18)
     /// The threads of a channel, newest activity first (archived ones included).
-    fn threads(&self, _channel: ChannelId) -> Fut<'_, Vec<ThreadInfo>> {
+    /// A page of the channel's threads, newest activity first; `before` is the last activity
+    /// of the oldest thread already known.
+    fn threads(&self, _channel: ChannelId, _before: Option<Millis>) -> Fut<'_, Vec<ThreadInfo>> {
         Box::pin(async { Ok(vec![]) })
     }
     /// Starts a thread from a message of the channel.

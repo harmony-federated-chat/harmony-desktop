@@ -97,9 +97,12 @@ impl App {
             Effect::LoadThreads(channel) => {
                 let ch = channel.clone();
                 self.call(
-                    move |b| Box::pin(async move { b.threads(ch).await }),
+                    move |b| Box::pin(async move { b.threads(ch, None).await }),
                     move |r| crate::threads::ThreadMsg::Listed(channel.clone(), r).into(),
                 )
+            }
+            Effect::OpenThread(channel, id) => {
+                Task::done(crate::threads::ThreadMsg::Reopen(channel, id).into())
             }
             Effect::MarkThreadRead {
                 channel,

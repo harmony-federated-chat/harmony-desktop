@@ -191,6 +191,9 @@ fn list_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a
             list = list.push(thread_entry(chat, t, app.now));
         }
     }
+    if let Some(more) = load_more(chat, channel) {
+        list = list.push(more);
+    }
     let head = row![
         text("Threads").size(16).font(SERIF),
         space::horizontal(),
@@ -239,6 +242,14 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .into()
     };
     let mut tools = row![].spacing(4).align_y(Alignment::Center);
+    let may_edit = crate::threads::can_edit_thread(
+        &info.map_or_else(|| chat.me.id.clone(), |t| t.owner.clone()),
+        &chat.me.id,
+        manage,
+    ) && info.is_some();
+    if may_edit {
+        tools = tools.push(small("Rename", T::RenameStart, false));
+    }
     if manage || owner {
         tools = tools.push(small(
             if archived { "Unarchive" } else { "Archive" },
@@ -256,14 +267,36 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     if manage || owner {
         tools = tools.push(small("Delete", T::Delete, true));
     }
-    let head = row![
-        text(title).size(16).font(SERIF).width(Length::Fill),
-        close_button(T::Close)
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
     let accent = theme::accent(app.accent);
+    let head: El<'a> = if let Some(typed) = &app.thread_ui.rename {
+        row![
+            text_input("Thread name", typed)
+                .on_input(|s| msg(T::RenameDraft(s)))
+                .on_submit(msg(T::RenameSave))
+                .padding(6)
+                .size(14),
+            button(text("Save").size(11))
+                .padding([2, 8])
+                .on_press(msg(T::RenameSave))
+                .style(theme::primary(accent)),
+            button(text("Cancel").size(11))
+                .padding([2, 8])
+                .on_press(msg(T::RenameCancel))
+                .style(theme::flat(false, 6.0)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        row![
+            text(title).size(16).font(SERIF).width(Length::Fill),
+            close_button(T::Close)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
     let mut msgs = Column::new().spacing(10).padding(Padding {
         right: 8.0,
         ..Padding::ZERO
@@ -396,6 +429,18 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     )
 }
 
+/// "Load more" at the end of a list, while the host has older threads.
+fn load_more<'a>(chat: &Chat, channel: &ChannelId) -> Option<El<'a>> {
+    chat.threads.next_cursor(channel)?;
+    Some(
+        button(text("Load more").size(12))
+            .padding([4, 10])
+            .on_press(msg(T::More(channel.clone())))
+            .style(theme::flat(false, 6.0))
+            .into(),
+    )
+}
+
 /// The main area of a forum channel: its posts, newest activity first.
 pub fn forum<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a> {
     let posts = chat.threads.of(channel);
@@ -405,6 +450,9 @@ pub fn forum<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a>
     }
     for t in posts {
         list = list.push(post_card(app, chat, t));
+    }
+    if let Some(more) = load_more(chat, channel) {
+        list = list.push(more);
     }
     let mut head =
         row![muted(format!("{} posts", chat.threads.of(channel).len()))].align_y(Alignment::Center);

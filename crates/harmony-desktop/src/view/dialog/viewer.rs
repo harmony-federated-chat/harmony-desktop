@@ -11,7 +11,7 @@ use iced::{Alignment, ContentFit, Length};
 
 use crate::app::{App, Dialog, Msg};
 use crate::files::{Preview, Save};
-use crate::state::{Chat, Nav};
+use crate::state::Chat;
 use crate::theme::{self};
 
 use super::*;
@@ -102,12 +102,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 list = list.push(
                     button(
                         row![
-                            text(if matches!(h.target, Nav::Dm(_)) {
-                                "@"
-                            } else {
-                                "#"
-                            })
-                            .color(theme::t().text_faint),
+                            text(chat.nav_glyph(&h.target)).color(theme::t().text_faint),
                             text(h.label.clone()).width(Length::Fill),
                             text(h.context.clone())
                                 .size(12)

@@ -2229,6 +2229,74 @@ fn a_deleted_channel_is_skipped_going_back() {
     assert_eq!(c.nav, at("g1", "c1"));
 }
 
+// Opening and closing the thread panel are steps too.
+fn thread_step(c: &mut Chat, open: Option<&str>) {
+    c.visit(|c| {
+        match open {
+            Some(t) => c.threads.open(&"c1".into(), &t.into()),
+            None => c.threads.close(),
+        }
+        vec![]
+    });
+}
+
+fn chat_with_threads() -> Chat {
+    let mut c = chat();
+    c.on_event(Event::ThreadChanged(thread_info("t1", "c1")), T0);
+    c.on_event(Event::ThreadChanged(thread_info("t2", "c1")), T0);
+    visit(&mut c, "g1", "c1");
+    c
+}
+
+#[test]
+fn opening_a_thread_is_a_step_back_closes_it_and_forward_reopens_it() {
+    let mut c = chat_with_threads();
+    thread_step(&mut c, Some("t1"));
+    assert!(c.can_back());
+    let fx = c.go_back().unwrap();
+    assert!(c.threads.open.is_none());
+    assert_eq!(c.nav, at("g1", "c1"));
+    assert!(!fx.contains(&Effect::OpenThread("c1".into(), "t1".into())));
+    let fx = c.go_forward().unwrap();
+    assert_eq!(c.threads.open.as_ref().unwrap().id, "t1".into());
+    assert!(fx.contains(&Effect::OpenThread("c1".into(), "t1".into())));
+}
+
+#[test]
+fn closing_the_panel_is_a_step_and_back_reopens_it() {
+    let mut c = chat_with_threads();
+    thread_step(&mut c, Some("t1"));
+    thread_step(&mut c, None);
+    let fx = c.go_back().unwrap();
+    assert_eq!(c.threads.open.as_ref().unwrap().id, "t1".into());
+    assert!(fx.contains(&Effect::OpenThread("c1".into(), "t1".into())));
+}
+
+#[test]
+fn going_back_to_another_thread_switches_and_leaving_the_channel_closes_it() {
+    let mut c = chat_with_threads();
+    thread_step(&mut c, Some("t1"));
+    thread_step(&mut c, Some("t2"));
+    c.go_back();
+    assert_eq!(c.threads.open.as_ref().unwrap().id, "t1".into());
+    visit(&mut c, "g1", "c2");
+    c.go_back();
+    assert_eq!(c.nav, at("g1", "c1"));
+    assert_eq!(c.threads.open.as_ref().unwrap().id, "t1".into());
+}
+
+#[test]
+fn a_deleted_thread_is_skipped_going_back() {
+    let mut c = chat_with_threads();
+    thread_step(&mut c, Some("t1"));
+    visit(&mut c, "g1", "c2");
+    c.threads.remove(&"c1".into(), &"t1".into());
+    c.go_back();
+    // The thread is gone: the channel itself is the nearest place that exists.
+    assert_eq!(c.nav, at("g1", "c1"));
+    assert!(c.threads.open.is_none());
+}
+
 #[test]
 fn a_right_click_menu_opens_for_a_member_without_manage_channels() {
     let mut chat = chat();
@@ -2573,4 +2641,12 @@ fn my_reaction_on_a_thread_message_is_toggled_locally() {
         c.toggle_reaction(&"c1".into(), &"m5".into(), "x"),
         Some(false)
     );
+}
+
+#[test]
+fn each_channel_kind_has_its_own_glyph() {
+    use crate::backend::ChannelKind as K;
+    let g = [K::Text, K::Announcement, K::Forum].map(K::glyph);
+    assert_eq!(g[0], "#");
+    assert!(g[0] != g[1] && g[1] != g[2] && g[0] != g[2]);
 }

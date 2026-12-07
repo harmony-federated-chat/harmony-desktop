@@ -35,7 +35,11 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         Nav::Channel(_, c) => {
             let ch = chat.channel(c);
             (
-                format!("# {}", ch.map_or("", |c| c.name.as_str())),
+                format!(
+                    "{} {}",
+                    ch.map_or("#", |c| c.kind.glyph()),
+                    ch.map_or("", |c| c.name.as_str())
+                ),
                 ch.map(|c| c.topic.clone()).unwrap_or_default(),
                 false,
             )
@@ -215,7 +219,7 @@ pub(super) fn timeline<'a>(
         let name = match &chat.nav {
             Nav::Channel(_, c) => chat
                 .channel(c)
-                .map_or(String::new(), |c| format!("#{}", c.name)),
+                .map_or(String::new(), |c| format!("{}{}", c.kind.glyph(), c.name)),
             Nav::Dm(c) => chat
                 .dm(c)
                 .map(crate::backend::DmChannel::title)

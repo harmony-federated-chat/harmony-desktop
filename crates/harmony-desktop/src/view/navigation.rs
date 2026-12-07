@@ -421,7 +421,7 @@ fn channel_entry<'a>(
     let selected = chat.nav == Nav::Channel(g.clone(), ch.id.clone());
     let strong = ch.unread > 0 || selected;
     let mut r = row![
-        text("#").size(16).color(theme::t().text_faint),
+        text(ch.kind.glyph()).size(16).color(theme::t().text_faint),
         text(ch.name.as_str())
             .size(14)
             .font(if ch.unread > 0 { BOLD } else { Font::DEFAULT })
