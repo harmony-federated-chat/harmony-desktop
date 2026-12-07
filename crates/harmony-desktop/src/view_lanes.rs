@@ -268,7 +268,8 @@ pub fn with_add<'a>(
         set.close(Lane::Members);
     }
     let menu = addable(&set, ctx);
-    if menu.is_empty() {
+    let dms = app.beside_dms();
+    if menu.is_empty() && dms.is_empty() {
         return body.into();
     }
     let t = theme::t();
@@ -294,7 +295,7 @@ pub fn with_add<'a>(
             .width(ADD_W - 6.0)
             .on_press(Msg::Lane(LaneMsg::AddMenu))
             .style(theme::flat(app.lane_menu, 6.0)),
-        container(text("Open a panel").size(12))
+        container(text("Open a panel or a DM beside").size(12))
             .padding([4, 8])
             .style(theme::card),
         tooltip::Position::Left,
@@ -309,6 +310,7 @@ pub fn with_add<'a>(
         return row.into();
     }
     let mut items = iced::widget::column![].spacing(2);
+    let no_lanes = menu.is_empty();
     for lane in menu {
         let mut r = iced::widget::row![icon(lane, 16.0, t.text_muted), text(label(lane)).size(13)]
             .spacing(8)
@@ -333,7 +335,39 @@ pub fn with_add<'a>(
                 .style(theme::flat(false, 6.0)),
         );
     }
-    let card = container(items).width(200).padding(4).style(theme::card);
+    if !dms.is_empty() {
+        items = items.push(
+            container(text("Direct messages").size(11).color(t.text_faint)).padding(
+                iced::Padding {
+                    top: if no_lanes { 4.0 } else { 10.0 },
+                    bottom: 2.0,
+                    left: 10.0,
+                    right: 10.0,
+                },
+            ),
+        );
+        for id in dms {
+            let Some(d) = chat.dm(&id) else { continue };
+            let unread = chat.dm_badge(d, app.now);
+            let mut r = iced::widget::row![
+                icon(Lane::Members, 16.0, t.text_muted),
+                text(d.title()).size(13).width(Length::Fill)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if unread > 0 {
+                r = r.push(text(unread.to_string()).size(12).color(t.text_muted));
+            }
+            items = items.push(
+                button(r)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .on_press(Msg::Lane(LaneMsg::AddDm(id.clone())))
+                    .style(theme::flat(false, 6.0)),
+            );
+        }
+    }
+    let card = container(items).width(220).padding(4).style(theme::card);
     // A click anywhere else closes the menu.
     let backdrop = mouse_area(space().width(Length::Fill).height(Length::Fill))
         .on_press(Msg::Lane(LaneMsg::AddClose));

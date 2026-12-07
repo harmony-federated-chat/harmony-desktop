@@ -66,6 +66,26 @@ impl App {
         Task::none()
     }
 
+    /// The DMs the lane row's "+" offers to open beside the main chat: the most recently active
+    /// first, not the main chat or an open extra, and not drafts (nothing to show yet).
+    pub(crate) fn beside_dms(&self) -> Vec<ChannelId> {
+        const MAX: usize = 6;
+        let Some(chat) = &self.chat else {
+            return Vec::new();
+        };
+        let mut dms: Vec<_> = chat
+            .dms
+            .iter()
+            .filter(|d| d.status != crate::backend::DmStatus::Draft)
+            .filter(|d| {
+                let nav = Nav::Dm(d.id.clone());
+                chat.nav != nav && self.extras.find(&nav).is_none()
+            })
+            .collect();
+        dms.sort_by_key(|d| std::cmp::Reverse(d.last_activity));
+        dms.into_iter().take(MAX).map(|d| d.id.clone()).collect()
+    }
+
     /// A plain click on a conversation an extra lane already shows: unfold that lane, no copy.
     pub(crate) fn jump_to_extra(&mut self, nav: &Nav) -> bool {
         let Some(id) = self.extras.find(nav) else {
@@ -533,6 +553,30 @@ mod tests {
             id,
             text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text.to_owned()))),
         )));
+    }
+
+    #[test]
+    fn the_plus_menu_offers_recent_dms_not_already_shown() {
+        let mut app = app();
+        {
+            let chat = app.chat.as_mut().unwrap();
+            let mut ds = vec![dm("a"), dm("b"), dm("c"), dm("d")];
+            for (d, t) in ds.iter_mut().zip([40, 10, 30, 20]) {
+                d.last_activity = t;
+            }
+            ds[3].status = DmStatus::Draft;
+            chat.set_dms(ds);
+        }
+        // Newest first; not the main chat (a); not a draft (d).
+        let ids =
+            |app: &App| -> Vec<String> { app.beside_dms().into_iter().map(|c| c.0).collect() };
+        assert_eq!(ids(&app), vec!["c", "b"]);
+        // Picking one opens it beside and closes the menu; it leaves the list.
+        app.lane_menu = true;
+        let _ = app.update(Msg::Lane(crate::app::LaneMsg::AddDm(ChannelId::new("c"))));
+        assert!(!app.lane_menu);
+        assert_eq!(extra_navs(&app), vec![nav("c")]);
+        assert_eq!(ids(&app), vec!["b"]);
     }
 
     #[test]

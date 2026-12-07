@@ -32,6 +32,8 @@ pub enum LaneMsg {
     AddClose,
     /// A pick in the menu: open that lane.
     Add(Lane),
+    /// Open this DM beside the main chat (from the "+" menu).
+    AddDm(crate::backend::ChannelId),
 }
 
 impl App {
@@ -78,6 +80,10 @@ impl App {
             LaneMsg::Close(l) => self.lanes.close(*l),
             LaneMsg::AddMenu => self.lane_menu = !self.lane_menu,
             LaneMsg::AddClose => self.lane_menu = false,
+            LaneMsg::AddDm(c) => {
+                self.lane_menu = false;
+                return self.open_beside(crate::state::Nav::Dm(c.clone()));
+            }
             LaneMsg::Add(l) => {
                 self.lane_menu = false;
                 return match l {
