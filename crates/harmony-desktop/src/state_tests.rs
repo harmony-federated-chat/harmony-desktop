@@ -1803,7 +1803,12 @@ fn an_around_page_without_the_message_means_it_is_gone() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     c.on_page(&"c1".into(), page(&[("8", T0)]), false);
-    let y = c.on_around(&"c1".into(), &"2".into(), around(&["5", "6"], true, true), T0);
+    let y = c.on_around(
+        &"c1".into(),
+        &"2".into(),
+        around(&["5", "6"], true, true),
+        T0,
+    );
     assert!(y.is_none());
     // The loaded window is left alone.
     let tl = c.timeline(&"c1".into()).unwrap();
@@ -1815,7 +1820,12 @@ fn an_around_page_without_the_message_means_it_is_gone() {
 fn the_latest_page_ends_the_around_window() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    c.on_around(&"c1".into(), &"2".into(), around(&["1", "2"], false, true), T0);
+    c.on_around(
+        &"c1".into(),
+        &"2".into(),
+        around(&["1", "2"], false, true),
+        T0,
+    );
     assert!(c.timeline(&"c1".into()).unwrap().has_newer);
     // Live messages are not appended after a gap.
     incoming(&mut c, "c1", "ada", "later", "m9");

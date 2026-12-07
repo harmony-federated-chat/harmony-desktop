@@ -25,6 +25,8 @@ pub enum JumpMsg {
     /// Back to the latest messages.
     Present,
     PresentLoaded(ChannelId, Res<MessagePage>),
+    /// The test hook `HARMONY_MOCK_OPEN=jump`: go to the message in the middle of the page.
+    Demo,
 }
 
 /// Messages loaded around a jump target.
@@ -32,10 +34,7 @@ const AROUND_SIZE: usize = 50;
 
 impl App {
     fn scroll_to(y: f32) -> Task<Msg> {
-        iced::widget::operation::snap_to(
-            TIMELINE,
-            scrollable::RelativeOffset { x: 0.0, y },
-        )
+        iced::widget::operation::snap_to(TIMELINE, scrollable::RelativeOffset { x: 0.0, y })
     }
 
     fn message_gone(&mut self) {
@@ -53,6 +52,16 @@ impl App {
             return Task::none();
         };
         match msg {
+            JumpMsg::Demo => {
+                let Some(tl) = chat.timeline(&channel) else {
+                    return Task::none();
+                };
+                let Some(m) = tl.messages.get(tl.messages.len() / 2) else {
+                    return Task::none();
+                };
+                let id = m.id.clone();
+                return self.update_jump(JumpMsg::To(id));
+            }
             JumpMsg::To(id) => match chat.jump_to(&channel, &id, self.now) {
                 crate::state::Jump::Scroll(y) => return Self::scroll_to(y),
                 crate::state::Jump::Load => {
@@ -60,7 +69,9 @@ impl App {
                         {
                             let (ch, id) = (channel.clone(), id.clone());
                             move |b| {
-                                Box::pin(async move { b.messages_around(ch, id, AROUND_SIZE).await })
+                                Box::pin(
+                                    async move { b.messages_around(ch, id, AROUND_SIZE).await },
+                                )
                             }
                         },
                         move |result| {

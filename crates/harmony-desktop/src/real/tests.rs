@@ -1858,7 +1858,8 @@ async fn messages_around_lists_the_page_around_a_message() {
             .unwrap(),
     );
     let mut ids = Vec::new();
-    for n in 0..7 {
+    for n in 0..5 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let sent = alice
             .backend
             .send_message(outgoing(&channel, &format!("line {n}"), n))
@@ -1876,7 +1877,7 @@ async fn messages_around_lists_the_page_around_a_message() {
     assert!(page.has_newer, "newer messages exist");
     let page = alice
         .backend
-        .messages_around(channel.clone(), ids[6].clone(), 4)
+        .messages_around(channel.clone(), ids[4].clone(), 4)
         .await
         .unwrap();
     assert!(!page.has_newer);

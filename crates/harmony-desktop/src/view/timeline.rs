@@ -131,8 +131,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .padding([4, 0]),
         );
     }
-    let timeline_col = timeline_col
-        .push(composer(app, chat, channel, accent));
+    let timeline_col = timeline_col.push(composer(app, chat, channel, accent));
     let mut body = row![
         stack![
             timeline_col,

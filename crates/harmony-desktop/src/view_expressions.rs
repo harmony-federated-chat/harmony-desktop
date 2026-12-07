@@ -416,18 +416,11 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
     .width(Length::Fill)
     .on_press(Msg::Locate(crate::app::JumpMsg::To(m.id.clone())))
     .style(theme::flat(false, 0.0));
-    container(
-        column![
-            head,
-            body,
-            foot
-        ]
-        .spacing(4),
-    )
-    .padding(10)
-    .width(Length::Fill)
-    .style(theme::card)
-    .into()
+    container(column![head, body, foot].spacing(4))
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card)
+        .into()
 }
 
 // ---- the Emoji & stickers tab ----
