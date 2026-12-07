@@ -244,8 +244,6 @@ fn main() -> iced::Result {
     .run()
 }
 
-/// The window class (the Wayland app id) that desktop entries match; other platforms have none.
-#[cfg(all(unix, not(target_os = "macos")))]
 /// The window's first size; `HARMONY_DESKTOP_WINDOW=<width>x<height>` is a test hook for screenshots.
 fn start_size() -> Size {
     let size = std::env::var("HARMONY_DESKTOP_WINDOW")
@@ -259,6 +257,8 @@ fn start_size() -> Size {
     size
 }
 
+/// The window class (the Wayland app id) that desktop entries match; other platforms have none.
+#[cfg(all(unix, not(target_os = "macos")))]
 fn platform_window_settings() -> window::settings::PlatformSpecific {
     window::settings::PlatformSpecific {
         application_id: "harmony-desktop".to_owned(),
