@@ -44,7 +44,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Attachment, AuditPage,
-    Backend, BackendError, BotCreated, BotInfo, CategoryId, Channel, ChannelId, Community,
+    Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event, Fut, Invite,
     InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage, OutgoingMessage,
     Presence, RailEntry, ReportAction, ReportItem, Result, RoleId, RolePatch, RoleSet, RuleSpec,
@@ -1984,6 +1984,49 @@ impl Backend for RealBackend {
                 slowmode: 0,
             })
         })
+    }
+
+    fn create_category(&self, community: CommunityId, name: String) -> Fut<'_, Category> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let new = NewChannel {
+                kind: "category".to_owned(),
+                name: name.trim().to_owned(),
+                ..NewChannel::default()
+            };
+            let made = sdk(live.client.create_channel(&community.0, &new).await)?;
+            Ok(Category {
+                id: CategoryId::new(&made.id),
+                name: made.name.unwrap_or_default(),
+                channels: Vec::new(),
+            })
+        })
+    }
+
+    fn rename_channel(&self, id: String, name: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let patch = serde_json::json!({ "name": name.trim() });
+            sdk(self.live()?.client.update_channel(&id, &patch).await).map(drop)
+        })
+    }
+
+    fn set_channel_layout(
+        &self,
+        community: CommunityId,
+        placements: Vec<crate::chanlayout::Placement>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let items: Vec<_> = placements
+                .into_iter()
+                .map(|p| (p.id, p.position, p.parent))
+                .collect();
+            let live = self.live()?;
+            sdk(live.client.reposition_channels(&community.0, &items).await).map(drop)
+        })
+    }
+
+    fn delete_channel(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move { sdk(self.live()?.client.delete_channel(&id).await) })
     }
 
     fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite> {

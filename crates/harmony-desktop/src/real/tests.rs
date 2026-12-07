@@ -1839,3 +1839,108 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
             .is_empty()
     );
 }
+
+/// Channel management through the backend trait: categories are made, channels moved between
+/// them and reordered, renamed and deleted; another member is told each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_and_categories_are_made_moved_renamed_and_deleted_through_the_backend() {
+    use crate::chanlayout::{Step, layout, move_category, move_channel_to};
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let names = |d: &CommunityDetail| -> Vec<(String, Vec<String>)> {
+        d.categories
+            .iter()
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    c.channels.iter().map(|x| x.name.clone()).collect(),
+                )
+            })
+            .collect()
+    };
+    let changed = |club: CommunityId| {
+        move |e: &Event| matches!(e, Event::CommunityChanged(c) if *c == club).then_some(())
+    };
+
+    // A category and a channel in it.
+    let voice = alice
+        .backend
+        .create_category(club.id.clone(), "Fun".into())
+        .await
+        .unwrap();
+    assert_eq!(voice.name, "Fun");
+    alice
+        .backend
+        .create_channel(
+            club.id.clone(),
+            Some(voice.id.clone()),
+            "memes".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+    bob.expect("category seen", changed(club.id.clone())).await;
+    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(names(&detail).last().unwrap(), &("Fun".into(), vec!["memes".into()]));
+
+    // Move "general" into "Fun" (after "memes"), then the new category to the top.
+    let g = general(&detail);
+    let moved = move_channel_to(&detail.categories, &g, &voice.id).unwrap();
+    let moved = move_category(&moved, &voice.id, Step::Up).unwrap();
+    alice
+        .backend
+        .set_channel_layout(club.id.clone(), layout(&moved))
+        .await
+        .unwrap();
+    bob.expect("layout seen", changed(club.id.clone())).await;
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    let fun = seen.categories.iter().find(|c| c.name == "Fun").unwrap();
+    assert_eq!(
+        fun.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["memes", "general"]
+    );
+
+    // Rename the channel and the category.
+    alice
+        .backend
+        .rename_channel(g.0.clone(), "lobby".into())
+        .await
+        .unwrap();
+    alice
+        .backend
+        .rename_channel(voice.id.0.clone(), "Games".into())
+        .await
+        .unwrap();
+    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    let games = detail.categories.iter().find(|c| c.id == voice.id).unwrap();
+    assert_eq!(games.name, "Games");
+    assert!(games.channels.iter().any(|c| c.name == "lobby"));
+
+    // Deleting a category frees its channels; deleting a channel removes it.
+    alice.backend.delete_channel(voice.id.0.clone()).await.unwrap();
+    let detail = alice.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(detail.categories.iter().all(|c| c.id != voice.id));
+    let loose = detail
+        .categories
+        .iter()
+        .find(|c| c.id.0 == crate::backend::NO_CATEGORY)
+        .expect("channels without a category");
+    assert_eq!(loose.channels.len(), 2);
+    alice.backend.delete_channel(g.0.clone()).await.unwrap();
+    bob.expect("delete seen", changed(club.id.clone())).await;
+    let seen = bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(seen.categories.iter().flat_map(|c| &c.channels).all(|c| c.id != g));
+}
