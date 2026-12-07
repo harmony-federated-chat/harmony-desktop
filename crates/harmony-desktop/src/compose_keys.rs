@@ -88,6 +88,16 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
             Some(f) => Some(Binding::Custom((keys.format)(f))),
             None => Binding::from_key_press(kp),
         },
+        // Ctrl+Backspace / Ctrl+Delete (Option on macOS) remove the word before / after the
+        // cursor; iced only deletes one character.
+        Key::Named(Named::Backspace) if kp.modifiers.jump() => Some(Binding::Sequence(vec![
+            Binding::Select(Motion::WordLeft),
+            Binding::Backspace,
+        ])),
+        Key::Named(Named::Delete) if kp.modifiers.jump() => Some(Binding::Sequence(vec![
+            Binding::Select(Motion::WordRight),
+            Binding::Delete,
+        ])),
         Key::Named(Named::Enter) if kp.modifiers.shift() => Some(Binding::Enter),
         Key::Named(Named::Enter) => Some(Binding::Custom(keys.submit.clone())),
         Key::Named(Named::Escape) => Some(Binding::Custom(keys.cancel.clone())),
@@ -152,6 +162,61 @@ pub fn complete_mention(content: &mut Content, pop: &MentionPopup, i: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the editing part of a binding on `content`, as the text editor does.
+    fn run(content: &mut Content, b: Binding<Msg>) {
+        match b {
+            Binding::Sequence(all) => all.into_iter().for_each(|b| run(content, b)),
+            Binding::Select(m) => content.perform(Action::Select(m)),
+            Binding::Backspace => content.perform(Action::Edit(Edit::Backspace)),
+            Binding::Delete => content.perform(Action::Edit(Edit::Delete)),
+            other => panic!("unexpected binding {other:?}"),
+        }
+    }
+
+    fn word_key(named: iced::keyboard::key::Named) -> KeyPress {
+        use iced::keyboard::{Key, Modifiers, key::NativeCode, key::Physical};
+        KeyPress {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            // The "jump" modifier: Ctrl, or Option on macOS.
+            modifiers: if cfg!(target_os = "macos") {
+                Modifiers::ALT
+            } else {
+                Modifiers::CTRL
+            },
+            text: None,
+            status: iced::widget::text_editor::Status::Focused { is_hovered: false },
+        }
+    }
+
+    fn keys() -> Keys {
+        Keys {
+            submit: Msg::Submit,
+            pick: Msg::MentionPick,
+            format: |_| Msg::Submit,
+            cancel: Msg::Escape,
+        }
+    }
+
+    #[test]
+    fn ctrl_backspace_and_ctrl_delete_remove_a_whole_word() {
+        use iced::keyboard::key::Named;
+        let mut c = Content::with_text("hello big world");
+        c.perform(Action::Move(Motion::DocumentEnd));
+        run(
+            &mut c,
+            binding(word_key(Named::Backspace), None, &keys()).unwrap(),
+        );
+        assert_eq!(c.text().trim_end(), "hello big");
+        c.perform(Action::Move(Motion::DocumentStart));
+        run(
+            &mut c,
+            binding(word_key(Named::Delete), None, &keys()).unwrap(),
+        );
+        assert_eq!(c.text().trim_end(), " big");
+    }
 
     fn select(content: &mut Content, from_start: usize, len: usize) {
         content.perform(Action::Move(Motion::DocumentStart));
