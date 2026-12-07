@@ -511,7 +511,7 @@ pub(super) fn message<'a>(
     let mut layered = stack![base];
     if hovered && m.delivery != Delivery::Sending {
         layered = layered.push(
-            container(toolbar(chat, m))
+            container(toolbar(app, chat, m))
                 .width(Length::Fill)
                 .align_x(Alignment::End)
                 .padding(Padding {
@@ -527,13 +527,17 @@ pub(super) fn message<'a>(
         .into()
 }
 
-pub(super) fn toolbar<'a>(chat: &Chat, m: &Message) -> El<'a> {
+pub(super) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message) -> El<'a> {
     let mut r = Row::new().spacing(2);
-    for e in ["👍", "❤️", "😂", "🎉", "😮", "😢"] {
+    // The user's three favourites (custom emoji only where they can be used).
+    let quick = app.emoji_usage.quick(app.now, |e| {
+        crate::expressions::parse_token(e).is_none_or(|(_, id)| chat.custom_emoji(id).is_some())
+    });
+    for e in quick {
         r = r.push(
-            button(text(e).size(13).font(EMOJI))
+            button(crate::view_expressions::reaction_face(app, chat, &e, 16.0))
                 .padding([3, 6])
-                .on_press(Msg::React(m.id.clone(), e.to_owned()))
+                .on_press(Msg::React(m.id.clone(), e))
                 .style(theme::flat(false, 6.0)),
         );
     }

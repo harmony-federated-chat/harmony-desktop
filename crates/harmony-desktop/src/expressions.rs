@@ -388,6 +388,7 @@ impl App {
                 };
                 match p.target {
                     PickTarget::Composer => {
+                        self.note_emoji(&text);
                         // A token gets a space after it so that typing goes on.
                         let text = if parse_token(&text).is_some() {
                             format!("{text} ")
@@ -727,7 +728,15 @@ impl App {
     /// `expressions` (the tab of the moderation screen).
     pub(crate) fn open_expression_demo(&mut self, name: &str) -> Option<Task<Msg>> {
         let target = match name {
-            "emoji" | "stickers" => PickTarget::Composer,
+            "emoji" | "stickers" => {
+                // Some favourites, for the "Frequently used" row.
+                for (e, n) in [("🦀", 3), ("🔥", 2), ("🎉", 1)] {
+                    for _ in 0..n {
+                        self.emoji_usage.record(e, self.now);
+                    }
+                }
+                PickTarget::Composer
+            }
             "react" => {
                 let ch = self.chat.as_ref()?.current_channel()?.clone();
                 let id = self

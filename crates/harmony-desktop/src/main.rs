@@ -28,6 +28,7 @@ mod backend;
 mod chanlayout;
 mod compose_keys;
 mod emoji_data;
+mod emoji_usage;
 mod expressions;
 mod files;
 mod fonts;

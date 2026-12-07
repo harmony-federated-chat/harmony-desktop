@@ -74,6 +74,32 @@ pub fn save_to(dir: &Path, a: Appearance) -> std::io::Result<()> {
     std::fs::rename(tmp, dir.join(FILE))
 }
 
+const EMOJI_FILE: &str = "emoji_usage.json";
+
+/// The emoji this profile used (see `emoji_usage`), or none.
+pub fn load_emoji_usage() -> crate::emoji_usage::EmojiUsage {
+    DIR.get()
+        .and_then(|d| std::fs::read(d.join(EMOJI_FILE)).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the emoji use; failures are logged, never shown.
+pub fn save_emoji_usage(u: &crate::emoji_usage::EmojiUsage) {
+    let Some(d) = DIR.get() else { return };
+    let result = serde_json::to_vec(u)
+        .map_err(std::io::Error::other)
+        .and_then(|json| {
+            std::fs::create_dir_all(d)?;
+            let tmp = d.join(format!("{EMOJI_FILE}.tmp"));
+            std::fs::write(&tmp, json)?;
+            std::fs::rename(tmp, d.join(EMOJI_FILE))
+        });
+    if let Err(e) = result {
+        eprintln!("harmony-desktop: could not save the emoji use: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
