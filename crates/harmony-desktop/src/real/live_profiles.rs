@@ -296,6 +296,16 @@ impl Live {
     /// (`only` is `None`, the periodic run), or all of `only` after its profile changed. A
     /// persona that does not exist any more is dropped from the places that still show it.
     pub(in crate::real) async fn reissue_personas(&self, only: Option<&str>) {
+        self.reissue_or_drop_personas(only, false).await;
+    }
+
+    /// Takes the persona `pid` out of every community and DM that shows it: they show the
+    /// account again. Used before the persona is deleted.
+    pub(in crate::real) async fn drop_persona_everywhere(&self, pid: &str) {
+        self.reissue_or_drop_personas(Some(pid), true).await;
+    }
+
+    async fn reissue_or_drop_personas(&self, only: Option<&str>, drop: bool) {
         let now = secs();
         let me = self.saved.fid.clone();
         let personas = match super::super::RealBackend::personas_client(self) {
@@ -331,7 +341,8 @@ impl Live {
                 Place::Community(&id)
             };
             let pid = cert.statement().pid().to_string();
-            let persona = personas.iter().find(|p| p.pid == pid);
+            // Dropping: as if the persona were already gone, so the place is cleared.
+            let persona = personas.iter().find(|p| p.pid == pid && !drop);
             let result = match persona.and_then(|p| p.profile().ok()) {
                 Some(profile) => match self.sign_persona(cert.statement().pid(), profile, &place) {
                     Ok(fresh) => match place {

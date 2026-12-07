@@ -1336,8 +1336,8 @@ impl Backend for RealBackend {
 
     fn delete_persona(&self, pid: String) -> Fut<'_, ()> {
         Box::pin(async move {
-            // Places that show it go back to the root identity first.
-            self.live()?.reissue_personas(Some(&pid)).await;
+            // Places that show it go back to the root identity first (cleared, not renewed).
+            self.live()?.drop_persona_everywhere(&pid).await;
             Self::personas_client(&*self.live()?)?
                 .delete(&pid)
                 .await

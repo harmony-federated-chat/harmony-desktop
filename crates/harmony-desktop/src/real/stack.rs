@@ -446,3 +446,38 @@ async fn zz_personal_invite_link_opens_a_dm_on_the_real_stack() {
     alice.revoke_dm_invite(invite.code).await.unwrap();
     assert!(signed_out.preview_invite(invite.link, None).await.is_err());
 }
+
+/// Deleting a persona that a community shows takes it out of there: the community shows the
+/// account again (it used to be renewed instead, just before the delete).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a running stack: scripts/desktop-smoke.sh"]
+async fn deleting_a_persona_in_use_shows_the_account_again() {
+    let server = var("HARMONY_STACK_SERVER");
+    let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
+    let (alice, _) = desktop(&root, "alice", &server).await;
+    alice
+        .create_persona("masked".into(), "Masked Alice".into())
+        .await
+        .unwrap();
+    let club = alice.create_community("Masks".into()).await.unwrap();
+    alice
+        .set_community_persona(club.id.clone(), Some("masked".into()))
+        .await
+        .unwrap();
+    let detail = alice.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(detail.my_persona.as_deref(), Some("masked"));
+    alice.delete_persona("masked".into()).await.unwrap();
+    let detail = alice.community_detail(club.id.clone()).await.unwrap();
+    assert_eq!(
+        detail.my_persona, None,
+        "the deleted persona is still shown"
+    );
+    assert!(
+        alice
+            .personas()
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| p.pid != "masked")
+    );
+}

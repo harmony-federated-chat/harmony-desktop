@@ -170,18 +170,20 @@ impl App {
                 {
                     return self.run_persona(purpose, None);
                 }
-                if personas.is_empty() {
+                let selected = self.chat.as_ref().and_then(|c| match &purpose {
+                    PersonaFor::Community(g) => c.detail(g).and_then(|d| d.my_persona.clone()),
+                    PersonaFor::Dm(d) => c.dm(d).and_then(|d| d.my_persona.clone()),
+                    _ => None,
+                });
+                // Nothing to choose, unless a persona is still shown here (one deleted since):
+                // then "Your account" must stay reachable.
+                if personas.is_empty() && selected.is_none() {
                     self.toast_as(
                         crate::theme::ToastKind::Info,
                         "You have no personas yet. Make one in Settings, Security.".to_owned(),
                     );
                     return Task::none();
                 }
-                let selected = self.chat.as_ref().and_then(|c| match &purpose {
-                    PersonaFor::Community(g) => c.detail(g).and_then(|d| d.my_persona.clone()),
-                    PersonaFor::Dm(d) => c.dm(d).and_then(|d| d.my_persona.clone()),
-                    _ => None,
-                });
                 self.dialog = Some(Dialog::ChoosePersona {
                     purpose,
                     personas,
@@ -277,6 +279,38 @@ mod persona_tests {
         ));
         assert!(app.dialog.is_none());
         assert!(app.toast.is_some());
+    }
+
+    #[test]
+    fn a_persona_still_shown_after_it_was_deleted_can_be_switched_off() {
+        // The DM still shows a persona that no longer exists (deleted elsewhere, or the clean-up
+        // failed): the choice opens anyway, so "Your account" can be picked.
+        let mut app = app();
+        app.chat
+            .as_mut()
+            .unwrap()
+            .add_dm(crate::backend::DmChannel {
+                id: ChannelId::new("d1"),
+                participants: vec![],
+                name: None,
+                unread: 0,
+                last_activity: 0,
+                status: crate::backend::DmStatus::Open,
+                my_persona: Some("gone".into()),
+            });
+        let _ = app.update(Msg::PersonasFor(
+            PersonaFor::Dm(ChannelId::new("d1")),
+            Ok(vec![]),
+        ));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!("no choice shown");
+        };
+        assert_eq!(selected.as_deref(), Some("gone"));
+        let _ = app.update(Msg::PickPersona(None));
+        let Some(Dialog::ChoosePersona { selected, .. }) = &app.dialog else {
+            panic!();
+        };
+        assert_eq!(*selected, None);
     }
 
     #[test]
