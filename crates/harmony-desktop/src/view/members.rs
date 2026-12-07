@@ -13,8 +13,8 @@ use crate::theme::{self};
 
 use super::*;
 
-pub(super) fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
-    let mut col = Column::new().spacing(2).padding([12, 10]);
+pub(crate) fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> El<'a> {
+    let mut col = Column::new().spacing(2);
     for group in chat.member_groups(g) {
         col = col.push(
             container(
@@ -38,11 +38,7 @@ pub(super) fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> E
             col = col.push(member_row(app, chat, g, u));
         }
     }
-    container(scrollable(col).height(Length::Fill))
-        .width(232)
-        .height(Length::Fill)
-        .style(theme::bg(theme::t().bg_sidebar))
-        .into()
+    scrollable(col).height(Length::Fill).into()
 }
 
 pub(super) fn member_row<'a>(app: &'a App, chat: &'a Chat, g: &CommunityId, u: &UserId) -> El<'a> {

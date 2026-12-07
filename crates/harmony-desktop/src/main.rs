@@ -35,6 +35,7 @@ mod files;
 mod fonts;
 mod images;
 mod integrations;
+mod lanes;
 mod mdview;
 mod mock;
 mod mock_admin;
@@ -66,6 +67,7 @@ mod view_automation;
 mod view_chanperms;
 mod view_expressions;
 mod view_integrations;
+mod view_lanes;
 mod view_moderation;
 mod view_notif;
 mod view_profile;
@@ -227,7 +229,7 @@ fn main() -> iced::Result {
     .theme(App::theme)
     .subscription(App::subscription)
     .window(window::Settings {
-        size: Size::new(1280.0, 800.0),
+        size: start_size(),
         min_size: Some(Size::new(760.0, 480.0)),
         icon: window::icon::from_rgba(
             include_bytes!("../assets/icons/app-icon-64.rgba").to_vec(),
@@ -244,6 +246,19 @@ fn main() -> iced::Result {
 
 /// The window class (the Wayland app id) that desktop entries match; other platforms have none.
 #[cfg(all(unix, not(target_os = "macos")))]
+/// The window's first size; `HARMONY_DESKTOP_WINDOW=<width>x<height>` is a test hook for screenshots.
+fn start_size() -> Size {
+    let size = std::env::var("HARMONY_DESKTOP_WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1280.0, 800.0));
+    pointer::resized(size);
+    size
+}
+
 fn platform_window_settings() -> window::settings::PlatformSpecific {
     window::settings::PlatformSpecific {
         application_id: "harmony-desktop".to_owned(),

@@ -14,6 +14,7 @@ use iced::{Alignment, Length, Padding};
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{ChannelId, Message, ThreadInfo};
 use crate::fonts::EMOJI;
+use crate::lanes::Lane;
 use crate::state::{Chat, format_ago};
 use crate::theme;
 use crate::threads::ThreadMsg as T;
@@ -57,7 +58,7 @@ fn dot<'a>() -> El<'a> {
 
 /// The "Threads" button of the channel header, with a dot when a thread has news.
 pub fn header_button<'a>(app: &App, chat: &Chat, channel: &ChannelId) -> El<'a> {
-    let open = app.thread_ui.list_open || chat.threads.open.is_some();
+    let open = app.lanes.is_open(crate::lanes::Lane::Threads);
     let mut r = row![
         text("\u{1F9F5}").font(EMOJI).size(12),
         text("Threads").size(12)
@@ -116,23 +117,6 @@ pub fn start_button<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
             .style(theme::flat(false, 6.0))
             .into()
     })
-}
-
-fn panel_frame<'a>(content: El<'a>) -> El<'a> {
-    container(content)
-        .padding(12)
-        .width(340)
-        .height(Length::Fill)
-        .style(theme::bg(theme::t().bg_sidebar))
-        .into()
-}
-
-fn close_button<'a>(m: T) -> El<'a> {
-    button(text("x").size(12))
-        .padding([3, 8])
-        .on_press(msg(m))
-        .style(theme::flat(false, 6.0))
-        .into()
 }
 
 /// The panel beside the conversation: the open thread, or the list of the channel's threads.
@@ -194,28 +178,22 @@ fn list_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a
     if let Some(more) = load_more(chat, channel) {
         list = list.push(more);
     }
-    let head = row![
-        text("Threads").size(16).font(SERIF),
-        space::horizontal(),
-        button(
-            text(if app.thread_ui.show_archived {
-                "Hide archived"
-            } else {
-                "Show archived"
-            })
-            .size(11)
-        )
-        .padding([3, 8])
-        .on_press(msg(T::ToggleArchived))
-        .style(theme::flat(app.thread_ui.show_archived, 6.0)),
-        close_button(T::ToggleList),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    panel_frame(
-        column![head, scrollable(list).height(Length::Fill)]
-            .spacing(10)
-            .into(),
+    let archived = button(
+        text(if app.thread_ui.show_archived {
+            "Hide archived"
+        } else {
+            "Show archived"
+        })
+        .size(11),
+    )
+    .padding([3, 8])
+    .on_press(msg(T::ToggleArchived))
+    .style(theme::flat(app.thread_ui.show_archived, 6.0));
+    crate::view_lanes::frame(
+        Lane::Threads,
+        crate::view_lanes::title("Threads"),
+        Some(archived.into()),
+        scrollable(list).height(Length::Fill).into(),
     )
 }
 
@@ -268,7 +246,27 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         tools = tools.push(small("Delete", T::Delete, true));
     }
     let accent = theme::accent(app.accent);
-    let head: El<'a> = if let Some(typed) = &app.thread_ui.rename {
+    let forum = chat.kind_of(&open.channel) == crate::backend::ChannelKind::Forum;
+    // The breadcrumb: the parent channel (a link back to it), then the thread.
+    let (glyph, name) = chat
+        .channel(&open.channel)
+        .map_or(("#", String::new()), |c| (c.kind.glyph(), c.name.clone()));
+    let crumbs: El<'a> = row![
+        button(
+            text(format!("{glyph} {name}"))
+                .size(13)
+                .color(theme::t().text_muted)
+        )
+        .padding([2, 4])
+        .on_press(Msg::Lane(crate::app::LaneMsg::Crumb))
+        .style(theme::flat(false, 4.0)),
+        text("\u{203A}").size(13).color(theme::t().text_muted),
+        text(title).size(14).font(BOLD),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into();
+    let rename: Option<El<'a>> = app.thread_ui.rename.as_ref().map(|typed| {
         row![
             text_input("Thread name", typed)
                 .on_input(|s| msg(T::RenameDraft(s)))
@@ -287,15 +285,15 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .spacing(6)
         .align_y(Alignment::Center)
         .into()
-    } else {
-        row![
-            text(title).size(16).font(SERIF).width(Length::Fill),
-            close_button(T::Close)
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
-    };
+    });
+    // A forum's posts are listed in the main area, whose Back is the breadcrumb.
+    let back: Option<El<'a>> = (!forum).then(|| {
+        button(text("\u{2039} All threads").size(12))
+            .padding([2, 6])
+            .on_press(msg(T::ShowList))
+            .style(theme::flat(false, 6.0))
+            .into()
+    });
 
     let mut msgs = Column::new().spacing(10).padding(Padding {
         right: 8.0,
@@ -467,16 +465,19 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         None => space::vertical().height(0).into(),
     };
     mouse_area(stack![
-        panel_frame(
-            column![
-                head,
-                tools,
-                scrollable(msgs).anchor_bottom().height(Length::Fill),
-                composer
-            ]
-            .spacing(10)
-            .into(),
-        ),
+        crate::view_lanes::frame(Lane::Threads, crumbs, None, {
+            let mut col = Column::new().spacing(10);
+            if let Some(b) = back {
+                col = col.push(b);
+            }
+            if let Some(r) = rename {
+                col = col.push(r);
+            }
+            col.push(tools)
+                .push(scrollable(msgs).anchor_bottom().height(Length::Fill))
+                .push(composer)
+                .into()
+        },),
         suggestions
     ])
     .on_enter(msg(T::Hover(true)))

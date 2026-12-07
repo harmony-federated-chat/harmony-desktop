@@ -126,6 +126,32 @@ pub fn save_recent_channels(r: &crate::recent::Recent) {
     }
 }
 
+const LANES_FILE: &str = "lanes.json";
+
+/// The lanes this profile left open in each channel (see `lanes`), or none.
+pub fn load_lanes() -> crate::lanes::Memory {
+    DIR.get()
+        .and_then(|d| std::fs::read(d.join(LANES_FILE)).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the lanes; failures are logged, never shown.
+pub fn save_lanes(m: &crate::lanes::Memory) {
+    let Some(d) = DIR.get() else { return };
+    let result = serde_json::to_vec(m)
+        .map_err(std::io::Error::other)
+        .and_then(|json| {
+            std::fs::create_dir_all(d)?;
+            let tmp = d.join(format!("{LANES_FILE}.tmp"));
+            std::fs::write(&tmp, json)?;
+            std::fs::rename(tmp, d.join(LANES_FILE))
+        });
+    if let Err(e) = result {
+        eprintln!("harmony-desktop: could not save the lanes: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

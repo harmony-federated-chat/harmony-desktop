@@ -259,7 +259,6 @@ pub enum ExprMsg {
     PickSticker(String),
     // pins
     TogglePins,
-    ClosePins,
     SetPin(MessageId, bool),
     PinsLoaded(ChannelId, Res<Vec<Pin>>),
     PinDone(ChannelId, Res<()>),
@@ -333,7 +332,7 @@ impl App {
                         .map(|s| (scope.clone(), s.id.clone())),
                 );
             }
-            if self.pins_open {
+            if self.lanes.is_open(crate::lanes::Lane::Pins) {
                 out.extend(
                     chat.pins(c)
                         .iter()
@@ -420,9 +419,9 @@ impl App {
             }
             E::PickSticker(id) => return self.send_sticker(&id),
             E::TogglePins => {
-                self.pins_open = !self.pins_open;
+                self.toggle_lane(crate::lanes::Lane::Pins);
                 self.emoji_picker = None;
-                if self.pins_open
+                if self.lanes.is_open(crate::lanes::Lane::Pins)
                     && let Some(c) = self
                         .chat
                         .as_ref()
@@ -431,7 +430,6 @@ impl App {
                     return self.run_effects(vec![Effect::LoadPins(c)]);
                 }
             }
-            E::ClosePins => self.pins_open = false,
             E::SetPin(id, pinned) => {
                 let Some(chat) = &self.chat else {
                     return Task::none();
@@ -774,7 +772,7 @@ impl App {
                 ));
             }
             "pins" => {
-                self.pins_open = true;
+                self.lanes.open(crate::lanes::Lane::Pins);
                 let ch = self.chat.as_ref()?.current_channel()?.clone();
                 return Some(self.run_effects(vec![Effect::LoadPins(ch)]));
             }

@@ -36,6 +36,8 @@ mod chanperms;
 mod composer;
 mod dialogs;
 mod dms;
+mod lanes;
+pub(crate) use lanes::LaneMsg;
 mod login;
 mod navigation;
 mod notif;
@@ -120,6 +122,8 @@ pub enum Msg {
     SelectDm(ChannelId),
     ToggleCategory(crate::backend::CategoryId),
     ToggleMembers,
+    /// A lane header: collapse, expand, close, or the breadcrumb.
+    Lane(LaneMsg),
     // channel management: menus, moving, categories
     /// Opens or closes the menu of a channel or category in the sidebar.
     ChannelMenu(crate::chanlayout::MenuTarget),
@@ -623,8 +627,11 @@ pub struct App {
     pub emoji_picker: Option<crate::expressions::Picker>,
     /// The emoji this user picks most, for the quick reactions and the picker.
     pub emoji_usage: crate::emoji_usage::EmojiUsage,
-    /// Whether the panel of pinned messages is open.
-    pub pins_open: bool,
+    /// The lanes beside the chat (thread, pins, members), for the channel in `lanes_at`.
+    pub lanes: crate::lanes::Lanes,
+    pub lanes_at: Option<ChannelId>,
+    /// What was open in every channel, saved in `lanes.json`.
+    pub lane_memory: crate::lanes::Memory,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -634,7 +641,6 @@ pub struct App {
     /// in the open community once, with the role checklist.
     pub(crate) demo_member_roles: Option<UserId>,
     pub approval: crate::approval::ApprovalUi,
-    pub show_members: bool,
     pub accent: usize,
     pub theme_mode: crate::theme::ThemeMode,
     pub toast: Option<(String, Millis, crate::theme::ToastKind)>,
@@ -714,7 +720,9 @@ impl App {
             moderation: None,
             emoji_picker: None,
             emoji_usage: crate::prefs::load_emoji_usage(),
-            pins_open: false,
+            lanes: crate::lanes::Lanes::default(),
+            lanes_at: None,
+            lane_memory: crate::prefs::load_lanes(),
             thread_ui: crate::threads::ThreadUi::default(),
             demo_moderation: std::env::var("HARMONY_DESKTOP_OPEN_MODERATION")
                 .ok()
@@ -731,7 +739,6 @@ impl App {
                 .ok()
                 .map(UserId::new),
             approval: crate::approval::ApprovalUi::default(),
-            show_members: true,
             accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
             // A test hook (`HARMONY_DESKTOP_THEME`) wins over the saved choice.
             theme_mode,
@@ -828,6 +835,7 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let task = self.update_msg(msg);
+        self.sync_lanes();
         Task::batch([task, self.fetch_images()])
     }
 
@@ -981,6 +989,7 @@ impl App {
             Msg::Locate(m) => self.update_jump(m),
             Msg::UserMenu(m) => self.update_user_menu(m),
             Msg::Thread(m) => self.update_thread(m),
+            Msg::Lane(m) => self.update_lanes(&m),
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)
