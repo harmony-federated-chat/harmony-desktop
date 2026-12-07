@@ -69,11 +69,11 @@ test-db-only:
 
 # The desktop client against the compose stack, two users chatting through the real backend.
 desktop-smoke:
-	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" scripts/desktop-smoke.sh
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-smoke.sh
 
 # The desktop client across the two federated stacks: a foreign invite link, chat both ways.
 desktop-fed-smoke:
-	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" scripts/desktop-fed-smoke.sh
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-fed-smoke.sh
 
 # Release build of the desktop client into dist/ (gitignored). It links dynamically against
 # the container's older glibc, so it runs on a current Fedora host.

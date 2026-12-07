@@ -21,6 +21,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT=$PWD
+# The harmony repository (server stack, scripts/fed.sh): a sibling checkout unless CORE_DIR says
+# otherwise; its web client comes from the harmony-web checkout next to it (WEB_DIR).
+CORE_DIR=$(cd "${CORE_DIR:-../harmony}" && pwd)
+export WEB_DIR=${WEB_DIR:-$CORE_DIR/../harmony-web}
 PODMAN=${PODMAN:-$(command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)}
 IMAGE=${IMAGE:-localhost/harmony-dev}
 TARGET_VOL=${CARGO_TARGET_VOL:-harmony-cargo-target}
@@ -35,7 +39,7 @@ export FED_DIR=$workdir/fed
 export FED_PROJECT=${FED_SMOKE_PROJECT:-harmony-desktop-fed-smoke}
 export FED_HTTPS_PORT=$PORT POCKET_ID_A_PORT=$PA POCKET_ID_B_PORT=$PB FED_CACHE_TTL_SECS=3600
 export PODMAN
-fed() { scripts/fed.sh "$@"; }
+fed() { "$CORE_DIR/scripts/fed.sh" "$@"; }
 
 cleanup() {
     status=$?
@@ -112,7 +116,8 @@ mkdir -p "$workdir/data"
 chmod 777 "$workdir/data"
 in_dev() {
     $PODMAN run --rm --network "${FED_PROJECT}_default" --security-opt label=disable \
-        -v "$ROOT":/src -v harmony-cargo-registry:/usr/local/cargo/registry \
+        -v "$ROOT":/src -v "$CORE_DIR":/harmony:ro -v "$PWD/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro \
+        -v harmony-cargo-registry:/usr/local/cargo/registry \
         -v "$TARGET_VOL":/cache/target -v "$workdir/data":/data -v "$FED_DIR":/fed:ro \
         -e CARGO_TARGET_DIR=/cache/target -e XDG_DATA_HOME=/data -e HARMONY_EXTRA_CA_FILE=/fed/ca.pem \
         -w /src "$@"

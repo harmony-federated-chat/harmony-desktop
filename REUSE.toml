@@ -4,6 +4,7 @@ version = 1
 path = [
     "Cargo.lock",
     "README.md",
+    "CHANGELOG.md",
     "scripts/**",
     "crates/harmony-desktop/assets/design/tokens.json",
     ".github/**",

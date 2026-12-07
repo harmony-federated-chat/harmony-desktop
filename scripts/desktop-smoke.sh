@@ -6,11 +6,16 @@
 # ports, signs two users in the way a script can (Pocket ID one-time access token instead of a
 # passkey, then the app's own `--enrol`), and lets them chat through the app's real backend.
 #
+# CORE_DIR (default ../harmony) and WEB_DIR (default ../harmony-web) name the sibling checkouts.
 # SMOKE_KEEP=1 leaves the stack and the two profiles (in $DESKTOP_SMOKE_DIR) for a look.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# The harmony repository (server stack, scripts/fed.sh): a sibling checkout unless CORE_DIR says
+# otherwise; its web client comes from the harmony-web checkout next to it (WEB_DIR).
+CORE_DIR=$(cd "${CORE_DIR:-../harmony}" && pwd)
+export WEB_DIR=${WEB_DIR:-$CORE_DIR/../harmony-web}
 PODMAN=${PODMAN:-podman}
 COMPOSE=${COMPOSE:-$PODMAN compose}
 HARMONY_PORT=${SMOKE_HARMONY_PORT:-20000}
@@ -37,7 +42,7 @@ services:
   harmony:
     image: localhost/harmony-server:desktop-smoke
 EOT
-compose() { $COMPOSE -p "$PROJECT" -f compose.yaml -f "$work/override.yaml" --env-file "$envfile" "$@"; }
+compose() { $COMPOSE -p "$PROJECT" -f "$CORE_DIR/compose.yaml" -f "$work/override.yaml" --env-file "$envfile" "$@"; }
 
 cleanup() {
     status=$?
@@ -60,7 +65,10 @@ pid_post() { curl -fsS --max-time 10 -X "$1" -H "Content-Type: application/json"
 pid_api() { curl -fsS --max-time 5 -H "X-API-KEY: $api_key" "http://localhost:$POCKET_ID_PORT/api/$1"; }
 
 compose down -v --remove-orphans >/dev/null 2>&1 || true
-compose up -d --build
+# podman-compose cannot pass the web client as a build context, so the image is built here.
+$PODMAN build --format docker --build-context websrc="$WEB_DIR" \
+    -t localhost/harmony-server:desktop-smoke -f "$CORE_DIR/Containerfile" "$CORE_DIR"
+compose up -d
 deadline=$((SECONDS + TIMEOUT))
 until [ "$(fetch "$base/readyz" 2>/dev/null || true)" = ready ]; do
     [ "$SECONDS" -ge "$deadline" ] && { echo "harmony did not become ready" >&2; exit 1; }; sleep 2
@@ -109,7 +117,8 @@ login_user() { # username
 mkdir -p "$work/data"
 in_dev() { # extra podman args are in $EXTRA; command is the remaining arguments
     $PODMAN run --rm --network host --security-opt label=disable \
-        -v "$PWD":/src -v harmony-cargo-registry:/usr/local/cargo/registry \
+        -v "$PWD":/src -v "$CORE_DIR":/harmony:ro -v "$PWD/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro \
+        -v harmony-cargo-registry:/usr/local/cargo/registry \
         -v "$TARGET_VOL":/cache/target -v "$work/data":/data -e CARGO_TARGET_DIR=/cache/target \
         -e XDG_DATA_HOME=/data "$@"
 }

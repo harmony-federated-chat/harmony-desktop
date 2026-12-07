@@ -33,9 +33,9 @@ The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in th
 
 `make test-db-only T="-p harmony-desktop real::tests::roles"` runs the backend tests against a throwaway PostgreSQL.
 
-`make desktop-smoke` and `make desktop-fed-smoke` (`scripts/`) are end-to-end runs against the core compose
-stack. They still come from the monorepo and assume that stack's files in the same tree; adapting them to the
-sibling `../harmony` checkout is open work.
+`make desktop-smoke` and `make desktop-fed-smoke` (`scripts/`) are end-to-end runs: they bring up the compose stack
+(or the two federated stacks of `scripts/fed.sh`) from the sibling harmony checkout (`CORE_DIR`, default `../harmony`),
+build its server image with the web client from `WEB_DIR` (default `../harmony-web`), and let the app chat through it.
 
 ## Design assets
 
