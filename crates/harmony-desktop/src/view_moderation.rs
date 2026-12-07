@@ -73,6 +73,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ModTab::Expressions,
         perms.manage_expressions,
     ))
+    .extend(tab("Webhooks", ModTab::Webhooks, perms.manage_webhooks))
     .spacing(4)
     .width(200)
     .height(Length::Fill);
@@ -83,6 +84,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ModTab::Channels => channels(chat, m),
         ModTab::Roles => crate::view_roles::tab(app, m),
         ModTab::Expressions => crate::view_expressions::tab(app, chat, m),
+        ModTab::Webhooks => crate::view_integrations::tab(app, chat, m),
     };
     let mut content = Column::new().spacing(14);
     if let Some(n) = &m.notice {

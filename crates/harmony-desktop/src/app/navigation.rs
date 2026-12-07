@@ -210,6 +210,15 @@ impl App {
                         crate::theme::ToastKind::Warning,
                         "Slow mode: you can send again in 12 s.",
                     ),
+                    Ok("commands") => {
+                        self.composer = text_editor::Content::with_text("/");
+                        self.composer
+                            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                        self.refresh_mention();
+                    }
+                    Ok("webhooks") => {
+                        self.demo_moderation = Some(crate::moderation::ModTab::Webhooks);
+                    }
                     Ok("mention") => {
                         self.composer = text_editor::Content::with_text("@");
                         self.composer

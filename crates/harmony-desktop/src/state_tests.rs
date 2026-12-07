@@ -2462,3 +2462,20 @@ fn a_webhook_has_a_name_but_no_profile() {
     m.author = uid("ada");
     assert_eq!(c.author_name(&m), "ada");
 }
+
+#[test]
+fn webhook_pictures_are_wanted_by_their_address() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let mut m = msg("m1", "webhook:w1", T0);
+    m.webhook = Some(WebhookSource {
+        id: "w1".into(),
+        name: "CI".into(),
+        avatar_url: Some("https://ci.example/logo.png".into()),
+    });
+    c.on_event(Event::MessageNew(m), T0);
+    assert!(
+        c.wanted_images()
+            .contains(&(None, "https://ci.example/logo.png".to_owned()))
+    );
+}

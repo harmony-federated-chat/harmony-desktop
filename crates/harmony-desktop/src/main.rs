@@ -64,6 +64,7 @@ mod view_approval;
 mod view_automation;
 mod view_chanperms;
 mod view_expressions;
+mod view_integrations;
 mod view_moderation;
 mod view_profile;
 mod view_receipts;

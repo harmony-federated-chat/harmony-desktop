@@ -526,6 +526,8 @@ pub const REPORT_REASONS: [(&str, &str); 5] = [
 pub struct MentionPopup {
     pub query: String,
     pub candidates: Vec<Mentionable>,
+    /// Set instead of `candidates` while a `/command` is typed (harmony-chat §2.20.3).
+    pub commands: Vec<crate::backend::BotCommandInfo>,
     pub selected: usize,
 }
 
@@ -713,6 +715,7 @@ impl App {
                     "rules" => Some(crate::moderation::ModTab::Rules),
                     "roles" => Some(crate::moderation::ModTab::Roles),
                     "expressions" => Some(crate::moderation::ModTab::Expressions),
+                    "webhooks" => Some(crate::moderation::ModTab::Webhooks),
                     _ => None,
                 }),
             demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
