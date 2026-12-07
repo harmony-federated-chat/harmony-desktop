@@ -7,7 +7,7 @@
 use iced::Task;
 
 use super::*;
-use crate::lanes::{Lane, LaneDrag, room};
+use crate::lanes::{Lane, room};
 
 /// A press in a lane's header or strip.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,20 +91,20 @@ impl App {
             }
             LaneMsg::DragStart(l) => {
                 let at = crate::pointer::position().x;
-                self.lane_drag = Some(LaneDrag::press(*l, at, self.lanes.width(*l)));
+                self.lane_drag = Some(self.lanes.press(*l, at, Self::lane_room()));
             }
             LaneMsg::DragMove(x) => {
-                if let Some(d) = &mut self.lane_drag {
-                    d.moved(*x);
-                    let (lane, w) = (d.lane, d.last);
-                    d.last = self.lanes.resize(lane, w, Self::lane_room());
+                if let Some(mut d) = self.lane_drag {
+                    self.lanes.drag(&mut d, *x, Self::lane_room());
+                    self.lane_drag = Some(d);
                 }
             }
-            LaneMsg::DragEnd => {
-                if self.lane_drag.take().is_some() {
-                    self.save_lane_widths();
-                }
-            }
+            LaneMsg::DragEnd => match self.lane_drag.take() {
+                // Released on a strip without pulling it: a click, which unfolds the lane.
+                Some(d) if d.folded => self.lanes.open(d.lane),
+                Some(_) => self.save_lane_widths(),
+                None => {}
+            },
             LaneMsg::ResetWidth(l) => {
                 self.lane_drag = None;
                 self.lanes.reset_width(*l);
