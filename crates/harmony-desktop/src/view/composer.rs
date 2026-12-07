@@ -217,8 +217,8 @@ pub(super) fn composer<'a>(
 
 /// Room the editor reserves at its left for the attach button and at its right for the emoji and
 /// send buttons, which are laid over it by [`composer_box`].
-const RESERVE_LEFT: f32 = 36.0;
-const RESERVE_RIGHT: f32 = 82.0;
+const RESERVE_LEFT: f32 = 46.0;
+const RESERVE_RIGHT: f32 = 86.0;
 
 /// The padding of every composer's editor: `vertical` above and below the text, and the room the
 /// buttons of [`composer_box`] cover at the sides.
