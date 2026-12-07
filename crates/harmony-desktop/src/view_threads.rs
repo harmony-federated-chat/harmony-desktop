@@ -427,9 +427,13 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     // The suggestions float over the bottom of the panel, a fixed layer, so that showing them
     // does not rebuild the editor and drop its focus.
     let suggestions: El<'a> = match &app.thread_ui.mention {
-        Some(pop) => container(crate::view::mention_list(app, chat, pop, |i| {
-            msg(T::MentionPick(i))
-        }))
+        Some(pop) => container(crate::view::mention_list(
+            app,
+            chat,
+            pop,
+            |i| msg(T::MentionPick(i)),
+            f32::MAX,
+        ))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End)

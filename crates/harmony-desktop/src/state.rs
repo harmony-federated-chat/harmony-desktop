@@ -887,8 +887,14 @@ impl Chat {
 
     /// People who can be mentioned where the user is: the members of the open community, or
     /// the other people of the open conversation. Names starting with `query` come first.
+    #[cfg(test)]
     pub fn mention_candidates(&self, query: &str) -> Vec<Mentionable> {
-        let people: Vec<Mentionable> = self.mentionables();
+        self.mention_candidates_in(&self.nav, query)
+    }
+
+    /// As [`Chat::mention_candidates`], for the conversation `nav` (an extra lane's).
+    pub fn mention_candidates_in(&self, nav: &Nav, query: &str) -> Vec<Mentionable> {
+        let people: Vec<Mentionable> = self.mentionables(nav);
         richtext::suggestions(query, &people, 8)
             .into_iter()
             .cloned()
@@ -898,9 +904,9 @@ impl Chat {
     /// People, and in a community also its roles and `@everyone`. Roles that are not
     /// mentionable, and `@everyone`, are offered only with `MENTION_EVERYONE` (spec §2.5.1); the
     /// host enforces the same.
-    fn mentionables(&self) -> Vec<Mentionable> {
-        let mut out = self.mentionable_people();
-        if let Nav::Channel(g, _) = &self.nav {
+    fn mentionables(&self, nav: &Nav) -> Vec<Mentionable> {
+        let mut out = self.mentionable_people(nav);
+        if let Nav::Channel(g, _) = nav {
             if let Some(d) = self.details.get(g) {
                 let all = d.perms.mention_everyone;
                 out.extend(
@@ -917,8 +923,8 @@ impl Chat {
         out
     }
 
-    fn mentionable_people(&self) -> Vec<Mentionable> {
-        let users: Vec<&User> = match &self.nav {
+    fn mentionable_people(&self, nav: &Nav) -> Vec<Mentionable> {
+        let users: Vec<&User> = match nav {
             Nav::Channel(g, _) => self
                 .details
                 .get(g)
@@ -976,7 +982,30 @@ impl Chat {
 
     /// Turns what was typed into the text to send and who it mentions.
     pub fn resolve_mentions(&self, text: &str) -> richtext::Resolved {
-        richtext::resolve(text, &self.mentionables())
+        self.resolve_mentions_in(&self.nav, text)
+    }
+
+    /// As [`Chat::resolve_mentions`], for the conversation `nav`.
+    pub fn resolve_mentions_in(&self, nav: &Nav, text: &str) -> richtext::Resolved {
+        richtext::resolve(text, &self.mentionables(nav))
+    }
+
+    /// The conversation a channel or DM id belongs to (the open one when it is not found).
+    pub fn nav_of(&self, channel: &ChannelId) -> Nav {
+        if self.dm(channel).is_some() {
+            return Nav::Dm(channel.clone());
+        }
+        self.details
+            .iter()
+            .find(|(_, d)| {
+                d.categories
+                    .iter()
+                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+            })
+            .map_or_else(
+                || self.nav.clone(),
+                |(g, _)| Nav::Channel(g.clone(), channel.clone()),
+            )
     }
 
     // -- lookups --
@@ -996,8 +1025,8 @@ impl Chat {
     }
 
     /// The slash commands usable in the open community: those of bots that are still members.
-    fn commands_here(&self) -> Vec<BotCommandInfo> {
-        let Nav::Channel(g, _) = &self.nav else {
+    fn commands_here(&self, nav: &Nav) -> Vec<BotCommandInfo> {
+        let Nav::Channel(g, _) = nav else {
             return Vec::new();
         };
         let Some(d) = self.details.get(g) else {
@@ -1012,9 +1041,15 @@ impl Chat {
     }
 
     /// Bot commands to offer for the word typed after the `/`.
+    #[cfg(test)]
     pub fn command_candidates(&self, query: &str) -> Vec<BotCommandInfo> {
+        self.command_candidates_in(&self.nav, query)
+    }
+
+    /// As [`Chat::command_candidates`], for the conversation `nav`.
+    pub fn command_candidates_in(&self, nav: &Nav, query: &str) -> Vec<BotCommandInfo> {
         crate::integrations::filter_commands(
-            &self.commands_here(),
+            &self.commands_here(nav),
             query,
             crate::integrations::POPUP_LIMIT,
         )
@@ -1022,7 +1057,12 @@ impl Chat {
 
     /// The command the text invokes, if it is a known one.
     pub fn parse_command(&self, text: &str) -> Option<CommandUseInfo> {
-        crate::integrations::parse_command(&self.commands_here(), text)
+        self.parse_command_in(&self.nav, text)
+    }
+
+    /// As [`Chat::parse_command`], for the conversation `nav`.
+    pub fn parse_command_in(&self, nav: &Nav, text: &str) -> Option<CommandUseInfo> {
+        crate::integrations::parse_command(&self.commands_here(nav), text)
     }
 
     /// Who a message is from: a webhook's own name, else the user's name.
@@ -1543,9 +1583,10 @@ impl Chat {
         now: Millis,
     ) -> Option<OutgoingMessage> {
         let channel = channel.clone();
-        let resolved = self.resolve_mentions(text.trim());
+        let nav = self.nav_of(&channel);
+        let resolved = self.resolve_mentions_in(&nav, text.trim());
         let command = if attachments.is_empty() {
-            self.parse_command(text)
+            self.parse_command_in(&nav, text)
         } else {
             None
         };

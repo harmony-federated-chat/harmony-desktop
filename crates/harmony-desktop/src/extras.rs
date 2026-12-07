@@ -17,6 +17,10 @@ type Res<T> = Result<T, crate::backend::BackendError>;
 pub struct ExtraUi {
     pub draft: text_editor::Content,
     pub reply_to: Option<MessageId>,
+    /// The message being edited in the composer.
+    pub editing: Option<MessageId>,
+    /// The `@name` or `/command` suggestions of the composer.
+    pub mention: Option<crate::app::MentionPopup>,
     pub attachments: Vec<Attachment>,
     /// Files still being read.
     pub uploading: usize,
@@ -49,6 +53,10 @@ pub struct Extras {
     pub menu: Option<u32>,
     /// The lane whose composer was used last (the target of formatting shortcuts).
     pub focus: Option<u32>,
+    /// The lane the pointer is over: a dropped file belongs to it.
+    pub hover: Option<u32>,
+    /// The lane to flash because a click jumped to it, and until when (ms).
+    pub flash: Option<(u32, crate::backend::Millis)>,
     /// Communities already asked for while restoring (once each).
     pub asked: std::collections::HashSet<crate::backend::CommunityId>,
 }
@@ -84,6 +92,9 @@ impl Extras {
         if self.menu == Some(id) {
             self.menu = None;
         }
+        if self.hover == Some(id) {
+            self.hover = None;
+        }
     }
 }
 
@@ -103,6 +114,12 @@ pub enum ExtraMsg {
     Compose(u32, text_editor::Action),
     /// A formatting shortcut: for the lane typed in last.
     FormatFocused(crate::compose_keys::Fmt),
+    /// A row of the suggestions of the lane typed in last.
+    MentionPickFocused(usize),
+    /// Edit one of my messages of the lane in its composer.
+    Edit(u32, MessageId),
+    /// The pointer entered or left the lane.
+    Hover(u32, bool),
     Send(u32),
     /// Reply to a message of the lane.
     Reply(u32, MessageId),

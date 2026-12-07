@@ -150,9 +150,8 @@ pub(super) fn composer<'a>(
         .placeholder(placeholder)
         .on_action(Msg::Composer)
         .height(iced::Length::Shrink)
-        .min_height(44)
         .max_height(180)
-        .padding(12)
+        .padding(composer_pad(12.0))
         .highlight_with::<EmojiHighlighter>((), |(), _| iced::advanced::text::highlighter::Format {
             color: None,
             font: Some(EMOJI),
@@ -169,10 +168,10 @@ pub(super) fn composer<'a>(
                 },
             )
         })
-        .style(theme::editor_bare(accent));
+        .style(theme::editor(accent));
     let attach = tooltip(
         button(text("\u{1F4CE}").font(EMOJI).size(20))
-            .padding([8, 10])
+            .padding([8, 8])
             .on_press(Msg::AttachPick)
             .style(theme::flat(false, 8.0)),
         container(text("Attach files").size(12))
@@ -216,23 +215,43 @@ pub(super) fn composer<'a>(
     base.into()
 }
 
-/// The box of every composer: the attach button at the left, the editor, then the emoji picker
-/// and the send button at the right, all inside one rounded box and aligned to the last line.
+/// Room the editor reserves at its left for the attach button and at its right for the emoji and
+/// send buttons, which are laid over it by [`composer_box`].
+const RESERVE_LEFT: f32 = 36.0;
+const RESERVE_RIGHT: f32 = 82.0;
+
+/// The padding of every composer's editor: `vertical` above and below the text, and the room the
+/// buttons of [`composer_box`] cover at the sides.
+pub(crate) fn composer_pad(vertical: f32) -> Padding {
+    Padding {
+        top: vertical,
+        bottom: vertical,
+        left: RESERVE_LEFT,
+        right: RESERVE_RIGHT,
+    }
+}
+
+/// The box of every composer: the editor (with its own border and focus ring) fills the width, and
+/// the attach button at the left and the emoji and send buttons at the right are laid over it, on
+/// the last line. The editor's padding (see [`composer_pad`]) keeps the text clear of them.
 pub(crate) fn composer_box<'a>(
     attach: El<'a>,
     editor: El<'a>,
     emoji: El<'a>,
     send: El<'a>,
 ) -> El<'a> {
-    container(
-        row![attach, editor, emoji, send]
+    let buttons = container(
+        row![attach, space::horizontal(), emoji, send]
             .spacing(4)
-            .align_y(Alignment::End),
+            .align_y(Alignment::Center),
     )
-    .padding([3, 6])
+    .padding([4, 6])
     .width(Length::Fill)
-    .style(theme::composer_box)
-    .into()
+    .height(Length::Fill)
+    .align_y(Alignment::End);
+    iced::widget::stack![editor, buttons]
+        .width(Length::Fill)
+        .into()
 }
 
 /// The rows of mention or command suggestions; `pick` makes the message of a row's button.
@@ -240,7 +259,8 @@ pub(crate) fn mention_list<'a>(
     app: &'a App,
     chat: &'a Chat,
     pop: &'a crate::app::MentionPopup,
-    pick: fn(usize) -> Msg,
+    pick: impl Fn(usize) -> Msg,
+    max_width: f32,
 ) -> El<'a> {
     let mut list = Column::new().spacing(2);
     for (i, c) in pop.commands.iter().enumerate() {
@@ -300,7 +320,14 @@ pub(crate) fn mention_list<'a>(
     }
     container(list)
         .padding(4)
-        .width(if pop.commands.is_empty() { 320 } else { 460 })
+        .width(
+            if pop.commands.is_empty() {
+                320.0_f32
+            } else {
+                460.0
+            }
+            .min(max_width),
+        )
         .style(theme::card)
         .into()
 }
@@ -311,7 +338,7 @@ pub(crate) fn mention_list<'a>(
 /// its focus.
 pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let suggestions: El<'a> = if let Some(pop) = &app.mention {
-        mention_list(app, chat, pop, Msg::MentionPick)
+        mention_list(app, chat, pop, Msg::MentionPick, f32::MAX)
     } else {
         space::vertical().height(0).into()
     };
@@ -321,7 +348,7 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .align_y(Alignment::End)
         .padding(Padding {
             left: 16.0,
-            bottom: 112.0,
+            bottom: 100.0,
             ..Padding::ZERO
         })
         .into()
@@ -336,9 +363,8 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
         .placeholder(placeholder)
         .on_action(|a| T::Compose(a).into())
         .height(iced::Length::Shrink)
-        .min_height(36)
         .max_height(120)
-        .padding(8)
+        .padding(composer_pad(13.0))
         .size(13)
         .highlight_with::<EmojiHighlighter>((), |(), _| iced::advanced::text::highlighter::Format {
             color: None,
@@ -356,6 +382,6 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                 },
             )
         })
-        .style(theme::editor_bare(accent))
+        .style(theme::editor(accent))
         .into()
 }

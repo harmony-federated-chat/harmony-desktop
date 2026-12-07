@@ -450,7 +450,11 @@ impl App {
                 let Some(chat) = &self.chat else {
                     return Task::none();
                 };
-                let Some(ch) = chat.current_channel().cloned() else {
+                // A message of an extra lane is pinned in its own channel.
+                let Some(ch) = chat
+                    .channel_of_message(&id)
+                    .or_else(|| chat.current_channel().cloned())
+                else {
                     return Task::none();
                 };
                 if !chat.can_pin(&ch) {

@@ -150,13 +150,59 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
     let timeline = crate::view::timeline::timeline_in(app, chat, channel, accent, Some(id));
     col = col.push(timeline);
     col = col.push(composer(app, chat, x, accent));
+    let flashing = app
+        .extras
+        .flash
+        .is_some_and(|(f, until)| f == id && app.now < until);
+    let body = container(col.height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |t: &iced::Theme| {
+            let mut s = crate::view_lanes::lane_style(t);
+            if flashing {
+                s.border.color = accent;
+                s.border.width = 2.0;
+            }
+            s
+        });
+    // The suggestions and the emoji picker float over this lane's own timeline.
+    let layers = iced::widget::stack![
+        body,
+        mention_layer(app, chat, x),
+        crate::view_expressions::picker_layer(app, chat, Some(id))
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
     Some(
-        container(col.height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(crate::view_lanes::lane_style)
+        iced::widget::mouse_area(layers)
+            .on_enter(msg(ExtraMsg::Hover(id, true)))
+            .on_exit(msg(ExtraMsg::Hover(id, false)))
             .into(),
     )
+}
+
+/// The `@name` and `/command` suggestions of a lane, just above its composer.
+fn mention_layer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat) -> El<'a> {
+    let suggestions: El<'a> = match &x.ui.mention {
+        Some(pop) => crate::view::mention_list(
+            app,
+            chat,
+            pop,
+            |i| msg(ExtraMsg::MentionPickFocused(i)),
+            340.0,
+        ),
+        None => space::vertical().height(0).into(),
+    };
+    container(suggestions)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
+        .padding(iced::Padding {
+            left: 10.0,
+            bottom: 72.0,
+            ..iced::Padding::ZERO
+        })
+        .into()
 }
 
 /// The composer of a lane: its own draft, reply and files, in the shared composer box.
@@ -177,6 +223,35 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         return crate::view_threads::composer_note();
     }
     let mut col = Column::new().spacing(6).padding([6, 10]);
+    let names = chat.typing_names(channel, app.now);
+    col = col.push(
+        container(
+            text(crate::state::typing_text(&names).unwrap_or_default())
+                .size(12)
+                .color(theme::t().text_muted),
+        )
+        .height(16)
+        .padding([0, 4]),
+    );
+    if x.ui.editing.is_some() {
+        col = col.push(
+            container(
+                row![
+                    text("Editing message. Enter to save, Esc to cancel.")
+                        .size(12)
+                        .color(theme::t().text_muted)
+                        .width(Length::Fill),
+                    button(text("Cancel").size(12))
+                        .padding([2, 8])
+                        .on_press(msg(ExtraMsg::Cancel(id)))
+                        .style(theme::flat(false, 6.0)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .style(theme::reply_bar(accent)),
+        );
+    }
     if let Some(m) =
         x.ui.reply_to
             .as_ref()
@@ -230,14 +305,14 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         col = col.push(chips.wrap());
     }
     let placeholder = format!("Message {}", name_of(chat, x));
+    let popup_open = x.ui.mention.as_ref().map(|p| p.selected);
     let editor = text_editor(&x.ui.draft)
         .id(composer_id(id))
         .placeholder(placeholder)
         .on_action(move |a| msg(ExtraMsg::Compose(id, a)))
         .height(Length::Shrink)
-        .min_height(36)
         .max_height(140)
-        .padding(8)
+        .padding(crate::view::composer_pad(13.0))
         .size(14)
         .highlight_with::<crate::view::EmojiHighlighter>((), |(), _| {
             iced::advanced::text::highlighter::Format {
@@ -248,16 +323,16 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         .key_binding(move |kp| {
             crate::compose_keys::binding(
                 kp,
-                None,
+                popup_open,
                 &crate::compose_keys::Keys {
                     submit: msg(ExtraMsg::Send(id)),
-                    pick: |_| Msg::Ignored(Ok(())),
+                    pick: |i| msg(ExtraMsg::MentionPickFocused(i)),
                     format: |f| msg(ExtraMsg::FormatFocused(f)),
                     cancel: msg(ExtraMsg::Cancel(id)),
                 },
             )
         })
-        .style(theme::editor_bare(accent));
+        .style(theme::editor(accent));
     let attach = tooltip(
         button(text("\u{1F4CE}").font(EMOJI).size(18))
             .padding([6, 8])
@@ -272,7 +347,11 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     let wait = chat.slow_remaining(channel, app.now);
     let send = crate::view_lanes::send_button(
         accent,
-        "Send",
+        if x.ui.editing.is_some() {
+            "Save"
+        } else {
+            "Send"
+        },
         (wait == 0).then(|| msg(ExtraMsg::Send(id))),
         16.0,
     );

@@ -48,7 +48,7 @@ pub fn send_button<'a>(
         size,
         theme::t().text_on_accent,
     ))
-    .padding([(size * 0.6).round(), (size * 0.8).round()])
+    .padding([(size * 0.4).round(), (size * 0.5).round()])
     .on_press_maybe(on_press)
     .style(theme::primary(accent));
     iced::widget::tooltip(

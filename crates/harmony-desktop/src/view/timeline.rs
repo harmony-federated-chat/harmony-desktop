@@ -134,7 +134,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         stack![
             timeline_col,
             mention_layer(app, chat),
-            crate::view_expressions::picker_layer(app, chat)
+            crate::view_expressions::picker_layer(app, chat, None)
         ]
         .width(Length::Fill)
     ];
@@ -603,7 +603,7 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
 }
 
 /// The buttons that appear over a hovered message. `extra` is the extra lane it is in: its replies
-/// go to that lane's composer, and editing and pinning stay with the main chat.
+/// and edits go to that lane's composer.
 pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32>) -> El<'a> {
     let mut r = Row::new().spacing(2);
     // The user's three favourites (custom emoji only where they can be used).
@@ -642,7 +642,7 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
     if let Some(b) = crate::view_threads::start_button(chat, m) {
         r = r.push(b);
     }
-    if !in_thread && extra.is_none() && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
+    if !in_thread && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
         let pinned = chat.is_pinned(&m.channel, &m.id);
         r = r.push(
             button(text(if pinned { "Unpin" } else { "Pin" }).size(12))
@@ -655,14 +655,15 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
         );
     }
     if m.author == chat.me.id {
-        if extra.is_none() {
-            r = r.push(
-                button(text("Edit").size(12))
-                    .padding([3, 8])
-                    .on_press(Msg::Edit(m.id.clone()))
-                    .style(theme::flat(false, 6.0)),
-            );
-        }
+        r = r.push(
+            button(text("Edit").size(12))
+                .padding([3, 8])
+                .on_press(match extra {
+                    Some(id) => Msg::Extra(crate::extras::ExtraMsg::Edit(id, m.id.clone())),
+                    None => Msg::Edit(m.id.clone()),
+                })
+                .style(theme::flat(false, 6.0)),
+        );
         r = r.push(
             button(text("Delete").size(12).color(theme::t().danger))
                 .padding([3, 8])
