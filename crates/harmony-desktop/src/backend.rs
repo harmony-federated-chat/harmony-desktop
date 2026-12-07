@@ -274,8 +274,7 @@ pub struct ThreadInfo {
 impl ThreadInfo {
     /// Archived by a member, or by inactivity (hosts don't push the latter, §2.18.4).
     pub fn is_archived(&self, now: Millis) -> bool {
-        self.archived
-            || now - self.last_activity > Millis::from(self.auto_archive_minutes) * 60_000
+        self.archived || now - self.last_activity > Millis::from(self.auto_archive_minutes) * 60_000
     }
 
     /// Whether the thread has messages the member has not read.

@@ -124,10 +124,7 @@ impl Threads {
     }
 
     fn info_mut(&mut self, id: &ThreadId) -> Option<&mut ThreadInfo> {
-        self.by_channel
-            .values_mut()
-            .flatten()
-            .find(|t| &t.id == id)
+        self.by_channel.values_mut().flatten().find(|t| &t.id == id)
     }
 
     /// The messages of the open thread (the host sends them oldest first). Returns the newest
@@ -177,7 +174,7 @@ impl Threads {
             info.last_read = Some(m.id.clone());
             info.mention_count = 0;
         }
-        (is_open && !mine).then(|| (m.channel, id, m.id))
+        (is_open && !mine).then_some((m.channel, id, m.id))
     }
 
     pub fn set_read(&mut self, id: &ThreadId, last_read: Option<MessageId>, mentions: u64) {
@@ -455,7 +452,10 @@ mod tests {
         renamed.name = "New name".into();
         set.upsert_event(renamed);
         assert_eq!(set.of(&ch()).len(), 3);
-        assert_eq!(set.get(&ch(), &ThreadId::new("c")).unwrap().name, "New name");
+        assert_eq!(
+            set.get(&ch(), &ThreadId::new("c")).unwrap().name,
+            "New name"
+        );
         set.remove(&ch(), &ThreadId::new("c"));
         assert_eq!(set.of(&ch()).len(), 2);
         assert_eq!(
@@ -499,16 +499,16 @@ mod tests {
         set.open(&ch(), &ThreadId::new("a"));
         let me = UserId::new("u-me");
         let mark = set.on_message(msg("m1", "a", "u-ada", 50), &me);
-        assert_eq!(
-            mark,
-            Some((ch(), ThreadId::new("a"), MessageId::new("m1")))
-        );
+        assert_eq!(mark, Some((ch(), ThreadId::new("a"), MessageId::new("m1"))));
         assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
         assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
         // The same message again (the answer of a send, then the event) counts once.
         set.on_message(msg("m1", "a", "u-ada", 50), &me);
         assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
-        assert_eq!(set.get(&ch(), &ThreadId::new("a")).unwrap().message_count, 1);
+        assert_eq!(
+            set.get(&ch(), &ThreadId::new("a")).unwrap().message_count,
+            1
+        );
     }
 
     #[test]

@@ -1983,7 +1983,9 @@ impl Backend for MockBackend {
         kind: ChannelKind,
     ) -> Fut<'_, Channel> {
         Box::pin(async move {
-            let ch = self.create_channel(community.clone(), category, name, topic).await?;
+            let ch = self
+                .create_channel(community.clone(), category, name, topic)
+                .await?;
             let mut s = self.lock();
             if let Some(c) = s.channel_mut(&ch.id) {
                 c.kind = kind;
@@ -2019,7 +2021,8 @@ impl Backend for MockBackend {
             if content.trim().is_empty() {
                 return err("Write the first message of the post.");
             }
-            self.threads.start(&channel, None, &title, Some(content.trim()))
+            self.threads
+                .start(&channel, None, &title, Some(content.trim()))
         })
     }
 

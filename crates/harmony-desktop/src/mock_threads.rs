@@ -16,6 +16,18 @@ type Res<T> = Result<T, BackendError>;
 
 const MIN: Millis = 60_000;
 
+/// (id, channel, name, owner, origin, minutes ago, replies, read)
+type Spec<'a> = (
+    &'a str,
+    &'a ChannelId,
+    &'a str,
+    &'a str,
+    Option<MessageId>,
+    Millis,
+    &'a [(&'a str, &'a str)],
+    bool,
+);
+
 /// The channels the demo data lives in.
 pub const GENERAL: &str = "g-hq-general";
 pub const FORUM: &str = "g-hq-feedback";
@@ -31,7 +43,14 @@ pub struct MockThreads {
     inner: Mutex<Inner>,
 }
 
-fn message(id: &str, thread: &ThreadId, channel: &ChannelId, who: &str, text: &str, at: Millis) -> Message {
+fn message(
+    id: &str,
+    thread: &ThreadId,
+    channel: &ChannelId,
+    who: &str,
+    text: &str,
+    at: Millis,
+) -> Message {
     Message {
         id: MessageId::new(id),
         channel: channel.clone(),
@@ -60,8 +79,7 @@ impl MockThreads {
         };
         let general = ChannelId::new(GENERAL);
         let forum = ChannelId::new(FORUM);
-        // (id, channel, name, owner, origin, minutes ago, replies, read)
-        let specs: [(&str, &ChannelId, &str, &str, Option<MessageId>, Millis, &[(&str, &str)], bool); 4] = [
+        let specs: [Spec<'_>; 4] = [
             (
                 "th-1",
                 &general,
@@ -110,7 +128,9 @@ impl MockThreads {
                 true,
             ),
         ];
-        for (i, (id, channel, name, owner, origin, ago, replies, read)) in specs.into_iter().enumerate() {
+        for (i, (id, channel, name, owner, origin, ago, replies, read)) in
+            specs.into_iter().enumerate()
+        {
             let tid = ThreadId::new(id);
             let start = now - ago * MIN;
             let mut msgs = Vec::new();
@@ -127,7 +147,14 @@ impl MockThreads {
             }
             for (j, (who, text)) in replies.iter().enumerate() {
                 let at = start + (j as Millis + 1) * 2 * MIN;
-                msgs.push(message(&format!("{id}-m{}", j + 1), &tid, channel, who, text, at));
+                msgs.push(message(
+                    &format!("{id}-m{}", j + 1),
+                    &tid,
+                    channel,
+                    who,
+                    text,
+                    at,
+                ));
             }
             let last = msgs.last().cloned();
             inner.threads.push(ThreadInfo {
@@ -169,7 +196,13 @@ impl MockThreads {
         v
     }
 
-    pub fn start(&self, channel: &ChannelId, origin: Option<MessageId>, name: &str, first: Option<&str>) -> Res<ThreadInfo> {
+    pub fn start(
+        &self,
+        channel: &ChannelId,
+        origin: Option<MessageId>,
+        name: &str,
+        first: Option<&str>,
+    ) -> Res<ThreadInfo> {
         let name = name.trim();
         if name.is_empty() {
             return Err(BackendError("Give the thread a name.".into()));
@@ -209,7 +242,12 @@ impl MockThreads {
 
     pub fn page(&self, thread: &ThreadId) -> MessagePage {
         MessagePage {
-            messages: self.lock().messages.get(thread).cloned().unwrap_or_default(),
+            messages: self
+                .lock()
+                .messages
+                .get(thread)
+                .cloned()
+                .unwrap_or_default(),
             has_more: false,
         }
     }
@@ -227,13 +265,23 @@ impl MockThreads {
         if t.locked {
             return Err(BackendError("This thread is locked.".into()));
         }
-        let m = message(&format!("{}-s{n}", thread.0), thread, &t.channel, &me, text, now);
+        let m = message(
+            &format!("{}-s{n}", thread.0),
+            thread,
+            &t.channel,
+            &me,
+            text,
+            now,
+        );
         t.archived = false;
         t.last_activity = now;
         t.last_message = Some(m.id.clone());
         t.last_read = Some(m.id.clone());
         t.message_count += 1;
-        s.messages.entry(thread.clone()).or_default().push(m.clone());
+        s.messages
+            .entry(thread.clone())
+            .or_default()
+            .push(m.clone());
         Ok(m)
     }
 

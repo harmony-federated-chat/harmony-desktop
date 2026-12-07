@@ -97,9 +97,12 @@ impl App {
                 }
                 Task::none()
             }
-            Some(Dialog::NewCategory(_, f) | Dialog::RenameChannel(_, _, f))
-                if !f.busy && f.a.trim().is_empty() =>
-            {
+            Some(
+                Dialog::NewCategory(_, f)
+                | Dialog::RenameChannel(_, _, f)
+                | Dialog::StartThread(_, _, f)
+                | Dialog::NewPost(_, f),
+            ) if !f.busy && f.a.trim().is_empty() => {
                 f.error = Some("Give it a name.".into());
                 Task::none()
             }
@@ -144,12 +147,6 @@ impl App {
                     move |r| Msg::PersonasFor(purpose.clone(), r),
                 )
             }
-            Some(Dialog::StartThread(_, _, f) | Dialog::NewPost(_, f))
-                if !f.busy && f.a.trim().is_empty() =>
-            {
-                f.error = Some("Give it a name.".into());
-                Task::none()
-            }
             Some(Dialog::StartThread(ch, id, f)) if !f.busy => {
                 f.busy = true;
                 let (ch, id, name) = (ch.clone(), id.clone(), f.a.trim().to_owned());
@@ -177,9 +174,9 @@ impl App {
                 let g2 = g.clone();
                 self.call(
                     move |b| {
-                        Box::pin(async move {
-                            b.create_channel_kind(g, None, name, topic, kind).await
-                        })
+                        Box::pin(
+                            async move { b.create_channel_kind(g, None, name, topic, kind).await },
+                        )
                     },
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )

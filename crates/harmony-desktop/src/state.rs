@@ -1810,7 +1810,8 @@ impl Chat {
 
     /// What a channel holds; DMs and unknown channels are text.
     pub fn kind_of(&self, channel: &ChannelId) -> crate::backend::ChannelKind {
-        self.channel(channel).map_or(crate::backend::ChannelKind::Text, |c| c.kind)
+        self.channel(channel)
+            .map_or(crate::backend::ChannelKind::Text, |c| c.kind)
     }
 
     /// Whether the account may write top-level messages in the channel: announcement channels

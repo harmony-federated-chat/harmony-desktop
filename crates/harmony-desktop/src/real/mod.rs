@@ -2062,7 +2062,9 @@ impl Backend for RealBackend {
     ) -> Fut<'_, crate::backend::ThreadInfo> {
         Box::pin(async move {
             let client = &self.live()?.client;
-            let t = sdk(client.start_thread(&channel.0, &message.0, &name, None).await)?;
+            let t = sdk(client
+                .start_thread(&channel.0, &message.0, &name, None)
+                .await)?;
             Ok(map::thread(&t))
         })
     }

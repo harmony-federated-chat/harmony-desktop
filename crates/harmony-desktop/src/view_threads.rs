@@ -145,11 +145,9 @@ pub fn panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a>
 
 fn thread_entry<'a>(chat: &Chat, t: &ThreadInfo, now: i64) -> El<'a> {
     let archived = t.is_archived(now);
-    let mut top = row![
-        text(t.name.clone()).size(13).font(BOLD).width(Length::Fill)
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    let mut top = row![text(t.name.clone()).size(13).font(BOLD).width(Length::Fill)]
+        .spacing(6)
+        .align_y(Alignment::Center);
     if t.is_unread() {
         top = top.push(dot());
     }
@@ -345,8 +343,8 @@ pub fn forum<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a>
     for t in posts {
         list = list.push(post_card(app, chat, t));
     }
-    let mut head = row![muted(format!("{} posts", chat.threads.of(channel).len()))]
-        .align_y(Alignment::Center);
+    let mut head =
+        row![muted(format!("{} posts", chat.threads.of(channel).len()))].align_y(Alignment::Center);
     head = head.push(space::horizontal());
     if chat.can_create_threads(channel) {
         head = head.push(
@@ -369,9 +367,14 @@ pub fn forum<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> El<'a>
 
 fn post_card<'a>(app: &'a App, chat: &'a Chat, t: &ThreadInfo) -> El<'a> {
     let archived = t.is_archived(app.now);
-    let mut top = row![text(t.name.clone()).size(15).font(SERIF).width(Length::Fill)]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut top = row![
+        text(t.name.clone())
+            .size(15)
+            .font(SERIF)
+            .width(Length::Fill)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     if t.is_unread() {
         top = top.push(dot());
     }

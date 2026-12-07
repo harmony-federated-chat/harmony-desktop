@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use harmony_client::chat as sdk;
 
 use crate::backend::{
-    Attachment, Category, CategoryId, Channel, ChannelId, ChannelKind, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark,
-    Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
+    Attachment, Category, CategoryId, Channel, ChannelId, ChannelKind, Community, CommunityDetail,
+    CommunityId, Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY,
+    PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
 };
 use crate::chanperms::{Kind, Overwrite, is_private};
 
