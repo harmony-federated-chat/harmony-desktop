@@ -2135,3 +2135,19 @@ fn announcements_need_post_announcements_and_forums_take_no_messages() {
     assert!(c.can_post_in(&"c1".into()));
     assert!(!c.can_post_in(&"c2".into()));
 }
+
+#[test]
+fn a_right_click_menu_opens_for_a_member_without_manage_channels() {
+    let mut chat = chat();
+    assert!(
+        !chat
+            .detail(&CommunityId::new("g1"))
+            .unwrap()
+            .perms
+            .manage_channels
+    );
+    // The right-click message (`Msg::ChannelMenu`) toggles the menu of the channel.
+    let t = crate::chanlayout::MenuTarget::Channel(cid("c1"));
+    chat.toggle_channel_menu(t.clone());
+    assert_eq!(chat.channel_menu, Some(t));
+}
