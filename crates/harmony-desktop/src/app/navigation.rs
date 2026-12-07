@@ -287,31 +287,32 @@ impl App {
 
             Msg::GoHome => {
                 if let Some(chat) = &mut self.chat {
-                    chat.go_home();
-                    // Open the most recent conversation, like a chat list would.
-                    let fx = chat
-                        .dms
-                        .first()
-                        .map(|d| d.id.clone())
-                        .map_or_else(Vec::new, |id| chat.select_dm(&id));
+                    let fx = chat.visit(|chat| {
+                        chat.go_home();
+                        // Open the most recent conversation, like a chat list would.
+                        chat.dms
+                            .first()
+                            .map(|d| d.id.clone())
+                            .map_or_else(Vec::new, |id| chat.select_dm(&id))
+                    });
                     return self.after_navigation(fx);
                 }
             }
             Msg::SelectCommunity(id) => {
                 if let Some(chat) = &mut self.chat {
-                    let fx = chat.select_community(&id);
+                    let fx = chat.visit(|chat| chat.select_community(&id));
                     return self.after_navigation(fx);
                 }
             }
             Msg::SelectChannel(g, c) => {
                 if let Some(chat) = &mut self.chat {
-                    let fx = chat.select_channel(&g, &c);
+                    let fx = chat.visit(|chat| chat.select_channel(&g, &c));
                     return self.after_navigation(fx);
                 }
             }
             Msg::SelectDm(c) => {
                 if let Some(chat) = &mut self.chat {
-                    let fx = chat.select_dm(&c);
+                    let fx = chat.visit(|chat| chat.select_dm(&c));
                     return self.after_navigation(fx);
                 }
             }
@@ -369,7 +370,7 @@ impl App {
                     return self.after_navigation(fx);
                 }
                 if select {
-                    let fx = chat.select_community(&id);
+                    let fx = chat.visit(|chat| chat.select_community(&id));
                     return self.after_navigation(fx);
                 }
             }
@@ -383,7 +384,7 @@ impl App {
             Msg::Jump(target) => {
                 self.dialog = None;
                 if let Some(chat) = &mut self.chat {
-                    let fx = chat.navigate(&target);
+                    let fx = chat.visit(|chat| chat.navigate(&target));
                     return self.after_navigation(fx);
                 }
             }
@@ -397,7 +398,17 @@ impl App {
                 if let Some(chat) = &mut self.chat {
                     let id = dm.id.clone();
                     chat.add_dm(dm);
-                    let fx = chat.select_dm(&id);
+                    let fx = chat.visit(|chat| chat.select_dm(&id));
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::NavBack => {
+                if let Some(fx) = self.chat.as_mut().and_then(Chat::go_back) {
+                    return self.after_navigation(fx);
+                }
+            }
+            Msg::NavForward => {
+                if let Some(fx) = self.chat.as_mut().and_then(Chat::go_forward) {
                     return self.after_navigation(fx);
                 }
             }
@@ -405,5 +416,88 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::backend::{DmChannel, DmStatus};
+    use crate::mock::MockBackend;
+    use crate::state::Nav;
+
+    fn dm(id: &str) -> DmChannel {
+        DmChannel {
+            id: ChannelId::new(id),
+            participants: vec![],
+            name: Some(id.into()),
+            unread: 0,
+            last_activity: 0,
+            status: DmStatus::Open,
+            my_persona: None,
+        }
+    }
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = Chat::new(crate::mock::seed_user());
+        chat.set_dms(vec![dm("a"), dm("b"), dm("c")]);
+        app.chat = Some(chat);
+        app
+    }
+
+    fn nav(app: &App) -> Nav {
+        app.chat.as_ref().unwrap().nav.clone()
+    }
+
+    fn at(id: &str) -> Nav {
+        Nav::Dm(ChannelId::new(id))
+    }
+
+    fn go(app: &mut App, id: &str) {
+        let _ = app.update(Msg::SelectDm(ChannelId::new(id)));
+    }
+
+    #[test]
+    fn back_goes_to_the_previous_place_and_forward_returns() {
+        let mut app = app();
+        go(&mut app, "a");
+        go(&mut app, "b");
+        let _ = app.update(Msg::NavBack);
+        assert_eq!(nav(&app), at("a"));
+        let _ = app.update(Msg::NavForward);
+        assert_eq!(nav(&app), at("b"));
+    }
+
+    #[test]
+    fn a_new_place_after_back_clears_forward() {
+        let mut app = app();
+        go(&mut app, "a");
+        go(&mut app, "b");
+        let _ = app.update(Msg::NavBack);
+        go(&mut app, "c");
+        let _ = app.update(Msg::NavForward);
+        assert_eq!(nav(&app), at("c"));
+    }
+
+    #[test]
+    fn a_deleted_conversation_is_skipped() {
+        let mut app = app();
+        go(&mut app, "a");
+        go(&mut app, "b");
+        go(&mut app, "c");
+        app.chat.as_mut().unwrap().set_dms(vec![dm("a"), dm("c")]);
+        let _ = app.update(Msg::NavBack);
+        assert_eq!(nav(&app), at("a"));
+    }
+
+    #[test]
+    fn with_no_history_back_does_nothing() {
+        let mut app = app();
+        let _ = app.update(Msg::NavBack);
+        assert_eq!(nav(&app), Nav::Home);
     }
 }

@@ -297,6 +297,9 @@ pub enum Msg {
     Locate(timeline::JumpMsg),
     /// Threads, forum posts and announcement channels.
     Thread(crate::threads::ThreadMsg),
+    /// Back and forward through where the user has been (buttons, mouse buttons 4 and 5, Alt+arrows).
+    NavBack,
+    NavForward,
 }
 
 /// What the context menu of the rail can do.
@@ -723,6 +726,17 @@ impl App {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     match key.as_ref() {
                         Key::Named(Named::Escape) => Some(Msg::Escape),
+                        // Not when a text input took the key (Alt+arrow moves its cursor).
+                        Key::Named(Named::ArrowLeft)
+                            if modifiers.alt() && status == event::Status::Ignored =>
+                        {
+                            Some(Msg::NavBack)
+                        }
+                        Key::Named(Named::ArrowRight)
+                            if modifiers.alt() && status == event::Status::Ignored =>
+                        {
+                            Some(Msg::NavForward)
+                        }
                         Key::Named(Named::ArrowDown) => Some(Msg::SwitcherMove(1)),
                         Key::Named(Named::ArrowUp) => Some(Msg::SwitcherMove(-1)),
                         Key::Character("k") if modifiers.control() => {
@@ -734,6 +748,12 @@ impl App {
                         _ => None,
                     }
                 }
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Back,
+                )) => Some(Msg::NavBack),
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Forward,
+                )) => Some(Msg::NavForward),
                 // A release that no rail item took ends a drag.
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
@@ -810,7 +830,9 @@ impl App {
             | Msg::DmsLoaded(..)
             | Msg::Jump(..)
             | Msg::OpenDm(..)
-            | Msg::DmOpened(..) => self.update_navigation(msg),
+            | Msg::DmOpened(..)
+            | Msg::NavBack
+            | Msg::NavForward => self.update_navigation(msg),
             Msg::DmInvitesLoaded(..)
             | Msg::DmInviteNew
             | Msg::RequestsLoaded(..)

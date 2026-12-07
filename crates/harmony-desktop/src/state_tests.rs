@@ -2054,3 +2054,67 @@ fn announcements_need_post_announcements_and_forums_take_no_messages() {
     assert!(c.can_post_in(&"c1".into()));
     assert!(!c.can_post_in(&"c2".into()));
 }
+
+// ---- back and forward ----
+
+fn visit(c: &mut Chat, g: &str, ch: &str) {
+    c.visit(|c| c.select_channel(&CommunityId::new(g), &ChannelId::new(ch)));
+}
+
+fn at(g: &str, ch: &str) -> Nav {
+    Nav::Channel(CommunityId::new(g), ChannelId::new(ch))
+}
+
+#[test]
+fn back_and_forward_step_through_visits() {
+    let mut c = chat();
+    visit(&mut c, "g1", "c1");
+    visit(&mut c, "g1", "c2");
+    assert!(c.can_back() && !c.can_forward());
+    assert!(c.go_back().is_some());
+    assert_eq!(c.nav, at("g1", "c1"));
+    assert!(c.can_forward());
+    assert!(c.go_forward().is_some());
+    assert_eq!(c.nav, at("g1", "c2"));
+    assert!(c.go_forward().is_none());
+}
+
+#[test]
+fn back_and_forward_do_not_push_and_revisiting_the_same_place_is_not_a_visit() {
+    let mut c = chat();
+    visit(&mut c, "g1", "c1");
+    visit(&mut c, "g1", "c1");
+    visit(&mut c, "g1", "c2");
+    c.go_back();
+    c.go_back();
+    assert_eq!(c.nav, Nav::Home);
+    assert!(!c.can_back());
+    c.go_forward();
+    c.go_forward();
+    assert_eq!(c.nav, at("g1", "c2"));
+}
+
+#[test]
+fn a_new_visit_after_going_back_clears_forward() {
+    let mut c = chat();
+    visit(&mut c, "g1", "c1");
+    visit(&mut c, "g1", "c2");
+    c.go_back();
+    c.visit(|c| c.select_dm(&ChannelId::new("d1")));
+    assert!(!c.can_forward());
+    c.go_back();
+    assert_eq!(c.nav, at("g1", "c1"));
+}
+
+#[test]
+fn a_deleted_channel_is_skipped_going_back() {
+    let mut c = chat();
+    visit(&mut c, "g1", "c1");
+    visit(&mut c, "g1", "c2");
+    visit(&mut c, "g2", "c3");
+    let mut detail = c.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.categories[0].channels.retain(|ch| ch.id.0 != "c2");
+    c.set_detail(detail);
+    c.go_back();
+    assert_eq!(c.nav, at("g1", "c1"));
+}

@@ -522,6 +522,24 @@ pub fn editor(accent: Color) -> impl Fn(&Theme, text_editor::Status) -> text_edi
     }
 }
 
+/// The back and forward arrows at the top of the rail: bare, brighter on hover, dim when off.
+pub fn rail_nav(_: &Theme, status: button::Status) -> button::Style {
+    let t = t();
+    let (background, text_color) = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            (Some(Background::Color(t.bg_hover)), t.rail_icon_hover)
+        }
+        button::Status::Disabled => (None, t.rail_icon.scale_alpha(0.3)),
+        button::Status::Active => (None, t.rail_icon),
+    };
+    button::Style {
+        background,
+        text_color,
+        border: border::rounded(6),
+        ..button::Style::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

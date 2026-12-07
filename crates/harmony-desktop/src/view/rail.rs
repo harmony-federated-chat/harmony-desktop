@@ -217,6 +217,40 @@ pub(super) fn rail_slot<'a>(
     .into()
 }
 
+/// Height of the back and forward row plus the gap below it: it moves the slots down.
+const NAV_ROW: f32 = 32.0;
+
+/// Back and forward, at the top of the rail; greyed out when there is nowhere to go.
+fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
+    let arrow = |glyph: &'static str, tip: &'static str, msg: Msg, on: bool| -> El<'a> {
+        let b = button(center(text(glyph).size(20)))
+            .width(32)
+            .height(24)
+            .padding(0)
+            .on_press_maybe(on.then_some(msg))
+            .style(theme::rail_nav);
+        tooltip(
+            b,
+            container(text(tip).size(12))
+                .padding([4, 8])
+                .style(theme::round(theme::t().bg_panel, 6.0)),
+            tooltip::Position::Right,
+        )
+        .into()
+    };
+    row![
+        arrow("\u{2039}", "Back (Alt+Left)", Msg::NavBack, chat.can_back()),
+        arrow(
+            "\u{203A}",
+            "Forward (Alt+Right)",
+            Msg::NavForward,
+            chat.can_forward()
+        ),
+    ]
+    .spacing(4)
+    .into()
+}
+
 pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let home_selected = matches!(chat.nav, Nav::Home | Nav::Dm(_));
     let home_unread = chat.dm_unread_total();
@@ -224,6 +258,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         .spacing(8)
         .align_x(Alignment::Center)
         .padding([10, 0]);
+    col = col.push(nav_buttons(chat));
     col = col.push(rail_button(
         home_selected,
         (home_unread > 0 && !home_selected).then_some(0),
@@ -233,7 +268,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     ));
     col = col.push(container(rule::horizontal(2)).width(32));
     for (i, entry) in chat.rail.entries().iter().enumerate() {
-        let y = slot_y(86.0, i);
+        let y = slot_y(86.0 + NAV_ROW, i);
         match entry {
             crate::backend::RailEntry::Community(id) => {
                 let Some(c) = chat.communities.iter().find(|c| &c.id == id) else {
@@ -327,7 +362,13 @@ pub(super) fn folder_column<'a>(
         let Some(c) = chat.communities.iter().find(|c| &c.id == id) else {
             continue;
         };
-        col = col.push(community_slot(app, chat, c, accent, slot_y(96.0, j)));
+        col = col.push(community_slot(
+            app,
+            chat,
+            c,
+            accent,
+            slot_y(96.0 + NAV_ROW, j),
+        ));
     }
     row![
         container(scrollable(col).height(Length::Fill))
