@@ -417,6 +417,8 @@ pub struct Chat {
     pub nav: Nav,
     last_channel: HashMap<CommunityId, ChannelId>,
     collapsed: HashSet<CategoryId>,
+    /// The open menu of a channel or category in the sidebar.
+    pub channel_menu: Option<crate::chanlayout::MenuTarget>,
     typing: Typing,
     pub receipts: Receipts,
     last_typing_sent: Option<Millis>,
@@ -445,6 +447,7 @@ impl Chat {
             nav: Nav::Home,
             last_channel: HashMap::new(),
             collapsed: HashSet::new(),
+            channel_menu: None,
             typing: Typing::default(),
             receipts: Receipts::new(),
             last_typing_sent: None,
@@ -1001,6 +1004,44 @@ impl Chat {
     pub fn toggle_category(&mut self, id: &CategoryId) {
         if !self.collapsed.remove(id) {
             self.collapsed.insert(id.clone());
+        }
+    }
+
+    /// Opens the menu of a channel or category, or closes it if it is open already.
+    pub fn toggle_channel_menu(&mut self, target: crate::chanlayout::MenuTarget) {
+        if self.channel_menu.as_ref() == Some(&target) {
+            self.channel_menu = None;
+        } else {
+            self.channel_menu = Some(target);
+        }
+    }
+
+    /// Shows a new arrangement of a community's channels (before the host confirms it).
+    pub fn set_categories(&mut self, id: &CommunityId, categories: Vec<Category>) {
+        let Some(detail) = self.details.get_mut(id) else {
+            return;
+        };
+        detail.categories = categories;
+        let gone = match &self.channel_menu {
+            Some(crate::chanlayout::MenuTarget::Channel(c)) => self.channel(c).is_none(),
+            Some(crate::chanlayout::MenuTarget::Category(k)) => !self
+                .details
+                .values()
+                .any(|d| d.categories.iter().any(|c| &c.id == k)),
+            None => false,
+        };
+        if gone {
+            self.channel_menu = None;
+        }
+    }
+
+    /// If the channel that is open was deleted, opens another one of the community.
+    pub fn reselect_if_gone(&mut self, id: &CommunityId) -> Option<Vec<Effect>> {
+        match &self.nav {
+            Nav::Channel(g, c) if g == id && !c.0.is_empty() && self.channel(c).is_none() => {
+                Some(self.select_community(id))
+            }
+            _ => None,
         }
     }
 

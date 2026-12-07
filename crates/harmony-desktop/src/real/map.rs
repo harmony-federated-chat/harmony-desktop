@@ -9,13 +9,9 @@ use harmony_client::chat as sdk;
 
 use crate::backend::{
     Attachment, Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
-    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, PersonaMark, Presence,
-    Reaction, ReplyRef, Role, RoleId, User, UserId,
+    Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark,
+    Presence, Reaction, ReplyRef, Role, RoleId, User, UserId,
 };
-
-/// The role every member has, when the server sent none for a member.
-/// The category of channels that have no category.
-const NO_CATEGORY: &str = "-";
 
 /// `ada` of `ada@example.org`.
 pub fn local_part(fid: &str) -> &str {

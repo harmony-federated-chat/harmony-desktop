@@ -237,6 +237,9 @@ pub struct Pin {
 /// Pins per channel (spec §7).
 pub const MAX_PINS: usize = 50;
 
+/// The id of the list group for channels without a category.
+pub const NO_CATEGORY: &str = "-";
+
 /// The moderation permissions of this account in one community.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -1669,6 +1672,26 @@ pub trait Backend: Send + Sync + 'static {
         name: String,
         topic: String,
     ) -> Fut<'_, Channel>;
+    /// A new, empty category (harmony-chat §2.4).
+    fn create_category(&self, _community: CommunityId, _name: String) -> Fut<'_, Category> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Renames a channel or a category.
+    fn rename_channel(&self, _id: String, _name: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Sets the order of the channels and categories and the category of each channel.
+    fn set_channel_layout(
+        &self,
+        _community: CommunityId,
+        _placements: Vec<crate::chanlayout::Placement>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a channel or a category; the channels of a category lose their category.
+    fn delete_channel(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
     fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite>;
     fn accept_invite(&self, code: String) -> Fut<'_, Community>;
     /// Looks at an invite link or code without being signed in. `server` is where a bare code

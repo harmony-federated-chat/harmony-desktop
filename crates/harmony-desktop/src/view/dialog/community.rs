@@ -197,6 +197,42 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 .into(),
             )
         }
+        Dialog::NewCategory(g, f) => {
+            let name = chat.detail(g).map_or("", |d| d.community.name.as_str());
+            modal(
+                column![
+                    text("New category").size(20).font(SERIF),
+                    muted(format!("In {name}")),
+                    input("Category name", &f.a, 0, true),
+                ]
+                .extend(err(f).map(Element::from))
+                .push(buttons("Create", f.busy))
+                .spacing(14)
+                .into(),
+            )
+        }
+        Dialog::RenameChannel(_, _, f) => modal(
+            column![
+                text("Rename").size(20).font(SERIF),
+                input("Name", &f.a, 0, true),
+            ]
+            .extend(err(f).map(Element::from))
+            .push(buttons("Save", f.busy))
+            .spacing(14)
+            .into(),
+        ),
+        Dialog::DeleteChannel {
+            title, body, form, ..
+        } => modal(
+            column![
+                text(title.as_str()).size(20).font(SERIF),
+                muted(body.as_str())
+            ]
+            .extend(err(form).map(Element::from))
+            .push(buttons("Delete", form.busy))
+            .spacing(14)
+            .into(),
+        ),
         Dialog::Invite(_, code) => modal(
             column![
                 text("Invite people").size(20).font(SERIF),

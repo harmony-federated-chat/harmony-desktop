@@ -106,6 +106,17 @@ pub enum Msg {
     SelectDm(ChannelId),
     ToggleCategory(crate::backend::CategoryId),
     ToggleMembers,
+    // channel management: menus, moving, categories
+    /// Opens or closes the menu of a channel or category in the sidebar.
+    ChannelMenu(crate::chanlayout::MenuTarget),
+    ChannelMove(
+        CommunityId,
+        crate::chanlayout::MenuTarget,
+        crate::chanlayout::Step,
+    ),
+    ChannelMoveTo(CommunityId, ChannelId, crate::backend::CategoryId),
+    /// A move, rename or delete finished (or failed); the community is listed again.
+    ChannelOpDone(CommunityId, Res<()>),
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
     Jump(Nav),
@@ -331,6 +342,18 @@ pub enum Dialog {
     Create(Form),
     Join(Form),
     NewChannel(CommunityId, Form),
+    /// A new category (`a` is its name).
+    NewCategory(CommunityId, Form),
+    /// Rename a channel or category by ID (`a` is the name).
+    RenameChannel(CommunityId, String, Form),
+    /// Asks before a channel or category is deleted; `body` says what happens.
+    DeleteChannel {
+        community: CommunityId,
+        id: String,
+        title: String,
+        body: String,
+        form: Form,
+    },
     Invite(CommunityId, Option<String>),
     /// The user's personal invite links (`None` while loading) and the last error.
     DmInvites(Option<Vec<DmInvite>>, Option<String>),
@@ -742,6 +765,10 @@ impl App {
             | Msg::SelectDm(..)
             | Msg::ToggleCategory(..)
             | Msg::ToggleMembers
+            | Msg::ChannelMenu(..)
+            | Msg::ChannelMove(..)
+            | Msg::ChannelMoveTo(..)
+            | Msg::ChannelOpDone(..)
             | Msg::DetailLoaded(..)
             | Msg::DmsLoaded(..)
             | Msg::Jump(..)
@@ -872,7 +899,13 @@ impl App {
             Msg::Escape => {
                 if self.mention.is_some() {
                     self.mention = None;
-                } else if self.emoji_picker.take().is_some() || self.rail_menu.take().is_some() {
+                } else if self.emoji_picker.take().is_some()
+                    || self.rail_menu.take().is_some()
+                    || self
+                        .chat
+                        .as_mut()
+                        .is_some_and(|c| c.channel_menu.take().is_some())
+                {
                 } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.moderation.take().is_some() {

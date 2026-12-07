@@ -25,6 +25,9 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         | Dialog::FolderName(..)
         | Dialog::Join(..)
         | Dialog::NewChannel(..)
+        | Dialog::NewCategory(..)
+        | Dialog::RenameChannel(..)
+        | Dialog::DeleteChannel { .. }
         | Dialog::Invite(..)
         | Dialog::CommunityBanner(..)
         | Dialog::CommunitySettings(..)

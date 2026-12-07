@@ -1907,6 +1907,91 @@ impl Backend for MockBackend {
         })
     }
 
+    fn create_category(&self, community: CommunityId, name: String) -> Fut<'_, Category> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return err("Give the category a name.");
+            }
+            let mut s = self.lock();
+            let cat = Category {
+                id: CategoryId::new(s.id("k")),
+                name,
+                channels: Vec::new(),
+            };
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            d.categories.push(cat.clone());
+            Ok(cat)
+        })
+    }
+
+    fn rename_channel(&self, id: String, name: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return err("Give it a name.");
+            }
+            let mut s = self.lock();
+            for d in &mut s.communities {
+                for c in &mut d.categories {
+                    if c.id.0 == id {
+                        c.name = name;
+                        return Ok(());
+                    }
+                    if let Some(ch) = c.channels.iter_mut().find(|ch| ch.id.0 == id) {
+                        ch.name = name.to_lowercase().replace(' ', "-");
+                        return Ok(());
+                    }
+                }
+            }
+            err("Channel not found")
+        })
+    }
+
+    fn set_channel_layout(
+        &self,
+        community: CommunityId,
+        placements: Vec<crate::chanlayout::Placement>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            d.categories = crate::chanlayout::apply(&d.categories, &placements);
+            Ok(())
+        })
+    }
+
+    fn delete_channel(&self, id: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            for d in &mut s.communities {
+                let cats = &d.categories;
+                if let Some(next) = crate::chanlayout::remove_category(cats, &CategoryId::new(&id))
+                {
+                    d.categories = next;
+                    return Ok(());
+                }
+                if cats.iter().flat_map(|c| &c.channels).any(|c| c.id.0 == id) {
+                    d.categories = crate::chanlayout::remove_channel(cats, &ChannelId::new(&id));
+                    return Ok(());
+                }
+            }
+            err("Channel not found")
+        })
+    }
+
     fn create_invite(&self, community: CommunityId) -> Fut<'_, Invite> {
         Box::pin(async move {
             self.latency().await;
