@@ -145,6 +145,7 @@ pub(super) fn composer<'a>(
         Nav::Home => String::new(),
     };
     let popup_open = app.mention.as_ref().map(|p| p.selected);
+    let selected = app.composer.selection().is_some_and(|s| !s.is_empty());
     let editor = text_editor(&app.composer)
         .id("composer")
         .placeholder(placeholder)
@@ -165,6 +166,7 @@ pub(super) fn composer<'a>(
                     pick: Msg::MentionPick,
                     format: Msg::Format,
                     cancel: Msg::CancelCompose,
+                    selected,
                 },
             )
         })
@@ -358,6 +360,11 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
 pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Color) -> El<'a> {
     use crate::threads::ThreadMsg as T;
     let popup_open = app.thread_ui.mention.as_ref().map(|p| p.selected);
+    let selected = app
+        .thread_ui
+        .draft
+        .selection()
+        .is_some_and(|s| !s.is_empty());
     text_editor(&app.thread_ui.draft)
         .id("thread-composer")
         .placeholder(placeholder)
@@ -379,6 +386,7 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                     pick: |i| T::MentionPick(i).into(),
                     format: |f| T::Format(f).into(),
                     cancel: T::Cancel.into(),
+                    selected,
                 },
             )
         })

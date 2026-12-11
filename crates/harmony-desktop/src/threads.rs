@@ -1273,6 +1273,7 @@ mod tests {
             pick: |i| ThreadMsg::MentionPick(i).into(),
             format: |f| ThreadMsg::Format(f).into(),
             cancel: ThreadMsg::Cancel.into(),
+            selected: false,
         }
     }
 

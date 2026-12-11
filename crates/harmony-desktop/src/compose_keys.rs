@@ -66,6 +66,8 @@ pub struct Keys {
     pub pick: fn(usize) -> Msg,
     pub format: fn(Fmt) -> Msg,
     pub cancel: Msg,
+    /// Text is selected in the composer: Ctrl+Backspace / Ctrl+Delete delete just that.
+    pub selected: bool,
 }
 
 /// The key bindings of a composer: Enter sends and Shift+Enter breaks the line; with mention
@@ -90,6 +92,10 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         },
         // Ctrl+Backspace / Ctrl+Delete (Option on macOS) remove the word before / after the
         // cursor; iced only deletes one character.
+        Key::Named(Named::Backspace) if kp.modifiers.jump() && keys.selected => {
+            Some(Binding::Backspace)
+        }
+        Key::Named(Named::Delete) if kp.modifiers.jump() && keys.selected => Some(Binding::Delete),
         Key::Named(Named::Backspace) if kp.modifiers.jump() => Some(Binding::Sequence(vec![
             Binding::Select(Motion::WordLeft),
             Binding::Backspace,
@@ -197,6 +203,7 @@ mod tests {
             pick: Msg::MentionPick,
             format: |_| Msg::Submit,
             cancel: Msg::Escape,
+            selected: false,
         }
     }
 
@@ -216,6 +223,21 @@ mod tests {
             binding(word_key(Named::Delete), None, &keys()).unwrap(),
         );
         assert_eq!(c.text().trim_end(), " big");
+    }
+
+    #[test]
+    fn with_a_selection_ctrl_backspace_deletes_only_the_selection() {
+        use iced::keyboard::key::Named;
+        for named in [Named::Backspace, Named::Delete] {
+            let mut c = Content::with_text("hello big world");
+            select(&mut c, 10, 3); // "wor"
+            let keys = Keys {
+                selected: true,
+                ..keys()
+            };
+            run(&mut c, binding(word_key(named), None, &keys).unwrap());
+            assert_eq!(c.text().trim_end(), "hello big ld", "{named:?}");
+        }
     }
 
     fn select(content: &mut Content, from_start: usize, len: usize) {

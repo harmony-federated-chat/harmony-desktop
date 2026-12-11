@@ -26,6 +26,7 @@ pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
         pick: |i| msg(ExtraMsg::MentionPickFocused(i)),
         format: |f| msg(ExtraMsg::FormatFocused(f)),
         cancel: msg(ExtraMsg::Cancel(id)),
+        selected: false,
     }
 }
 
@@ -323,6 +324,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     }
     let placeholder = format!("Message {}", name_of(chat, x));
     let popup_open = x.ui.mention.as_ref().map(|p| p.selected);
+    let selected = x.ui.draft.selection().is_some_and(|s| !s.is_empty());
     let editor = text_editor(&x.ui.draft)
         .id(composer_id(id))
         .placeholder(placeholder)
@@ -337,7 +339,16 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
                 font: Some(EMOJI),
             }
         })
-        .key_binding(move |kp| crate::compose_keys::binding(kp, popup_open, &composer_keys(id)))
+        .key_binding(move |kp| {
+            crate::compose_keys::binding(
+                kp,
+                popup_open,
+                &crate::compose_keys::Keys {
+                    selected,
+                    ..composer_keys(id)
+                },
+            )
+        })
         .style(theme::editor(accent));
     let attach = tooltip(
         button(text("\u{1F4CE}").font(EMOJI).size(18))
