@@ -46,6 +46,10 @@ in harmony-design run `python3 scripts/gen-desktop-tokens.py --desktop ../harmon
 then `cargo fmt --all` here. A test fails if `tokens_gen.rs` and `tokens.json` disagree. Fonts and icons are
 rebuilt with `scripts/build-fonts.py` and `scripts/build-app-icon.py` there; see its README.
 
+## Feature parity with the web client
+
+The desktop client (`harmony-desktop`) and the web client (`harmony-web`) have the same features. Until the web client catches up (task F2), the desktop client is the reference it ports from. After that, a feature added, changed or removed in one client goes into the other in the same change. The only exceptions are features the other platform can't support, and those are listed with the reason in the parity checklist.
+
 ## Other repositories
 
 [harmony](https://github.com/harmony-federated-chat/harmony) (libraries, server),
