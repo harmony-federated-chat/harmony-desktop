@@ -45,7 +45,42 @@ pub enum Pick {
     Unicode(&'static str, &'static str),
 }
 
+/// The name an emoji is listed under: its first keywords, as few as make it differ from every
+/// other emoji's (`party_celebrate` and `party_popper`, not two `party`), joined by `_`.
+pub fn unicode_label(glyph: &str, words: &str) -> String {
+    let label = shortest_label(glyph, words);
+    // Two entries with the same words would still collide: the table position tells them apart.
+    let twin = UNICODE
+        .iter()
+        .any(|(g, w)| *g != glyph && shortest_label(g, w) == label);
+    match UNICODE.iter().position(|(g, _)| *g == glyph) {
+        Some(i) if twin => format!("{label}_{i}"),
+        _ => label,
+    }
+}
+
+fn shortest_label(glyph: &str, words: &str) -> String {
+    let own: Vec<&str> = words.split(' ').collect();
+    for k in 1..=own.len() {
+        let unique = UNICODE.iter().filter(|(g, _)| *g != glyph).all(|(_, w)| {
+            !(w.split(' ').count() >= k && w.split(' ').take(k).eq(own.iter().take(k).copied()))
+        });
+        if unique {
+            return own[..k].join("_");
+        }
+    }
+    own.join("_")
+}
+
 impl Pick {
+    /// What the suggestion list shows: `name` of a custom emoji, a unique name of a Unicode one.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Custom(e) => e.name.clone(),
+            Self::Unicode(g, w) => unicode_label(g, w),
+        }
+    }
+
     /// What goes into the message or the reaction.
     pub fn text(&self) -> String {
         match self {
@@ -871,6 +906,40 @@ pub fn typed_name(typed: &str) -> String {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn no_two_unicode_emoji_share_a_label() {
+        let mut seen = std::collections::HashMap::new();
+        for (g, w) in UNICODE {
+            let label = unicode_label(g, w);
+            assert!(
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            );
+            if let Some(other) = seen.insert(label.clone(), *g) {
+                panic!("{label} names both {other} and {g}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_suggestion_list_has_distinct_labels_and_each_label_picks_its_own_emoji() {
+        for q in ["pa", "party", "smile", "sm", "he"] {
+            let picks = search_emoji(q, &[]);
+            let labels: Vec<String> = picks.iter().map(Pick::label).collect();
+            let mut uniq = labels.clone();
+            uniq.sort();
+            uniq.dedup();
+            assert_eq!(uniq.len(), labels.len(), "{q}: {labels:?}");
+        }
+        let party = Pick::Unicode("\u{1F973}", "party celebrate birthday");
+        let popper = Pick::Unicode("\u{1F389}", "party popper tada celebrate hooray");
+        assert_ne!(party.label(), popper.label());
+    }
 }
 
 #[cfg(test)]

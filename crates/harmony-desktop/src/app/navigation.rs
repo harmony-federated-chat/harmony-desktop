@@ -285,15 +285,19 @@ impl App {
                         let c = ChannelId::new(crate::mock_threads::GENERAL);
                         hook = self.update(Msg::SelectChannel(g.clone(), c.clone()));
                         let typed = |draft: &mut text_editor::Content| {
-                            *draft = text_editor::Content::with_text("nice :pa");
-                            draft.perform(text_editor::Action::Move(
-                                text_editor::Motion::DocumentEnd,
-                            ));
+                            draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                                std::sync::Arc::new("nice :pa".to_owned()),
+                            )));
                         };
                         match name {
                             "colon-main" => {
-                                typed(&mut self.composer);
+                                // (A replaced Content shows in the main box, a pasted one in the others.)
+                                self.composer = text_editor::Content::with_text("nice :pa");
+                                self.composer.perform(text_editor::Action::Move(
+                                    text_editor::Motion::DocumentEnd,
+                                ));
                                 self.refresh_mention();
+                                hook = Task::batch([hook, operation::focus("composer")]);
                             }
                             "colon-thread" => {
                                 hook = Task::batch([
@@ -304,6 +308,7 @@ impl App {
                                     )),
                                 ]);
                                 typed(&mut self.thread_ui.draft);
+                                hook = Task::batch([hook, operation::focus("thread-composer")]);
                                 if let Some(chat) = &self.chat {
                                     self.thread_ui.mention = crate::compose_keys::mention_popup(
                                         chat,
@@ -319,6 +324,10 @@ impl App {
                                     && let Some(x) = self.extras.get_mut(id)
                                 {
                                     typed(&mut x.ui.draft);
+                                    hook = Task::batch([
+                                        hook,
+                                        operation::focus(crate::extras::composer_id(id)),
+                                    ]);
                                     x.ui.mention = crate::compose_keys::mention_popup_in(
                                         chat,
                                         &x.nav,

@@ -25,7 +25,7 @@ pub const UNICODE: &[(&str, &str)] = &[
     ("🤩", "star struck wow"),
     ("😘", "kiss blow"),
     ("😋", "yum tasty delicious"),
-    ("😛", "tongue"),
+    ("😛", "face tongue"),
     ("😜", "wink tongue silly"),
     ("🤪", "zany crazy"),
     ("🤗", "hug hugging"),

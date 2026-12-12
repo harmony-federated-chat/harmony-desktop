@@ -1326,6 +1326,26 @@ mod tests {
         );
     }
 
+    /// The app keeps the typed text while the `:name` popup is open (the first screenshots of the
+    /// popup showed an empty box: only a painting quirk of an unfocused editor, the state is fine).
+    #[test]
+    fn the_draft_stays_while_the_emoji_popup_is_open() {
+        let mut app = app_in_main();
+        type_into(&mut app, "nice :pa");
+        assert_eq!(app.thread_ui.draft.text().trim_end(), "nice :pa");
+        assert!(
+            app.thread_ui
+                .mention
+                .as_ref()
+                .is_some_and(|p| !p.emoji.is_empty())
+        );
+        let _ = app.update(Msg::Composer(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Paste(std::sync::Arc::new("hey :sm".to_owned())),
+        )));
+        assert_eq!(app.composer.text().trim_end(), "hey :sm");
+        assert!(app.mention.as_ref().is_some_and(|p| !p.emoji.is_empty()));
+    }
+
     #[test]
     fn typing_goes_to_the_thread_draft_not_the_channel_draft() {
         let mut app = app_in_main();

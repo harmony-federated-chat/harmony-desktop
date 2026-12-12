@@ -294,7 +294,7 @@ pub(crate) fn mention_list<'a>(
                 container(text((*g).to_owned()).font(EMOJI).size(18))
                     .center_x(22.0)
                     .into(),
-                format!(":{}:", words.split(' ').next().unwrap_or_default()),
+                format!(":{}:", crate::expressions::unicode_label(g, words)),
             ),
         };
         list = list.push(
