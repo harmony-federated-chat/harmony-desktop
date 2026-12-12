@@ -285,17 +285,16 @@ pub(crate) fn mention_list<'a>(
         );
     }
     for (i, p) in pop.emoji.iter().enumerate() {
-        let (face, name): (El<'a>, String) = match p {
-            crate::expressions::Pick::Custom(e) => (
-                crate::view_expressions::picture(app, &e.id, &format!(":{}:", e.name), 22.0),
-                format!(":{}:", e.name),
-            ),
-            crate::expressions::Pick::Unicode(g, words) => (
+        let name = format!(":{}:", p.label());
+        let face: El<'a> = match p {
+            crate::expressions::Pick::Custom(e) => {
+                crate::view_expressions::picture(app, &e.id, &name, 22.0)
+            }
+            crate::expressions::Pick::Unicode(g, _) => {
                 container(text((*g).to_owned()).font(EMOJI).size(18))
                     .center_x(22.0)
-                    .into(),
-                format!(":{}:", crate::expressions::unicode_label(g, words)),
-            ),
+                    .into()
+            }
         };
         list = list.push(
             button(
