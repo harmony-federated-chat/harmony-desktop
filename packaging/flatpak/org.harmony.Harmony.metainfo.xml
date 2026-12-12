@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Harmony contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<component type="desktop-application">
+  <id>org.harmony.Harmony</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0 OR MIT</project_license>
+  <name>Harmony</name>
+  <summary>End-to-end encrypted, federated community chat</summary>
+  <description>
+    <p>Harmony is an end-to-end encrypted chat for communities that runs on federated servers. This is the desktop client.</p>
+  </description>
+  <launchable type="desktop-id">org.harmony.Harmony.desktop</launchable>
+  <url type="homepage">https://github.com/harmony-federated-chat/harmony-desktop</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.0" date="2026-12-12"/>
+  </releases>
+</component>

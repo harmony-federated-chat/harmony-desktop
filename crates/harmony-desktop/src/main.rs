@@ -263,8 +263,28 @@ fn start_size() -> Size {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_window_settings() -> window::settings::PlatformSpecific {
     window::settings::PlatformSpecific {
-        application_id: "harmony-desktop".to_owned(),
+        application_id: app_id(std::env::var("HARMONY_APP_ID").ok()),
         ..Default::default()
+    }
+}
+
+/// The window class: `harmony-desktop` unless packaging overrides it (the Flatpak sets
+/// `HARMONY_APP_ID` to its app ID, which names its desktop entry and icon).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn app_id(over: Option<String>) -> String {
+    over.filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "harmony-desktop".to_owned())
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod app_id_tests {
+    use super::app_id;
+
+    #[test]
+    fn the_app_id_defaults_and_can_be_overridden() {
+        assert_eq!(app_id(None), "harmony-desktop");
+        assert_eq!(app_id(Some(String::new())), "harmony-desktop");
+        assert_eq!(app_id(Some("org.harmony.Harmony".into())), "org.harmony.Harmony");
     }
 }
 

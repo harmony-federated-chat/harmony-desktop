@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Packages the release binary that `make desktop` builds (dist/harmony-desktop, linked against
+# Debian bookworm's glibc 2.36, older than the runtime's), so the Rust toolchain stays in the dev
+# container. `make flatpak` runs flatpak-builder on this file in a container.
+app-id: org.harmony.Harmony
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: harmony-desktop
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # The profile key lives in the Secret Service (the keyring crate talks D-Bus directly, not
+  # through the Secret portal). Notifications and file choosers go through portals.
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+  - --env=HARMONY_APP_ID=org.harmony.Harmony
+modules:
+  - name: harmony-desktop
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 harmony-desktop /app/bin/harmony-desktop
+      - install -Dm644 org.harmony.Harmony.desktop /app/share/applications/org.harmony.Harmony.desktop
+      - install -Dm644 org.harmony.Harmony.metainfo.xml /app/share/metainfo/org.harmony.Harmony.metainfo.xml
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/org.harmony.Harmony.svg
+    sources:
+      - {type: file, path: ../../dist/harmony-desktop}
+      - {type: file, path: org.harmony.Harmony.desktop}
+      - {type: file, path: org.harmony.Harmony.metainfo.xml}
+      - {type: file, path: ../../crates/harmony-desktop/assets/brand/icon-round.svg, dest-filename: icon.svg}

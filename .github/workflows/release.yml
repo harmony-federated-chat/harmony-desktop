@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harmony-desktop
+      # The harmony repository is private: HARMONY_CORE_DEPLOY_KEY is a read-only deploy key of it.
+      # The Makefile's default CORE_DIR is ../harmony, next to this checkout.
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.HARMONY_CORE_DEPLOY_KEY }}
+      - name: Check out harmony
+        run: git clone --depth 1 git@github.com:harmony-federated-chat/harmony.git harmony
+      # The same targets a developer runs; they build in podman containers.
+      - name: Dev image
+        run: make -C harmony-desktop dev-image
+      - name: Flatpak
+        run: make -C harmony-desktop flatpak
+      - name: AppImage
+        run: make -C harmony-desktop appimage
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd harmony-desktop
+          gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag \
+            dist/harmony-desktop.flatpak dist/harmony-desktop-x86_64.AppImage \
+            || gh release upload "$GITHUB_REF_NAME" --clobber \
+            dist/harmony-desktop.flatpak dist/harmony-desktop-x86_64.AppImage

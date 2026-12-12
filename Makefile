@@ -26,7 +26,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+.PHONY: flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -87,3 +87,16 @@ check-windows:
 	$(RUN) cargo check -p harmony-desktop --target x86_64-pc-windows-gnu
 
 check: lint test check-windows
+
+# Packages of the release binary (dist/harmony-desktop, built first) for the beta; both are built
+# in containers and land in dist/. CI runs these same targets on v* tags.
+# The Flatpak build needs --privileged (bubblewrap); its runtime and build cache live in volumes.
+flatpak: desktop
+	$(PODMAN) build -t localhost/harmony-flatpak -f containers/flatpak.Containerfile containers
+	$(PODMAN) run --rm --privileged -v "$(CURDIR)":/src:Z \
+		-v harmony-flatpak-data:/var/lib/flatpak -v harmony-flatpak-cache:/cache \
+		localhost/harmony-flatpak /src/scripts/build-flatpak.sh
+
+appimage: desktop
+	$(PODMAN) build -t localhost/harmony-appimage -f containers/appimage.Containerfile containers
+	$(PODMAN) run --rm -v "$(CURDIR)":/src:Z localhost/harmony-appimage /src/scripts/build-appimage.sh

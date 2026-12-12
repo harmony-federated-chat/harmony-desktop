@@ -2185,6 +2185,7 @@ dependencies = [
  "futures-util",
  "harmony-core",
  "harmony-e2ee",
+ "js-sys",
  "rand 0.8.8",
  "regex",
  "reqwest",
@@ -2196,6 +2197,9 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tracing",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "webpki-roots 0.26.11",
 ]
 

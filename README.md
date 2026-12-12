@@ -37,6 +37,14 @@ The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in th
 (or the two federated stacks of `scripts/fed.sh`) from the sibling harmony checkout (`CORE_DIR`, default `../harmony`),
 build its server image with the web client from `WEB_DIR` (default `../harmony-web`), and let the app chat through it.
 
+## Install (beta packages)
+
+`make flatpak` and `make appimage` build the packages in containers into `dist/` (CI builds both on `v*` tags and attaches them to the GitHub release).
+
+- Flatpak (app ID `org.harmony.Harmony`, freedesktop runtime 25.08; needs the Flathub remote for the runtime):
+  `flatpak install --user harmony-desktop.flatpak`, then `flatpak run org.harmony.Harmony`. It may use the network, Wayland/X11, the GPU, and the Secret Service (`org.freedesktop.secrets`) and notifications over D-Bus; file choosers go through the portal.
+- AppImage (built on Debian bookworm, glibc 2.36 or newer needed): `chmod +x harmony-desktop-x86_64.AppImage && ./harmony-desktop-x86_64.AppImage`. It needs the usual desktop libraries of the host (fontconfig, freetype, Wayland or X11, GL or Vulkan drivers) and a Secret Service (KWallet, GNOME Keyring) for the profile key.
+
 ## Design assets
 
 The app has its own committed copies of what it needs from
