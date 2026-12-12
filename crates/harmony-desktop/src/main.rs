@@ -284,7 +284,10 @@ mod app_id_tests {
     fn the_app_id_defaults_and_can_be_overridden() {
         assert_eq!(app_id(None), "harmony-desktop");
         assert_eq!(app_id(Some(String::new())), "harmony-desktop");
-        assert_eq!(app_id(Some("org.harmony.Harmony".into())), "org.harmony.Harmony");
+        assert_eq!(
+            app_id(Some("org.harmony.Harmony".into())),
+            "org.harmony.Harmony"
+        );
     }
 }
 

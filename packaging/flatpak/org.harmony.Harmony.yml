@@ -16,9 +16,9 @@ finish-args:
   - --share=ipc
   - --device=dri
   # The profile key lives in the Secret Service (the keyring crate talks D-Bus directly, not
-  # through the Secret portal). Notifications and file choosers go through portals.
+  # through the Secret portal). File choosers (rfd) use the portal, which needs no permission;
+  # the app has no desktop notifications yet, and when it does they go through the portal too.
   - --talk-name=org.freedesktop.secrets
-  - --talk-name=org.freedesktop.Notifications
   - --env=HARMONY_APP_ID=org.harmony.Harmony
 modules:
   - name: harmony-desktop
