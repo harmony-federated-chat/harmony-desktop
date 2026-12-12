@@ -284,6 +284,23 @@ pub fn mention_query(line_before_cursor: &str) -> Option<(usize, &str)> {
         .then_some((at, query))
 }
 
+/// The `:name` being typed: the text after the last `:` of `line_before_cursor`, when it is at
+/// least two name characters and the `:` starts a word (so `10:30` and `https://` are not).
+pub fn emoji_query(line_before_cursor: &str) -> Option<&str> {
+    let colon = line_before_cursor.rfind(':')?;
+    if line_before_cursor[..colon]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+    {
+        return None;
+    }
+    let query = &line_before_cursor[colon + 1..];
+    let n = query.chars().count();
+    ((2..=32).contains(&n) && query.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then_some(query)
+}
+
 /// Places in the suggestions kept for roles when there are many people.
 const ROLE_PLACES: usize = 3;
 
@@ -457,6 +474,27 @@ pub fn mentions_in(text: &str) -> (Vec<UserId>, Vec<RoleId>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoji_query_is_a_colon_at_a_word_start_and_two_name_characters() {
+        assert_eq!(emoji_query("hi :sm"), Some("sm"));
+        assert_eq!(emoji_query(":smile"), Some("smile"));
+        assert_eq!(emoji_query("(:Sm_1"), Some("Sm_1"));
+        for no in [
+            ":",
+            ":s",
+            "10:30",
+            "https://x.org",
+            "see 10:30 pm",
+            "a:sm",
+            ":smile:",
+            ":sm ile",
+            ":s-m",
+            "",
+        ] {
+            assert_eq!(emoji_query(no), None, "{no:?}");
+        }
+    }
 
     fn people() -> Vec<Mentionable> {
         vec![

@@ -263,6 +263,8 @@ pub enum Msg {
     /// A formatting shortcut of the composer.
     Format(crate::compose_keys::Fmt),
     MentionPick(usize),
+    /// The arrow keys with suggestions open: move the selected row.
+    MentionStep(isize),
     Reply(MessageId),
     Edit(MessageId),
     Delete(MessageId),
@@ -557,6 +559,8 @@ pub struct MentionPopup {
     pub candidates: Vec<Mentionable>,
     /// Set instead of `candidates` while a `/command` is typed (harmony-chat §2.20.3).
     pub commands: Vec<crate::backend::BotCommandInfo>,
+    /// Set instead of the others while `:name` is typed: custom emoji first, then Unicode.
+    pub emoji: Vec<crate::expressions::Pick>,
     pub selected: usize,
 }
 
@@ -1009,6 +1013,7 @@ impl App {
             | Msg::Retry(..)
             | Msg::Format(..)
             | Msg::MentionPick(..)
+            | Msg::MentionStep(..)
             | Msg::Reply(..)
             | Msg::Edit(..)
             | Msg::Delete(..)

@@ -116,6 +116,7 @@ pub enum ExtraMsg {
     FormatFocused(crate::compose_keys::Fmt),
     /// A row of the suggestions of the lane typed in last.
     MentionPickFocused(usize),
+    MentionStepFocused(isize),
     /// Edit one of my messages of the lane in its composer.
     Edit(u32, MessageId),
     /// The pointer entered or left the lane.

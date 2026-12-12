@@ -123,6 +123,11 @@ impl App {
     #[allow(clippy::collapsible_match)]
     pub(super) fn update_composer(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::MentionStep(d) => {
+                if let Some(pop) = &mut self.mention {
+                    crate::compose_keys::step_selection(pop, d);
+                }
+            }
             Msg::MentionPick(i) => {
                 let Some(pop) = self.mention.take() else {
                     return Task::none();
@@ -242,6 +247,10 @@ impl App {
                 }
             }
             Msg::CancelCompose => {
+                // Esc closes open suggestions first, as in a lane.
+                if self.mention.take().is_some() {
+                    return Task::none();
+                }
                 self.reply_to = None;
                 self.thread_ui.edit = None;
                 if self.editing.take().is_some() {

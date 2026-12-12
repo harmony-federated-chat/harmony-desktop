@@ -64,6 +64,8 @@ pub fn apply(content: &mut Content, fmt: Fmt) {
 pub struct Keys {
     pub submit: Msg,
     pub pick: fn(usize) -> Msg,
+    /// Moves the selected suggestion by this many rows (the arrow keys).
+    pub step: fn(isize) -> Msg,
     pub format: fn(Fmt) -> Msg,
     pub cancel: Msg,
     /// Text is selected in the composer: Ctrl+Backspace / Ctrl+Delete delete just that.
@@ -83,9 +85,8 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         Key::Named(Named::Enter | Named::Tab) if popup.is_some() => {
             Some(Binding::Custom((keys.pick)(popup.unwrap_or(0))))
         }
-        Key::Named(Named::ArrowUp | Named::ArrowDown) if popup.is_some() => {
-            Some(Binding::Sequence(vec![]))
-        }
+        Key::Named(Named::ArrowUp) if popup.is_some() => Some(Binding::Custom((keys.step)(-1))),
+        Key::Named(Named::ArrowDown) if popup.is_some() => Some(Binding::Custom((keys.step)(1))),
         Key::Character(c) if kp.modifiers.command() => match Fmt::from_key(c) {
             Some(f) => Some(Binding::Custom((keys.format)(f))),
             None => Binding::from_key_press(kp),
@@ -134,9 +135,20 @@ pub fn mention_popup_in(
                 query: query.to_owned(),
                 candidates: Vec::new(),
                 commands,
+                emoji: Vec::new(),
                 selected: 0,
             });
         }
+    }
+    if let Some(query) = crate::richtext::emoji_query(before) {
+        let emoji = chat.emoji_candidates_in(nav, query);
+        return (!emoji.is_empty()).then(|| MentionPopup {
+            query: query.to_owned(),
+            candidates: Vec::new(),
+            commands: Vec::new(),
+            emoji,
+            selected: 0,
+        });
     }
     let (_, query) = crate::richtext::mention_query(before)?;
     let candidates = chat.mention_candidates_in(nav, query);
@@ -144,13 +156,28 @@ pub fn mention_popup_in(
         query: query.to_owned(),
         candidates,
         commands: Vec::new(),
+        emoji: Vec::new(),
         selected: 0,
     })
 }
 
-/// Replaces the typed `@query` (or `/query`) with suggestion `i`. False if there is none.
+/// Moves the selected row of `pop` by `delta`, wrapping around.
+pub fn step_selection(pop: &mut MentionPopup, delta: isize) {
+    let n = pop
+        .emoji
+        .len()
+        .max(pop.commands.len())
+        .max(pop.candidates.len());
+    if n > 0 {
+        pop.selected = (pop.selected as isize + delta).rem_euclid(n as isize) as usize;
+    }
+}
+
+/// Replaces the typed `@query` (or `/query`, `:query`) with suggestion `i`. False if there is none.
 pub fn complete_mention(content: &mut Content, pop: &MentionPopup, i: usize) -> bool {
-    let picked = if pop.commands.is_empty() {
+    let picked = if !pop.emoji.is_empty() {
+        pop.emoji.get(i).map(crate::expressions::Pick::text)
+    } else if pop.commands.is_empty() {
         pop.candidates.get(i).map(|c| format!("@{} ", c.name))
     } else {
         pop.commands.get(i).map(|c| format!("/{} ", c.name))
@@ -201,10 +228,42 @@ mod tests {
         Keys {
             submit: Msg::Submit,
             pick: Msg::MentionPick,
+            step: Msg::MentionStep,
             format: |_| Msg::Submit,
             cancel: Msg::Escape,
             selected: false,
         }
+    }
+
+    #[test]
+    fn arrows_step_the_suggestions_and_enter_picks_the_selected_one() {
+        use iced::keyboard::key::Named;
+        let key = |named| KeyPress {
+            modifiers: iced::keyboard::Modifiers::empty(),
+            ..word_key(named)
+        };
+        let step = |named, d: isize| {
+            matches!(binding(key(named), Some(1), &keys()),
+                Some(Binding::Custom(Msg::MentionStep(x))) if x == d)
+        };
+        assert!(step(Named::ArrowUp, -1) && step(Named::ArrowDown, 1));
+        for named in [Named::Enter, Named::Tab] {
+            assert!(matches!(
+                binding(key(named), Some(2), &keys()),
+                Some(Binding::Custom(Msg::MentionPick(2)))
+            ));
+        }
+        let mut pop = MentionPopup {
+            query: "sm".into(),
+            candidates: vec![],
+            commands: vec![],
+            emoji: vec![crate::expressions::Pick::Unicode("a", "a"); 3],
+            selected: 0,
+        };
+        step_selection(&mut pop, -1);
+        assert_eq!(pop.selected, 2);
+        step_selection(&mut pop, 1);
+        assert_eq!(pop.selected, 0);
     }
 
     #[test]

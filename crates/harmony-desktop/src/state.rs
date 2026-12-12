@@ -18,6 +18,9 @@ use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
 
 /// Messages from the same author closer together than this share a header.
+/// Most rows of the `:name` emoji suggestions.
+pub const EMOJI_SUGGESTIONS: usize = 8;
+
 pub const GROUP_WINDOW_MS: Millis = 7 * 60_000;
 /// How long a "typing" notice stays visible without a refresh (valid 8 s, chat spec §2.10).
 pub const TYPING_TTL_MS: Millis = 8_000;
@@ -905,6 +908,18 @@ impl Chat {
             .into_iter()
             .cloned()
             .collect()
+    }
+
+    /// The emoji offered for `:query` in the conversation `nav`: its community's custom emoji
+    /// first (none in a DM), then Unicode ones.
+    pub fn emoji_candidates_in(&self, nav: &Nav, query: &str) -> Vec<crate::expressions::Pick> {
+        let custom: &[crate::backend::CustomEmoji] = match nav {
+            Nav::Channel(g, _) => self.details.get(g).map_or(&[], |d| &d.expressions.emoji),
+            _ => &[],
+        };
+        let mut picks = crate::expressions::search_emoji(query, custom);
+        picks.truncate(EMOJI_SUGGESTIONS);
+        picks
     }
 
     /// People, and in a community also its roles and `@everyone`. Roles that are not

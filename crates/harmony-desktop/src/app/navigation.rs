@@ -279,6 +279,55 @@ impl App {
                     Ok("webhooks") => {
                         self.demo_moderation = Some(crate::moderation::ModTab::Webhooks);
                     }
+                    // `:pa` typed in the main, the thread or a lane's composer: the emoji suggestions.
+                    Ok(name @ ("colon-main" | "colon-thread" | "colon-lane")) => {
+                        let g = CommunityId::new("g-hq");
+                        let c = ChannelId::new(crate::mock_threads::GENERAL);
+                        hook = self.update(Msg::SelectChannel(g.clone(), c.clone()));
+                        let typed = |draft: &mut text_editor::Content| {
+                            *draft = text_editor::Content::with_text("nice :pa");
+                            draft.perform(text_editor::Action::Move(
+                                text_editor::Motion::DocumentEnd,
+                            ));
+                        };
+                        match name {
+                            "colon-main" => {
+                                typed(&mut self.composer);
+                                self.refresh_mention();
+                            }
+                            "colon-thread" => {
+                                hook = Task::batch([
+                                    hook,
+                                    self.update_thread(crate::threads::ThreadMsg::Open(
+                                        c,
+                                        crate::backend::ThreadId::new("th-1"),
+                                    )),
+                                ]);
+                                typed(&mut self.thread_ui.draft);
+                                if let Some(chat) = &self.chat {
+                                    self.thread_ui.mention = crate::compose_keys::mention_popup(
+                                        chat,
+                                        &self.thread_ui.draft,
+                                    );
+                                }
+                            }
+                            _ => {
+                                let random = Nav::Channel(g, ChannelId::new("g-hq-random"));
+                                hook = Task::batch([hook, self.open_beside(random.clone())]);
+                                if let (Some(chat), Some(id)) =
+                                    (&self.chat, self.extras.find(&random))
+                                    && let Some(x) = self.extras.get_mut(id)
+                                {
+                                    typed(&mut x.ui.draft);
+                                    x.ui.mention = crate::compose_keys::mention_popup_in(
+                                        chat,
+                                        &x.nav,
+                                        &x.ui.draft,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     Ok("mention") => {
                         self.composer = text_editor::Content::with_text("@");
                         self.composer

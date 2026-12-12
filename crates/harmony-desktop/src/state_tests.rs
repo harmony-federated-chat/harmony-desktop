@@ -2799,3 +2799,42 @@ fn settings_are_loaded_again_on_resync() {
     let c = chat();
     assert!(c.resync().contains(&Effect::LoadNotifications));
 }
+
+#[test]
+fn colon_suggestions_list_custom_emoji_first_then_unicode() {
+    let mut c = chat_with_expressions(ModPerms::default());
+    c.nav = Nav::Channel("g1".into(), "c1".into());
+    let got = c.emoji_candidates_in(&c.nav, "par");
+    assert!(matches!(&got[0], crate::expressions::Pick::Custom(e) if e.name == "party"));
+    assert!(got.len() > 1 && matches!(got[1], crate::expressions::Pick::Unicode(..)));
+    assert!(got.len() <= 8);
+}
+
+#[test]
+fn colon_suggestions_in_a_dm_are_unicode_only() {
+    let mut c = chat_with_expressions(ModPerms::default());
+    c.nav = Nav::Dm(ChannelId::new("d1"));
+    let got = c.emoji_candidates_in(&c.nav, "par");
+    assert!(!got.is_empty());
+    assert!(
+        got.iter()
+            .all(|p| matches!(p, crate::expressions::Pick::Unicode(..)))
+    );
+}
+
+#[test]
+fn picking_a_colon_suggestion_replaces_the_typed_query() {
+    use iced::widget::text_editor::{Action, Content, Motion};
+    let mut c = chat_with_expressions(ModPerms::default());
+    c.nav = Nav::Channel("g1".into(), "c1".into());
+    let mut content = Content::with_text("hi :par");
+    content.perform(Action::Move(Motion::DocumentEnd));
+    let pop = crate::compose_keys::mention_popup(&c, &content).expect("popup");
+    assert!(!pop.emoji.is_empty());
+    assert!(crate::compose_keys::complete_mention(&mut content, &pop, 0));
+    assert_eq!(content.text().trim_end(), "hi <:party:E1>");
+    // A time is no query.
+    let mut content = Content::with_text("at 10:30");
+    content.perform(Action::Move(Motion::DocumentEnd));
+    assert!(crate::compose_keys::mention_popup(&c, &content).is_none());
+}

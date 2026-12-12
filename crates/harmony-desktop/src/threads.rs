@@ -337,6 +337,7 @@ pub enum ThreadMsg {
     Format(crate::compose_keys::Fmt),
     /// A row of the thread composer's suggestions.
     MentionPick(usize),
+    MentionStep(isize),
     /// Escape in the thread composer: closes the suggestions.
     Cancel,
     /// The text of the message being edited in the panel.
@@ -489,6 +490,11 @@ impl App {
                 }
             }
             T::Format(f) => crate::compose_keys::apply(&mut self.thread_ui.draft, f),
+            T::MentionStep(d) => {
+                if let Some(pop) = &mut self.thread_ui.mention {
+                    crate::compose_keys::step_selection(pop, d);
+                }
+            }
             T::MentionPick(i) => {
                 let Some(pop) = self.thread_ui.mention.take() else {
                     return Task::none();
@@ -1235,6 +1241,7 @@ mod tests {
             query: String::new(),
             candidates: vec![],
             commands: vec![],
+            emoji: vec![],
             selected: 0,
         });
         app.emoji_picker = Some(crate::expressions::Picker {
@@ -1271,6 +1278,7 @@ mod tests {
         crate::compose_keys::Keys {
             submit: ThreadMsg::Send.into(),
             pick: |i| ThreadMsg::MentionPick(i).into(),
+            step: |d| ThreadMsg::MentionStep(d).into(),
             format: |f| ThreadMsg::Format(f).into(),
             cancel: ThreadMsg::Cancel.into(),
             selected: false,
@@ -1352,6 +1360,7 @@ mod tests {
                 None,
             )],
             commands: vec![],
+            emoji: vec![],
             selected: 0,
         });
         let _ = app.update(ThreadMsg::MentionPick(0).into());

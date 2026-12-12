@@ -164,6 +164,16 @@ impl App {
                     );
                 }
             }
+            ExtraMsg::MentionStepFocused(d) => {
+                if let Some(pop) = self
+                    .extras
+                    .focus
+                    .and_then(|id| self.extras.get_mut(id))
+                    .and_then(|x| x.ui.mention.as_mut())
+                {
+                    crate::compose_keys::step_selection(pop, d);
+                }
+            }
             ExtraMsg::MentionPickFocused(i) => {
                 let Some(id) = self.extras.focus else {
                     return Task::none();

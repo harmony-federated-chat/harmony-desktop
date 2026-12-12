@@ -24,6 +24,7 @@ pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
     crate::compose_keys::Keys {
         submit: msg(ExtraMsg::Send(id)),
         pick: |i| msg(ExtraMsg::MentionPickFocused(i)),
+        step: |d| msg(ExtraMsg::MentionStepFocused(d)),
         format: |f| msg(ExtraMsg::FormatFocused(f)),
         cancel: msg(ExtraMsg::Cancel(id)),
         selected: false,

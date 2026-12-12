@@ -164,6 +164,7 @@ pub(super) fn composer<'a>(
                 &crate::compose_keys::Keys {
                     submit: Msg::Submit,
                     pick: Msg::MentionPick,
+                    step: Msg::MentionStep,
                     format: Msg::Format,
                     cancel: Msg::CancelCompose,
                     selected,
@@ -283,6 +284,31 @@ pub(crate) fn mention_list<'a>(
                 .style(theme::flat(i == pop.selected, 6.0)),
         );
     }
+    for (i, p) in pop.emoji.iter().enumerate() {
+        let (face, name): (El<'a>, String) = match p {
+            crate::expressions::Pick::Custom(e) => (
+                crate::view_expressions::picture(app, &e.id, &format!(":{}:", e.name), 22.0),
+                format!(":{}:", e.name),
+            ),
+            crate::expressions::Pick::Unicode(g, words) => (
+                container(text((*g).to_owned()).font(EMOJI).size(18))
+                    .center_x(22.0)
+                    .into(),
+                format!(":{}:", words.split(' ').next().unwrap_or_default()),
+            ),
+        };
+        list = list.push(
+            button(
+                row![face, text(name).size(13)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([4, 8])
+            .on_press(pick(i))
+            .style(theme::flat(i == pop.selected, 6.0)),
+        );
+    }
     for (i, c) in pop.candidates.iter().enumerate() {
         let line = match &c.kind {
             MentionKind::User(id) => row![
@@ -384,6 +410,7 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                 &crate::compose_keys::Keys {
                     submit: T::Send.into(),
                     pick: |i| T::MentionPick(i).into(),
+                    step: |d| T::MentionStep(d).into(),
                     format: |f| T::Format(f).into(),
                     cancel: T::Cancel.into(),
                     selected,
