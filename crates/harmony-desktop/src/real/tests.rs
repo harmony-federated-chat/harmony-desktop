@@ -98,6 +98,16 @@ struct World {
 
 impl World {
     async fn new() -> Option<Self> {
+        Self::build(false).await
+    }
+
+    /// A world whose server also runs voice (harmony-voice) with the real str0m SFU on
+    /// 127.0.0.1.
+    async fn with_voice() -> Option<Self> {
+        Self::build(true).await
+    }
+
+    async fn build(voice: bool) -> Option<Self> {
         let Ok(db) = std::env::var("HARMONY_TEST_DATABASE_URL") else {
             eprintln!("skipped: HARMONY_TEST_DATABASE_URL not set");
             return None;
@@ -123,7 +133,14 @@ impl World {
         let gateway = GatewayState::new(
             config.gateway.clone(),
             tokens.clone(),
-            Arc::new(StaticServices::new([harmony_server::chat::SERVICE])),
+            Arc::new(StaticServices::new(if voice {
+                vec![
+                    harmony_server::chat::SERVICE,
+                    harmony_server::voice::SERVICE,
+                ]
+            } else {
+                vec![harmony_server::chat::SERVICE]
+            })),
         );
         let state = AppState::new(config, pool.clone()).with_gateway(gateway);
         let mut settings = state.config.chat.clone();
@@ -134,7 +151,26 @@ impl World {
             .with_settings(settings);
         let (extension, handle) = harmony_server::chat::extension_with_handle(&state, services);
         handle.install(&state.gateway);
-        let app = harmony_server::router_with(state, vec![extension]);
+        let mut extensions = vec![extension];
+        if voice {
+            let sfu = harmony_server::voice::media::MediaSfu::start(
+                harmony_server::voice::media::MediaConfig {
+                    bind: "127.0.0.1".parse().unwrap(),
+                    port: 0,
+                    public_ips: Vec::new(),
+                    ..harmony_server::voice::media::MediaConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            let (extension, voice) = harmony_server::voice::extension_with_handle(
+                &handle,
+                harmony_server::voice::VoiceServices::new(&state).with_sfu(sfu),
+            );
+            voice.install(&state.gateway);
+            extensions.push(extension);
+        }
+        let app = harmony_server::router_with(state, extensions);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -2706,4 +2742,215 @@ async fn notification_settings_reach_the_users_other_devices() {
     let all = desk.backend.load_notification_settings().await.unwrap();
     assert_eq!(all.channel(&one.id.0).level, Some(Level::None));
     assert!(all.community(&club.id.0).muted(now));
+}
+
+/// A decoded picture: sender, track, width, height, luma of the darkest and brightest bar.
+type Picture = (String, String, u32, u32, f64, f64);
+
+/// One desktop's voice: the media engine over its chat client with fake devices (a tone, a
+/// test-pattern camera), and what it decoded.
+struct VoiceSide {
+    audio: Arc<harmony_media::fake::FakeAudio>,
+    engine: Arc<std::sync::Mutex<Option<harmony_media::MediaEngine>>>,
+    /// Decoded pictures: (sender, track, width, height, luma of the darkest and brightest bar).
+    pictures: Arc<std::sync::Mutex<Vec<Picture>>>,
+}
+
+impl VoiceSide {
+    fn new(freq: f64) -> (Self, harmony_media::EngineConfig) {
+        use harmony_media::fake::{FakeAudio, FakeVideo};
+        let audio = Arc::new(FakeAudio::tone(freq));
+        let video = Arc::new(FakeVideo::new(640, 360, 30));
+        let mut config = harmony_media::EngineConfig::new(
+            audio.clone(),
+            video.clone(),
+            video,
+            harmony_media::codec::native().unwrap(),
+        );
+        // Pure tones: noise suppression would fade them.
+        config.processing = harmony_media::AudioProcessing::off();
+        config.bind = "127.0.0.1".parse().unwrap();
+        let side = Self {
+            audio,
+            engine: Arc::default(),
+            pictures: Arc::default(),
+        };
+        (side, config)
+    }
+
+    fn factory(
+        &self,
+        client: &crate::real::Client,
+        config: harmony_media::EngineConfig,
+    ) -> harmony_client::chat::MediaFactory {
+        let engine = self.engine.clone();
+        let pictures = self.pictures.clone();
+        harmony_media::glue::factory(
+            client.clone(),
+            config,
+            Arc::new(move |_, e| *engine.lock().unwrap() = Some(e)),
+            Arc::new(move |e| {
+                if let harmony_media::EngineEvent::Video {
+                    connection_id,
+                    track,
+                    frame,
+                } = e
+                {
+                    let (w, h) = (frame.width, frame.height);
+                    let dark = frame.mean_luma(w / 64, h / 20, w / 8 - w / 64, h * 3 / 4);
+                    let bright = frame.mean_luma(w - w / 8 + w / 64, h / 20, w - w / 64, h * 3 / 4);
+                    pictures
+                        .lock()
+                        .unwrap()
+                        .push((connection_id, track, w, h, dark, bright));
+                }
+            }),
+        )
+    }
+
+    /// Joins `room`; its MLS group may still be on its way (`GROUP_PENDING`), so retry.
+    async fn join(
+        &self,
+        client: &crate::real::Client,
+        room: &str,
+        config: harmony_media::EngineConfig,
+    ) -> harmony_client::chat::JoinInfo {
+        for _ in 0..100 {
+            let opts = harmony_client::chat::JoinOptions::default();
+            match client
+                .voice_join(room, opts, self.factory(client, config.clone()))
+                .await
+            {
+                Ok(j) => return j,
+                Err(e) if format!("{e:?}").contains("GroupPending") => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => panic!("joining the room: {e:?}"),
+            }
+        }
+        panic!("the room's group never came")
+    }
+
+    fn engine(&self) -> harmony_media::MediaEngine {
+        self.engine.lock().unwrap().clone().expect("an engine")
+    }
+
+    fn hears(&self, freq: f64) -> bool {
+        let tail = self.audio.played_tail(9600);
+        (harmony_media::frame::tone_frequency(&tail) - freq).abs() < 15.0
+    }
+
+    fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
+        self.pictures
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|p| p.0 == from && p.1 == track && p.2 == width)
+            .map(|p| (p.4, p.5))
+    }
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_desktop_engines_exchange_audio_and_video_through_the_sfu() {
+    use harmony_client::chat::{LayerChoice, NewChannel, PeerMedia};
+    let Some(mut world) = World::with_voice().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let (ac, bc) = (
+        alice.backend.chat_client().unwrap(),
+        bob.backend.chat_client().unwrap(),
+    );
+    let room = ac
+        .create_channel(
+            &club.id.0,
+            &NewChannel {
+                kind: "voice".into(),
+                name: "lounge".into(),
+                topic: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    for _ in 0..200 {
+        if bc.voice_available(&room).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(bc.voice_available(&room).await, "bob sees the voice room");
+
+    let (a, a_config) = VoiceSide::new(440.0);
+    let (b, b_config) = VoiceSide::new(660.0);
+    let a_join = a.join(&ac, &room, a_config).await;
+    let b_join = b.join(&bc, &room, b_config).await;
+    let (a_conn, b_conn) = (a_join.state.connection_id, b_join.state.connection_id);
+
+    // Audio both ways, SFrame-encrypted under the room's keys: each hears the other's tone.
+    until("alice hears bob's 660 Hz", || a.hears(660.0)).await;
+    until("bob hears alice's 440 Hz", || b.hears(440.0)).await;
+    let st = a.engine().stats();
+    assert!(
+        st.audio_sent > 0 && st.decrypted > 0 && st.decrypt_failed == 0,
+        "{st:?}"
+    );
+
+    // Bob's camera: three simulcast layers; alice gets the host's default (q, 160x90) ...
+    b.engine().start_camera(None).await.unwrap();
+    until("alice sees bob's camera at q", || {
+        a.saw(&b_conn, "camera", 160).is_some()
+    })
+    .await;
+    // ... and the full layer once she asks for it.
+    let mid = ac
+        .voice_tracks(&room)
+        .into_iter()
+        .find(|t| t.source == b_conn && t.track == "camera")
+        .expect("bob's camera in rtc.tracks")
+        .mid;
+    ac.voice_subscribe(
+        &room,
+        &[LayerChoice {
+            mid,
+            layer: "f".into(),
+        }],
+    );
+    until("alice sees bob's camera at f", || {
+        a.saw(&b_conn, "camera", 640).is_some()
+    })
+    .await;
+    let (dark, bright) = a.saw(&b_conn, "camera", 640).unwrap();
+    assert!(
+        (dark - 16.0).abs() < 20.0 && (bright - 219.0).abs() < 20.0,
+        "the test pattern's bars: {dark} {bright}"
+    );
+    assert!(b.engine().stats().video_sent > 0);
+    // Bob decoded nothing of alice's video: she sends none.
+    assert!(b.pictures.lock().unwrap().iter().all(|p| p.0 != a_conn));
+
+    ac.voice_leave(&room).await.unwrap();
+    bc.voice_leave(&room).await.unwrap();
+    assert_eq!(a.engine().state(), harmony_client::chat::MediaState::Closed);
 }

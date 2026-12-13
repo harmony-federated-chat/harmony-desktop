@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "harmony-media"
+description = "Harmony desktop media engine: str0m PeerConnection, Opus, VP8 simulcast, SFrame, capture backends"
+license = "Apache-2.0 OR MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+harmony-client = { workspace = true }
+# The PeerConnection; the same str0m as the SFU (harmony-server voice/media).
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
+# Audio in and out: ALSA (and PipeWire through it) on Linux, WASAPI on Windows, CoreAudio on macOS.
+cpal = "0.18"
+thiserror = "2"
+tracing = "0.1"
+
+# The native codecs and audio processing build their C/C++ libraries from source; Linux only for
+# now (Windows: V1k, macOS: later), so the Windows check compiles without them.
+[target.'cfg(target_os = "linux")'.dependencies]
+# libopus, built with cmake (bundled).
+opus = "0.4"
+# libvpx (VP8), built from source (git clone of the pinned libvpx release, nasm, bindgen).
+shiguredo_libvpx = { version = "=2026.2.0-canary.3", features = ["source-build"] }
+# WebRTC's AudioProcessing module (AEC, noise suppression, AGC), built with meson.
+webrtc-audio-processing = { version = "2.1", features = ["bundled"] }
+# The Camera and ScreenCast portals (already in the app through rfd) and the PipeWire streams
+# they hand out.
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+pipewire = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+
+[lints]
+workspace = true

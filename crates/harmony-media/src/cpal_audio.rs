@@ -1,0 +1,252 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Microphones and speakers through cpal: ALSA on Linux (served by PipeWire or PulseAudio),
+//! WASAPI on Windows, CoreAudio on macOS. Each stream lives on a thread of its own (cpal
+//! streams are not `Send` everywhere); the device's format is converted to and from 10 ms of
+//! 48 kHz mono.
+
+use std::sync::mpsc;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use crate::backend::{AudioBackend, AudioSink, AudioSource, Device, MediaError, Stream};
+use crate::frame::{AudioFrame, FRAME_SAMPLES, SAMPLE_RATE};
+
+/// The system's audio devices.
+#[derive(Default)]
+pub struct CpalAudio;
+
+fn list(devices: Result<impl Iterator<Item = cpal::Device>, cpal::Error>) -> Vec<Device> {
+    let Ok(devices) = devices else {
+        return Vec::new();
+    };
+    devices
+        .filter_map(|d| {
+            Some(Device {
+                id: d.id().ok()?.to_string(),
+                name: d.description().ok()?.name().to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn find(input: bool, id: Option<&str>) -> Result<cpal::Device, MediaError> {
+    let host = cpal::default_host();
+    let found = match id {
+        None if input => host.default_input_device(),
+        None => host.default_output_device(),
+        Some(id) => {
+            let all = if input {
+                host.input_devices().ok().map(|d| d.collect::<Vec<_>>())
+            } else {
+                host.output_devices().ok().map(|d| d.collect::<Vec<_>>())
+            };
+            all.into_iter()
+                .flatten()
+                .find(|d| d.id().is_ok_and(|d| d.to_string() == id))
+        }
+    };
+    found.ok_or_else(|| MediaError::NoDevice(id.unwrap_or("default").to_owned()))
+}
+
+/// Linear resampling of mono audio between rates, keeping state across calls.
+struct Resampler {
+    ratio: f64,
+    pos: f64,
+    last: f32,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        Self {
+            ratio: f64::from(from) / f64::from(to),
+            pos: 0.0,
+            last: 0.0,
+        }
+    }
+
+    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if (self.ratio - 1.0).abs() < f64::EPSILON {
+            out.extend_from_slice(input);
+            return;
+        }
+        // `pos` is relative to `last` (index -1 is `last`, 0 is input[0]).
+        #[allow(clippy::cast_precision_loss)]
+        let len = input.len() as f64;
+        while self.pos < len - 1.0 {
+            let i = self.pos.floor();
+            #[allow(clippy::cast_possible_truncation)]
+            let frac = (self.pos - i) as f32;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let i = (i + 1.0) as usize;
+            let a = if i == 0 { self.last } else { input[i - 1] };
+            let b = input[i];
+            out.push(a + (b - a) * frac);
+            self.pos += self.ratio;
+        }
+        self.pos -= len;
+        if let Some(&l) = input.last() {
+            self.last = l;
+        }
+    }
+}
+
+/// Runs `build` on a thread of its own and keeps the stream alive until the returned
+/// [`Stream`] is dropped.
+fn on_thread(
+    build: impl FnOnce() -> Result<cpal::Stream, MediaError> + Send + 'static,
+) -> Result<Stream, MediaError> {
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || match build() {
+        Ok(stream) => {
+            if let Err(e) = stream.play() {
+                let _ = ready_tx.send(Err(MediaError::Failed(e.to_string())));
+                return;
+            }
+            let _ = ready_tx.send(Ok(()));
+            let _ = stop_rx.recv();
+            drop(stream);
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+        }
+    });
+    ready_rx
+        .recv()
+        .map_err(|_| MediaError::Failed("audio thread died".into()))??;
+    Ok(Stream::new(StopOnDrop(Some((stop_tx, thread)))))
+}
+
+struct StopOnDrop(Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some((tx, thread)) = self.0.take() {
+            let _ = tx.send(());
+            let _ = thread.join();
+        }
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> MediaError {
+    MediaError::Failed(e.to_string())
+}
+
+impl AudioBackend for CpalAudio {
+    fn inputs(&self) -> Vec<Device> {
+        list(cpal::default_host().input_devices())
+    }
+
+    fn outputs(&self) -> Vec<Device> {
+        list(cpal::default_host().output_devices())
+    }
+
+    fn open_input(&self, device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+        let device = device.map(str::to_owned);
+        on_thread(move || {
+            let dev = find(true, device.as_deref())?;
+            let supported = dev.default_input_config().map_err(failed)?;
+            let format = supported.sample_format();
+            let config = supported.config();
+            let channels = usize::from(config.channels.max(1));
+            let mut resampler = Resampler::new(config.sample_rate, SAMPLE_RATE);
+            let mut mono = Vec::new();
+            let mut pending: Vec<f32> = Vec::new();
+            let mut take = move |samples: &mut dyn Iterator<Item = f32>| {
+                mono.clear();
+                let all: Vec<f32> = samples.collect();
+                #[allow(clippy::cast_precision_loss)]
+                mono.extend(
+                    all.chunks(channels)
+                        .map(|c| c.iter().sum::<f32>() / c.len() as f32),
+                );
+                resampler.push(&mono, &mut pending);
+                while pending.len() >= FRAME_SAMPLES {
+                    let samples = pending
+                        .drain(..FRAME_SAMPLES)
+                        .map(|s| {
+                            #[allow(clippy::cast_possible_truncation)]
+                            let v = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                            v
+                        })
+                        .collect();
+                    sink(AudioFrame { samples });
+                }
+            };
+            let err = |e| tracing::warn!("audio input: {e}");
+            match format {
+                cpal::SampleFormat::F32 => dev.build_input_stream::<f32, _, _>(
+                    config,
+                    move |d, _| take(&mut d.iter().copied()),
+                    err,
+                    None,
+                ),
+                cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(
+                    config,
+                    move |d, _| take(&mut d.iter().map(|&s| f32::from(s) / 32768.0)),
+                    err,
+                    None,
+                ),
+                other => return Err(MediaError::Failed(format!("sample format {other}"))),
+            }
+            .map_err(failed)
+        })
+    }
+
+    fn open_output(&self, device: Option<&str>, source: AudioSource) -> Result<Stream, MediaError> {
+        let device = device.map(str::to_owned);
+        on_thread(move || {
+            let dev = find(false, device.as_deref())?;
+            let supported = dev.default_output_config().map_err(failed)?;
+            let format = supported.sample_format();
+            let config = supported.config();
+            let channels = usize::from(config.channels.max(1));
+            let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate);
+            let mut ready: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+            let mut frame = vec![0i16; FRAME_SAMPLES];
+            let mut out = Vec::new();
+            let mut fill = move |len: usize, put: &mut dyn FnMut(usize, f32)| {
+                let frames = len / channels;
+                while ready.len() < frames {
+                    source(&mut frame);
+                    let f: Vec<f32> = frame.iter().map(|&s| f32::from(s) / 32768.0).collect();
+                    out.clear();
+                    resampler.push(&f, &mut out);
+                    ready.extend(out.iter().copied());
+                }
+                for i in 0..frames {
+                    let s = ready.pop_front().unwrap_or(0.0);
+                    for c in 0..channels {
+                        put(i * channels + c, s);
+                    }
+                }
+            };
+            let err = |e| tracing::warn!("audio output: {e}");
+            match format {
+                cpal::SampleFormat::F32 => dev.build_output_stream::<f32, _, _>(
+                    config,
+                    move |d: &mut [f32], _| {
+                        let len = d.len();
+                        fill(len, &mut |i, s| d[i] = s);
+                    },
+                    err,
+                    None,
+                ),
+                cpal::SampleFormat::I16 => dev.build_output_stream::<i16, _, _>(
+                    config,
+                    move |d: &mut [i16], _| {
+                        let len = d.len();
+                        #[allow(clippy::cast_possible_truncation)]
+                        fill(len, &mut |i, s| d[i] = (s * 32767.0) as i16);
+                    },
+                    err,
+                    None,
+                ),
+                other => return Err(MediaError::Failed(format!("sample format {other}"))),
+            }
+            .map_err(failed)
+        })
+    }
+}

@@ -272,6 +272,14 @@ impl RealBackend {
         }
     }
 
+    /// The signed-in session's chat client, for the voice media engine (harmony-media's
+    /// `glue::factory`).
+    // The voice UI (V1j) calls this; until then only the voice test does.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn chat_client(&self) -> Result<Client> {
+        Ok(self.live()?.client.clone())
+    }
+
     fn live(&self) -> Result<Arc<Live>> {
         lock(&self.live)
             .clone()

@@ -25,6 +25,8 @@ harmony-core = { workspace = true }
 harmony-e2ee = { workspace = true }
 # The Markdown subset of messages (chat spec §2.9.6), shared with the web client.
 harmony-markdown = { workspace = true }
+# Voice and video: the str0m media engine (V1i; the UI comes in V1j).
+harmony-media = { path = "../harmony-media" }
 reqwest = { version = "0.12", default-features = false }
 # Opens files and addresses with the system's handler (xdg-open, ShellExecute, `open`).
 open = "5"
