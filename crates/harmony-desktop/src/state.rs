@@ -2383,7 +2383,7 @@ impl Chat {
         match self.kind_of(channel) {
             K::Text => true,
             K::Announcement => self.perms_of_channel(channel).post_announcements,
-            K::Forum => false,
+            K::Forum | K::Voice => false,
         }
     }
 

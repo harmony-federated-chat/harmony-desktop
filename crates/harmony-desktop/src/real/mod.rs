@@ -2275,6 +2275,7 @@ impl Backend for RealBackend {
                     crate::backend::ChannelKind::Text => "text",
                     crate::backend::ChannelKind::Announcement => "announcement",
                     crate::backend::ChannelKind::Forum => "forum",
+                    crate::backend::ChannelKind::Voice => "voice",
                 }
                 .to_owned(),
                 name: name.trim().to_lowercase().replace(' ', "-"),

@@ -251,6 +251,7 @@ pub fn channel_kind(kind: &str) -> ChannelKind {
     match kind {
         "announcement" => ChannelKind::Announcement,
         "forum" => ChannelKind::Forum,
+        "voice" => ChannelKind::Voice,
         _ => ChannelKind::Text,
     }
 }

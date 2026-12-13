@@ -192,6 +192,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                         kind_button("Text", 0, f.kind),
                         kind_button("Announcement", 1, f.kind),
                         kind_button("Forum", 2, f.kind),
+                        kind_button("Voice", 3, f.kind),
                     ]
                     .spacing(6),
                     input("channel-name", &f.a, 0, true),

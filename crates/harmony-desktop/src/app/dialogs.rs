@@ -176,11 +176,7 @@ impl App {
             Some(Dialog::NewChannel(g, f)) if !f.busy => {
                 f.busy = true;
                 let (g, name, topic) = (g.clone(), f.a.clone(), f.b.clone());
-                let kind = match f.kind {
-                    1 => crate::backend::ChannelKind::Announcement,
-                    2 => crate::backend::ChannelKind::Forum,
-                    _ => crate::backend::ChannelKind::Text,
-                };
+                let kind = new_channel_kind(f.kind);
                 let g2 = g.clone();
                 self.call(
                     move |b| {
@@ -693,6 +689,37 @@ mod invite_error_tests {
             app.toast
                 .as_ref()
                 .is_some_and(|(t, ..)| t == "Not allowed.")
+        );
+    }
+}
+
+/// The kind the New channel dialog's buttons stand for (Text, Announcement, Forum, Voice).
+pub(super) fn new_channel_kind(button: u8) -> crate::backend::ChannelKind {
+    use crate::backend::ChannelKind;
+    match button {
+        1 => ChannelKind::Announcement,
+        2 => ChannelKind::Forum,
+        3 => ChannelKind::Voice,
+        _ => ChannelKind::Text,
+    }
+}
+
+#[cfg(test)]
+mod new_channel_tests {
+    use super::new_channel_kind;
+    use crate::backend::ChannelKind;
+
+    #[test]
+    fn the_new_channel_dialog_offers_voice_as_its_fourth_kind() {
+        let kinds: Vec<ChannelKind> = (0..4).map(new_channel_kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ChannelKind::Text,
+                ChannelKind::Announcement,
+                ChannelKind::Forum,
+                ChannelKind::Voice
+            ]
         );
     }
 }

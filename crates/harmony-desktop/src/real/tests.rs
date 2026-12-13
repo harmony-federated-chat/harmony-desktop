@@ -3001,6 +3001,26 @@ async fn the_backend_joins_a_voice_channel_with_fake_devices() {
         "the owner may moderate voice"
     );
 
+    // A voice channel made through the New channel dialog's path is listed with the voice ones.
+    let made = alice
+        .backend
+        .create_channel_kind(
+            club.id.clone(),
+            None,
+            "Stand Up".into(),
+            String::new(),
+            crate::backend::ChannelKind::Voice,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.kind, crate::backend::ChannelKind::Voice);
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert!(detail.voice.iter().any(|c| c.name == "stand-up"));
+
     let (a_side, a_config) = VoiceSide::new(440.0);
     alice
         .backend

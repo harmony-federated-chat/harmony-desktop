@@ -162,7 +162,8 @@ pub struct Member {
     pub roles: Vec<RoleId>,
 }
 
-/// What a channel holds (harmony-chat §2.18): a timeline, announcements, or forum posts.
+/// What a channel holds (harmony-chat §2.18): a timeline, announcements, forum posts, or a voice
+/// room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ChannelKind {
     #[default]
@@ -171,6 +172,8 @@ pub enum ChannelKind {
     Announcement,
     /// No timeline: threads are the posts.
     Forum,
+    /// A voice room (voice, video and screen sharing; no timeline).
+    Voice,
 }
 
 impl ChannelKind {
@@ -180,6 +183,7 @@ impl ChannelKind {
             Self::Text => "#",
             Self::Announcement => "!",
             Self::Forum => "\u{2261}",
+            Self::Voice => "~",
         }
     }
 }
@@ -2187,7 +2191,7 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Fut<'_, ()> {
         Box::pin(async { Ok(()) })
     }
-    /// Creates a channel of a kind (text, announcement or forum).
+    /// Creates a channel of a kind (text, announcement, forum or voice).
     fn create_channel_kind(
         &self,
         community: CommunityId,
