@@ -26,7 +26,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+.PHONY: media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -80,6 +80,13 @@ desktop-fed-smoke:
 desktop:
 	mkdir -p dist
 	$(RUN) sh -ec 'cargo build --release -p harmony-desktop && cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/'
+
+# The manual check of the media engine's real devices (microphone and speakers, the Camera and
+# ScreenCast portals): builds the example into dist/; run it on the desktop, not in a container:
+#   dist/media_check [audio|camera|screen]
+media-check:
+	mkdir -p dist
+	$(RUN) sh -ec 'cargo build --release -p harmony-media --example media_check && cp "$$CARGO_TARGET_DIR/release/examples/media_check" dist/'
 
 # Portability: the clients must still compile for Windows (mingw, no Windows SDK needed).
 # macOS can't be checked here (no Apple SDK); see docs/portability.md.
