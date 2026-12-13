@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # harmony-desktop
 
-The Harmony desktop chat client (Rust, [iced](https://iced.rs)), for Linux; the code is kept portable to Windows and macOS. Harmony is end-to-end encrypted, federated community chat.
+The Harmony desktop chat client (Rust, [iced](https://iced.rs)), for Linux and Windows (voice, camera and screen share included: see `packaging/windows/README.md`); the code is kept portable to macOS. Harmony is end-to-end encrypted, federated community chat.
 Part of the [harmony-federated-chat](https://github.com/harmony-federated-chat) organisation.
 
 ## Layout and dependencies

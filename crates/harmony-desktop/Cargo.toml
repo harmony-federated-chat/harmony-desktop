@@ -51,6 +51,8 @@ zbus = "5"
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]
+# Toast notifications of incoming calls (callnotify.rs); same version as harmony-media.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_UI_Shell"] }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]

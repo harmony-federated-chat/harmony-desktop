@@ -31,3 +31,11 @@ pub(crate) struct AssertSend<T>(pub T);
 
 // SAFETY: see the type's documentation.
 unsafe impl<T> Send for AssertSend<T> {}
+
+/// Sets the process's AppUserModelID (what toast notifications of an unpackaged app are shown
+/// under). Safe wrapper for the desktop, which forbids unsafe code.
+pub fn set_app_id(id: &str) {
+    let id = windows::core::HSTRING::from(id);
+    // SAFETY: `id` is a valid string for the call.
+    let _ = unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) };
+}

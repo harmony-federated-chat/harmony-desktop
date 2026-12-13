@@ -6,8 +6,11 @@
 //! Windows (toast) and macOS can plug in behind the same trait. A notification is shown when a
 //! ring starts and withdrawn when it stops (`call.ring_stop`, `call.end`).
 
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+use std::sync::{Mutex, PoisonError};
 
 /// Shows and withdraws a notification per call.
 pub trait Notifier: Send + Sync {
@@ -32,9 +35,85 @@ pub fn system() -> Arc<dyn Notifier> {
     {
         Arc::new(Freedesktop::default())
     }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(windows)]
+    {
+        // Toasts of an unpackaged app are shown under the process's AppUserModelID.
+        harmony_media::windows::set_app_id(APP_ID);
+        Arc::new(Toast)
+    }
+    #[cfg(not(any(all(unix, not(target_os = "macos")), windows)))]
     {
         Arc::new(Silent)
+    }
+}
+
+/// The XML of a toast with a title line and a body line (text escaped).
+#[cfg(any(windows, test))]
+fn toast_xml(title: &str, body: &str) -> String {
+    let esc = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    };
+    format!(
+        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\">\
+         <text>{}</text><text>{}</text></binding></visual></toast>",
+        esc(title),
+        esc(body)
+    )
+}
+
+/// The toast tag of a call: at most 64 characters (the platform's limit).
+#[cfg(any(windows, test))]
+fn toast_tag(id: &str) -> String {
+    // The end of an id tells calls apart (the start is a shared prefix): keep that.
+    let n = id.chars().count();
+    id.chars().skip(n.saturating_sub(64)).collect()
+}
+
+/// Windows toast notifications (WinRT `ToastNotification`), grouped under "calls" with the call
+/// id as the tag so `withdraw` removes exactly that toast from the screen and Action Center.
+/// Toasts of an unpackaged app need an AppUserModelID; the app sets one at start (`APP_ID`).
+#[cfg(windows)]
+#[derive(Debug, Default)]
+pub struct Toast;
+
+/// The AppUserModelID of the desktop app.
+#[cfg(windows)]
+pub const APP_ID: &str = "Harmony.Desktop";
+
+#[cfg(windows)]
+impl Notifier for Toast {
+    fn show(&self, id: &str, title: &str, body: &str) {
+        use windows::Data::Xml::Dom::XmlDocument;
+        use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+        use windows::core::HSTRING;
+        let result = (|| -> windows::core::Result<()> {
+            let doc = XmlDocument::new()?;
+            doc.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+            let toast = ToastNotification::CreateToastNotification(&doc)?;
+            toast.SetTag(&HSTRING::from(toast_tag(id)))?;
+            toast.SetGroup(&HSTRING::from("calls"))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?
+                .Show(&toast)
+        })();
+        if let Err(e) = result {
+            eprintln!("call notification: {e}");
+        }
+    }
+
+    fn withdraw(&self, id: &str) {
+        use windows::UI::Notifications::ToastNotificationManager;
+        use windows::core::HSTRING;
+        let _ = (|| -> windows::core::Result<()> {
+            ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+                &HSTRING::from(toast_tag(id)),
+                &HSTRING::from("calls"),
+                &HSTRING::from(APP_ID),
+            )
+        })();
     }
 }
 
@@ -75,6 +154,7 @@ impl Notifier for Recording {
     }
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 enum Cmd {
     Show {
         id: String,
@@ -183,4 +263,26 @@ where
         method,
         body,
     )
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::{toast_tag, toast_xml};
+
+    #[test]
+    fn the_toast_xml_escapes_names() {
+        let x = toast_xml("Ann <&> \"Bob\"", "calling 'you'");
+        assert!(x.starts_with("<toast"), "{x}");
+        assert!(x.contains("<text>Ann &lt;&amp;&gt; &quot;Bob&quot;</text>"), "{x}");
+        assert!(x.contains("<text>calling &apos;you&apos;</text>"), "{x}");
+        assert!(x.contains("scenario=\"incomingCall\""), "{x}");
+    }
+
+    #[test]
+    fn the_toast_tag_is_at_most_64_characters() {
+        assert_eq!(toast_tag("abc"), "abc");
+        assert_eq!(toast_tag(&"x".repeat(100)).chars().count(), 64);
+        // The same call always gets the same tag, and different calls differ at the end.
+        assert_ne!(toast_tag(&format!("{}a", "x".repeat(80))), toast_tag(&format!("{}b", "x".repeat(80))));
+    }
 }
