@@ -44,7 +44,7 @@ test-windows:
 # dist/harmony-desktop.exe: the release desktop for 64-bit Windows (GNU toolchain, mingw-w64),
 # with the mingw runtime linked in statically so the .exe needs no DLLs next to it.
 windows:
-	$(RUN_WIN) sh -ec 'RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-static" \
+	$(RUN_WIN) sh -ec 'RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-static -C link-arg=-lssp" \
 		cargo build --release --target x86_64-pc-windows-gnu -p harmony-desktop; \
 		mkdir -p dist; cp /cache/target/x86_64-pc-windows-gnu/release/harmony-desktop.exe dist/'
 
