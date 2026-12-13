@@ -425,6 +425,7 @@ pub struct MockBackend {
     admin: crate::mock_admin::MockAdmin,
     automation: crate::mock_automation::MockAutomation,
     threads: crate::mock_threads::MockThreads,
+    voice: Arc<crate::mock_voice::MockVoice>,
 }
 
 /// How many keys the mock's recovery code restores.
@@ -451,12 +452,31 @@ impl MockBackend {
             .and_then(|v| v.get(v.len().saturating_sub(6)))
             .map(|m| m.id.clone());
         let threads = crate::mock_threads::MockThreads::new(state.me.id.clone(), origin);
+        let names: Vec<(UserId, String)> = state
+            .users
+            .iter()
+            .map(|u| (u.id.clone(), u.name.clone()))
+            .collect();
+        let voice = Arc::new(crate::mock_voice::MockVoice::new(state.me.id.clone(), &names));
         Self {
+            voice,
             state: Arc::new(Mutex::new(state)),
             admin: crate::mock_admin::MockAdmin::new(),
             automation: crate::mock_automation::MockAutomation::new(),
             threads,
         }
+    }
+
+    /// The layers the UI last asked for (tests).
+    #[cfg(test)]
+    pub fn voice_layers(&self) -> Vec<(String, crate::voice::Layer)> {
+        self.voice.layers()
+    }
+
+    /// One 400 ms step of the mock's voice (tests).
+    #[cfg(test)]
+    pub fn events_tick_for_test(&self) {
+        let _ = self.voice.tick();
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -2137,6 +2157,7 @@ impl Backend for MockBackend {
                 private: false,
             };
             let detail = CommunityDetail {
+                voice: vec![],
                 community: community.clone(),
                 categories: vec![Category {
                     id: CategoryId::new(s.id("cat")),
@@ -2534,15 +2555,109 @@ impl Backend for MockBackend {
         })
     }
 
+    fn voice_available(&self) -> bool {
+        true
+    }
+
+    fn voice_snapshot(&self) -> crate::voice::VoiceSnapshot {
+        self.voice.snapshot()
+    }
+
+    fn voice_join(&self, channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.join(channel);
+            Ok(())
+        })
+    }
+
+    fn voice_leave(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.leave();
+            Ok(())
+        })
+    }
+
+    fn voice_set_self(&self, mute: bool, deaf: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.set_self(mute, deaf);
+            Ok(())
+        })
+    }
+
+    fn voice_camera(&self, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.camera(on);
+            Ok(())
+        })
+    }
+
+    fn voice_screen(&self, on: bool, _audio: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.screen(on);
+            Ok(())
+        })
+    }
+
+    fn voice_subscribe(&self, choices: Vec<(String, crate::voice::Layer)>) {
+        self.voice.subscribe(choices);
+    }
+
+    fn voice_moderate(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.moderate(&channel, &user, mute, deaf);
+            Ok(())
+        })
+    }
+
+    fn voice_move(&self, channel: ChannelId, user: UserId, to: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.move_to(&channel, &user, &to);
+            Ok(())
+        })
+    }
+
+    fn voice_disconnect(&self, channel: ChannelId, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.disconnect(&channel, &user);
+            Ok(())
+        })
+    }
+
+    fn voice_devices(&self) -> Fut<'_, crate::voice::DeviceLists> {
+        Box::pin(async {
+            let d = |id: &str, name: &str| crate::voice::DeviceInfo {
+                id: id.into(),
+                name: name.into(),
+            };
+            Ok(crate::voice::DeviceLists {
+                mics: vec![d("m1", "Built-in microphone"), d("m2", "USB headset")],
+                cameras: vec![d("c1", "Integrated camera")],
+                speakers: vec![d("s1", "Speakers"), d("s2", "USB headset")],
+            })
+        })
+    }
+
+    fn voice_screen_volume(&self, connection: String, volume: f32, muted: bool) {
+        self.voice.screen_volume(connection, volume, muted);
+    }
+
     fn events(&self) -> BoxStream<'static, Event> {
         let state = Arc::clone(&self.state);
-        stream::unfold(state, |state| async move {
+        let voice = Arc::clone(&self.voice);
+        stream::unfold((state, voice), |(state, voice)| async move {
             tokio::time::sleep(Duration::from_millis(400)).await;
-            let events = state
+            let mut events = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .tick(now_ms());
-            Some((stream::iter(events), state))
+            events.extend(voice.tick());
+            Some((stream::iter(events), (state, voice)))
         })
         .flatten()
         .boxed()
@@ -2943,6 +3058,23 @@ fn seed(now: Millis) -> State {
             s.messages.insert(ch.id.clone(), hist);
         }
         CommunityDetail {
+            voice: if spec.id == "g-hq" {
+                ["Lounge", "Games"]
+                    .iter()
+                    .map(|n| Channel {
+                        id: ChannelId::new(format!("g-hq-{}", n.to_lowercase())),
+                        name: (*n).to_owned(),
+                        topic: String::new(),
+                        unread: 0,
+                        mentions: 0,
+                        slowmode: 0,
+                        kind: ChannelKind::Text,
+                        private: false,
+                    })
+                    .collect()
+            } else {
+                vec![]
+            },
             community: Community {
                 id: CommunityId::new(spec.id),
                 name: spec.name.to_owned(),

@@ -21,7 +21,11 @@ pub(super) fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a>
         Nav::Home | Nav::Dm(_) => dm_list(app, chat),
         Nav::Channel(g, _) => channel_list(app, chat, g, accent, app.now),
     };
-    container(column![list, user_panel(app, chat, accent)])
+    let mut bottom = Column::new();
+    if let Some(p) = crate::view_voice::call_panel(app, accent) {
+        bottom = bottom.push(p);
+    }
+    container(column![list, bottom, user_panel(app, chat, accent)])
         .width(244)
         .height(Length::Fill)
         .style(theme::bg(theme::t().bg_sidebar))
@@ -304,6 +308,9 @@ pub(super) fn channel_list<'a>(
         if at == Some(&DropAt::Category(cat.id.clone(), Half::Lower)) {
             col = col.push(drop_line(accent));
         }
+    }
+    if let Some(v) = crate::view_voice::channels(app, detail) {
+        col = col.push(v);
     }
     if detail.perms.manage_channels {
         col = col.push(

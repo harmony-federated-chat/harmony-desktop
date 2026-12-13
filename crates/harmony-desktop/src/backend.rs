@@ -17,7 +17,7 @@ use iced::futures::stream::BoxStream;
 macro_rules! id_type {
     ($($(#[$m:meta])* $name:ident),* $(,)?) => {$(
         $(#[$m])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(pub String);
         impl $name {
             pub fn new(s: impl Into<String>) -> Self { Self(s.into()) }
@@ -210,6 +210,8 @@ pub struct Category {
 pub struct CommunityDetail {
     pub community: Community,
     pub categories: Vec<Category>,
+    /// The voice channels, in order (they are not in `categories`: no text code sees them).
+    pub voice: Vec<Channel>,
     pub roles: Vec<Role>,
     pub members: Vec<Member>,
     /// Users referenced by `members`. A member who presents a persona here appears as it.
@@ -451,6 +453,12 @@ pub struct ModPerms {
     pub post_announcements: bool,
     /// May make, rename and delete webhooks (`MANAGE_WEBHOOKS`).
     pub manage_webhooks: bool,
+    /// May server-mute others in voice (`MUTE_MEMBERS`).
+    pub mute_members: bool,
+    /// May server-deafen others in voice (`DEAFEN_MEMBERS`).
+    pub deafen_members: bool,
+    /// May move others between voice channels or disconnect them (`MOVE_MEMBERS`).
+    pub move_members: bool,
 }
 
 impl ModPerms {
@@ -486,6 +494,9 @@ impl ModPerms {
             manage_threads: true,
             post_announcements: true,
             manage_webhooks: true,
+            mute_members: true,
+            deafen_members: true,
+            move_members: true,
         }
     }
 }
@@ -1320,6 +1331,9 @@ pub enum Event {
     ReportsChanged(CommunityId),
     /// The pins of a channel changed: list them again.
     PinsChanged(ChannelId),
+    /// Voice changed (a participant, the speaking set, a picture, the connection): read
+    /// [`Backend::voice_snapshot`] again.
+    VoiceChanged,
     /// Something to tell the user, for example a refused command or a lost connection.
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.
@@ -2207,4 +2221,74 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     fn events(&self) -> BoxStream<'static, Event>;
+
+    // ---- voice and video (harmony-voice) -----------------------------------------------
+
+    /// Whether this backend can place calls at all.
+    fn voice_available(&self) -> bool {
+        false
+    }
+
+    /// Everything the UI shows of voice now.
+    fn voice_snapshot(&self) -> crate::voice::VoiceSnapshot {
+        crate::voice::VoiceSnapshot::default()
+    }
+
+    /// Joins a voice channel (leaving the one this device is in).
+    fn voice_join(&self, _channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Voice is not available here.".to_owned())) })
+    }
+
+    fn voice_leave(&self) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Mutes or deafens this device (deafening mutes too).
+    fn voice_set_self(&self, _mute: bool, _deaf: bool) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn voice_camera(&self, _on: bool) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Starts a screen share (the system's picker asks what to share) or stops it.
+    fn voice_screen(&self, _on: bool, _audio: bool) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The simulcast layer wanted for each received tile (by tile id).
+    fn voice_subscribe(&self, _choices: Vec<(String, crate::voice::Layer)>) {}
+
+    /// Server-mutes or server-deafens someone in a voice channel.
+    fn voice_moderate(
+        &self,
+        _channel: ChannelId,
+        _user: UserId,
+        _mute: Option<bool>,
+        _deaf: Option<bool>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn voice_move(&self, _channel: ChannelId, _user: UserId, _to: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn voice_disconnect(&self, _channel: ChannelId, _user: UserId) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The microphones, cameras and speakers to choose from.
+    fn voice_devices(&self) -> Fut<'_, crate::voice::DeviceLists> {
+        Box::pin(async { Ok(crate::voice::DeviceLists::default()) })
+    }
+
+    /// Takes effect at once for the speakers and the microphone, and with the next camera start.
+    fn voice_set_devices(&self, _chosen: crate::voice::ChosenDevices) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Volume (0 to 1.5) and mute of the screen audio received from `connection`.
+    fn voice_screen_volume(&self, _connection: String, _volume: f32, _muted: bool) {}
 }

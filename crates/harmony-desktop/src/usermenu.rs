@@ -428,6 +428,7 @@ mod tests {
             roles: r.iter().map(|r| RoleId::new(*r)).collect(),
         };
         chat.set_detail(CommunityDetail {
+            voice: vec![],
             community: crate::backend::Community {
                 id: g.clone(),
                 name: "G".into(),

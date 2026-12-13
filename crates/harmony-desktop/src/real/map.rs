@@ -304,6 +304,24 @@ fn private(c: &sdk::Channel, all: &[sdk::Channel]) -> bool {
         .is_some_and(|g| is_private(&overwrites(list), g))
 }
 
+/// The voice channels of a community, in order.
+pub fn voice_channels(channels: &[sdk::Channel]) -> Vec<Channel> {
+    let mut v: Vec<&sdk::Channel> = channels.iter().filter(|c| c.kind == "voice").collect();
+    v.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+    v.into_iter()
+        .map(|c| Channel {
+            id: ChannelId::new(&c.id),
+            kind: ChannelKind::Text,
+            name: c.name.clone().unwrap_or_else(|| "voice".to_owned()),
+            topic: String::new(),
+            unread: 0,
+            mentions: 0,
+            slowmode: 0,
+            private: false,
+        })
+        .collect()
+}
+
 /// The categories of a community with their text channels, in order. Voice channels are left
 /// out: voice is not built yet.
 pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
@@ -391,6 +409,7 @@ pub fn detail_as(
     CommunityDetail {
         community: community(&view.community),
         categories: categories(&view.channels, counts),
+        voice: voice_channels(&view.channels),
         roles,
         users: members
             .iter()
@@ -422,6 +441,9 @@ const BAN_MEMBERS: u64 = 1 << 13;
 const MODERATE_REPORTS: u64 = 1 << 16;
 const VIEW_AUDIT_LOG: u64 = 1 << 17;
 const MENTION_EVERYONE: u64 = 1 << 6;
+const MUTE_MEMBERS: u64 = 1 << 21;
+const DEAFEN_MEMBERS: u64 = 1 << 22;
+const MOVE_MEMBERS: u64 = 1 << 23;
 const CREATE_THREADS: u64 = 1 << 26;
 const SEND_MESSAGES_IN_THREADS: u64 = 1 << 27;
 const MANAGE_THREADS: u64 = 1 << 28;
@@ -471,6 +493,9 @@ pub fn perms(view: &sdk::CommunityView) -> ModPerms {
         manage_threads: has(MANAGE_THREADS),
         post_announcements: has(POST_ANNOUNCEMENTS),
         manage_webhooks: has(MANAGE_WEBHOOKS),
+        mute_members: has(MUTE_MEMBERS),
+        deafen_members: has(DEAFEN_MEMBERS),
+        move_members: has(MOVE_MEMBERS),
     }
 }
 

@@ -78,6 +78,7 @@ fn chat() -> Chat {
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
         chat.set_detail(CommunityDetail {
+            voice: vec![],
             community: Community {
                 id: CommunityId::new(g),
                 name: g.into(),
@@ -726,6 +727,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
     let mut users = vec![user("zed"), user("amy"), user("bo"), user("cy")];
     users[3].presence = Presence::Offline; // cy is an offline admin
     c.set_detail(CommunityDetail {
+        voice: vec![],
         community: Community {
             id: "g1".into(),
             name: "One".into(),
@@ -792,6 +794,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
         mentionable: false,
     };
     c.set_detail(CommunityDetail {
+        voice: vec![],
         community: Community {
             id: "g1".into(),
             name: "One".into(),

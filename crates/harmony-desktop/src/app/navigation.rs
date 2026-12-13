@@ -412,6 +412,24 @@ impl App {
                             selected: 0,
                         });
                     }
+                    // Voice: join the Lounge (`voice`), with the camera on (`voice-grid`), or
+                    // also sharing the screen (`voice-screen`).
+                    Ok(v @ ("voice" | "voice-grid" | "voice-screen")) => {
+                        let (v, joined) = (v.to_owned(), ChannelId::new(crate::mock_voice::LOUNGE));
+                        let b = Arc::clone(&self.backend);
+                        hook = Task::perform(
+                            async move {
+                                let _ = b.voice_join(joined).await;
+                                if v != "voice" {
+                                    let _ = b.voice_camera(true).await;
+                                }
+                                if v == "voice-screen" {
+                                    let _ = b.voice_screen(true, false).await;
+                                }
+                            },
+                            |()| Msg::Voice(crate::voice::VoiceMsg::OpenView),
+                        );
+                    }
                     Ok("user-menu") => {
                         // The menu on a member below the signed-in user, with mod items.
                         if let Some(chat) = &self.chat

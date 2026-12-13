@@ -48,6 +48,8 @@ mod settings;
 mod status;
 mod timeline;
 pub use timeline::JumpMsg;
+mod voice;
+pub(crate) use voice::call_area;
 
 pub const TIMELINE: &str = "timeline";
 pub const PAGE_SIZE: usize = 40;
@@ -163,6 +165,8 @@ pub enum Msg {
     /// Opens the "Set status" dialog (custom status and activity, chat spec §2.19).
     OpenStatus,
     Status(crate::status::StatusMsg),
+    /// Voice channels, the call panel and the video grid.
+    Voice(crate::voice::VoiceMsg),
     DetailLoaded(Res<CommunityDetail>, bool),
     DmsLoaded(Res<Vec<DmChannel>>),
     Jump(Nav),
@@ -664,6 +668,8 @@ pub struct App {
     pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The "+" menu at the end of the lane row is showing.
     pub lane_menu: bool,
+    /// Voice: the latest snapshot and what the user looks at.
+    pub voice: crate::voice::VoiceUi,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -789,6 +795,10 @@ impl App {
             rail_menu: None,
             rail_saving: false,
             rail_dirty: false,
+            voice: crate::voice::VoiceUi {
+                chosen: crate::prefs::load_voice_devices(),
+                ..crate::voice::VoiceUi::default()
+            },
         };
         let task = Task::perform(
             async move { backend.login_status().await },
@@ -899,6 +909,15 @@ impl App {
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
+        // Opening a channel or conversation leaves the call view (the call goes on).
+        if matches!(
+            msg,
+            Msg::SelectChannel(..) | Msg::SelectDm(..) | Msg::GoHome | Msg::SelectCommunity(..)
+        ) && self.voice.view
+        {
+            self.voice.view = false;
+            self.voice_refresh();
+        }
         match msg {
             Msg::LoginChecked(..)
             | Msg::ServerInput(..)
@@ -926,6 +945,7 @@ impl App {
             }
             Msg::ChanPerms(m) => self.update_chan_perms(m),
             Msg::OpenStatus | Msg::Status(..) => self.update_status(msg),
+            Msg::Voice(m) => self.update_voice(m),
             Msg::OpenNotifications(..)
             | Msg::NotifChoose(..)
             | Msg::NotifLoaded(..)

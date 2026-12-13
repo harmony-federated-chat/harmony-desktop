@@ -1,0 +1,383 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The widgets of voice: the voice channels in the channel list with who is in them, the call
+//! panel in the sidebar, the video grid (the call view) and the device popover. The state is in
+//! [`crate::voice`], the messages in `app/voice.rs`.
+
+use iced::widget::{Column, Row, button, column, container, mouse_area, row, rule, scrollable, slider, space, text};
+use iced::{Alignment, Color, ContentFit, Length};
+
+use crate::app::{App, Msg};
+use crate::backend::{Channel, ChannelId, CommunityDetail};
+use crate::theme;
+use crate::view::{BOLD, El, SEMI, SERIF, muted};
+use crate::voice::{
+    DeviceKind, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject, panel,
+    voice_item_label, voice_items,
+};
+
+fn v(m: VoiceMsg) -> Msg {
+    Msg::Voice(m)
+}
+
+/// The "Voice channels" section of the channel list: each room with its people.
+pub(super) fn channels<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<El<'a>> {
+    if detail.voice.is_empty() || !app.backend.voice_available() {
+        return None;
+    }
+    let mut col = Column::new().spacing(1);
+    col = col.push(
+        container(text("VOICE CHANNELS").size(11).font(BOLD).color(theme::t().text_faint))
+            .padding([8, 6]),
+    );
+    for ch in &detail.voice {
+        col = col.push(room(app, detail, ch));
+    }
+    Some(col.into())
+}
+
+fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a> {
+    let ui = &app.voice;
+    let inside = ui.snap.channel.as_ref() == Some(&ch.id);
+    let msg = if inside { v(VoiceMsg::OpenView) } else { v(VoiceMsg::Join(ch.id.clone())) };
+    let mut col = Column::new().spacing(1);
+    col = col.push(
+        button(
+            row![
+                text("\u{266a}").size(14).color(theme::t().text_faint),
+                text(ch.name.as_str()).size(14).font(if inside { BOLD } else { SEMI }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .on_press(msg)
+        .style(theme::flat(inside && ui.view, 6.0)),
+    );
+    for m in ui.snap.rooms.get(&ch.id).map(Vec::as_slice).unwrap_or_default() {
+        col = col.push(member_row(app, detail, &ch.id, m));
+        if ui.menu.as_ref() == Some(&(ch.id.clone(), m.user.clone())) {
+            col = col.push(member_menu(detail, &ch.id, m, &subject(detail, &ch.id, m)));
+        }
+    }
+    col.into()
+}
+
+pub(crate) fn subject(detail: &CommunityDetail, room: &ChannelId, m: &RoomMember) -> VoiceSubject {
+    VoiceSubject {
+        in_room: Some(room.0.clone()),
+        is_me: m.is_me,
+        mute: detail.perms.mute_members,
+        deafen: detail.perms.deafen_members,
+        move_members: detail.perms.move_members,
+        server_muted: m.server_muted,
+        server_deaf: m.server_deaf,
+        others: detail.voice.iter().map(|c| (c.id.0.clone(), c.name.clone())).collect(),
+    }
+}
+
+fn member_row<'a>(_app: &'a App, detail: &'a CommunityDetail, room: &ChannelId, m: &'a RoomMember) -> El<'a> {
+    let t = theme::t();
+    // The speaking ring: a lit dot in front of the name.
+    let dot = text("\u{25cf}").size(10).color(if m.speaking { t.success } else { t.text_faint });
+    let mut r = Row::new()
+        .push(dot)
+        .push(text(m.name.as_str()).size(13).color(if m.speaking { t.text } else { t.text_muted }))
+        .spacing(8)
+        .align_y(Alignment::Center);
+    let flags: Vec<&str> = [
+        m.server_muted.then_some("server muted"),
+        (m.muted && !m.server_muted).then_some("muted"),
+        m.deafened.then_some("deafened"),
+        m.camera.then_some("camera"),
+        m.screen.then_some("sharing"),
+        m.unverified.then_some("not verified"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !flags.is_empty() {
+        r = r.push(text(flags.join(", ")).size(11).color(if m.unverified { t.danger } else { t.text_faint }));
+    }
+    let who = (room.clone(), m.user.clone());
+    let can = !voice_items(&subject(detail, room, m)).is_empty();
+    let area = mouse_area(container(r).padding([2, 8]).width(Length::Fill));
+    if can {
+        area.on_right_press(v(VoiceMsg::Menu(Some(who)))).into()
+    } else {
+        area.into()
+    }
+}
+
+fn member_menu<'a>(detail: &'a CommunityDetail, room: &ChannelId, m: &RoomMember, s: &VoiceSubject) -> El<'a> {
+    let _ = detail;
+    let items: Vec<El<'a>> = voice_items(s)
+        .into_iter()
+        .map(|i: VoiceItem| {
+            let label = voice_item_label(&i, s);
+            button(text(label).size(13))
+                .width(Length::Fill)
+                .padding([6, 12])
+                .on_press(v(VoiceMsg::Moderate(room.clone(), m.user.clone(), i)))
+                .style(theme::flat(false, 6.0))
+                .into()
+        })
+        .collect();
+    container(container(Column::with_children(items).spacing(2)).padding(6).style(theme::card))
+        .padding([2, 8])
+        .into()
+}
+
+fn control<'a>(label: &str, on: bool, msg: VoiceMsg, accent: Color) -> El<'a> {
+    let b = button(text(label.to_owned()).size(12)).padding([4, 8]).on_press(v(msg));
+    if on { b.style(theme::primary(accent)).into() } else { b.style(theme::secondary).into() }
+}
+
+/// The call panel at the bottom of the sidebar while this device is in a room.
+pub(super) fn call_panel<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
+    let ui = &app.voice;
+    ui.snap.channel.as_ref()?;
+    let p = panel(&ui.snap);
+    let t = theme::t();
+    let mut col = Column::new().spacing(6).padding(10);
+    col = col.push(
+        row![
+            column![
+                text(p.title.clone()).size(14).font(BOLD),
+                text(p.status.clone()).size(11).color(t.text_faint),
+            ]
+            .width(Length::Fill),
+            button(text("Open").size(12))
+                .padding([3, 8])
+                .on_press(v(VoiceMsg::OpenView))
+                .style(theme::flat(false, 6.0)),
+        ]
+        .align_y(Alignment::Center),
+    );
+    if let Some(n) = &ui.snap.note {
+        col = col.push(text(n.clone()).size(11).color(t.danger));
+    }
+    col = col.push(
+        row![
+            control(&p.mute, p.mute_on, VoiceMsg::Mute, accent),
+            control(&p.deafen, p.deafen_on, VoiceMsg::Deafen, accent),
+            control("Devices", ui.devices_open, VoiceMsg::Devices, accent),
+        ]
+        .spacing(4),
+    );
+    col = col.push(
+        row![
+            control(&p.camera, p.camera_on, VoiceMsg::Camera, accent),
+            control(&p.screen, p.screen_on, VoiceMsg::Screen, accent),
+        ]
+        .spacing(4),
+    );
+    col = col.push(
+        button(text("Leave voice").size(12))
+            .padding([4, 8])
+            .on_press(v(VoiceMsg::Leave))
+            .style(theme::danger),
+    );
+    if ui.devices_open {
+        col = col.push(devices(app));
+    }
+    Some(
+        container(column![rule::horizontal(1), col])
+            .style(theme::bg(t.bg_sidebar))
+            .into(),
+    )
+}
+
+fn devices<'a>(app: &'a App) -> El<'a> {
+    let ui = &app.voice;
+    let mut items: Vec<El<'a>> = vec![];
+    let groups = [
+        ("MICROPHONE", DeviceKind::Mic, &ui.devices.mics, ui.chosen.mic.as_str()),
+        ("CAMERA", DeviceKind::Camera, &ui.devices.cameras, ui.chosen.camera.as_str()),
+        ("SPEAKERS", DeviceKind::Speaker, &ui.devices.speakers, ui.chosen.speaker.as_str()),
+    ];
+    for (title, kind, list, chosen) in groups {
+        items.push(text(title).size(11).font(BOLD).color(theme::t().text_faint).into());
+        let all = std::iter::once(("", "System default")).chain(list.iter().map(|d| (d.id.as_str(), d.name.as_str())));
+        for (id, name) in all {
+            items.push(
+                button(text(name.to_owned()).size(12))
+                    .width(Length::Fill)
+                    .padding([3, 8])
+                    .on_press(v(VoiceMsg::Choose(kind, id.to_owned())))
+                    .style(theme::flat(chosen == id, 4.0))
+                    .into(),
+            );
+        }
+    }
+    items.push(
+        button(text(if ui.share_audio { "Screen share includes sound: on" } else { "Screen share includes sound: off" }).size(12))
+            .padding([3, 8])
+            .on_press(v(VoiceMsg::ShareAudio))
+            .style(theme::flat(ui.share_audio, 4.0))
+            .into(),
+    );
+    container(Column::with_children(items).spacing(3)).padding(6).style(theme::card).into()
+}
+
+/// The call view: the video grid, or the speaker view, in place of the chat.
+pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
+    let ui = &app.voice;
+    let p = panel(&ui.snap);
+    let t = theme::t();
+    let header = row![
+        text(format!("\u{266a} {}", p.title)).size(18).font(SERIF).width(Length::Fill),
+        text(p.status.clone()).size(12).color(t.text_faint),
+    ]
+    .align_y(Alignment::Center)
+    .padding([12, 16]);
+    let body: El<'a> = if ui.snap.tiles.is_empty() {
+        voices_only(app)
+    } else {
+        tiles(app, accent)
+    };
+    let bar = row![
+        control(&p.mute, p.mute_on, VoiceMsg::Mute, accent),
+        control(&p.deafen, p.deafen_on, VoiceMsg::Deafen, accent),
+        control(&p.camera, p.camera_on, VoiceMsg::Camera, accent),
+        control(&p.screen, p.screen_on, VoiceMsg::Screen, accent),
+        button(text("Leave").size(12)).padding([4, 10]).on_press(v(VoiceMsg::Leave)).style(theme::danger),
+    ]
+    .spacing(6)
+    .padding([10, 16]);
+    container(column![header, rule::horizontal(1), body, bar].height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// No video yet: the people in the room, large.
+fn voices_only<'a>(app: &'a App) -> El<'a> {
+    let ui = &app.voice;
+    let t = theme::t();
+    let mut r = Row::new().spacing(12);
+    for m in ui.snap.channel.as_ref().and_then(|c| ui.snap.rooms.get(c)).into_iter().flatten() {
+        let ring = if m.speaking { t.success } else { t.border };
+        r = r.push(
+            container(
+                column![
+                    text(crate::app::initials(&m.name)).size(28).font(BOLD),
+                    text(m.name.as_str()).size(12).color(t.text_muted),
+                ]
+                .align_x(Alignment::Center)
+                .spacing(4),
+            )
+            .padding(18)
+            .width(110)
+            .style(move |_: &iced::Theme| iced::widget::container::Style {
+                border: iced::Border { color: ring, width: 3.0, radius: 12.0.into() },
+                ..Default::default()
+            }),
+        );
+    }
+    container(scrollable(r.wrap()).direction(iced::widget::scrollable::Direction::Vertical(Default::default())))
+        .padding(16)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
+}
+
+fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a> {
+    let th = theme::t();
+    let ui = &app.voice;
+    let focused = ui.focus.as_deref() == Some(t.tile.id.as_str());
+    let pic: El<'a> = match &t.picture {
+        Some(p) => iced::widget::image(p.handle.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .into(),
+        None => container(muted("Waiting for video...")).center(Length::Fill).into(),
+    };
+    let label = match t.tile.kind {
+        TileKind::Camera => t.name.clone(),
+        TileKind::Screen => format!("{} (screen)", t.name),
+    };
+    let unverified = ui
+        .snap
+        .rooms
+        .values()
+        .flatten()
+        .any(|m| m.connection_id == t.tile.connection_id && m.unverified);
+    let mut caption = Row::new().push(text(label).size(12).font(SEMI)).spacing(8);
+    if unverified {
+        caption = caption.push(text("not verified").size(11).color(th.danger));
+    }
+    let mut col = Column::new().push(pic).push(caption);
+    if t.tile.kind == TileKind::Screen && !t.tile.local {
+        let (vol, muted_) = ui.snap.screen_volume.get(&t.tile.connection_id).copied().unwrap_or((1.0, false));
+        let conn = t.tile.connection_id.clone();
+        let conn2 = conn.clone();
+        col = col.push(
+            row![
+                button(text(if muted_ { "Unmute sound" } else { "Mute sound" }).size(11))
+                    .padding([2, 6])
+                    .on_press(v(VoiceMsg::ScreenMute(conn)))
+                    .style(theme::secondary),
+                slider(0.0..=1.5, vol, move |x| v(VoiceMsg::ScreenVolume(conn2.clone(), x))).step(0.05_f32).width(120),
+                text(format!("{}%", (vol * 100.0).round())).size(11).color(th.text_faint),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    let ring = if focused { th.accents[0] } else { th.border };
+    let _ = big;
+    mouse_area(
+        container(col.spacing(3))
+            .padding(4)
+            .height(height)
+            .width(Length::Fill)
+            .style(move |_: &iced::Theme| iced::widget::container::Style {
+                border: iced::Border { color: ring, width: if focused { 2.0 } else { 1.0 }, radius: 8.0.into() },
+                ..Default::default()
+            }),
+    )
+    .on_press(v(VoiceMsg::Focus(if focused { None } else { Some(t.tile.id.clone()) })))
+    .into()
+}
+
+fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
+    let ui = &app.voice;
+    let (w, h) = crate::app::call_area(crate::pointer::window());
+    let by_id = |id: &str| ui.snap.tiles.iter().find(|t| t.tile.id == id);
+    if ui.speaker_view() {
+        let arr = ui.arrangement();
+        let main = arr.main.as_deref().and_then(by_id);
+        let mut thumbs = Row::new().spacing(6);
+        for id in &arr.others {
+            if let Some(t) = by_id(id) {
+                thumbs = thumbs.push(container(tile_el(app, t, 110.0, false)).width(crate::voice::THUMB_W));
+            }
+        }
+        let mut col = Column::new().spacing(6).padding(8).height(Length::Fill);
+        if let Some(m) = main {
+            col = col.push(tile_el(app, m, h - 140.0, true));
+        }
+        col = col.push(scrollable(thumbs).direction(iced::widget::scrollable::Direction::Horizontal(Default::default())));
+        col.into()
+    } else {
+        let n = ui.snap.tiles.len();
+        let (cols, rows) = crate::voice::grid_dims(n, w / h);
+        let cell_h = ((h - 40.0) / rows as f32).max(90.0);
+        let mut grid = Column::new().spacing(crate::voice::GRID_GAP as u32).padding(8);
+        for chunk in ui.snap.tiles.chunks(cols) {
+            let mut r = Row::new().spacing(crate::voice::GRID_GAP as u32);
+            for t in chunk {
+                r = r.push(tile_el(app, t, cell_h, false));
+            }
+            for _ in chunk.len()..cols {
+                r = r.push(space().width(Length::Fill));
+            }
+            grid = grid.push(r);
+        }
+        grid.height(Length::Fill).into()
+    }
+}

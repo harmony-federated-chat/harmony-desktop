@@ -42,6 +42,7 @@ mod mock;
 mod mock_admin;
 mod mock_automation;
 mod mock_threads;
+mod mock_voice;
 mod moderation;
 mod navhistory;
 mod notif;
@@ -78,6 +79,8 @@ mod view_roles;
 mod view_status;
 mod view_threads;
 mod view_usermenu;
+mod view_voice;
+mod voice;
 
 use std::sync::Arc;
 

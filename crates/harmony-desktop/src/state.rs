@@ -2025,6 +2025,7 @@ impl Chat {
             | Event::SignInApproved(_)
             | Event::OwnVerificationCode(_)
             | Event::ReportsChanged(_)
+            | Event::VoiceChanged
             | Event::ApprovalChanged(_) => vec![],
         }
     }

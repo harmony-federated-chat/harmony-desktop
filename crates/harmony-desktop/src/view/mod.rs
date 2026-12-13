@@ -320,8 +320,12 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         content = content.push(folder_column(app, chat, f, accent));
     }
     let content = content
-        .push(sidebar(app, chat, accent))
-        .push(main_area(app, chat, accent));
+        .push(sidebar(app, chat, accent));
+    let content = if app.voice.view && app.voice.snap.channel.is_some() {
+        content.push(crate::view_voice::call_view(app, accent))
+    } else {
+        content.push(main_area(app, chat, accent))
+    };
     let body: El<'a> = match crate::view_approval::banner(app) {
         Some(banner) => column![banner, content.height(Length::Fill)].into(),
         None => content.into(),
