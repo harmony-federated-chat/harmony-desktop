@@ -315,6 +315,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn escape_closes_the_device_popover_and_the_member_menu_but_keeps_the_call_view() {
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        let _ = app.update(Msg::Voice(VoiceMsg::Devices));
+        assert!(app.voice.devices_open);
+        let _ = app.update(Msg::Escape);
+        assert!(!app.voice.devices_open, "the popover closes");
+        assert!(app.voice.view && app.voice.snap.channel.is_some());
+        let _ = app.update(Msg::Voice(VoiceMsg::Menu(Some((
+            ChannelId::new(LOUNGE),
+            UserId::new("u-ada"),
+        )))));
+        assert!(app.voice.menu.is_some());
+        let _ = app.update(Msg::Escape);
+        assert!(app.voice.menu.is_none(), "the menu closes");
+        assert!(app.voice.view);
+        // A second Escape with nothing open does not leave the call.
+        let _ = app.update(Msg::Escape);
+        assert!(app.voice.view && app.voice.snap.channel.is_some());
+    }
+
+    #[tokio::test]
     async fn moderators_see_the_items_and_the_mock_applies_them() {
         let (mut app, b) = signed_in().await;
         b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();

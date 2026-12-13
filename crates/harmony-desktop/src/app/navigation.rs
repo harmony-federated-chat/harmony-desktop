@@ -414,9 +414,22 @@ impl App {
                     }
                     // Voice: join the Lounge (`voice`), with the camera on (`voice-grid`), or
                     // also sharing the screen (`voice-screen`).
-                    Ok(v @ ("voice" | "voice-grid" | "voice-screen")) => {
+                    Ok(
+                        v @ ("voice" | "voice-grid" | "voice-screen" | "voice-devices"
+                        | "voice-menu"),
+                    ) => {
+                        // `voice-devices` also opens the device popover, `voice-menu` the member
+                        // menu of a person in the room, over the call view.
                         let (v, joined) = (v.to_owned(), ChannelId::new(crate::mock_voice::LOUNGE));
                         let b = Arc::clone(&self.backend);
+                        let then = match v.as_str() {
+                            "voice-devices" => Some(Msg::Voice(crate::voice::VoiceMsg::Devices)),
+                            "voice-menu" => Some(Msg::Voice(crate::voice::VoiceMsg::Menu(Some((
+                                ChannelId::new(crate::mock_voice::LOUNGE),
+                                crate::backend::UserId::new("u-ada"),
+                            ))))),
+                            _ => None,
+                        };
                         hook = Task::perform(
                             async move {
                                 let _ = b.voice_join(joined).await;
@@ -428,7 +441,8 @@ impl App {
                                 }
                             },
                             |()| Msg::Voice(crate::voice::VoiceMsg::OpenView),
-                        );
+                        )
+                        .chain(then.map_or_else(Task::none, Task::done));
                     }
                     Ok("user-menu") => {
                         // The menu on a member below the signed-in user, with mod items.

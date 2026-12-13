@@ -1122,6 +1122,8 @@ impl App {
                         .is_some_and(|c| c.chan_drag.take().is_some())
                     || self.thread_ui.mention.take().is_some()
                     || self.extras.menu.take().is_some()
+                    || self.voice.menu.take().is_some()
+                    || std::mem::take(&mut self.voice.devices_open)
                 {
                 } else if self.mention.is_some() {
                     self.mention = None;
