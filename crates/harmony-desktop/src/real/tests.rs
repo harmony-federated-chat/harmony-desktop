@@ -2755,7 +2755,7 @@ type Picture = (String, String, u32, u32, f64, f64);
 
 /// One desktop's voice: the media engine over its chat client with fake devices (a tone, a
 /// test-pattern camera), and what it decoded.
-struct VoiceSide {
+pub(super) struct VoiceSide {
     audio: Arc<harmony_media::fake::FakeAudio>,
     engine: Arc<std::sync::Mutex<Option<harmony_media::MediaEngine>>>,
     /// Decoded pictures: (sender, track, width, height, luma of the darkest and brightest bar).
@@ -2763,7 +2763,7 @@ struct VoiceSide {
 }
 
 impl VoiceSide {
-    fn new(freq: f64) -> (Self, harmony_media::EngineConfig) {
+    pub(super) fn new(freq: f64) -> (Self, harmony_media::EngineConfig) {
         use harmony_media::fake::{FakeAudio, FakeVideo};
         let audio = Arc::new(FakeAudio::tone(freq));
         let video = Arc::new(FakeVideo::new(640, 360, 30));
@@ -2815,7 +2815,7 @@ impl VoiceSide {
     }
 
     /// Joins `room`; its MLS group may still be on its way (`GROUP_PENDING`), so retry.
-    async fn join(
+    pub(super) async fn join(
         &self,
         client: &crate::real::Client,
         room: &str,
@@ -2837,16 +2837,16 @@ impl VoiceSide {
         panic!("the room's group never came")
     }
 
-    fn engine(&self) -> harmony_media::MediaEngine {
+    pub(super) fn engine(&self) -> harmony_media::MediaEngine {
         self.engine.lock().unwrap().clone().expect("an engine")
     }
 
-    fn hears(&self, freq: f64) -> bool {
+    pub(super) fn hears(&self, freq: f64) -> bool {
         let tail = self.audio.played_tail(9600);
         (harmony_media::frame::tone_frequency(&tail) - freq).abs() < 15.0
     }
 
-    fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
+    pub(super) fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
         self.pictures
             .lock()
             .unwrap()
@@ -2865,7 +2865,7 @@ fn test_turn() -> Option<(String, String)> {
     ))
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(std::time::Instant::now() < end, "timed out: {what}");

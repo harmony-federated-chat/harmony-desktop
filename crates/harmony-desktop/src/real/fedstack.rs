@@ -173,4 +173,139 @@ async fn bob_on_b_joins_alices_community_on_a() {
     assert_eq!(texts, ["Hello from server A", "Hello from server B"]);
     assert!(page.messages.iter().all(|m| m.delivery == Delivery::Sent));
     println!("federated chat ok");
+
+    federated_voice(&alice, &a_me, &bob, &club.id.0, &dm.id).await;
+    println!("federated voice ok");
+}
+
+/// Voice across the servers (V1l; harmony-voice §9): bob (server B) joins a voice channel of
+/// alice's community on A with the credentials A gave his FSAT, both with fake devices; each hears
+/// the other, cameras and screen shares go both ways; then a DM call across the servers rings
+/// bob and he answers.
+#[allow(clippy::too_many_lines)]
+async fn federated_voice(
+    alice: &RealBackend,
+    a_me: &User,
+    bob: &RealBackend,
+    club: &str,
+    dm: &ChannelId,
+) {
+    use super::tests::{VoiceSide, until};
+    use crate::backend::Backend;
+    use crate::voice::CallPhase;
+    use harmony_client::chat::{LayerChoice, NewChannel};
+    use harmony_media::ScreenOptions;
+    let (ac, bc) = (alice.chat_client().unwrap(), bob.chat_client().unwrap());
+    let room = ac
+        .create_channel(
+            club,
+            &NewChannel {
+                kind: "voice".into(),
+                name: "lounge".into(),
+                topic: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    for _ in 0..200 {
+        if bc.voice_available(&room).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        bc.voice_available(&room).await,
+        "bob (B) sees A's voice room"
+    );
+
+    let (a, a_config) = VoiceSide::new(440.0);
+    let (b, b_config) = VoiceSide::new(660.0);
+    let a_join = a.join(&ac, &room, a_config).await;
+    let b_join = b.join(&bc, &room, b_config).await;
+    let (a_conn, b_conn) = (a_join.state.connection_id, b_join.state.connection_id);
+    assert_ne!(a_conn, b_conn);
+    until("alice hears bob (B) in A's room", || a.hears(660.0)).await;
+    until("bob (B) hears alice", || b.hears(440.0)).await;
+    for s in [a.engine().stats(), b.engine().stats()] {
+        assert!(s.decrypted > 0 && s.decrypt_failed == 0, "{s:?}");
+    }
+
+    // Cameras, both directions; each asks for the full layer of the other's.
+    a.engine().start_camera(None).await.unwrap();
+    b.engine().start_camera(None).await.unwrap();
+    for (client, side, from, name) in [(&ac, &a, &b_conn, "bob"), (&bc, &b, &a_conn, "alice")] {
+        // The host's default layer first (q, 160 wide), then the full one.
+        until(&format!("{name}'s camera arrives at q"), || {
+            side.saw(from, "camera", 160).is_some()
+        })
+        .await;
+        let mid = loop {
+            if let Some(t) = client
+                .voice_tracks(&room)
+                .into_iter()
+                .find(|t| &t.source == from && t.track == "camera")
+            {
+                break t.mid;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        client.voice_subscribe(
+            &room,
+            &[LayerChoice {
+                mid,
+                layer: "f".into(),
+            }],
+        );
+        until(&format!("{name}'s camera arrives at f"), || {
+            side.saw(from, "camera", 640).is_some()
+        })
+        .await;
+    }
+    // Screen shares, both directions.
+    a.engine()
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    b.engine()
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    until("bob's screen reaches alice", || {
+        a.saw(&b_conn, "screen", 160).is_some() || a.saw(&b_conn, "screen", 640).is_some()
+    })
+    .await;
+    until("alice's screen reaches bob", || {
+        b.saw(&a_conn, "screen", 160).is_some() || b.saw(&a_conn, "screen", 640).is_some()
+    })
+    .await;
+    a.engine().stop_screen();
+    b.engine().stop_screen();
+    ac.voice_leave(&room).await.unwrap();
+    bc.voice_leave(&room).await.unwrap();
+
+    // A DM call across the servers: alice rings bob; bob answers.
+    let (a_side, a_config) = VoiceSide::new(440.0);
+    alice.set_voice_config(std::sync::Arc::new(move |_| Ok(a_config.clone())));
+    let (b_side, b_config) = VoiceSide::new(660.0);
+    bob.set_voice_config(std::sync::Arc::new(move |_| Ok(b_config.clone())));
+    alice.voice_join(dm.clone()).await.unwrap();
+    until("bob is rung across the servers", || {
+        let s = bob.voice_snapshot();
+        s.rings.len() == 1 && s.rings[0].channel == *dm && s.rings[0].from.0 == a_me.handle
+    })
+    .await;
+    bob.voice_join(dm.clone()).await.unwrap();
+    until("both connected, bob no longer rung", || {
+        let (x, y) = (alice.voice_snapshot(), bob.voice_snapshot());
+        x.phase == CallPhase::Connected && y.phase == CallPhase::Connected && y.rings.is_empty()
+    })
+    .await;
+    until("they hear each other in the DM call", || {
+        a_side.hears(660.0) && b_side.hears(440.0)
+    })
+    .await;
+    bob.voice_leave().await.unwrap();
+    alice.voice_leave().await.unwrap();
 }

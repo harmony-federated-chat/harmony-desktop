@@ -11,7 +11,7 @@
 # The servers are named with the proxy's port (a.localhost:$FED_SMOKE_PORT, FIDs like
 # alice@a.localhost:$FED_SMOKE_PORT), so no host port 443 is needed. The app runs in a container
 # on the stacks' network, where a.localhost and b.localhost are aliases of the proxy, which
-# listens on that port there too. Always tears the stacks down
+# listens on that port there too (voice needs the host network: see in_dev). Always tears the stacks down
 # unless SMOKE_KEEP is set.
 #
 # Environment: PODMAN, IMAGE, CARGO_TARGET_VOL, FED_SMOKE_PORT (proxy, host side, for the
@@ -38,6 +38,8 @@ chmod 755 "$workdir"
 export FED_DIR=$workdir/fed
 export FED_PROJECT=${FED_SMOKE_PROJECT:-harmony-desktop-fed-smoke}
 export FED_HTTPS_PORT=$PORT POCKET_ID_A_PORT=$PA POCKET_ID_B_PORT=$PB FED_CACHE_TTL_SECS=3600
+# Each server's voice media port, published on the host (the SFU advertises 127.0.0.1:<port>).
+export FED_SFU_A_PORT=${FED_SMOKE_SFU_A_PORT:-20082} FED_SFU_B_PORT=${FED_SMOKE_SFU_B_PORT:-20083}
 export PODMAN
 fed() { "$CORE_DIR/scripts/fed.sh" "$@"; }
 
@@ -115,7 +117,10 @@ login_user() { # stack, username
 mkdir -p "$workdir/data"
 chmod 777 "$workdir/data"
 in_dev() {
-    $PODMAN run --rm --network "${FED_PROJECT}_default" --security-opt label=disable \
+    # The host network: the SFUs advertise 127.0.0.1 and a published port, which the app must reach
+    # (voice across the servers); a.localhost and b.localhost are the proxy's published port.
+    $PODMAN run --rm --network host --add-host a.localhost:127.0.0.1 --add-host b.localhost:127.0.0.1 \
+        --security-opt label=disable \
         -v "$ROOT":/src -v "$CORE_DIR":/harmony:ro -v "$PWD/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro \
         -v harmony-cargo-registry:/usr/local/cargo/registry \
         -v "$TARGET_VOL":/cache/target -v "$workdir/data":/data -v "$FED_DIR":/fed:ro \
