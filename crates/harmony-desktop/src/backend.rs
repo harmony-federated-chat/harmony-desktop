@@ -2228,6 +2228,22 @@ pub trait Backend: Send + Sync + 'static {
 
     // ---- voice and video (harmony-voice) -----------------------------------------------
 
+    /// Declines the ring of the call in a DM (harmony-voice §3.3).
+    fn call_decline(&self, _channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The ended calls of a DM, newest first (§3.4).
+    fn call_records(&self, _channel: ChannelId) -> Fut<'_, Vec<crate::calls::CallInfo>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+
+    /// Screenshot and test hooks of the mock (`HARMONY_MOCK_OPEN`): `call-ring` and `call-record`.
+    fn call_hook(&self, _name: &str) {}
+
+    /// Starts or stops the ring sound of incoming calls.
+    fn ring_sound(&self, _on: bool) {}
+
     /// Whether this backend can place calls at all.
     fn voice_available(&self) -> bool {
         false

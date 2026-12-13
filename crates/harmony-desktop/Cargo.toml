@@ -44,6 +44,10 @@ harmony-media = { path = "../harmony-media" }
 # Keyring; pure Rust over zbus, no libdbus) on Linux, the native stores on macOS and Windows.
 [target.'cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))'.dependencies]
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+# System notifications of incoming calls (org.freedesktop.Notifications); zbus is in the tree
+# through rfd already. Windows and macOS plug their own notifier in behind `callnotify::Notifier`.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = "5"
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]

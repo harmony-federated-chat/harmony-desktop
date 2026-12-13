@@ -20,8 +20,8 @@ pedantic = { level = "warn", priority = -1 }
 # The harmony crates come from the harmony repository, pinned to a commit. Local builds in the dev
 # container replace them with the sibling ../harmony checkout (containers/cargo-local.toml).
 [workspace.dependencies]
-harmony-client = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "2b29a3657d3bbc3c8efebca463fbaf5fdd658421" }
-harmony-core = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "2b29a3657d3bbc3c8efebca463fbaf5fdd658421" }
-harmony-e2ee = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "2b29a3657d3bbc3c8efebca463fbaf5fdd658421" }
-harmony-markdown = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "2b29a3657d3bbc3c8efebca463fbaf5fdd658421" }
-harmony-server = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "2b29a3657d3bbc3c8efebca463fbaf5fdd658421" }
+harmony-client = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
+harmony-core = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
+harmony-e2ee = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
+harmony-markdown = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
+harmony-server = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }

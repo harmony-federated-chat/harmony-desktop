@@ -542,3 +542,141 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         grid.height(Length::Fill).into()
     }
 }
+
+// ---- DM calls (V1j2) ----------------------------------------------------------------------
+
+/// The call control in a DM's header: a button to start a call, "Join call" while one goes on in
+/// this chat, or a note that this device is in it (the web's phone button).
+pub(crate) fn dm_call_control<'a>(app: &'a App, dm: &ChannelId) -> Option<El<'a>> {
+    if !app.backend.voice_available() {
+        return None;
+    }
+    let accent = theme::accent(app.accent);
+    Some(match crate::voice::dm_call(&app.voice.snap, dm) {
+        crate::voice::DmCall::InCall => text("In the call")
+            .size(12)
+            .color(theme::t().text_muted)
+            .into(),
+        crate::voice::DmCall::Join => button(text("Join call").size(12))
+            .padding([5, 10])
+            .on_press(v(VoiceMsg::Call(dm.clone())))
+            .style(theme::primary(accent))
+            .into(),
+        crate::voice::DmCall::Start => button(text("Call").size(12))
+            .padding([5, 10])
+            .on_press(v(VoiceMsg::Call(dm.clone())))
+            .style(theme::secondary)
+            .into(),
+    })
+}
+
+/// The lines of the ended calls of a DM, oldest first.
+pub(crate) fn call_lines_of(
+    app: &App,
+    chat: &crate::state::Chat,
+    dm: &ChannelId,
+) -> Vec<crate::calls::CallLine> {
+    app.voice.records.get(dm).map_or_else(Vec::new, |r| {
+        crate::calls::call_lines(r, &chat.me.id, &|u| chat.user_name(u))
+    })
+}
+
+/// An ended call between the messages: a centred muted line with the time.
+pub(crate) fn call_line<'a>(line: &crate::calls::CallLine, tz_offset_min: i32) -> El<'a> {
+    container(
+        row![
+            rule::horizontal(1),
+            text(format!(
+                "{}  {}",
+                line.text,
+                crate::state::format_time(line.timestamp, tz_offset_min)
+            ))
+            .size(12)
+            .color(theme::t().text_muted),
+            rule::horizontal(1)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 20])
+    .into()
+}
+
+/// The incoming calls as cards in the top right corner of the window: who calls, Accept and
+/// Decline. Nothing steals focus; a ring that stops takes its card away.
+pub(crate) fn incoming_overlay(app: &App) -> Option<El<'_>> {
+    let rings = &app.voice.snap.rings;
+    if rings.is_empty() {
+        return None;
+    }
+    let chat = app.chat.as_ref()?;
+    let mut col = Column::new().spacing(8).align_x(Alignment::End);
+    for r in rings {
+        let group = chat
+            .dm(&r.channel)
+            .filter(|d| d.is_group())
+            .map(crate::backend::DmChannel::title);
+        let mut who = column![
+            text(format!("{} is calling", chat.user_name(&r.from)))
+                .size(14)
+                .font(BOLD)
+        ]
+        .spacing(2);
+        if let Some(g) = group {
+            who = who.push(muted(g));
+        }
+        if r.muted {
+            who = who.push(muted("Silent: this chat is muted"));
+        }
+        col = col.push(
+            container(
+                row![
+                    who,
+                    button(text("Accept").size(13).color(theme::t().bg_main))
+                        .padding([6, 12])
+                        .on_press(v(VoiceMsg::Accept(r.channel.clone())))
+                        .style(|_, status| {
+                            let t = theme::t();
+                            iced::widget::button::Style {
+                                background: Some(iced::Background::Color(Color {
+                                    a: if matches!(status, iced::widget::button::Status::Hovered) {
+                                        0.85
+                                    } else {
+                                        1.0
+                                    },
+                                    ..t.success
+                                })),
+                                text_color: t.bg_main,
+                                border: iced::Border {
+                                    radius: 6.0.into(),
+                                    ..iced::Border::default()
+                                },
+                                ..iced::widget::button::Style::default()
+                            }
+                        }),
+                    button(text("Decline").size(13))
+                        .padding([6, 12])
+                        .on_press(v(VoiceMsg::Decline(r.channel.clone())))
+                        .style(theme::danger),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 14])
+            .style(theme::card),
+        );
+    }
+    Some(
+        container(opaque(col))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            // Below the header: its buttons (Call, Search) stay within reach while it rings.
+            .padding(Padding {
+                top: 60.0,
+                right: 16.0,
+                ..Padding::ZERO
+            })
+            .into(),
+    )
+}

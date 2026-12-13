@@ -670,6 +670,8 @@ pub struct App {
     pub lane_menu: bool,
     /// Voice: the latest snapshot and what the user looks at.
     pub voice: crate::voice::VoiceUi,
+    /// Shows the system notification of an incoming call.
+    pub notifier: Arc<dyn crate::callnotify::Notifier>,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -799,6 +801,7 @@ impl App {
                 chosen: crate::prefs::load_voice_devices(),
                 ..crate::voice::VoiceUi::default()
             },
+            notifier: Arc::new(crate::callnotify::Silent),
         };
         let task = Task::perform(
             async move { backend.login_status().await },
@@ -905,7 +908,8 @@ impl App {
         let task = self.update_msg(msg);
         self.sync_lanes();
         let extras = self.sync_extras();
-        Task::batch([task, extras, self.fetch_images()])
+        let records = self.records_task();
+        Task::batch([task, extras, records, self.fetch_images()])
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {

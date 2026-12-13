@@ -99,27 +99,69 @@ pub fn format_ago(now: Millis, then: Millis) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Day(i64),
-    Message { index: usize, header: bool },
+    Message {
+        index: usize,
+        header: bool,
+    },
+    /// The line of an ended call (index into the call lines given to [`group_timeline`]).
+    Call {
+        index: usize,
+    },
 }
 
 /// Inserts day separators and decides which messages start a new author group.
+#[cfg(test)]
 pub fn group_messages(messages: &[Message], offset_min: i32) -> Vec<Item> {
-    let mut items = Vec::with_capacity(messages.len() + 4);
+    group_timeline(messages, &[], offset_min)
+}
+
+/// Like [`group_messages`], with the lines of ended calls (oldest first) in time order among the
+/// messages. A message after a call line starts a new author group.
+pub fn group_timeline(
+    messages: &[Message],
+    calls: &[crate::calls::CallLine],
+    offset_min: i32,
+) -> Vec<Item> {
+    let mut items = Vec::with_capacity(messages.len() + calls.len() + 4);
     let mut prev: Option<(&Message, i64)> = None;
+    let mut last_day: Option<i64> = None;
+    let mut after_call = false;
+    let mut next_call = 0;
+    let mut push_calls_before = |ts: i64, items: &mut Vec<Item>, last_day: &mut Option<i64>| {
+        let mut any = false;
+        while next_call < calls.len() && calls[next_call].timestamp < ts {
+            let day = day_number(calls[next_call].timestamp, offset_min);
+            if *last_day != Some(day) {
+                items.push(Item::Day(day));
+                *last_day = Some(day);
+            }
+            items.push(Item::Call { index: next_call });
+            next_call += 1;
+            any = true;
+        }
+        any
+    };
     for (index, m) in messages.iter().enumerate() {
+        if push_calls_before(m.timestamp, &mut items, &mut last_day) {
+            after_call = true;
+        }
         let day = day_number(m.timestamp, offset_min);
-        let new_day = prev.is_none_or(|(_, d)| d != day);
+        let new_day = last_day != Some(day);
         if new_day {
             items.push(Item::Day(day));
+            last_day = Some(day);
         }
         let header = new_day
+            || after_call
             || m.reply_to.is_some()
             || prev.is_none_or(|(p, _)| {
                 p.author != m.author || m.timestamp - p.timestamp >= GROUP_WINDOW_MS
             });
         items.push(Item::Message { index, header });
         prev = Some((m, day));
+        after_call = false;
     }
+    push_calls_before(i64::MAX, &mut items, &mut last_day);
     items
 }
 

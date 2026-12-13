@@ -18,10 +18,80 @@ impl App {
         }
         let size = crate::pointer::window();
         let (w, h) = call_area(size);
-        let snap = self.backend.voice_snapshot();
+        let before = std::mem::take(&mut self.voice.snap.rings);
+        let ended: Vec<ChannelId> = self
+            .voice
+            .snap
+            .calls
+            .iter()
+            .map(|c| c.channel.clone())
+            .collect();
+        let mut snap = self.backend.voice_snapshot();
+        // A DM call is named for the conversation.
+        if let (Some(ch), Some(chat)) = (&snap.channel, &self.chat) {
+            if let Some(dm) = chat.dm(ch) {
+                snap.channel_name = dm.title();
+            }
+        }
+        // A call that is no longer live has a record now: ask for the DM's records again.
+        for ch in ended {
+            if !snap.calls.iter().any(|c| c.channel == ch) {
+                self.voice.records_asked.remove(&ch);
+            }
+        }
+        let after = snap.rings.clone();
         if let Some(choices) = self.voice.apply(snap, w, h) {
             self.backend.voice_subscribe(choices);
         }
+        self.ring_changed(&before, &after);
+    }
+
+    /// Notifications and the ring sound follow the rings: a new ring shows a notification (not
+    /// a muted one), a ring that ended takes it back, and the sound plays while a loud ring is
+    /// on screen.
+    fn ring_changed(&self, before: &[crate::calls::Ring], after: &[crate::calls::Ring]) {
+        let diff = crate::calls::ring_diff(before, after);
+        for id in &diff.withdraw {
+            self.notifier.withdraw(id);
+        }
+        for r in diff.show.iter().filter(|r| !r.muted) {
+            let who = self
+                .chat
+                .as_ref()
+                .map_or_else(|| "Someone".to_owned(), |c| c.user_name(&r.from));
+            let group = self
+                .chat
+                .as_ref()
+                .and_then(|c| c.dm(&r.channel))
+                .filter(|d| d.is_group())
+                .map(crate::backend::DmChannel::title);
+            self.notifier.show(
+                &r.call_id,
+                &format!("{who} is calling"),
+                group.as_deref().unwrap_or("Incoming call"),
+            );
+        }
+        if before.iter().any(|r| !r.muted) != after.iter().any(|r| !r.muted) {
+            self.backend.ring_sound(after.iter().any(|r| !r.muted));
+        }
+    }
+
+    /// Asks for the ended calls of the DM that is open, once until a call ends.
+    pub(super) fn records_task(&mut self) -> Task<Msg> {
+        let Some(dm) = self.chat.as_ref().and_then(|c| match &c.nav {
+            crate::state::Nav::Dm(d) => Some(d.clone()),
+            _ => None,
+        }) else {
+            return Task::none();
+        };
+        if !self.backend.voice_available() || !self.voice.records_asked.insert(dm.clone()) {
+            return Task::none();
+        }
+        let b = Arc::clone(&self.backend);
+        Task::perform(
+            async move { (dm.clone(), b.call_records(dm).await) },
+            |(d, r)| Msg::Voice(VoiceMsg::Records(d, r)),
+        )
     }
 
     fn voice_relayer(&mut self) {
@@ -64,6 +134,27 @@ impl App {
                     self.toast_as(crate::theme::ToastKind::Error, e.0);
                 }
                 self.voice_refresh();
+                Task::none()
+            }
+            VoiceMsg::Call(channel) => self.update_voice(VoiceMsg::Join(channel)),
+            VoiceMsg::Accept(channel) => {
+                let open = self.update_msg(Msg::SelectDm(channel.clone()));
+                Task::batch([open, self.update_voice(VoiceMsg::Join(channel))])
+            }
+            VoiceMsg::Decline(channel) => {
+                let b = Arc::clone(&self.backend);
+                Task::perform(async move { b.call_decline(channel).await }, |r| {
+                    Msg::Voice(VoiceMsg::Done(r))
+                })
+            }
+            VoiceMsg::Records(channel, r) => {
+                match r {
+                    Ok(list) => {
+                        self.voice.records.insert(channel, list);
+                    }
+                    // Not asked for again until a call ends.
+                    Err(_) => {}
+                }
                 Task::none()
             }
             VoiceMsg::Leave => {
@@ -416,5 +507,153 @@ mod tests {
         assert_eq!(app.voice.chosen.pick(&app.voice.chosen.mic), None);
         let _ = app.update(Msg::Voice(VoiceMsg::ShareAudio));
         assert!(!app.voice.share_audio);
+    }
+
+    // ---- DM calls (V1j2) ----
+
+    use crate::callnotify::{Recording, Seen};
+    use crate::calls::CallInfo;
+
+    const DM: &str = "dm-ada";
+
+    async fn with_dms() -> (App, Arc<MockBackend>, Arc<Recording>) {
+        let (mut app, b) = signed_in().await;
+        let dms = b.list_dms().await.unwrap();
+        app.chat.as_mut().unwrap().set_dms(dms);
+        let rec = Arc::new(Recording::default());
+        app.notifier = rec.clone();
+        (app, b, rec)
+    }
+
+    fn seen(rec: &Recording) -> Vec<Seen> {
+        rec.0.lock().unwrap().clone()
+    }
+
+    fn event(app: &mut App) {
+        let _ = app.update(Msg::Event(crate::backend::Event::VoiceChanged));
+    }
+
+    #[tokio::test]
+    async fn a_ring_shows_a_card_a_notification_and_the_sound_until_it_is_declined() {
+        let (mut app, b, rec) = with_dms().await;
+        b.ring(DM, "u-ada", false);
+        event(&mut app);
+        assert_eq!(app.voice.snap.rings.len(), 1);
+        assert!(
+            crate::view_voice::incoming_overlay(&app).is_some(),
+            "the card"
+        );
+        assert!(b.ring_sound_on(), "the ring sound plays");
+        assert_eq!(
+            seen(&rec),
+            vec![Seen::Show {
+                id: "call-1".into(),
+                title: "Ada is calling".into(),
+                body: "Incoming call".into(),
+            }]
+        );
+        // The host re-rings: still one notification.
+        event(&mut app);
+        assert_eq!(seen(&rec).len(), 1);
+        // Decline: the card, the sound and the notification go.
+        let _ = app.update(Msg::Voice(VoiceMsg::Decline(ChannelId::new(DM))));
+        b.call_decline(ChannelId::new(DM)).await.unwrap();
+        event(&mut app);
+        assert!(app.voice.snap.rings.is_empty());
+        assert!(crate::view_voice::incoming_overlay(&app).is_none());
+        assert!(!b.ring_sound_on());
+        assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
+    }
+
+    #[tokio::test]
+    async fn a_muted_ring_shows_the_card_but_makes_no_sound_and_no_notification() {
+        let (mut app, b, rec) = with_dms().await;
+        b.ring(DM, "u-ada", true);
+        event(&mut app);
+        assert!(crate::view_voice::incoming_overlay(&app).is_some());
+        assert!(!b.ring_sound_on());
+        assert!(seen(&rec).is_empty());
+    }
+
+    #[tokio::test]
+    async fn accepting_opens_the_chat_joins_the_call_and_withdraws_the_notification() {
+        let (mut app, b, rec) = with_dms().await;
+        b.ring(DM, "u-ada", false);
+        event(&mut app);
+        let _ = app.update(Msg::Voice(VoiceMsg::Accept(ChannelId::new(DM))));
+        // The join the message started has run in the backend once the task is done.
+        b.voice_join(ChannelId::new(DM)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        assert_eq!(
+            app.chat.as_ref().unwrap().nav,
+            crate::state::Nav::Dm(ChannelId::new(DM))
+        );
+        assert_eq!(app.voice.snap.channel, Some(ChannelId::new(DM)));
+        assert_eq!(crate::voice::panel(&app.voice.snap).title, "Ada");
+        assert!(app.voice.snap.rings.is_empty() && !b.ring_sound_on());
+        assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
+    }
+
+    #[tokio::test]
+    async fn a_ring_that_runs_out_leaves_a_missed_call_line_in_the_chat() {
+        let (mut app, b, rec) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        let _ = app.update(Msg::SelectDm(dm.clone()));
+        assert!(
+            app.voice.records_asked.contains(&dm),
+            "asked for the records once"
+        );
+        b.ring(DM, "u-ada", false);
+        event(&mut app);
+        b.ring_ends_unanswered(DM);
+        // (The snapshot only, without the message loop that would ask again at once.)
+        app.voice_refresh();
+        assert!(app.voice.snap.rings.is_empty());
+        assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
+        assert!(
+            !app.voice.records_asked.contains(&dm),
+            "a call ended: the records are asked for again"
+        );
+        let records = b.call_records(dm.clone()).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Records(dm.clone(), Ok(records))));
+        let lines = crate::view_voice::call_lines_of(&app, app.chat.as_ref().unwrap(), &dm);
+        assert_eq!(
+            lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["Missed call from Ada"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_header_offers_a_call_then_join_while_one_goes_on_then_says_it_is_joined() {
+        use crate::voice::{DmCall, dm_call};
+        let (mut app, b, _) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        assert_eq!(dm_call(&app.voice.snap, &dm), DmCall::Start);
+        assert!(crate::view_voice::dm_call_control(&app, &dm).is_some());
+        b.ring(DM, "u-ada", false);
+        event(&mut app);
+        assert_eq!(dm_call(&app.voice.snap, &dm), DmCall::Join);
+        b.voice_join(dm.clone()).await.unwrap();
+        event(&mut app);
+        assert_eq!(dm_call(&app.voice.snap, &dm), DmCall::InCall);
+        // Another DM is not affected.
+        assert_eq!(
+            dm_call(&app.voice.snap, &ChannelId::new("dm-bob")),
+            DmCall::Start
+        );
+    }
+
+    #[tokio::test]
+    async fn leaving_a_call_that_i_started_ends_it_with_a_record_and_no_ring_for_me() {
+        let (mut app, b, _) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        b.voice_join(dm.clone()).await.unwrap();
+        event(&mut app);
+        assert_eq!(app.voice.snap.calls.len(), 1);
+        b.voice_leave().await.unwrap();
+        event(&mut app);
+        assert!(app.voice.snap.calls.is_empty());
+        let r: Vec<CallInfo> = b.call_records(dm).await.unwrap();
+        assert_eq!(r.len(), 1);
     }
 }

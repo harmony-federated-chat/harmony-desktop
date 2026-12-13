@@ -185,6 +185,57 @@ fn groups_same_author_within_window() {
 }
 
 #[test]
+fn call_lines_sit_in_time_order_among_the_messages_and_break_author_groups() {
+    use crate::calls::CallLine;
+    let line = |id: &str, at| CallLine {
+        id: id.into(),
+        timestamp: at,
+        text: "Call, 5 minutes".into(),
+    };
+    let ms = vec![
+        msg("1", "ada", T0),
+        msg("2", "ada", T0 + 2 * MIN),
+        msg("3", "ada", T0 + 4 * MIN),
+    ];
+    // One call between the first and second message, one after the last; one on the day before.
+    let calls = vec![
+        line("old", T0 - DAY),
+        line("a", T0 + MIN),
+        line("b", T0 + 5 * MIN),
+    ];
+    let items = group_timeline(&ms, &calls, 0);
+    let (d0, d1) = (day_number(T0 - DAY, 0), day_number(T0, 0));
+    assert_eq!(
+        items,
+        vec![
+            Item::Day(d0),
+            Item::Call { index: 0 },
+            Item::Day(d1),
+            Item::Message {
+                index: 0,
+                header: true
+            },
+            Item::Call { index: 1 },
+            // A call line between two messages of one author starts a new group.
+            Item::Message {
+                index: 1,
+                header: true
+            },
+            Item::Message {
+                index: 2,
+                header: false
+            },
+            Item::Call { index: 2 },
+        ]
+    );
+    // Only calls: still a day and the line.
+    assert_eq!(
+        group_timeline(&[], &calls[1..2], 0),
+        vec![Item::Day(d1), Item::Call { index: 0 }]
+    );
+}
+
+#[test]
 fn new_header_after_long_gap_reply_and_day_change() {
     let mut reply = msg("3", "ada", T0 + 11 * MIN);
     reply.reply_to = Some(ReplyRef {
@@ -203,7 +254,7 @@ fn new_header_after_long_gap_reply_and_day_change() {
         .iter()
         .filter_map(|i| match i {
             Item::Message { header, .. } => Some(*header),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::Call { .. } => None,
         })
         .collect();
     assert_eq!(headers, vec![true, true, true, true]);

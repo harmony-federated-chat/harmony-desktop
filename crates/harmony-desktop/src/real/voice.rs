@@ -14,11 +14,79 @@ use harmony_media::{EngineConfig, EngineEvent, MediaEngine, MediaError, ScreenOp
 
 use super::live::Live;
 use crate::backend::{BackendError, ChannelId, Result, UserId};
+use crate::calls::{CallEvent, CallInfo};
 use crate::voice::{
     ChosenDevices, DeviceInfo, DeviceLists, Layer, MediaConn, MediaStatus, MemberState,
     MismatchCounter, Picture, RoomExtras, SpeakingMeter, TileKind, TileRef, VideoTile,
     VoiceSnapshot, call_phase, room_members,
 };
+
+/// The call event of a client library voice event, if it is one. `calls` reads the live calls
+/// (what `voice.ready` listed).
+pub fn call_event(
+    e: &harmony_client::chat::VoiceEvent,
+    calls: impl FnOnce() -> Vec<serde_json::Value>,
+) -> Option<CallEvent> {
+    use harmony_client::chat::VoiceEvent as V;
+    Some(match e {
+        V::Ready => CallEvent::Ready(calls().iter().filter_map(call_info).collect()),
+        V::CallRing { call, muted } => CallEvent::Ring {
+            call: call_info(call)?,
+            muted: *muted,
+        },
+        V::CallRingStop {
+            channel_id,
+            call_id,
+            reason,
+        } => CallEvent::RingStop {
+            channel: ChannelId::new(channel_id),
+            call_id: call_id.clone(),
+            reason: reason.clone(),
+        },
+        V::Call { name, call } => CallEvent::Changed {
+            name: name.clone(),
+            call: call_info(call)?,
+        },
+        V::CallMissed {
+            channel_id,
+            call_id,
+            from,
+        } => CallEvent::Missed {
+            channel: ChannelId::new(channel_id),
+            call_id: call_id.clone(),
+            from: UserId::new(from),
+        },
+        _ => return None,
+    })
+}
+
+/// A call as the server sends it (`Call` in the voice spec §3.1).
+pub fn call_info(v: &serde_json::Value) -> Option<CallInfo> {
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
+    let users = |k: &str| -> Vec<UserId> {
+        v.get(k)
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|u| u.as_str())
+                    .map(UserId::new)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(CallInfo {
+        id: text("id")?,
+        channel: ChannelId::new(text("channel_id")?),
+        started_by: UserId::new(text("started_by")?),
+        started_at: v.get("started_at").and_then(serde_json::Value::as_i64)?,
+        ended_at: v.get("ended_at").and_then(serde_json::Value::as_i64),
+        ringing: users("ringing"),
+        participants: users("participants"),
+        joined: users("joined"),
+        declined: users("declined"),
+        missed: users("missed"),
+    })
+}
 
 /// Makes the engine's config for a join: the system's devices (or fakes in tests).
 pub type ConfigMaker =
@@ -78,6 +146,7 @@ impl Sending {
 }
 
 pub struct VoiceHost {
+    ringer: crate::ringer::Ringer,
     s: Arc<Mutex<Vs>>,
     maker: Mutex<ConfigMaker>,
 }
@@ -89,6 +158,7 @@ fn media(e: &MediaError) -> BackendError {
 impl Default for VoiceHost {
     fn default() -> Self {
         Self {
+            ringer: crate::ringer::Ringer::new(Arc::new(harmony_media::cpal_audio::CpalAudio)),
             s: Arc::new(Mutex::new(Vs {
                 engine: None,
                 channel: None,
@@ -187,7 +257,8 @@ impl VoiceHost {
         let opts = JoinOptions {
             self_mute: mute || deaf,
             self_deaf: deaf,
-            ring: false,
+            // Joining a DM starts or answers its call: the others are rung when it starts.
+            ring: true,
         };
         // A new room's MLS group may still be on its way (`GroupPending`): try again a few times.
         let mut tried = Ok(());
@@ -206,6 +277,27 @@ impl VoiceHost {
         self.lock().channel = Some(channel.0.clone());
         live.notify_voice();
         Ok(())
+    }
+
+    pub async fn decline(&self, live: &Arc<Live>, channel: &ChannelId) -> Result<()> {
+        live.client
+            .call_decline(&channel.0)
+            .await
+            .map_err(|e| BackendError(format!("{e:?}")))
+    }
+
+    pub async fn records(&self, live: &Arc<Live>, channel: &ChannelId) -> Result<Vec<CallInfo>> {
+        let page = live
+            .client
+            .calls_list(&channel.0, None, Some(50))
+            .await
+            .map_err(|e| BackendError(format!("{e:?}")))?;
+        Ok(page.items.iter().filter_map(call_info).collect())
+    }
+
+    /// Plays the ring sound while a loud ring is on screen.
+    pub fn ring_sound(&self, on: bool) {
+        self.ringer.set(on);
     }
 
     pub async fn leave(&self, live: &Arc<Live>) -> Result<()> {
@@ -495,6 +587,8 @@ impl VoiceHost {
             tiles,
             screen_volume: v.volumes.clone(),
             note: v.note.clone(),
+            rings: live.rings(),
+            calls: client.voice_calls().iter().filter_map(call_info).collect(),
             ..VoiceSnapshot::default()
         }
     }

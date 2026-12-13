@@ -89,6 +89,9 @@ pub fn view(app: &App) -> El<'_> {
     {
         layers.push(menu);
     }
+    if let Some(incoming) = crate::view_voice::incoming_overlay(app) {
+        layers.push(incoming);
+    }
     if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
         layers.push(dialog(app, chat, d));
     }

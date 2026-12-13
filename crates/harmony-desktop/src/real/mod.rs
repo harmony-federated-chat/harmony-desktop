@@ -1630,6 +1630,18 @@ impl Backend for RealBackend {
         Box::pin(async move { Ok(self.live()?.communities()) })
     }
 
+    fn call_decline(&self, channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.decline(&self.live()?, &channel).await })
+    }
+
+    fn call_records(&self, channel: ChannelId) -> Fut<'_, Vec<crate::calls::CallInfo>> {
+        Box::pin(async move { self.voice.records(&self.live()?, &channel).await })
+    }
+
+    fn ring_sound(&self, on: bool) {
+        self.voice.ring_sound(on);
+    }
+
     fn voice_available(&self) -> bool {
         self.live().is_ok()
     }

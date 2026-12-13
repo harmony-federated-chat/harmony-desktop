@@ -444,6 +444,14 @@ impl App {
                         )
                         .chain(then.map_or_else(Task::none, Task::done));
                     }
+                    // An incoming call from Ada (the ringing card), or her DM with ended calls in it.
+                    Ok(v @ ("call-ring" | "call-record")) => {
+                        self.backend.call_hook(v);
+                        hook = Task::batch([
+                            self.update(Msg::SelectDm(ChannelId::new("dm-ada"))),
+                            Task::done(Msg::Event(crate::backend::Event::VoiceChanged)),
+                        ]);
+                    }
                     Ok("user-menu") => {
                         // The menu on a member below the signed-in user, with mod items.
                         if let Some(chat) = &self.chat

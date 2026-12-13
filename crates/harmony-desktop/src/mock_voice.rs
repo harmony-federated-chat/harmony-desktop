@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::{ChannelId, Event, UserId};
+use crate::calls::{CallInfo, Ring};
 use crate::voice::{
     CallPhase, MemberState, Picture, RoomExtras, TileKind, TileRef, VideoTile, VoiceSnapshot,
     room_members,
@@ -29,6 +30,13 @@ struct Inner {
     ticks: u64,
     dirty: bool,
     screen_volume: HashMap<String, (f32, bool)>,
+    /// The live calls of the DMs, the rings on this device, the ended calls by DM, and whether
+    /// the ring sound plays.
+    calls: Vec<CallInfo>,
+    rings: Vec<Ring>,
+    records: HashMap<ChannelId, Vec<CallInfo>>,
+    ring_sound: bool,
+    next_call: u32,
     /// What the UI asked for last, for tests.
     layers: Vec<(String, crate::voice::Layer)>,
 }
@@ -96,6 +104,11 @@ impl MockVoice {
             ticks: 0,
             dirty: false,
             screen_volume: HashMap::new(),
+            calls: vec![],
+            rings: vec![],
+            records: HashMap::new(),
+            ring_sound: false,
+            next_call: 1,
             layers: vec![],
         }))
     }
@@ -170,8 +183,110 @@ impl MockVoice {
             active: v.channel.is_some().then(|| "c-ada".to_owned()),
             tiles,
             screen_volume: v.screen_volume.clone(),
+            rings: v.rings.clone(),
+            calls: v.calls.clone(),
             ..VoiceSnapshot::default()
         }
+    }
+
+    /// Whether the ring sound plays now (tests).
+    #[cfg(test)]
+    pub fn ring_sound(&self) -> bool {
+        self.lock().ring_sound
+    }
+
+    pub fn set_ring_sound(&self, on: bool) {
+        self.lock().ring_sound = on;
+    }
+
+    /// `from` rings this account in `dm` (a test hook and the ringing screenshot).
+    pub fn ring(&self, dm: &ChannelId, from: &UserId, muted: bool) {
+        let mut v = self.lock();
+        let id = format!("call-{}", v.next_call);
+        v.next_call += 1;
+        let call = CallInfo {
+            id: id.clone(),
+            channel: dm.clone(),
+            started_by: from.clone(),
+            started_at: crate::backend::now_ms(),
+            ringing: vec![v.me.clone()],
+            participants: vec![from.clone(), v.me.clone()],
+            joined: vec![from.clone()],
+            ..CallInfo::default()
+        };
+        v.calls.push(call);
+        v.rings.push(Ring {
+            call_id: id,
+            channel: dm.clone(),
+            from: from.clone(),
+            muted,
+        });
+        v.dirty = true;
+    }
+
+    /// The caller gave up or the ring ran out: the ring stops and a missed call is on record.
+    #[cfg(test)]
+    pub fn ring_ends_unanswered(&self, dm: &ChannelId) {
+        let mut v = self.lock();
+        let me = v.me.clone();
+        v.rings.retain(|r| &r.channel != dm);
+        Self::end_call(&mut v, dm, |c| c.missed.push(me));
+    }
+
+    /// This account declines the ring in `dm`.
+    pub fn decline(&self, dm: &ChannelId) {
+        let mut v = self.lock();
+        let me = v.me.clone();
+        v.rings.retain(|r| &r.channel != dm);
+        Self::end_call(&mut v, dm, |c| c.declined.push(me));
+    }
+
+    /// Ends the live call of `dm` into its records.
+    fn end_call(v: &mut Inner, dm: &ChannelId, f: impl FnOnce(&mut CallInfo)) {
+        if let Some(at) = v.calls.iter().position(|c| &c.channel == dm) {
+            let mut c = v.calls.remove(at);
+            c.ringing.clear();
+            c.ended_at = Some(crate::backend::now_ms());
+            f(&mut c);
+            v.records.entry(dm.clone()).or_default().insert(0, c);
+        }
+        v.dirty = true;
+    }
+
+    /// The ended calls of `dm`, newest first.
+    pub fn records(&self, dm: &ChannelId) -> Vec<CallInfo> {
+        self.lock().records.get(dm).cloned().unwrap_or_default()
+    }
+
+    /// Ended calls to look at in a screenshot: a five minute call and a missed one.
+    pub fn seed_records(&self, dm: &ChannelId, other: &UserId) {
+        let mut v = self.lock();
+        let me = v.me.clone();
+        let now = crate::backend::now_ms();
+        let base = CallInfo {
+            channel: dm.clone(),
+            participants: vec![other.clone(), me.clone()],
+            ..CallInfo::default()
+        };
+        let talked = CallInfo {
+            id: "seed-1".into(),
+            started_by: other.clone(),
+            started_at: now - 3_600_000,
+            ended_at: Some(now - 3_600_000 + 5 * 60_000),
+            joined: vec![other.clone(), me.clone()],
+            ..base.clone()
+        };
+        let missed = CallInfo {
+            id: "seed-2".into(),
+            started_by: other.clone(),
+            started_at: now - 600_000,
+            ended_at: Some(now - 540_000),
+            joined: vec![other.clone()],
+            missed: vec![me],
+            ..base
+        };
+        v.records.insert(dm.clone(), vec![missed, talked]);
+        v.dirty = true;
     }
 
     pub fn join(&self, channel: ChannelId) {
@@ -179,6 +294,28 @@ impl MockVoice {
         Self::leave_locked(&mut v);
         let me = v.me.clone();
         let (mute, deaf) = (v.self_mute, v.self_deaf);
+        let dm = channel.0.starts_with("dm-");
+        if dm {
+            v.rooms.entry(channel.clone()).or_default();
+            // Joining a DM starts its call, or answers the one that rings.
+            v.rings.retain(|r| r.channel != channel);
+            if let Some(call) = v.calls.iter_mut().find(|c| c.channel == channel) {
+                call.ringing.retain(|u| *u != me);
+                call.joined.push(me.clone());
+            } else {
+                let id = format!("call-{}", v.next_call);
+                v.next_call += 1;
+                v.calls.push(CallInfo {
+                    id,
+                    channel: channel.clone(),
+                    started_by: me.clone(),
+                    started_at: crate::backend::now_ms(),
+                    participants: vec![me.clone()],
+                    joined: vec![me.clone()],
+                    ..CallInfo::default()
+                });
+            }
+        }
         if let Some(room) = v.rooms.get_mut(&channel) {
             let mut m = member("", "c-me", 100);
             m.user = me;
@@ -192,6 +329,9 @@ impl MockVoice {
 
     fn leave_locked(v: &mut Inner) {
         if let Some(ch) = v.channel.take() {
+            if ch.0.starts_with("dm-") {
+                Self::end_call(v, &ch, |_| {});
+            }
             if let Some(room) = v.rooms.get_mut(&ch) {
                 room.retain(|m| m.connection_id != "c-me");
             }

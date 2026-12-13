@@ -470,6 +470,30 @@ impl MockBackend {
         }
     }
 
+    /// `from` rings this account in `dm` (test hooks, screenshots).
+    pub fn ring(&self, dm: &str, from: &str, muted: bool) {
+        self.voice
+            .ring(&ChannelId::new(dm), &UserId::new(from), muted);
+    }
+
+    /// The ring in `dm` ends without an answer (tests).
+    #[cfg(test)]
+    pub fn ring_ends_unanswered(&self, dm: &str) {
+        self.voice.ring_ends_unanswered(&ChannelId::new(dm));
+    }
+
+    /// Ended calls in `dm`, for screenshots.
+    pub fn seed_call_records(&self, dm: &str, other: &str) {
+        self.voice
+            .seed_records(&ChannelId::new(dm), &UserId::new(other));
+    }
+
+    /// Whether the ring sound plays (tests).
+    #[cfg(test)]
+    pub fn ring_sound_on(&self) -> bool {
+        self.voice.ring_sound()
+    }
+
     /// The layers the UI last asked for (tests).
     #[cfg(test)]
     pub fn voice_layers(&self) -> Vec<(String, crate::voice::Layer)> {
@@ -2556,6 +2580,29 @@ impl Backend for MockBackend {
                 None => err("That invite does not exist or has expired."),
             }
         })
+    }
+
+    fn call_decline(&self, channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.decline(&channel);
+            Ok(())
+        })
+    }
+
+    fn call_records(&self, channel: ChannelId) -> Fut<'_, Vec<crate::calls::CallInfo>> {
+        Box::pin(async move { Ok(self.voice.records(&channel)) })
+    }
+
+    fn call_hook(&self, name: &str) {
+        match name {
+            "call-ring" => self.ring("dm-ada", "u-ada", false),
+            "call-record" => self.seed_call_records("dm-ada", "u-ada"),
+            _ => {}
+        }
+    }
+
+    fn ring_sound(&self, on: bool) {
+        self.voice.set_ring_sound(on);
     }
 
     fn voice_available(&self) -> bool {

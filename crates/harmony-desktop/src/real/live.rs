@@ -48,6 +48,8 @@ struct Cache {
     rules: HashMap<String, Option<Arc<sdk::CompiledRules>>>,
     /// The names of the voice channels seen, by channel id.
     voice_names: HashMap<String, String>,
+    /// The incoming calls ringing this account (harmony-voice §3.2).
+    rings: Vec<crate::calls::Ring>,
 }
 
 pub struct Live {
@@ -222,6 +224,18 @@ impl Live {
     /// Tells the UI that voice changed (a room, the connection, a picture).
     pub(super) fn notify_voice(&self) {
         self.emit(Event::VoiceChanged);
+    }
+
+    /// The rings on screen now.
+    pub(super) fn rings(&self) -> Vec<crate::calls::Ring> {
+        lock(&self.cache).rings.clone()
+    }
+
+    /// Takes a call event into the rings (the same rules as the web's `reduceIncoming`).
+    fn call_event(&self, e: &crate::calls::CallEvent) {
+        let me = UserId::new(&self.saved.fid);
+        let mut c = lock(&self.cache);
+        c.rings = crate::calls::reduce_incoming(&c.rings, e, &me);
     }
 
     /// The name shown for someone in a voice room.
@@ -1270,7 +1284,12 @@ impl Live {
             E::CommandError {
                 command, message, ..
             } => vec![Event::Notice(format!("{command}: {message}"))],
-            E::Voice { .. } => vec![Event::VoiceChanged],
+            E::Voice { event, .. } => {
+                if let Some(call) = super::voice::call_event(&event, || self.client.voice_calls()) {
+                    self.call_event(&call);
+                }
+                vec![Event::VoiceChanged]
+            }
             _ => vec![],
         }
     }

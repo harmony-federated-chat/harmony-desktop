@@ -31,6 +31,8 @@ mod app;
 mod approval;
 mod automation;
 mod backend;
+mod callnotify;
+mod calls;
 mod chanlayout;
 mod chanperms;
 mod compose_keys;
@@ -62,6 +64,7 @@ mod real;
 mod receipts;
 mod recent;
 mod richtext;
+mod ringer;
 mod roles;
 mod state;
 mod status;
@@ -220,9 +223,16 @@ fn main() -> iced::Result {
         Some(path) => Arc::new(picker::FixedPicker::always(path.into())),
         None => Arc::new(picker::PortalPicker),
     };
+    // Incoming calls show a system notification (not in the mock: it has no D-Bus to talk to).
+    let notifier: Arc<dyn callnotify::Notifier> = if args.mock {
+        Arc::new(callnotify::Silent)
+    } else {
+        callnotify::system()
+    };
     iced::application(
         move || {
-            let (app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
+            let (mut app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
+            app.notifier = Arc::clone(&notifier);
             (app, Task::batch([task, app::screenshot_task()]))
         },
         App::update,

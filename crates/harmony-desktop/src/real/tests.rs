@@ -3226,3 +3226,120 @@ async fn sfu_call(
     assert_eq!(a.engine().state(), harmony_client::chat::MediaState::Closed);
     (a, b)
 }
+
+async fn until_records(
+    b: &RealBackend,
+    ch: &crate::backend::ChannelId,
+    what: &str,
+    ok: impl Fn(&[crate::calls::CallInfo]) -> bool,
+) {
+    use crate::backend::Backend;
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = b.call_records(ch.clone()).await.unwrap_or_default();
+        if ok(&r) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A DM call through the desktop backend (what the UI calls): alice rings bob, bob declines and
+/// the call ends with a record; alice rings again and bob accepts. Fake devices, real server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dm_call_rings_is_declined_and_then_answered_through_the_backend() {
+    use crate::backend::Backend;
+    use crate::voice::CallPhase;
+    let Some(mut world) = World::with_voice().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    // Bob writes first; alice accepts the request: they have a DM (spec §3.3.1).
+    bob.backend
+        .open_dm(vec![UserId::new(&alice_fid)])
+        .await
+        .unwrap();
+    let dm = bob
+        .backend
+        .send_first_message(UserId::new(&alice_fid), "psst".into(), None)
+        .await
+        .unwrap();
+    alice
+        .expect("the message request", |e| {
+            matches!(e, Event::DmRequestsChanged).then_some(())
+        })
+        .await;
+    let request = alice.backend.list_dm_requests().await.unwrap().remove(0);
+    alice.backend.accept_dm_request(request.id).await.unwrap();
+    let (a_side, a_config) = VoiceSide::new(440.0);
+    alice
+        .backend
+        .set_voice_config(Arc::new(move |_| Ok(a_config.clone())));
+    let (b_side, b_config) = VoiceSide::new(660.0);
+    bob.backend
+        .set_voice_config(Arc::new(move |_| Ok(b_config.clone())));
+    let ch = dm.id.clone();
+
+    // Alice calls: bob is rung, with a sound, from alice.
+    alice.backend.voice_join(ch.clone()).await.unwrap();
+    until("bob is rung", || {
+        let s = bob.backend.voice_snapshot();
+        s.rings.len() == 1 && s.rings[0].channel == ch && s.rings[0].from.0 == alice_fid
+    })
+    .await;
+    assert!(!bob.backend.voice_snapshot().rings[0].muted);
+    until("bob sees the live call", || {
+        bob.backend
+            .voice_snapshot()
+            .calls
+            .iter()
+            .any(|c| c.channel == ch)
+    })
+    .await;
+
+    // Bob declines: the ring is gone; alice gives up and the call ends with a record.
+    bob.backend.call_decline(ch.clone()).await.unwrap();
+    until("bob's ring is gone", || {
+        bob.backend.voice_snapshot().rings.is_empty()
+    })
+    .await;
+    alice.backend.voice_leave().await.unwrap();
+    until_records(&alice.backend, &ch, "the declined call is on record", |r| {
+        r.iter()
+            .any(|c| c.declined.iter().any(|u| u.0 != alice_fid))
+    })
+    .await;
+
+    // Alice calls again; bob accepts by joining.
+    alice.backend.voice_join(ch.clone()).await.unwrap();
+    until("bob is rung again", || {
+        bob.backend.voice_snapshot().rings.len() == 1
+    })
+    .await;
+    bob.backend.voice_join(ch.clone()).await.unwrap();
+    until("both connected in the room, bob no longer rung", || {
+        let (a, b) = (alice.backend.voice_snapshot(), bob.backend.voice_snapshot());
+        a.phase == CallPhase::Connected
+            && b.phase == CallPhase::Connected
+            && a.rooms.get(&ch).is_some_and(|r| r.len() == 2)
+            && b.rings.is_empty()
+    })
+    .await;
+    until("they hear each other", || {
+        a_side.hears(660.0) && b_side.hears(440.0)
+    })
+    .await;
+    bob.backend.voice_leave().await.unwrap();
+    alice.backend.voice_leave().await.unwrap();
+    until_records(
+        &alice.backend,
+        &ch,
+        "two records, the newer one answered",
+        |r| r.len() == 2 && r[0].joined.len() == 2,
+    )
+    .await;
+}

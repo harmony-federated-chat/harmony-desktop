@@ -12,7 +12,7 @@ use iced::{Alignment, Color, Length, Padding};
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
 use crate::backend::{ChannelId, Delivery, Message};
 use crate::fonts::EMOJI;
-use crate::state::{Chat, Item, Nav, format_day, format_time, group_messages};
+use crate::state::{Chat, Item, Nav, format_day, format_time, group_timeline};
 use crate::theme::{self};
 
 use super::*;
@@ -93,6 +93,9 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     );
     if let Nav::Dm(c) = &chat.nav {
         head = head.push(crate::view_receipts::dm_button(chat, c));
+        if let Some(call) = crate::view_voice::dm_call_control(app, c) {
+            head = head.push(call);
+        }
     }
     let header = container(head)
         .padding([10, 16])
@@ -223,8 +226,15 @@ pub(crate) fn timeline_in<'a>(
     }
     let today = crate::state::day_number(app.now, app.tz_offset_min);
     let readers = chat.readers_under(channel);
-    for item in group_messages(&tl.messages, app.tz_offset_min) {
+    let call_lines = crate::view_voice::call_lines_of(app, chat, channel);
+    for item in group_timeline(&tl.messages, &call_lines, app.tz_offset_min) {
         match item {
+            Item::Call { index } => {
+                col = col.push(crate::view_voice::call_line(
+                    &call_lines[index],
+                    app.tz_offset_min,
+                ));
+            }
             Item::Day(d) => {
                 col = col.push(
                     container(

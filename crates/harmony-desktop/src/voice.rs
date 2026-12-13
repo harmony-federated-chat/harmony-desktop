@@ -499,6 +499,10 @@ pub struct VoiceSnapshot {
     pub screen_volume: HashMap<String, (f32, bool)>,
     /// A problem to show in the panel (a failed camera or share).
     pub note: Option<String>,
+    /// Incoming calls ringing this account now (§3.2).
+    pub rings: Vec<crate::calls::Ring>,
+    /// The live calls of this account's DMs (§8.2), to show "Join call".
+    pub calls: Vec<crate::calls::CallInfo>,
 }
 
 /// The call panel: the words on each control.
@@ -612,6 +616,10 @@ pub struct VoiceUi {
     pub joining: Option<ChannelId>,
     /// A screen share also shares the computer's sound.
     pub share_audio: bool,
+    /// The ended calls of each DM looked at, newest first (§3.4).
+    pub records: HashMap<ChannelId, Vec<crate::calls::CallInfo>>,
+    /// The DMs whose records were asked for and are still current.
+    pub records_asked: std::collections::HashSet<ChannelId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,6 +653,36 @@ pub enum VoiceMsg {
     ScreenMute(String),
     Menu(Option<(ChannelId, UserId)>),
     Moderate(ChannelId, UserId, VoiceItem),
+    /// Starts the call of a DM (rings the others), or joins the one that is going on.
+    Call(ChannelId),
+    /// Answers the ring in a DM: opens the chat and joins.
+    Accept(ChannelId),
+    /// Declines the ring in a DM.
+    Decline(ChannelId),
+    /// The ended calls of a DM arrived.
+    Records(
+        ChannelId,
+        Result<Vec<crate::calls::CallInfo>, crate::backend::BackendError>,
+    ),
+}
+
+/// What the DM header's call control is: a button to start, one to join the call that is going
+/// on, or a note that this device is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmCall {
+    Start,
+    Join,
+    InCall,
+}
+
+pub fn dm_call(snap: &VoiceSnapshot, dm: &ChannelId) -> DmCall {
+    if snap.channel.as_ref() == Some(dm) {
+        DmCall::InCall
+    } else if snap.calls.iter().any(|c| &c.channel == dm) {
+        DmCall::Join
+    } else {
+        DmCall::Start
+    }
 }
 
 impl Default for VoiceUi {
@@ -661,6 +699,8 @@ impl Default for VoiceUi {
             menu_at: iced::Point::ORIGIN,
             joining: None,
             share_audio: true,
+            records: HashMap::new(),
+            records_asked: std::collections::HashSet::new(),
         }
     }
 }
