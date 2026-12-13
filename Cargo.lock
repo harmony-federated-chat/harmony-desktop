@@ -2561,6 +2561,7 @@ dependencies = [
  "tracing",
  "webpki-roots 1.0.12",
  "webrtc-audio-processing",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6173,8 +6174,6 @@ dependencies = [
 [[package]]
 name = "shiguredo_libvpx"
 version = "2026.2.0-canary.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a7d1b627925b5e40ec559343d72b6b65198c287a124b22fe9e8a00c101fb19f"
 dependencies = [
  "bindgen 0.72.1",
  "cc",

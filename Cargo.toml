@@ -25,3 +25,9 @@ harmony-core = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git"
 harmony-e2ee = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
 harmony-markdown = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
 harmony-server = { git = "ssh://git@github.com/harmony-federated-chat/harmony.git", rev = "13b672e3d4fb99f99ac4eaaaf7e7437a59001ac5" }
+
+# shiguredo_libvpx builds libvpx for Windows with MSVC only. This copy adds a mingw-w64 cross
+# build (x86_64-pc-windows-gnu, vendor/shiguredo_libvpx/build.rs, marked "HARMONY PATCH"); other
+# targets build exactly as upstream. Drop it once upstream supports the gnu target.
+[patch.crates-io]
+shiguredo_libvpx = { path = "vendor/shiguredo_libvpx" }

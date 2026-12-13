@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The native codecs: a tone through Opus and the test pattern through VP8 come out recognisable.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use harmony_media::frame::{AudioFrame, VideoFrame, tone_frequency};
 
@@ -88,6 +88,7 @@ fn audio_processing_keeps_speech_level_audio_flowing() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn portal_frames_convert_to_i420() {
     use harmony_media::linux::portal::to_i420;
     use pipewire::spa::param::video::VideoFormat;

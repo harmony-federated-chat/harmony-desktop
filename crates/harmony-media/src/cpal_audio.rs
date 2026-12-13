@@ -134,6 +134,73 @@ fn failed(e: impl std::fmt::Display) -> MediaError {
     MediaError::Failed(e.to_string())
 }
 
+/// Captures from an input device, or (`input: false`) from an output device: on WASAPI that is
+/// loopback, what the speakers play.
+fn capture(input: bool, device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+    let device = device.map(str::to_owned);
+    on_thread(move || {
+        let dev = find(input, device.as_deref())?;
+        let supported = dev.default_input_config().map_err(failed)?;
+        let format = supported.sample_format();
+        let config = supported.config();
+        let channels = usize::from(config.channels.max(1));
+        let mut resampler = Resampler::new(config.sample_rate, SAMPLE_RATE);
+        let mut mono = Vec::new();
+        let mut pending: Vec<f32> = Vec::new();
+        let mut take = move |samples: &mut dyn Iterator<Item = f32>| {
+            mono.clear();
+            let all: Vec<f32> = samples.collect();
+            #[allow(clippy::cast_precision_loss)]
+            mono.extend(
+                all.chunks(channels)
+                    .map(|c| c.iter().sum::<f32>() / c.len() as f32),
+            );
+            resampler.push(&mono, &mut pending);
+            while pending.len() >= FRAME_SAMPLES {
+                let samples = pending
+                    .drain(..FRAME_SAMPLES)
+                    .map(|s| {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let v = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                        v
+                    })
+                    .collect();
+                sink(AudioFrame { samples });
+            }
+        };
+        let err = |e| tracing::warn!("audio input: {e}");
+        match format {
+            cpal::SampleFormat::F32 => dev.build_input_stream::<f32, _, _>(
+                config,
+                move |d, _| take(&mut d.iter().copied()),
+                err,
+                None,
+            ),
+            cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(
+                config,
+                move |d, _| take(&mut d.iter().map(|&s| f32::from(s) / 32768.0)),
+                err,
+                None,
+            ),
+            other => return Err(MediaError::Failed(format!("sample format {other}"))),
+        }
+        .map_err(failed)
+    })
+}
+
+impl CpalAudio {
+    /// Captures what the default output plays (WASAPI loopback) into `sink`, as 10 ms frames
+    /// of 48 kHz mono: the system audio of a screen share.
+    ///
+    /// # Errors
+    ///
+    /// No output device, or loopback cannot be opened.
+    #[cfg(windows)]
+    pub fn open_loopback(&self, sink: AudioSink) -> Result<Stream, MediaError> {
+        capture(false, None, sink)
+    }
+}
+
 impl AudioBackend for CpalAudio {
     fn inputs(&self) -> Vec<Device> {
         list(cpal::default_host().input_devices())
@@ -144,55 +211,7 @@ impl AudioBackend for CpalAudio {
     }
 
     fn open_input(&self, device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
-        let device = device.map(str::to_owned);
-        on_thread(move || {
-            let dev = find(true, device.as_deref())?;
-            let supported = dev.default_input_config().map_err(failed)?;
-            let format = supported.sample_format();
-            let config = supported.config();
-            let channels = usize::from(config.channels.max(1));
-            let mut resampler = Resampler::new(config.sample_rate, SAMPLE_RATE);
-            let mut mono = Vec::new();
-            let mut pending: Vec<f32> = Vec::new();
-            let mut take = move |samples: &mut dyn Iterator<Item = f32>| {
-                mono.clear();
-                let all: Vec<f32> = samples.collect();
-                #[allow(clippy::cast_precision_loss)]
-                mono.extend(
-                    all.chunks(channels)
-                        .map(|c| c.iter().sum::<f32>() / c.len() as f32),
-                );
-                resampler.push(&mono, &mut pending);
-                while pending.len() >= FRAME_SAMPLES {
-                    let samples = pending
-                        .drain(..FRAME_SAMPLES)
-                        .map(|s| {
-                            #[allow(clippy::cast_possible_truncation)]
-                            let v = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
-                            v
-                        })
-                        .collect();
-                    sink(AudioFrame { samples });
-                }
-            };
-            let err = |e| tracing::warn!("audio input: {e}");
-            match format {
-                cpal::SampleFormat::F32 => dev.build_input_stream::<f32, _, _>(
-                    config,
-                    move |d, _| take(&mut d.iter().copied()),
-                    err,
-                    None,
-                ),
-                cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(
-                    config,
-                    move |d, _| take(&mut d.iter().map(|&s| f32::from(s) / 32768.0)),
-                    err,
-                    None,
-                ),
-                other => return Err(MediaError::Failed(format!("sample format {other}"))),
-            }
-            .map_err(failed)
-        })
+        capture(true, device, sink)
     }
 
     fn open_output(&self, device: Option<&str>, source: AudioSource) -> Result<Stream, MediaError> {

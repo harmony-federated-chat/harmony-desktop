@@ -113,7 +113,16 @@ impl EngineConfig {
                 crate::codec::native()?,
             ))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            Ok(Self::new(
+                Arc::new(crate::cpal_audio::CpalAudio),
+                Arc::new(crate::windows::camera::MfCamera),
+                Arc::new(crate::windows::screen::WgcScreen),
+                crate::codec::native()?,
+            ))
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Err(MediaError::Unsupported("media engine".into()))
         }

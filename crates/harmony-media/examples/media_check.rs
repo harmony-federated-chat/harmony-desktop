@@ -11,7 +11,7 @@ use harmony_media::contract;
 use harmony_media::cpal_audio::CpalAudio;
 use harmony_media::{AudioBackend, CameraBackend, ScreenBackend, ScreenOptions};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::main]
 async fn main() {
     let what: Vec<String> = std::env::args().skip(1).collect();
@@ -36,7 +36,10 @@ async fn main() {
         println!("speakers ok");
     }
     if wants("camera") {
+        #[cfg(target_os = "linux")]
         let cam = Arc::new(harmony_media::linux::portal::PortalCamera);
+        #[cfg(windows)]
+        let cam = Arc::new(harmony_media::windows::camera::MfCamera);
         let f = contract::video(move |sink| cam.open(None, sink), 30).await;
         println!(
             "camera ok: {}x{}, mean luma {:.0}",
@@ -46,7 +49,10 @@ async fn main() {
         );
     }
     if wants("screen") {
+        #[cfg(target_os = "linux")]
         let screen = Arc::new(harmony_media::linux::portal::PortalScreen);
+        #[cfg(windows)]
+        let screen = Arc::new(harmony_media::windows::screen::WgcScreen);
         let f = contract::video(move |sink| screen.open(ScreenOptions::default(), sink), 30).await;
         println!(
             "screen ok: {}x{}, mean luma {:.0}",
@@ -57,5 +63,5 @@ async fn main() {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {}

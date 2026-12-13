@@ -42,24 +42,24 @@ impl AudioProcessing {
 
 /// The processor of one connection: render frames (what plays) in, capture frames processed.
 pub struct Apm {
-    #[cfg(target_os = "linux")]
-    inner: Option<crate::linux::apm::Processor>,
+    #[cfg(any(target_os = "linux", windows))]
+    inner: Option<crate::native_apm::Processor>,
 }
 
 impl Apm {
     /// A processor doing `settings`.
     #[must_use]
     pub fn new(settings: AudioProcessing) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let on = settings.echo_cancel || settings.noise_suppress || settings.gain_control;
             Self {
                 inner: on
-                    .then(|| crate::linux::apm::Processor::new(settings))
+                    .then(|| crate::native_apm::Processor::new(settings))
                     .flatten(),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = settings;
             Self {}
@@ -69,7 +69,7 @@ impl Apm {
     /// Processes 10 ms of microphone audio in place.
     pub fn process_capture(&mut self, frame: &mut [i16]) {
         debug_assert_eq!(frame.len(), FRAME_SAMPLES);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(p) = &mut self.inner {
             p.capture(frame);
         }
@@ -78,14 +78,14 @@ impl Apm {
     /// Tells the echo canceller what the speakers play (10 ms).
     pub fn process_render(&mut self, frame: &[i16]) {
         debug_assert_eq!(frame.len(), FRAME_SAMPLES);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(p) = &mut self.inner {
             p.render(frame);
         }
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@
 //! frame (C-8: nothing is sent without keys; wrong keys decrypt nothing), audio from tone to
 //! speakers, and a screen share from test pattern to decoded picture. The way through the real
 //! SFU (simulcast layers, two desktops) is the desktop crate's `voice` test.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

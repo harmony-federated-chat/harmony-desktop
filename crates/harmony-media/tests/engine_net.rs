@@ -5,7 +5,7 @@
 //! the host candidates blocked, fresh TURN credentials, STUN, and bandwidth adaptation on an
 //! impaired link. The TURN and STUN tests need the coturn of `make test-turn` and are skipped
 //! without it; the ICE-TCP path to the SFU is the desktop crate's `voice` tests.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

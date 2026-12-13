@@ -115,13 +115,13 @@ pub trait Codecs: Send + Sync {
 ///
 /// # Errors
 ///
-/// [`MediaError::Unsupported`] where the engine has no native codecs yet (Windows: V1k).
+/// [`MediaError::Unsupported`] where the engine has no native codecs yet (Windows: libopus and libvpx too).
 pub fn native() -> Result<std::sync::Arc<dyn Codecs>, MediaError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
-        Ok(std::sync::Arc::new(crate::linux::codecs::NativeCodecs))
+        Ok(std::sync::Arc::new(crate::native_codecs::NativeCodecs))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         Err(MediaError::Unsupported("native codecs".into()))
     }

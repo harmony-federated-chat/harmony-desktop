@@ -30,23 +30,41 @@ tokio-rustls = { version = "0.26", default-features = false }
 webpki-roots = "1"
 tracing = "0.1"
 
-# The native codecs and audio processing build their C/C++ libraries from source; Linux only for
-# now (Windows: V1k, macOS: later), so the Windows check compiles without them.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The native codecs and audio processing build their C/C++ libraries from source: on Linux and
+# Windows (mingw or MSVC; macOS later).
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # libopus, built with cmake (bundled).
 opus = "0.4"
 # libvpx (VP8), built from source (git clone of the pinned libvpx release, nasm, bindgen).
 shiguredo_libvpx = { version = "=2026.2.0-canary.3", features = ["source-build"] }
 # WebRTC's AudioProcessing module (AEC, noise suppression, AGC), built with meson.
 webrtc-audio-processing = { version = "2.1", features = ["bundled"] }
+[target.'cfg(target_os = "linux")'.dependencies]
 # The Camera and ScreenCast portals (already in the app through rfd) and the PipeWire streams
 # they hand out.
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 pipewire = "0.10"
 
+# Windows: the camera through Media Foundation, screen and window share through
+# Windows.Graphics.Capture and Direct3D 11. (The `windows` crate is Microsoft's own bindings; the
+# same version cpal uses for WASAPI, so Cargo.lock gains no new crate.)
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_Media_MediaFoundation",
+    "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture", "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 base64 = "0.22"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 
-[lints]
-workspace = true
+# The Windows backends call COM and WinRT through the `windows` crate, which is unsafe to call:
+# `unsafe_code` is denied here instead of forbidden, and only src/windows allows it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

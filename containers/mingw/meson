@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The webrtc-audio-processing-sys build script runs `meson setup` without a cross file. In this
+# image every meson build is for Windows (the only one is that crate's), so add it here.
+if [ "$1" = setup ]; then
+    shift
+    exec /opt/reuse/bin/meson setup --cross-file /opt/mingw/meson-mingw.cross "$@"
+fi
+exec /opt/reuse/bin/meson "$@"
