@@ -139,6 +139,8 @@ pub struct FakeVideo {
     cameras: Vec<(String, String)>,
     /// The device the camera was last opened with.
     opened: Arc<Mutex<Option<String>>>,
+    /// Speakers whose output the system audio carries (the monitor of the default sink).
+    monitor: Mutex<Option<Arc<Mutex<Vec<i16>>>>>,
 }
 
 impl FakeVideo {
@@ -153,7 +155,14 @@ impl FakeVideo {
             audio_tone: None,
             cameras: Vec::new(),
             opened: Arc::default(),
+            monitor: Mutex::new(None),
         }
+    }
+
+    /// Makes the system audio of a screen share carry what `speakers` play, like the monitor of
+    /// the default output does (next to the tone, if any).
+    pub fn monitor_of(&self, speakers: &FakeAudio) {
+        *self.monitor.lock().unwrap() = Some(speakers.played.clone());
     }
 
     /// The same source offering these cameras (id, name) for the camera choice.
@@ -251,12 +260,32 @@ impl ScreenBackend for FakeVideo {
     }
 
     fn open_audio(&self, sink: AudioSink) -> Result<Stream, MediaError> {
-        let freq = self
-            .audio_tone
-            .ok_or_else(|| MediaError::Unsupported("system audio capture".into()))?;
+        let monitor = self.monitor.lock().unwrap().clone();
+        let freq = match (self.audio_tone, &monitor) {
+            (Some(f), _) => f,
+            (None, Some(_)) => 0.0,
+            (None, None) => return Err(MediaError::Unsupported("system audio capture".into())),
+        };
+        let mut cursor = monitor.as_ref().map_or(0, |m| m.lock().unwrap().len());
         let mut phase = 0.0;
         Ok(Stream::new(ticker(Duration::from_millis(10), move |_| {
-            sink(AudioFrame::tone(freq, &mut phase));
+            let mut frame = if freq > 0.0 {
+                AudioFrame::tone(freq, &mut phase)
+            } else {
+                AudioFrame {
+                    samples: vec![0; FRAME_SAMPLES],
+                }
+            };
+            if let Some(m) = &monitor {
+                let m = m.lock().unwrap();
+                if m.len() >= cursor + FRAME_SAMPLES {
+                    for (o, s) in frame.samples.iter_mut().zip(&m[cursor..]) {
+                        *o = o.saturating_add(*s);
+                    }
+                    cursor += FRAME_SAMPLES;
+                }
+            }
+            sink(frame);
         })))
     }
 }

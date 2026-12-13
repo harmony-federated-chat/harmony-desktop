@@ -10,8 +10,8 @@
 //! received video mid has a decoder thread. The `Rtc` sits behind a mutex they all share;
 //! nothing blocks while holding it.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket as StdUdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -132,6 +132,15 @@ pub enum EngineEvent {
     CatchUp,
     /// The SFrame keys of the room arrived (the first set): media can flow and be read.
     KeysReady,
+    /// Whether a sender's frames name the member they claim to come from: `verified: false`
+    /// with each frame that fails the check (`SourceMismatch`), `true` with the first good frame
+    /// after. The application decides how many failures in a row make a sender "not verified".
+    Verification {
+        /// The sender's connection.
+        connection_id: String,
+        /// False: a frame of this sender did not match the member named for it.
+        verified: bool,
+    },
     /// A decoded picture of a participant's camera or screen.
     Video {
         /// The sender's connection.
@@ -166,6 +175,9 @@ pub struct EngineStats {
     pub decrypted: u64,
     /// Received frames that failed to decrypt (any [`harmony_client::sframe::Error`]).
     pub decrypt_failed: u64,
+    /// Of those, frames whose SFrame sender is not the member the track claims
+    /// (`SourceMismatch`).
+    pub source_mismatch: u64,
     /// Audio packets decoded.
     pub audio_decoded: u64,
     /// Video pictures decoded.
@@ -390,6 +402,11 @@ struct Inner {
     closed: AtomicBool,
     playout: Playout,
     apm: Mutex<Apm>,
+    /// Echo cancellation of the screen share's system audio against what the speakers play (the
+    /// monitor of the output also carries the call itself); present while a share has audio.
+    screen_apm: Mutex<Option<Apm>>,
+    /// Senders whose last frame did not match their named member.
+    mismatching: Mutex<HashSet<String>>,
     keys_ready: AtomicBool,
     mic: Mutex<Option<Stream>>,
     speakers: Mutex<Option<Stream>>,
@@ -457,6 +474,8 @@ impl MediaEngine {
         let inner = Arc::new(Inner {
             conn: connection_id.to_owned(),
             apm: Mutex::new(Apm::new(config.processing)),
+            screen_apm: Mutex::new(None),
+            mismatching: Mutex::default(),
             keys_ready: AtomicBool::new(false),
             config,
             tracks,
@@ -508,6 +527,17 @@ impl MediaEngine {
         self.inner.muted.store(muted, Ordering::SeqCst);
     }
 
+    /// Sets the volume (0.0 mute to 1.0) of the screen share audio received from `connection_id`.
+    pub fn set_screen_volume(&self, connection_id: &str, gain: f32) {
+        self.inner.playout.set_screen_gain(connection_id, gain);
+    }
+
+    /// Plays `samples` (48 kHz mono) as if `source` had sent them (tests).
+    #[doc(hidden)]
+    pub fn inject_playout_for_tests(&self, source: &str, samples: &[i16]) {
+        self.inner.playout.push(source, "audio", samples);
+    }
+
     /// Deafens: nothing is played.
     pub fn set_deafened(&self, deafened: bool) {
         self.inner.deafened.store(deafened, Ordering::SeqCst);
@@ -557,7 +587,8 @@ impl MediaEngine {
             .start_video_pipe("screen", fps, options.max_height, move |sink| {
                 screen.open(options, sink)
             })
-            .await?;
+            .await
+            .inspect_err(|_| *self.inner.screen_apm.lock().unwrap() = None)?;
         {
             let mut rates = self.inner.rates.lock().unwrap();
             rates.screen_nominal = Some(screen_rate(fps));
@@ -661,6 +692,7 @@ impl MediaEngine {
         let pipe = self.inner.video.lock().unwrap().remove(track);
         drop(pipe);
         let audio = if track == "screen" {
+            *self.inner.screen_apm.lock().unwrap() = None;
             self.inner.screen_audio.lock().unwrap().take()
         } else {
             None
@@ -855,11 +887,23 @@ impl Inner {
     ) -> Result<Stream, MediaError> {
         let weak = Arc::downgrade(this);
         let enc: Box<dyn AudioEncoder> = this.config.codecs.opus_encoder(SCREEN_AUDIO_RATE)?;
+        // The monitor of the output carries the call as well as the shared sound: cancel what
+        // the speakers play (as heard on the monitor, delayed), so the others do not hear
+        // themselves. Whatever the user's microphone settings, this is echo cancellation only.
+        *this.screen_apm.lock().unwrap() = Some(Apm::new(AudioProcessing {
+            echo_cancel: true,
+            noise_suppress: false,
+            gain_control: false,
+        }));
         let state = Mutex::new((enc, Vec::<i16>::new(), 0u64, SCREEN_AUDIO_RATE));
         backend.open_audio(Arc::new(move |frame| {
             let Some(inner) = weak.upgrade() else { return };
             if inner.closed.load(Ordering::SeqCst) {
                 return;
+            }
+            let mut frame = frame;
+            if let Some(apm) = inner.screen_apm.lock().unwrap().as_mut() {
+                apm.process_capture(&mut frame.samples);
             }
             let mut guard = state.lock().unwrap();
             let (enc, acc, samples, rate) = &mut *guard;
@@ -900,6 +944,9 @@ impl Inner {
                     buf.fill(0);
                 }
                 inner.apm.lock().unwrap().process_render(buf);
+                if let Some(apm) = inner.screen_apm.lock().unwrap().as_mut() {
+                    apm.process_render(buf);
+                }
             }),
         )
     }
@@ -948,14 +995,35 @@ impl Inner {
                 }
                 return;
             }
-            Err(_) => {
+            Err(e) => {
                 drop(rx);
-                self.stats.lock().unwrap().decrypt_failed += 1;
+                let mismatch = matches!(e, sframe::Error::SourceMismatch);
+                {
+                    let mut st = self.stats.lock().unwrap();
+                    st.decrypt_failed += 1;
+                    st.source_mismatch += u64::from(mismatch);
+                }
+                if mismatch {
+                    self.mismatching
+                        .lock()
+                        .unwrap()
+                        .insert(track.source.clone());
+                    self.emit(EngineEvent::Verification {
+                        connection_id: track.source,
+                        verified: false,
+                    });
+                }
                 return;
             }
         };
         drop(rx);
         self.stats.lock().unwrap().decrypted += 1;
+        if self.mismatching.lock().unwrap().remove(&track.source) {
+            self.emit(EngineEvent::Verification {
+                connection_id: track.source.clone(),
+                verified: true,
+            });
+        }
         if video {
             self.receive_video(&data, &track, clear);
         } else {

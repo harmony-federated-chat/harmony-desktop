@@ -75,6 +75,8 @@ impl Queue {
 #[derive(Default)]
 pub(crate) struct Playout {
     queues: Mutex<HashMap<String, Queue>>,
+    /// The volume of each sender's `screen_audio` (absent: 1.0).
+    screen_gain: Mutex<HashMap<String, f32>>,
 }
 
 impl Playout {
@@ -106,11 +108,25 @@ impl Playout {
             .map_or(0, |q| (q.target() / 48) as u64)
     }
 
+    /// Sets the volume (0.0 mute to 1.0 full) of what `source`'s screen share plays; the voice
+    /// is not touched.
+    pub(crate) fn set_screen_gain(&self, source: &str, gain: f32) {
+        self.screen_gain
+            .lock()
+            .unwrap()
+            .insert(source.to_owned(), gain.clamp(0.0, 1.0));
+    }
+
     /// Mixes the next 10 ms of every sender into `out`.
     pub(crate) fn pull(&self, out: &mut [i16]) {
         out.fill(0);
+        let gains = self.screen_gain.lock().unwrap().clone();
         let mut queues = self.queues.lock().unwrap();
-        for q in queues.values_mut() {
+        for (key, q) in queues.iter_mut() {
+            let gain = key
+                .strip_suffix("/screen_audio")
+                .and_then(|source| gains.get(source))
+                .copied();
             if !q.playing {
                 if q.buf.len() < q.target() {
                     continue;
@@ -124,6 +140,11 @@ impl Playout {
                     q.peak_ms = (q.peak_ms + UNDERRUN_MS).min(MAX_TARGET_MS - START_MS);
                     break;
                 };
+                let s = gain.map_or(s, |g| {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let v = (f32::from(s) * g) as i16;
+                    v
+                });
                 *o = o.saturating_add(s);
             }
         }
@@ -225,6 +246,26 @@ mod tests {
             "{}",
             p.target_ms("c", "audio")
         );
+    }
+
+    #[test]
+    fn screen_audio_has_a_gain_per_sender_and_the_voice_is_left_alone() {
+        let p = Playout::default();
+        let t0 = Instant::now();
+        for _ in 0..6 {
+            p.push_at("s", "screen_audio", &[1000; FRAME_SAMPLES * 2], t0);
+            p.push_at("s", "audio", &[200; FRAME_SAMPLES * 2], t0);
+        }
+        p.set_screen_gain("s", 0.5);
+        let mut out = vec![0i16; FRAME_SAMPLES];
+        p.pull(&mut out);
+        assert!(out.iter().all(|&s| s == 500 + 200), "{:?}", &out[..4]);
+        p.set_screen_gain("s", 0.0);
+        p.pull(&mut out);
+        assert!(out.iter().all(|&s| s == 200), "{:?}", &out[..4]);
+        p.set_screen_gain("s", 1.0);
+        p.pull(&mut out);
+        assert!(out.iter().all(|&s| s == 1200));
     }
 
     /// Records how it was called.

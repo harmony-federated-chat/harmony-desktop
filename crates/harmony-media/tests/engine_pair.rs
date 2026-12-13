@@ -358,3 +358,133 @@ async fn the_camera_can_be_chosen_from_the_listed_ones() {
     a.engine.stop_camera();
     a.engine.close();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_is_not_the_named_member_is_counted_and_reported_unverified() {
+    let a = side("ca", 440.0);
+    let mut b = side("cb", 0.0);
+    // B is told the mid belongs to somebody else than the member who holds A's leaf.
+    negotiate(&a, &b, "mallory@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    eventually("B counts the mismatches", 10, || {
+        b.engine.stats().source_mismatch > 10
+    })
+    .await;
+    assert_eq!(b.engine.stats().audio_decoded, 0);
+    let mut unverified = false;
+    while let Ok(e) = b.events.try_recv() {
+        unverified |= matches!(
+            e,
+            EngineEvent::Verification { ref connection_id, verified: false } if connection_id == "ca"
+        );
+    }
+    assert!(unverified, "a Verification event for the sender");
+    a.engine.close();
+    b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn received_screen_audio_has_its_own_volume_and_mute() {
+    let mut a = side_with("ca", 440.0, FakeVideo::new(640, 360, 30).with_audio(1000.0));
+    let b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+    a.engine
+        .start_screen(ScreenOptions {
+            audio: true,
+            ..ScreenOptions::default()
+        })
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    eventually("B hears both", 15, || {
+        let tail = b.audio.played_tail(9600);
+        tone_power(&tail, 440.0) > 1e6 && tone_power(&tail, 1000.0) > 1e6
+    })
+    .await;
+    // Let the 200 ms window fill with the steady tone.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let full = tone_power(&b.audio.played_tail(9600), 1000.0);
+    b.engine.set_screen_volume("ca", 0.5);
+    eventually("half the volume is a quarter of the power", 5, || {
+        let p = tone_power(&b.audio.played_tail(9600), 1000.0);
+        p < full * 0.35 && p > full * 0.15
+    })
+    .await;
+    b.engine.set_screen_volume("ca", 0.0);
+    eventually("the muted share is silent, the voice is not", 5, || {
+        let tail = b.audio.played_tail(9600);
+        tone_power(&tail, 1000.0) < 1e4 && tone_power(&tail, 440.0) > 1e6
+    })
+    .await;
+    a.engine.close();
+    b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_audio_capture_does_not_carry_the_calls_own_playout() {
+    // Somebody speaks 440 Hz into A's call (played on A's speakers). A shares its screen with
+    // system audio: the monitor of A's output (that voice) plus a 1000 Hz tone of A's own. B
+    // must hear A's tone, not the voice coming back.
+    let mut a = side_with("ca", 0.0, FakeVideo::new(640, 360, 30).with_audio(1000.0));
+    let b = side("cb", 0.0);
+    a.video.monitor_of(&a.audio);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+    let engine = a.engine.clone();
+    let feeder = tokio::spawn(async move {
+        let mut phase = 0.0;
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            let f = harmony_media::AudioFrame::tone(440.0, &mut phase);
+            let g = harmony_media::AudioFrame::tone(440.0, &mut phase);
+            engine.inject_playout_for_tests("cx", &[f.samples, g.samples].concat());
+        }
+    });
+    eventually("A plays the voice", 10, || {
+        tone_power(&a.audio.played_tail(9600), 440.0) > 1e6
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let own_voice = tone_power(&a.audio.played_tail(9600), 440.0);
+    a.engine
+        .start_screen(ScreenOptions {
+            audio: true,
+            ..ScreenOptions::default()
+        })
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    eventually("B hears A's own tone", 15, || {
+        tone_power(&b.audio.played_tail(9600), 1000.0) > 1e6
+    })
+    .await;
+    // Once the echo canceller has converged, the voice is far below A's own tone (both are
+    // 10000 high; without cancellation the voice comes back at about the same power).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eventually("B does not hear the voice", 20, || {
+        let tail = b.audio.played_tail(9600);
+        let (voice, own) = (tone_power(&tail, 440.0), tone_power(&tail, 1000.0));
+        own > own_voice * 0.25 && voice < own * 0.05
+    })
+    .await;
+    feeder.abort();
+    a.engine.close();
+    b.engine.close();
+}

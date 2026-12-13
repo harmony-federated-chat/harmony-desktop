@@ -15,9 +15,9 @@ use harmony_media::{EngineConfig, EngineEvent, MediaEngine, MediaError, ScreenOp
 use super::live::Live;
 use crate::backend::{BackendError, ChannelId, Result, UserId};
 use crate::voice::{
-    ChosenDevices, DeviceInfo, DeviceLists, Layer, MediaConn, MediaStatus, MemberState, Picture,
-    RoomExtras, SpeakingMeter, TileKind, TileRef, VideoTile, VoiceSnapshot, call_phase,
-    room_members,
+    ChosenDevices, DeviceInfo, DeviceLists, Layer, MediaConn, MediaStatus, MemberState,
+    MismatchCounter, Picture, RoomExtras, SpeakingMeter, TileKind, TileRef, VideoTile,
+    VoiceSnapshot, call_phase, room_members,
 };
 
 /// Makes the engine's config for a join: the system's devices (or fakes in tests).
@@ -47,6 +47,8 @@ struct Vs {
     started: Instant,
     last_emit: Option<Instant>,
     volumes: HashMap<String, (f32, bool)>,
+    /// Failed sender checks in a row per connection (three: "not verified").
+    mismatch: MismatchCounter,
 }
 
 pub struct VoiceHost {
@@ -77,6 +79,7 @@ impl Default for VoiceHost {
                 started: Instant::now(),
                 last_emit: None,
                 volumes: HashMap::new(),
+                mismatch: MismatchCounter::new(3),
             })),
             maker: Mutex::new(Arc::new(system_config)),
         }
@@ -139,11 +142,16 @@ impl VoiceHost {
                 let mut v = s_engine.lock().unwrap_or_else(PoisonError::into_inner);
                 e.set_muted(v.self_mute || v.self_deaf);
                 e.set_deafened(v.self_deaf);
-                v.engine = Some(e);
                 v.status = MediaStatus::default();
                 v.pics.clear();
                 v.camera = false;
                 v.screen = false;
+                v.mismatch = MismatchCounter::new(3);
+                // The volumes chosen for screen shares apply to the new engine too.
+                for (conn, (volume, muted)) in &v.volumes {
+                    e.set_screen_volume(conn, if *muted { 0.0 } else { *volume });
+                }
+                v.engine = Some(e);
             }),
             Arc::new(move |ev| on_event(&s_event, &l, ev)),
         );
@@ -334,7 +342,11 @@ impl VoiceHost {
     }
 
     pub fn set_screen_volume(&self, conn: String, volume: f32, muted: bool) {
-        self.lock().volumes.insert(conn, (volume, muted));
+        let mut v = self.lock();
+        if let Some(e) = &v.engine {
+            e.set_screen_volume(&conn, if muted { 0.0 } else { volume });
+        }
+        v.volumes.insert(conn, (volume, muted));
     }
 
     pub fn snapshot(&self, live: &Arc<Live>) -> VoiceSnapshot {
@@ -379,7 +391,7 @@ impl VoiceHost {
                     .filter(|_| mine)
                     .map(|o| o.connection_id.clone()),
                 own_speaking: v.own_speaking,
-                unverified: vec![],
+                unverified: v.mismatch.bad(),
             };
             rooms.insert(
                 ChannelId::new(&id),
@@ -419,6 +431,16 @@ impl VoiceHost {
             note: v.note.clone(),
             ..VoiceSnapshot::default()
         }
+    }
+}
+
+/// Feeds the engine's sender check into the counter; true if "not verified" flipped.
+fn note_verification(c: &mut MismatchCounter, conn: &str, verified: bool) -> bool {
+    if verified {
+        c.ok(conn)
+    } else {
+        let was = c.bad().iter().any(|b| b == conn);
+        c.mismatch(conn) != was
     }
 }
 
@@ -477,10 +499,32 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             v.own_speaking = on;
             flipped
         }
+        EngineEvent::Verification {
+            connection_id,
+            verified,
+        } => note_verification(&mut v.mismatch, &connection_id, verified),
         _ => false,
     };
     drop(v);
     if changed {
         live.notify_voice();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_failed_sender_checks_in_a_row_make_a_sender_not_verified_until_a_good_frame() {
+        let mut c = MismatchCounter::new(3);
+        assert!(!note_verification(&mut c, "c2", false));
+        assert!(!note_verification(&mut c, "c2", false));
+        assert!(note_verification(&mut c, "c2", false), "flips at the third");
+        assert!(!note_verification(&mut c, "c2", false), "no flip after");
+        assert_eq!(c.bad(), ["c2"]);
+        assert!(note_verification(&mut c, "c2", true));
+        assert!(c.bad().is_empty());
+        assert!(!note_verification(&mut c, "c2", true));
     }
 }

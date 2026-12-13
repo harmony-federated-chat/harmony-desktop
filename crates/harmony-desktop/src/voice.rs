@@ -355,13 +355,11 @@ impl SpeakingMeter {
 /// Counts consecutive failed source checks per sender (§6.5, the SFU swapped streams): after
 /// `limit` in a row the sender is "not verified" until a good frame arrives.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // the engine's verification events drive it (not built yet)
 pub struct MismatchCounter {
     limit: u32,
     runs: HashMap<String, u32>,
 }
 
-#[allow(dead_code)] // see above
 impl MismatchCounter {
     pub fn new(limit: u32) -> Self {
         Self {
