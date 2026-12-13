@@ -43,7 +43,7 @@ use crate::backend::{
 use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
 use crate::net::{IceOptions, Impairment, Net, NetIn};
-use crate::playout::{Playout, level};
+use crate::playout::{Playout, decode_after_loss, level};
 
 /// Gives the host's current mid → sender map (core's `voice_tracks(channel)`, fed by
 /// `rtc.tracks`); the engine asks when it meets a mid it does not know.
@@ -359,6 +359,8 @@ struct Held {
 struct Receiving {
     known: HashMap<Mid, TrackInfo>,
     audio: HashMap<Mid, Box<dyn AudioDecoder>>,
+    /// The last RTP sequence number received per audio mid, to count lost packets.
+    audio_seq: HashMap<Mid, u64>,
     video: HashMap<Mid, (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>)>,
     levels: HashMap<String, (Vec<i16>, u32)>,
 }
@@ -959,26 +961,23 @@ impl Inner {
 
     fn receive_audio(&self, data: &MediaData, track: &TrackInfo, packet: &[u8]) {
         let mut r = self.receiving.lock().unwrap();
-        let dec = match r.audio.entry(data.mid) {
-            Entry::Occupied(o) => o.into_mut(),
-            Entry::Vacant(v) => {
-                let Ok(dec) = self.config.codecs.opus_decoder() else {
-                    return;
-                };
-                v.insert(dec)
-            }
-        };
-        let mut pcm = Vec::new();
-        if !data.contiguous
-            && let Ok(lost) = dec.decode(Some(packet), true)
-        {
-            // In-band FEC: the lost packet rebuilt from this one.
-            pcm.extend(lost);
+        if let Entry::Vacant(v) = r.audio.entry(data.mid) {
+            let Ok(dec) = self.config.codecs.opus_decoder() else {
+                return;
+            };
+            v.insert(dec);
         }
-        let Ok(samples) = dec.decode(Some(packet), false) else {
+        let head = **data.seq_range.start();
+        let tail = **data.seq_range.end();
+        let lost = match r.audio_seq.insert(data.mid, tail) {
+            Some(prev) if head > prev + 1 => head - prev - 1,
+            _ if !data.contiguous => 1,
+            _ => 0,
+        };
+        let dec = r.audio.get_mut(&data.mid).expect("inserted above");
+        let Ok(pcm) = decode_after_loss(&mut **dec, packet, lost) else {
             return;
         };
-        pcm.extend(samples);
         let meter = r.levels.entry(track.source.clone()).or_default();
         meter.0.extend_from_slice(&pcm);
         meter.1 += 1;
