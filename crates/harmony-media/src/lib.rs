@@ -26,6 +26,7 @@ pub mod apm;
 pub mod backend;
 pub mod codec;
 pub mod contract;
+pub mod convert;
 pub mod cpal_audio;
 mod engine;
 pub mod fake;
@@ -33,17 +34,16 @@ pub mod frame;
 pub mod glue;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(windows)]
-pub mod windows;
 #[cfg(any(target_os = "linux", windows))]
 mod native_apm;
 #[cfg(any(target_os = "linux", windows))]
 mod native_codecs;
-pub mod convert;
 mod net;
 mod playout;
 mod stun;
 mod turn;
+#[cfg(windows)]
+pub mod windows;
 
 pub use apm::AudioProcessing;
 pub use backend::{

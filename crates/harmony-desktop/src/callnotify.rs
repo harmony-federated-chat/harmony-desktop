@@ -273,7 +273,10 @@ mod toast_tests {
     fn the_toast_xml_escapes_names() {
         let x = toast_xml("Ann <&> \"Bob\"", "calling 'you'");
         assert!(x.starts_with("<toast"), "{x}");
-        assert!(x.contains("<text>Ann &lt;&amp;&gt; &quot;Bob&quot;</text>"), "{x}");
+        assert!(
+            x.contains("<text>Ann &lt;&amp;&gt; &quot;Bob&quot;</text>"),
+            "{x}"
+        );
         assert!(x.contains("<text>calling &apos;you&apos;</text>"), "{x}");
         assert!(x.contains("scenario=\"incomingCall\""), "{x}");
     }
@@ -283,6 +286,9 @@ mod toast_tests {
         assert_eq!(toast_tag("abc"), "abc");
         assert_eq!(toast_tag(&"x".repeat(100)).chars().count(), 64);
         // The same call always gets the same tag, and different calls differ at the end.
-        assert_ne!(toast_tag(&format!("{}a", "x".repeat(80))), toast_tag(&format!("{}b", "x".repeat(80))));
+        assert_ne!(
+            toast_tag(&format!("{}a", "x".repeat(80))),
+            toast_tag(&format!("{}b", "x".repeat(80)))
+        );
     }
 }

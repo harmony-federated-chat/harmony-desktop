@@ -22,9 +22,9 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HMODULE, POINT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
@@ -39,8 +39,7 @@ use windows::core::{Interface, factory};
 use super::AssertSend;
 
 use crate::backend::{
-    AudioSink, BoxFuture, MediaError, ScreenBackend, ScreenOptions, ScreenSource, Stream,
-    VideoSink,
+    AudioSink, BoxFuture, MediaError, ScreenBackend, ScreenOptions, ScreenSource, Stream, VideoSink,
 };
 use crate::convert::bgra_to_i420;
 use crate::cpal_audio::CpalAudio;
@@ -58,7 +57,8 @@ fn primary_monitor() -> Result<GraphicsCaptureItem, MediaError> {
     // SAFETY: the origin always lies on (or next to) a monitor; the interop call takes it.
     unsafe {
         let monitor: HMONITOR = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(failed)?;
+        let interop =
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(failed)?;
         interop.CreateForMonitor(monitor).map_err(failed)
     }
 }
@@ -159,8 +159,13 @@ fn on_frame(
     if (size.Width, size.Height) != state.pool_size && size.Width > 0 && size.Height > 0 {
         // The window or monitor changed size: the next frames come at the new one.
         state.pool_size = (size.Width, size.Height);
-        pool.Recreate(&state.gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)
-            .map_err(failed)?;
+        pool.Recreate(
+            &state.gpu.winrt,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size,
+        )
+        .map_err(failed)?;
     }
     if state.last.elapsed() < state.min_gap {
         return Ok(());
@@ -241,7 +246,9 @@ fn start(
         gpu,
         staging: None,
         pool_size: (size.Width, size.Height),
-        last: Instant::now() - Duration::from_secs(1),
+        last: Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now),
         min_gap: Duration::from_millis(u64::from(900 / options.fps.max(1))),
     })));
     let (st, stop) = (state.clone(), stopped.clone());

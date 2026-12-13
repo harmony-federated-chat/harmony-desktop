@@ -41,7 +41,7 @@ fn the_default_microphone_passes_the_audio_input_contract() {
         return skipped("no audio input device");
     }
     let samples = contract::audio_input(&audio, 0.5);
-    assert!(!samples.is_empty());
+    assert!(samples.len() >= 480);
 }
 
 #[test]
@@ -86,11 +86,17 @@ fn loopback_delivers_10_ms_frames_of_what_the_speakers_play() {
 
 #[tokio::test]
 async fn cameras_are_listed_and_a_present_one_passes_the_video_contract() {
-    let cams = MfCamera.list().await.expect("listing cameras does not fail");
+    let cams = MfCamera
+        .list()
+        .await
+        .expect("listing cameras does not fail");
     println!("cameras: {cams:?}");
     if cams.is_empty() {
         let e = MfCamera.open(None, Arc::new(|_| {})).await.unwrap_err();
-        assert!(matches!(e, MediaError::NoDevice(_)), "no camera: NoDevice, got {e:?}");
+        assert!(
+            matches!(e, MediaError::NoDevice(_)),
+            "no camera: NoDevice, got {e:?}"
+        );
         return skipped("no camera");
     }
     let last = contract::video(|sink| MfCamera.open(None, sink), 10).await;

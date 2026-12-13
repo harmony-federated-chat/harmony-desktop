@@ -9,20 +9,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSourceReader, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
-    MFCreateSourceReaderFromMediaSource, MFMediaType_Video, MFSTARTUP_FULL, MFStartup,
-    MFVideoFormat_NV12, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+    IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSourceReader,
+    MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
-    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MFEnumDeviceSources,
+    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
+    MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_FULL,
+    MFStartup, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{Interface, PWSTR};
 
-use crate::backend::{
-    BoxFuture, CameraBackend, Device, MediaError, Stream, VideoSink,
-};
+use crate::backend::{BoxFuture, CameraBackend, Device, MediaError, Stream, VideoSink};
 use crate::convert::{nv12_to_i420, pick_mode};
 
 fn failed(e: impl std::fmt::Display) -> MediaError {
@@ -141,7 +140,8 @@ fn open_reader(source: &IMFMediaSource) -> Result<(IMFSourceReader, u32, u32), M
             .map_err(failed)?;
         want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
             .map_err(failed)?;
-        want.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h)).map_err(failed)?;
+        want.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))
+            .map_err(failed)?;
         reader
             .SetCurrentMediaType(stream, None, &want)
             .map_err(failed)?;
@@ -229,8 +229,8 @@ impl CameraBackend for MfCamera {
                         MediaError::NoDevice(device.clone().unwrap_or_else(|| "camera".into()))
                     })?;
                     // SAFETY: activates the chosen device's media source.
-                    let source: IMFMediaSource =
-                        unsafe { pick.activate.ActivateObject() }.map_err(|e| {
+                    let source: IMFMediaSource = unsafe { pick.activate.ActivateObject() }
+                        .map_err(|e| {
                             MediaError::Denied(format!("the camera cannot be opened: {e}"))
                         })?;
                     let (reader, w, h) = open_reader(&source)?;
@@ -250,9 +250,7 @@ impl CameraBackend for MfCamera {
                     }
                 }
             });
-            ready_rx
-                .await
-                .map_err(|_| failed("camera thread died"))??;
+            ready_rx.await.map_err(|_| failed("camera thread died"))??;
             Ok(Stream::new(Capture {
                 stop,
                 thread: Some(thread),

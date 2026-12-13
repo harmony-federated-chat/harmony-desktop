@@ -7,7 +7,15 @@
 //! Libopus, libvpx and WebRTC's AudioProcessing are the same builds as on Linux
 //! (`native_codecs`, `native_apm`), cross-built with mingw or built by MSVC.
 
-#![allow(unsafe_code)]
+// FFI to COM and WinRT: raw pointer out-parameters and C integer casts are the API.
+#![allow(
+    unsafe_code,
+    clippy::borrow_as_ptr,
+    clippy::ref_as_ptr,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 
 pub mod camera;
 pub mod screen;

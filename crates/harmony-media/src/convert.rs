@@ -16,6 +16,7 @@ fn target(width: u32, height: u32) -> Option<VideoFrame> {
 
 /// BGRA or BGRx (4 bytes a pixel, blue first) to I420.
 #[must_use]
+#[allow(clippy::many_single_char_names)]
 pub fn bgra_to_i420(data: &[u8], stride: usize, width: u32, height: u32) -> Option<VideoFrame> {
     let mut out = target(width, height)?;
     let (w, h) = (out.width as usize, out.height as usize);

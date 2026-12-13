@@ -72,8 +72,15 @@ fn the_camera_mode_is_the_largest_that_fits_at_30_fps() {
         (640, 480, 30),
         (1280, 720, 60),
     ];
-    assert_eq!(pick_mode(&modes, 1280, 720), Some(2), "720p, first at >= 30 fps");
-    assert_eq!(pick_mode(&[(1280, 720, 5), (1280, 720, 10)], 1280, 720), Some(1));
+    assert_eq!(
+        pick_mode(&modes, 1280, 720),
+        Some(2),
+        "720p, first at >= 30 fps"
+    );
+    assert_eq!(
+        pick_mode(&[(1280, 720, 5), (1280, 720, 10)], 1280, 720),
+        Some(1)
+    );
     assert_eq!(pick_mode(&[(1920, 1080, 30)], 1280, 720), None);
     assert_eq!(pick_mode(&[], 1280, 720), None);
 }
