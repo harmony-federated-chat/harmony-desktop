@@ -41,6 +41,9 @@ pub fn factory<S: ClientStorage>(
                 Arc::new(move || c.voice_tracks(&ch)),
             )
             .map_err(|e| ChatError::Transport(format!("media engine: {e}")))?;
+            // The join's STUN/TURN servers; core hands over fresh credentials before these
+            // expire (`set_ice_servers` again).
+            engine.set_ice_servers(join.ice_servers.clone());
             on_engine(&join, engine.clone());
             tokio::spawn(async move {
                 while let Some(e) = events.recv().await {

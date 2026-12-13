@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Media engine network (V1i2): STUN server-reflexive candidates, a TURN client (UDP, TCP, TLS; REST credentials from the join, a new allocation when core refreshes them), ICE-TCP to the SFU's TCP candidate, a relay-only mode (`IceOptions`), and bandwidth adaptation from str0m's TWCC estimate (VP8 and Opus bit rates, camera simulcast layers dropped under congestion and restored). `make test-turn` runs tests next to a coturn container.
 - Media engine for voice and video (V1i, no UI yet): new crate `harmony-media` with a str0m PeerConnection driven by the SDK's voice client, Opus (CBR, in-band FEC), VP8 with camera simulcast (`q`, `h`, `f`), SFrame on every frame, echo cancellation, noise suppression and gain control (WebRTC AudioProcessing), cpal audio devices, and camera and screen capture through the xdg-desktop-portal and PipeWire. Backends sit behind traits for Windows and macOS. The Flatpak gets the PulseAudio socket.
 - Desktop: Roles tab in the moderation screen (create, rename, colour, permissions, order, delete) and a role checklist on member profiles. SDK: `reposition_roles`.
 - Desktop: the create-community dialog says which server hosts the community and that whoever runs it controls who can join (accepted risk, decision 19).

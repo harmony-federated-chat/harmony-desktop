@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket as StdUdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -24,13 +24,14 @@ use harmony_client::chat::{
 };
 use harmony_client::gateway::transport::BoxFuture as CoreFuture;
 use harmony_client::sframe::{self, FutureBuffer, TrackSource};
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::format::Codec;
 use str0m::media::{
     Direction, Frequency, KeyframeRequestKind, MediaData, MediaKind, MediaTime, Mid, Rid,
     Simulcast, SimulcastLayer,
 };
-use str0m::net::{Protocol, Receive};
+use str0m::net::Receive;
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::sync::{Notify, mpsc};
 
@@ -40,6 +41,7 @@ use crate::backend::{
 };
 use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
+use crate::net::{IceOptions, Impairment, Net, NetIn};
 use crate::playout::{Playout, level};
 
 /// Gives the host's current mid → sender map (core's `voice_tracks(channel)`, fed by
@@ -68,6 +70,8 @@ pub struct EngineConfig {
     pub bind: IpAddr,
     /// Opus bit rate (CBR), bit/s.
     pub audio_bitrate: u32,
+    /// Transports and candidates: UDP, ICE-TCP, relay only.
+    pub ice: IceOptions,
 }
 
 impl EngineConfig {
@@ -89,6 +93,7 @@ impl EngineConfig {
             output_device: None,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             audio_bitrate: 32_000,
+            ice: IceOptions::default(),
         }
     }
 
@@ -160,11 +165,114 @@ pub struct EngineStats {
     pub audio_decoded: u64,
     /// Video pictures decoded.
     pub video_decoded: u64,
+    /// Packets sent to the host directly over UDP.
+    pub sent_udp: u64,
+    /// Packets sent to the host over ICE-TCP.
+    pub sent_tcp: u64,
+    /// Packets sent to the host through a TURN relay.
+    pub sent_relayed: u64,
+    /// TURN allocations made.
+    pub relay_allocations: u64,
+    /// Server-reflexive candidates learnt through STUN.
+    pub srflx_candidates: u64,
+    /// The bandwidth estimate (bit/s; 0 before the first).
+    pub estimate: u64,
+    /// The target bit rate of all video layers sent now (bit/s).
+    pub video_bitrate: u64,
+    /// Camera simulcast layers sent now.
+    pub video_layers: u32,
 }
 
 /// Simulcast layers of the camera: rid and downscale factor, bit rate (harmony-voice §4.5).
 const CAMERA_LAYERS: [(&str, u32, u32); 3] =
     [("q", 4, 150_000), ("h", 2, 500_000), ("f", 1, 1_200_000)];
+/// The screen share's bit rate at `fps`.
+fn screen_rate(fps: u32) -> u32 {
+    if fps > 30 { 4_000_000 } else { 2_500_000 }
+}
+/// The bandwidth estimate to start from (str0m probes up from there).
+const INITIAL_ESTIMATE: u64 = 1_000_000;
+/// The lowest rates worth sending: the camera's smallest layer, a screen share.
+const MIN_CAMERA: u32 = 50_000;
+const MIN_SCREEN: u32 = 150_000;
+
+/// What the bandwidth estimate allows now (harmony-voice §4.5): a rate per camera layer
+/// (`None`: the layer is not sent), the screen's rate, Opus's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rates {
+    /// The last estimate (bit/s; 0: none yet, send everything at its nominal rate).
+    estimate: u64,
+    camera_on: bool,
+    /// The screen share's nominal rate while it runs.
+    screen_nominal: Option<u32>,
+    camera: [Option<u32>; 3],
+    screen: u32,
+    audio: u32,
+}
+
+impl Rates {
+    /// Splits the estimate: audio first (lowered on a very poor link), then the screen share,
+    /// then the camera's layers from the smallest up; a layer that does not fit is dropped
+    /// with all above it.
+    fn allocate(&mut self, audio_max: u32) {
+        let estimate = if self.estimate == 0 {
+            u64::from(u32::MAX)
+        } else {
+            self.estimate
+        };
+        // Headroom for packet overhead, RTCP and retransmissions.
+        let mut budget = u32::try_from(estimate * 85 / 100).unwrap_or(u32::MAX);
+        self.audio = match budget {
+            0..100_000 => 16_000,
+            100_000..300_000 => 24_000,
+            _ => audio_max,
+        }
+        .min(audio_max);
+        budget = budget.saturating_sub(self.audio + 8_000);
+        self.screen = self
+            .screen_nominal
+            .map_or(0, |n| budget.clamp(MIN_SCREEN, n));
+        budget = budget.saturating_sub(self.screen);
+        self.camera = [None; 3];
+        if self.camera_on {
+            for (i, &(_, _, nominal)) in CAMERA_LAYERS.iter().enumerate() {
+                if i == 0 {
+                    self.camera[0] = Some(budget.clamp(MIN_CAMERA, nominal));
+                } else if budget >= nominal {
+                    self.camera[i] = Some(nominal);
+                } else {
+                    break;
+                }
+                budget = budget.saturating_sub(nominal);
+            }
+        }
+    }
+
+    /// What str0m should keep sending (padding where media falls short): what is allocated
+    /// plus the next camera layer that does not fit yet, so the estimate can grow to it even
+    /// while the encoders send less than their targets (a still picture).
+    fn minimum(&self) -> u64 {
+        let next = if self.camera_on {
+            CAMERA_LAYERS
+                .iter()
+                .zip(self.camera)
+                .find(|(_, r)| r.is_none())
+                .map_or(0, |(l, _)| l.2)
+        } else {
+            0
+        };
+        let camera: u32 = self.camera.iter().flatten().sum();
+        u64::from(self.audio + self.screen + camera + next)
+    }
+
+    /// What all of it would take at the nominal rates: what str0m should probe for.
+    fn desired(&self, audio_max: u32) -> u64 {
+        let camera: u32 = CAMERA_LAYERS.iter().map(|l| l.2).sum();
+        let video = self.screen_nominal.unwrap_or(0) + if self.camera_on { camera } else { 0 };
+        u64::from(audio_max + video) * 115 / 100
+    }
+}
+
 /// The camera's largest layer.
 const CAMERA_MAX: (u32, u32) = (1280, 720);
 /// How long frames of a future epoch wait for their keys (§6.4).
@@ -240,7 +348,8 @@ struct Inner {
     tracks: TrackLookup,
     events: mpsc::UnboundedSender<EngineEvent>,
     rtc: Mutex<Rtc>,
-    local: SocketAddr,
+    /// Sockets, connections, STUN and TURN; locked after `rtc` when both are.
+    net: Mutex<Net>,
     wake: Notify,
     sig: Mutex<Signalling>,
     state: Mutex<MediaState>,
@@ -250,13 +359,19 @@ struct Inner {
     receiving: Mutex<Receiving>,
     muted: AtomicBool,
     deafened: AtomicBool,
+    /// A remote description was applied: str0m's ICE agent leaves `New` on its first timeout
+    /// whatever happened, which is not yet connecting to anyone.
+    negotiated: AtomicBool,
     closed: AtomicBool,
     playout: Playout,
     apm: Mutex<Apm>,
     mic: Mutex<Option<Stream>>,
     speakers: Mutex<Option<Stream>>,
     video: Mutex<HashMap<&'static str, VideoPipe>>,
-    ice_servers: Mutex<Vec<IceServer>>,
+    /// Bit rates from the bandwidth estimate.
+    rates: Mutex<Rates>,
+    /// New STUN/TURN servers for the driver.
+    ice_servers: Mutex<Option<Vec<IceServer>>>,
 }
 
 /// The desktop's `PeerConnection` with the room's host. Cheap to clone.
@@ -295,24 +410,21 @@ impl MediaEngine {
         connection_id: &str,
         tracks: TrackLookup,
     ) -> Result<(Self, mpsc::UnboundedReceiver<EngineEvent>), MediaError> {
-        let failed = |e: std::io::Error| MediaError::Failed(e.to_string());
         let ip = if config.bind.is_unspecified() {
             default_route_ip()
         } else {
             config.bind
         };
-        let std_socket = StdUdpSocket::bind(SocketAddr::new(ip, 0)).map_err(failed)?;
-        std_socket.set_nonblocking(true).map_err(failed)?;
-        let socket = tokio::net::UdpSocket::from_std(std_socket).map_err(failed)?;
-        let local = socket.local_addr().map_err(failed)?;
+        let (mut net, net_rx) = Net::new(config.ice.clone(), ip)?;
         let mut rtc = Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
+            .enable_bwe(Some(Bitrate::bps(INITIAL_ESTIMATE)))
             .build(Instant::now());
-        let candidate =
-            Candidate::host(local, "udp").map_err(|e| MediaError::Failed(e.to_string()))?;
-        rtc.add_local_candidate(candidate);
+        for c in net.take_candidates() {
+            rtc.add_local_candidate(c);
+        }
         let (events, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             conn: connection_id.to_owned(),
@@ -321,7 +433,7 @@ impl MediaEngine {
             tracks,
             events,
             rtc: Mutex::new(rtc),
-            local,
+            net: Mutex::new(net),
             wake: Notify::new(),
             sig: Mutex::new(Signalling {
                 want: vec!["audio"],
@@ -334,18 +446,28 @@ impl MediaEngine {
             receiving: Mutex::default(),
             muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
+            negotiated: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             playout: Playout::default(),
             mic: Mutex::new(None),
             speakers: Mutex::new(None),
             video: Mutex::default(),
             ice_servers: Mutex::default(),
+            rates: Mutex::new(Rates {
+                estimate: 0,
+                camera_on: false,
+                screen_nominal: None,
+                camera: [None; 3],
+                screen: 0,
+                audio: 0,
+            }),
         });
+        inner.reallocate(None);
         let speakers = Inner::open_speakers(&inner)?;
         *inner.speakers.lock().unwrap() = Some(speakers);
         let mic = Inner::open_mic(&inner)?;
         *inner.mic.lock().unwrap() = Some(mic);
-        tokio::spawn(drive(Arc::downgrade(&inner), socket));
+        tokio::spawn(drive(Arc::downgrade(&inner), net_rx));
         Ok((Self { inner }, rx))
     }
 
@@ -388,6 +510,7 @@ impl MediaEngine {
                 screen.open(options, sink)
             })
             .await?;
+        self.inner.rates.lock().unwrap().screen_nominal = Some(screen_rate(fps));
         self.install("screen", pipe);
         Ok(())
     }
@@ -397,10 +520,30 @@ impl MediaEngine {
         self.stop_video("screen");
     }
 
+    /// Simulates a bad link (tests): sending beyond its rate drops packets. `None` lifts it.
+    #[doc(hidden)]
+    pub fn set_impairment(&self, impairment: Option<Impairment>) {
+        let now = Instant::now();
+        self.inner
+            .net
+            .lock()
+            .unwrap()
+            .set_impairment(impairment, now);
+        self.inner.wake.notify_one();
+    }
+
     /// The counters so far.
     #[must_use]
     pub fn stats(&self) -> EngineStats {
-        *self.inner.stats.lock().unwrap()
+        let net = self.inner.net.lock().unwrap().stats;
+        EngineStats {
+            sent_udp: net.sent_udp,
+            sent_tcp: net.sent_tcp,
+            sent_relayed: net.sent_relayed,
+            relay_allocations: net.relay_allocations,
+            srflx_candidates: net.srflx_candidates,
+            ..*self.inner.stats.lock().unwrap()
+        }
     }
 
     async fn start_video<F>(&self, track: &'static str, open: F) -> Result<(), MediaError>
@@ -450,18 +593,57 @@ impl MediaEngine {
             sig.want.push(track);
         }
         drop(sig);
+        self.inner.reallocate(None);
         self.inner.emit(EngineEvent::NegotiationNeeded);
     }
 
     fn stop_video(&self, track: &'static str) {
         let pipe = self.inner.video.lock().unwrap().remove(track);
         drop(pipe);
+        {
+            let mut rates = self.inner.rates.lock().unwrap();
+            match track {
+                "camera" => rates.camera_on = false,
+                _ => rates.screen_nominal = None,
+            }
+        }
+        self.inner.reallocate(None);
         self.inner.sig.lock().unwrap().want.retain(|t| *t != track);
         self.inner.emit(EngineEvent::NegotiationNeeded);
     }
 }
 
 impl Inner {
+    /// Splits the bandwidth estimate (a new one, or the last) between the tracks running now
+    /// and tells str0m what to probe for.
+    fn reallocate(&self, estimate: Option<u64>) {
+        let audio_max = self.config.audio_bitrate;
+        let (minimum, desired, rates) = {
+            let mut rates = self.rates.lock().unwrap();
+            if let Some(e) = estimate {
+                rates.estimate = e;
+            }
+            rates.camera_on = self.video.lock().unwrap().contains_key("camera");
+            rates.allocate(audio_max);
+            (rates.minimum(), rates.desired(audio_max), rates.clone())
+        };
+        self.rtc
+            .lock()
+            .unwrap()
+            .bwe()
+            .set_bitrate(Bitrate::bps(minimum.min(desired)), Bitrate::bps(desired));
+        let mut st = self.stats.lock().unwrap();
+        st.estimate = rates.estimate;
+        st.video_layers = u32::try_from(rates.camera.iter().flatten().count()).unwrap_or(0);
+        st.video_bitrate = u64::from(rates.screen)
+            + rates
+                .camera
+                .iter()
+                .flatten()
+                .map(|&r| u64::from(r))
+                .sum::<u64>();
+    }
+
     fn emit(&self, e: EngineEvent) {
         let _ = self.events.send(e);
     }
@@ -532,7 +714,14 @@ impl Inner {
         let enc: Box<dyn AudioEncoder> =
             this.config.codecs.opus_encoder(this.config.audio_bitrate)?;
         // The encoder, 20 ms being filled, the RTP clock, the level meter.
-        let state = Mutex::new((enc, Vec::<i16>::new(), 0u64, (Vec::<i16>::new(), 0u32)));
+        let rate = this.config.audio_bitrate;
+        let state = Mutex::new((
+            enc,
+            Vec::<i16>::new(),
+            0u64,
+            (Vec::<i16>::new(), 0u32),
+            rate,
+        ));
         let device = this.config.input_device.clone();
         this.config.audio.open_input(
             device.as_deref(),
@@ -547,7 +736,11 @@ impl Inner {
                     .unwrap()
                     .process_capture(&mut frame.samples);
                 let mut guard = state.lock().unwrap();
-                let (enc, acc, samples, meter) = &mut *guard;
+                let (enc, acc, samples, meter, rate) = &mut *guard;
+                let want = inner.rates.lock().unwrap().audio;
+                if want != *rate && enc.set_bitrate(want).is_ok() {
+                    *rate = want;
+                }
                 meter.0.extend_from_slice(&frame.samples);
                 meter.1 += 1;
                 if meter.1 == 10 {
@@ -754,15 +947,17 @@ impl Inner {
 
     /// Drains the `Rtc`'s output: sends packets, handles events. Returns when it next wants a
     /// timeout.
-    fn poll(self: &Arc<Self>, socket: &tokio::net::UdpSocket) -> Instant {
+    fn poll(self: &Arc<Self>) -> Instant {
         let mut events = Vec::new();
         let next = {
             let mut rtc = self.rtc.lock().unwrap();
+            let mut net = self.net.lock().unwrap();
+            let now = Instant::now();
             loop {
                 match rtc.poll_output() {
-                    Ok(Output::Timeout(t)) => break t,
+                    Ok(Output::Timeout(t)) => break net.next_timeout().map_or(t, |n| n.min(t)),
                     Ok(Output::Transmit(t)) => {
-                        let _ = socket.try_send_to(&t.contents, t.destination);
+                        net.transmit(t.proto, t.source, t.destination, &t.contents, now);
                     }
                     Ok(Output::Event(e)) => events.push(e),
                     Err(e) => {
@@ -776,7 +971,9 @@ impl Inner {
             match e {
                 Event::Connected => self.set_state(MediaState::Connected),
                 Event::IceConnectionStateChange(s) => match s {
-                    IceConnectionState::Checking => self.set_state(MediaState::Connecting),
+                    IceConnectionState::Checking if self.negotiated.load(Ordering::SeqCst) => {
+                        self.set_state(MediaState::Connecting);
+                    }
                     IceConnectionState::Disconnected => {
                         self.set_state(MediaState::Disconnected);
                     }
@@ -784,6 +981,9 @@ impl Inner {
                 },
                 Event::MediaData(d) => self.receive(d),
                 Event::KeyframeRequest(r) => self.keyframe_wanted(r.mid, r.rid),
+                Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                    self.reallocate(Some(estimate.as_u64()));
+                }
                 _ => {}
             }
         }
@@ -791,38 +991,58 @@ impl Inner {
     }
 }
 
-/// The driver: socket in, timeouts, wake-ups; ends when the engine is closed or dropped.
-async fn drive(weak: Weak<Inner>, socket: tokio::net::UdpSocket) {
-    let mut buf = vec![0u8; 2048];
+/// The driver: network input, timeouts, wake-ups; ends when the engine is closed or dropped.
+async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        let next = inner.poll(&socket);
+        if let Some(servers) = inner.ice_servers.lock().unwrap().take() {
+            inner
+                .net
+                .lock()
+                .unwrap()
+                .set_servers(servers, Instant::now());
+        }
+        let next = inner.poll();
         let wait = tokio::time::Instant::from_std(next);
         let input = tokio::select! {
-            r = socket.recv_from(&mut buf) => r.ok(),
+            m = net_rx.recv() => match m {
+                Some(m) => Some(m),
+                None => return,
+            },
             () = tokio::time::sleep_until(wait) => None,
             () = inner.wake.notified() => continue,
         };
         let now = Instant::now();
+        let (packets, candidates) = {
+            let mut network = inner.net.lock().unwrap();
+            let packets = if let Some(m) = input {
+                network.input(m, now)
+            } else {
+                network.timeout(now);
+                Vec::new()
+            };
+            (packets, network.take_candidates())
+        };
         let mut rtc = inner.rtc.lock().unwrap();
-        match input {
-            Some((n, from)) => {
-                if let Ok(r) = Receive::new(Protocol::Udp, from, inner.local, &buf[..n]) {
-                    let _ = rtc.handle_input(Input::Receive(now, r));
-                }
-            }
-            None => {
-                let _ = rtc.handle_input(Input::Timeout(now));
+        for c in candidates {
+            rtc.add_local_candidate(c);
+        }
+        if packets.is_empty() {
+            let _ = rtc.handle_input(Input::Timeout(now));
+        }
+        for p in packets {
+            if let Ok(r) = Receive::new(p.proto, p.source, p.destination, &p.data) {
+                let _ = rtc.handle_input(Input::Receive(now, r));
             }
         }
     }
 }
 
 /// A simulcast layer's encoder and the size it was made for.
-type LayerEncoder = Option<(u32, u32, Box<dyn VideoEncoder>)>;
+type LayerEncoder = Option<(u32, u32, Box<dyn VideoEncoder>, u32)>;
 
 /// The encoder thread of a camera or screen: scale, encode each layer, encrypt, write.
 fn encode_loop(
@@ -834,13 +1054,13 @@ fn encode_loop(
     keyframe: &Mutex<Vec<Option<String>>>,
     stop: &AtomicBool,
 ) {
-    let layers: Vec<(Option<&str>, u32, u32)> = if track == "camera" {
+    let layers: Vec<(Option<&str>, u32)> = if track == "camera" {
         CAMERA_LAYERS
             .iter()
-            .map(|&(rid, f, b)| (Some(rid), f, b))
+            .map(|&(rid, f, _)| (Some(rid), f))
             .collect()
     } else {
-        vec![(None, 1, if fps > 30 { 4_000_000 } else { 2_500_000 })]
+        vec![(None, 1)]
     };
     let mut encoders: Vec<LayerEncoder> = layers.iter().map(|_| None).collect();
     let mut sent_on: Vec<Option<Mid>> = layers.iter().map(|_| None).collect();
@@ -860,19 +1080,30 @@ fn encode_loop(
             (start.elapsed().as_micros() * 9 / 100) as u64,
             Frequency::NINETY_KHZ,
         );
-        for (i, &(rid, factor, bitrate)) in layers.iter().enumerate() {
+        let rates = inner.rates.lock().unwrap().clone();
+        for (i, &(rid, factor)) in layers.iter().enumerate() {
+            let bitrate = if track == "camera" {
+                rates.camera[i]
+            } else {
+                Some(rates.screen.max(MIN_SCREEN))
+            };
+            // A layer the link cannot carry now: not sent; it restarts with a keyframe.
+            let Some(bitrate) = bitrate else {
+                encoders[i] = None;
+                continue;
+            };
             let scaled = frame.downscale(factor);
             if scaled.width < 16 || scaled.height < 16 {
                 continue;
             }
-            let fresh = !matches!(&encoders[i], Some((w, h, _)) if (*w, *h) == (scaled.width, scaled.height));
+            let fresh = !matches!(&encoders[i], Some((w, h, _, _)) if (*w, *h) == (scaled.width, scaled.height));
             if fresh {
                 match inner
                     .config
                     .codecs
                     .vp8_encoder(scaled.width, scaled.height, fps, bitrate)
                 {
-                    Ok(e) => encoders[i] = Some((scaled.width, scaled.height, e)),
+                    Ok(e) => encoders[i] = Some((scaled.width, scaled.height, e, bitrate)),
                     Err(e) => {
                         tracing::warn!("vp8 encoder: {e}");
                         continue;
@@ -882,7 +1113,14 @@ fn encode_loop(
             let key = fresh
                 || sent_on[i] != Some(mid)
                 || wanted.iter().any(|w| w.is_none() || w.as_deref() == rid);
-            let enc = &mut encoders[i].as_mut().expect("made").2;
+            let (_, _, enc, rate) = encoders[i].as_mut().expect("made");
+            // Small changes are not worth a reconfiguration.
+            if bitrate.abs_diff(*rate) > *rate / 10 {
+                match enc.set_bitrate(bitrate) {
+                    Ok(()) => *rate = bitrate,
+                    Err(e) => tracing::warn!("vp8 bit rate: {e}"),
+                }
+            }
             let Ok(out) = enc.encode(&scaled, key) else {
                 continue;
             };
@@ -1039,6 +1277,7 @@ impl PeerMedia for MediaEngine {
             let mut rtc = inner.rtc.lock().unwrap();
             let answer = rtc.sdp_api().accept_offer(offer).map_err(protocol)?;
             sig.tracks.retain(|t| rtc.media(t.mid).is_some());
+            inner.negotiated.store(true, Ordering::SeqCst);
             Ok(answer.to_sdp_string())
         })();
         // New receive mids: forget the old map, ask core again on the next frame.
@@ -1071,6 +1310,7 @@ impl PeerMedia for MediaEngine {
             sig.tracks = keep;
             sig.tracks.extend(added);
             sig.inactive.extend(stopped);
+            inner.negotiated.store(true, Ordering::SeqCst);
             Ok(())
         })();
         inner.wake.notify_one();
@@ -1108,9 +1348,10 @@ impl PeerMedia for MediaEngine {
     }
 
     fn set_ice_servers(&self, servers: Vec<IceServer>) {
-        // Kept for the next ICE restart; str0m has no STUN/TURN client, and the host's ICE-lite
-        // candidates are reached directly (see the crate's open issues).
-        *self.inner.ice_servers.lock().unwrap() = servers;
+        // The driver gathers: STUN binding, TURN allocations; their candidates join the ICE
+        // agent as they come (the host is ICE-lite and learns ours from our checks).
+        *self.inner.ice_servers.lock().unwrap() = Some(servers);
+        self.inner.wake.notify_one();
     }
 
     fn set_media_keys(&self, keys: KeyUpdate) {

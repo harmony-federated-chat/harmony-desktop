@@ -130,19 +130,49 @@ pub struct FakeVideo {
     pub height: u32,
     /// Frames per second.
     pub fps: u32,
+    /// Noise instead of the test pattern: nothing to compress, so every layer needs its full
+    /// bit rate (bandwidth tests).
+    pub noise: bool,
 }
 
 impl FakeVideo {
     /// A `width` x `height` source at `fps`.
     #[must_use]
     pub fn new(width: u32, height: u32, fps: u32) -> Self {
-        Self { width, height, fps }
+        Self {
+            width,
+            height,
+            fps,
+            noise: false,
+        }
+    }
+
+    /// A `width` x `height` source of noise at `fps`.
+    #[must_use]
+    pub fn noisy(width: u32, height: u32, fps: u32) -> Self {
+        Self {
+            noise: true,
+            ..Self::new(width, height, fps)
+        }
     }
 
     fn start(&self, sink: VideoSink) -> Stream {
-        let (w, h) = (self.width, self.height);
+        let (w, h, noise) = (self.width, self.height, self.noise);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         Stream::new(ticker(Duration::from_secs(1) / self.fps.max(1), move |n| {
-            sink(VideoFrame::test_pattern(w, h, n));
+            let mut frame = VideoFrame::test_pattern(w, h, n);
+            if noise {
+                for p in frame.y.iter_mut().chain(&mut frame.u).chain(&mut frame.v) {
+                    // xorshift64
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let r = seed as u8;
+                    *p = r;
+                }
+            }
+            sink(frame);
         }))
     }
 }

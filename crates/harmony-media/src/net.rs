@@ -1,0 +1,867 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The engine's network: the UDP socket, ICE-TCP connections to the host (RFC 6544, active
+//! side, RFC 4571 framing), STUN for server-reflexive candidates, and TURN allocations over UDP,
+//! TCP and TLS whose relayed candidates go to the `Rtc`. The `Rtc` says which local candidate
+//! a transmit leaves from; [`Net::transmit`] sends it that way.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use harmony_client::chat::IceServer;
+use str0m::Candidate;
+use str0m::net::{Protocol, TcpType};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::mpsc;
+
+use crate::backend::MediaError;
+use crate::stun::TransId;
+use crate::turn::{TurnClient, TurnEvent};
+
+/// How the engine may reach the room's host (harmony-voice §5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IceOptions {
+    /// Use UDP at all (a host candidate, STUN, TURN over UDP). Off: only ICE-TCP and TURN over
+    /// TCP or TLS.
+    pub udp: bool,
+    /// ICE-TCP to the host's TCP candidates (RFC 6544, active side).
+    pub tcp: bool,
+    /// Only relayed candidates (TURN), like WebRTC's `iceTransportPolicy: "relay"`: the host
+    /// never learns this device's addresses.
+    pub relay_only: bool,
+    /// Trust anchors (DER certificates) for `turns:` servers besides the Web PKI roots, for a
+    /// TURN server with a private CA.
+    pub tls_roots: Vec<Vec<u8>>,
+}
+
+impl Default for IceOptions {
+    fn default() -> Self {
+        Self {
+            udp: true,
+            tcp: true,
+            relay_only: false,
+            tls_roots: Vec::new(),
+        }
+    }
+}
+
+/// A simulated bad link for tests: what the engine sends beyond `rate_bps` is dropped.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Impairment {
+    /// The link's rate, bit/s.
+    pub rate_bps: u64,
+}
+
+/// What the sockets and connections hand the driver.
+pub(crate) enum NetIn {
+    /// A datagram on the UDP socket.
+    Udp(SocketAddr, Vec<u8>),
+    /// An RFC 4571 frame on the ICE-TCP connection to this host candidate.
+    Tcp(SocketAddr, Vec<u8>),
+    /// The ICE-TCP connection to this address closed (or never opened).
+    TcpClosed(SocketAddr),
+    /// A message from a STUN/TURN server over TCP or TLS.
+    Server(usize, Vec<u8>),
+    /// A server's address, or why there is none (or the connection to it ended).
+    Resolved(usize, Result<SocketAddr, String>),
+}
+
+/// A packet for the `Rtc`.
+pub(crate) struct Packet {
+    pub(crate) proto: Protocol,
+    pub(crate) source: SocketAddr,
+    pub(crate) destination: SocketAddr,
+    pub(crate) data: Vec<u8>,
+}
+
+/// Counters for [`crate::EngineStats`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NetStats {
+    pub(crate) sent_udp: u64,
+    pub(crate) sent_tcp: u64,
+    pub(crate) sent_relayed: u64,
+    pub(crate) relay_allocations: u64,
+    pub(crate) srflx_candidates: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transport {
+    Udp,
+    Tcp,
+    Tls,
+}
+
+/// A `stun:`, `turn:` or `turns:` URL (RFC 7064, RFC 7065).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Url {
+    turn: bool,
+    host: String,
+    port: u16,
+    transport: Transport,
+}
+
+fn parse_url(url: &str) -> Option<Url> {
+    let (scheme, rest) = url.split_once(':')?;
+    let (hostport, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (turn, secure) = match scheme.to_ascii_lowercase().as_str() {
+        "stun" => (false, false),
+        "stuns" => (false, true),
+        "turn" => (true, false),
+        "turns" => (true, true),
+        _ => return None,
+    };
+    let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
+        let (h, p) = v6.split_once(']')?;
+        (h, p.strip_prefix(':'))
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hostport, None),
+        }
+    };
+    let port = match port {
+        Some(p) => p.parse().ok()?,
+        None if secure => 5349,
+        None => 3478,
+    };
+    let tcp = query
+        .split('&')
+        .any(|kv| kv.eq_ignore_ascii_case("transport=tcp"));
+    let transport = match (secure, tcp) {
+        (true, _) => Transport::Tls,
+        (false, true) => Transport::Tcp,
+        (false, false) => Transport::Udp,
+    };
+    (!host.is_empty()).then(|| Url {
+        turn,
+        host: host.to_owned(),
+        port,
+        transport,
+    })
+}
+
+enum Role {
+    /// A binding request for a server-reflexive candidate.
+    Stun {
+        tid: TransId,
+        sent: Option<Instant>,
+        tries: u32,
+    },
+    Turn(Box<TurnClient>),
+}
+
+struct Server {
+    url: Url,
+    addr: Option<SocketAddr>,
+    role: Role,
+    /// The TCP or TLS connection's outgoing messages.
+    writer: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+/// How long the simulated link may queue before it drops.
+const SHAPER_QUEUE: Duration = Duration::from_millis(200);
+
+/// The simulated link: a queue released at its rate.
+struct Shaper {
+    rate_bps: u64,
+    busy_until: Instant,
+    queue: VecDeque<(Instant, Protocol, SocketAddr, SocketAddr, Vec<u8>)>,
+}
+
+/// The sockets, connections and servers of one engine. Owned by the driver task (it spawns
+/// the reader tasks), which feeds it [`NetIn`] and the `Rtc`'s transmits.
+pub(crate) struct Net {
+    options: IceOptions,
+    ip: IpAddr,
+    udp: Option<Arc<UdpSocket>>,
+    udp_local: Option<SocketAddr>,
+    tcp_local: Option<SocketAddr>,
+    tcp: HashMap<SocketAddr, mpsc::Sender<Vec<u8>>>,
+    servers: HashMap<usize, Server>,
+    next_id: usize,
+    current: Vec<IceServer>,
+    candidates: Vec<Candidate>,
+    tx: mpsc::Sender<NetIn>,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    shaper: Option<Shaper>,
+    pub(crate) stats: NetStats,
+}
+
+fn failed(e: impl std::fmt::Display) -> MediaError {
+    MediaError::Failed(e.to_string())
+}
+
+impl Net {
+    /// Binds the UDP socket on `ip` (if UDP is allowed) and makes the host candidates (unless
+    /// relay-only). Must run inside a tokio runtime.
+    pub(crate) fn new(
+        options: IceOptions,
+        ip: IpAddr,
+    ) -> Result<(Self, mpsc::Receiver<NetIn>), MediaError> {
+        let (tx, rx) = mpsc::channel(1024);
+        let mut candidates = Vec::new();
+        let (mut udp, mut udp_local) = (None, None);
+        if options.udp {
+            let socket = StdUdpSocket::bind(SocketAddr::new(ip, 0)).map_err(failed)?;
+            socket.set_nonblocking(true).map_err(failed)?;
+            let socket = Arc::new(UdpSocket::from_std(socket).map_err(failed)?);
+            let local = socket.local_addr().map_err(failed)?;
+            tokio::spawn(read_udp(socket.clone(), tx.clone()));
+            if !options.relay_only {
+                candidates.push(Candidate::host(local, "udp").map_err(failed)?);
+            }
+            (udp, udp_local) = (Some(socket), Some(local));
+        }
+        let mut tcp_local = None;
+        if options.tcp && !options.relay_only {
+            // An active ICE-TCP candidate: it connects, so its port is the discard port 9.
+            let local = SocketAddr::new(ip, 9);
+            let c = Candidate::builder()
+                .tcp()
+                .host(local)
+                .tcptype(TcpType::Active)
+                .build()
+                .map_err(failed)?;
+            candidates.push(c);
+            tcp_local = Some(local);
+        }
+        let net = Self {
+            options,
+            ip,
+            udp,
+            udp_local,
+            tcp_local,
+            tcp: HashMap::new(),
+            servers: HashMap::new(),
+            next_id: 0,
+            current: Vec::new(),
+            candidates,
+            tx,
+            tls: None,
+            shaper: None,
+            stats: NetStats::default(),
+        };
+        Ok((net, rx))
+    }
+
+    /// Local candidates found since the last call, for the `Rtc`.
+    pub(crate) fn take_candidates(&mut self) -> Vec<Candidate> {
+        std::mem::take(&mut self.candidates)
+    }
+
+    /// The STUN and TURN servers to use. New TURN credentials (core refreshes them before they
+    /// expire) make new allocations; the old ones live on until their server refuses a refresh.
+    pub(crate) fn set_servers(&mut self, servers: Vec<IceServer>, now: Instant) {
+        if servers == self.current {
+            return;
+        }
+        for s in &servers {
+            for url in s.urls.iter().filter_map(|u| parse_url(u)) {
+                let udp = url.transport == Transport::Udp;
+                if udp && self.udp.is_none() {
+                    continue;
+                }
+                let role = if url.turn {
+                    let (Some(user), Some(pass)) = (&s.username, &s.credential) else {
+                        continue;
+                    };
+                    Role::Turn(Box::new(TurnClient::new(user, pass, !udp, now)))
+                } else {
+                    // Server-reflexive candidates are for direct paths, which relay-only
+                    // forbids; STUN over TCP gives nothing ICE-TCP's active side can use.
+                    let known = self.servers.values().any(|v| v.url == url);
+                    if self.options.relay_only || !udp || known {
+                        continue;
+                    }
+                    Role::Stun {
+                        tid: crate::stun::trans_id(),
+                        sent: None,
+                        tries: 0,
+                    }
+                };
+                let id = self.next_id;
+                self.next_id += 1;
+                let writer = if url.turn {
+                    let tls = if url.transport == Transport::Tls {
+                        match self.tls_config() {
+                            Ok(c) => Some(c),
+                            Err(e) => {
+                                tracing::warn!("TLS for TURN: {e}");
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let (writer, frames) = mpsc::channel(1024);
+                    tokio::spawn(connect(id, url.clone(), tls, frames, self.tx.clone()));
+                    Some(writer)
+                } else {
+                    // STUN goes over the engine's socket: its mapping is the candidate's.
+                    tokio::spawn(resolve(id, url.clone(), self.tx.clone()));
+                    None
+                };
+                self.servers.insert(
+                    id,
+                    Server {
+                        url,
+                        addr: None,
+                        role,
+                        writer,
+                    },
+                );
+                self.flush(id);
+            }
+        }
+        self.current = servers;
+    }
+
+    fn tls_config(&mut self) -> Result<Arc<rustls::ClientConfig>, String> {
+        if let Some(c) = &self.tls {
+            return Ok(c.clone());
+        }
+        let mut roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        for der in &self.options.tls_roots {
+            roots
+                .add(rustls::pki_types::CertificateDer::from(der.clone()))
+                .map_err(|e| e.to_string())?;
+        }
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let config = Arc::new(config);
+        self.tls = Some(config.clone());
+        Ok(config)
+    }
+
+    /// Simulates a bad link (tests); `None` sends what is queued and lifts it.
+    pub(crate) fn set_impairment(&mut self, impairment: Option<Impairment>, now: Instant) {
+        match impairment {
+            Some(i) => {
+                let shaper = self.shaper.get_or_insert_with(|| Shaper {
+                    rate_bps: i.rate_bps,
+                    busy_until: now,
+                    queue: VecDeque::new(),
+                });
+                shaper.rate_bps = i.rate_bps.max(1);
+            }
+            None => {
+                if let Some(s) = self.shaper.take() {
+                    for (_, proto, source, destination, data) in s.queue {
+                        self.route(proto, source, destination, &data, now);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends a transmit of the `Rtc` the way its local candidate says: through a TURN relay,
+    /// over ICE-TCP or the UDP socket.
+    pub(crate) fn transmit(
+        &mut self,
+        proto: Protocol,
+        source: SocketAddr,
+        destination: SocketAddr,
+        data: &[u8],
+        now: Instant,
+    ) {
+        if let Some(s) = &mut self.shaper {
+            let start = s.busy_until.max(now);
+            if start > now + SHAPER_QUEUE {
+                return;
+            }
+            let bits = u64::try_from(data.len()).unwrap_or(0) * 8;
+            s.busy_until = start + Duration::from_micros(bits * 1_000_000 / s.rate_bps);
+            s.queue
+                .push_back((s.busy_until, proto, source, destination, data.to_vec()));
+            return;
+        }
+        self.route(proto, source, destination, data, now);
+    }
+
+    fn route(
+        &mut self,
+        proto: Protocol,
+        source: SocketAddr,
+        destination: SocketAddr,
+        data: &[u8],
+        now: Instant,
+    ) {
+        let relay = self
+            .servers
+            .iter_mut()
+            .find_map(|(id, s)| match &mut s.role {
+                Role::Turn(c) if c.relay() == Some(source) => Some((*id, c)),
+                _ => None,
+            });
+        if let Some((id, client)) = relay {
+            client.send_to(destination, data, now);
+            self.stats.sent_relayed += 1;
+            self.flush(id);
+            return;
+        }
+        if self.options.relay_only {
+            return;
+        }
+        if proto == Protocol::Tcp {
+            if self.tcp_local != Some(source) {
+                return;
+            }
+            let writer = self.tcp.entry(destination).or_insert_with(|| {
+                let (writer, frames) = mpsc::channel(1024);
+                tokio::spawn(ice_tcp(destination, frames, self.tx.clone()));
+                writer
+            });
+            if writer.try_send(data.to_vec()).is_ok() {
+                self.stats.sent_tcp += 1;
+            }
+        } else if let Some(udp) = &self.udp
+            && udp.try_send_to(data, destination).is_ok()
+        {
+            self.stats.sent_udp += 1;
+        }
+    }
+
+    /// Handles what came in; gives the packets for the `Rtc`.
+    pub(crate) fn input(&mut self, input: NetIn, now: Instant) -> Vec<Packet> {
+        let mut packets = Vec::new();
+        match input {
+            NetIn::Udp(from, data) => {
+                let server = self
+                    .servers
+                    .iter()
+                    .find(|(_, s)| s.addr == Some(from) && !s.url.turn);
+                if let Some((&id, _)) = server {
+                    self.server_message(id, &data, now, &mut packets);
+                } else if let Some(local) = self.udp_local {
+                    packets.push(Packet {
+                        proto: Protocol::Udp,
+                        source: from,
+                        destination: local,
+                        data,
+                    });
+                }
+            }
+            NetIn::Tcp(peer, data) => {
+                if let Some(local) = self.tcp_local {
+                    packets.push(Packet {
+                        proto: Protocol::Tcp,
+                        source: peer,
+                        destination: local,
+                        data,
+                    });
+                }
+            }
+            NetIn::TcpClosed(peer) => {
+                self.tcp.remove(&peer);
+            }
+            NetIn::Server(id, data) => self.server_message(id, &data, now, &mut packets),
+            NetIn::Resolved(id, r) => match r {
+                Ok(addr) => {
+                    if let Some(s) = self.servers.get_mut(&id) {
+                        s.addr = Some(addr);
+                    }
+                    self.timeout(now);
+                }
+                Err(e) => {
+                    if let Some(s) = self.servers.remove(&id) {
+                        tracing::warn!("{}:{}: {e}", s.url.host, s.url.port);
+                    }
+                }
+            },
+        }
+        packets
+    }
+
+    fn server_message(&mut self, id: usize, data: &[u8], now: Instant, out: &mut Vec<Packet>) {
+        let Some(s) = self.servers.get_mut(&id) else {
+            return;
+        };
+        match &mut s.role {
+            Role::Stun { tid, .. } => {
+                let Some(m) = crate::stun::Message::parse(data) else {
+                    return;
+                };
+                if m.tid != *tid {
+                    return;
+                }
+                let mapped = m.addr(crate::stun::XOR_MAPPED_ADDRESS);
+                self.servers.remove(&id);
+                if let (Some(mapped), Some(base)) = (mapped, self.udp_local)
+                    && let Ok(c) = Candidate::server_reflexive(mapped, base, "udp")
+                {
+                    self.stats.srflx_candidates += 1;
+                    self.candidates.push(c);
+                }
+            }
+            Role::Turn(client) => {
+                client.handle(data, now);
+                self.flush(id);
+                self.turn_events(id, out);
+            }
+        }
+    }
+
+    fn turn_events(&mut self, id: usize, out: &mut Vec<Packet>) {
+        let Some(Server {
+            role: Role::Turn(client),
+            ..
+        }) = self.servers.get_mut(&id)
+        else {
+            return;
+        };
+        let relay = client.relay();
+        let mut done = false;
+        while let Some(e) = client.event() {
+            match e {
+                TurnEvent::Allocated(addr) => {
+                    self.stats.relay_allocations += 1;
+                    // The relay's address towards peers is UDP whatever reaches the server.
+                    match Candidate::relayed(addr, SocketAddr::new(self.ip, 0), "udp") {
+                        Ok(c) => self.candidates.push(c),
+                        Err(e) => tracing::warn!("relayed candidate: {e}"),
+                    }
+                }
+                TurnEvent::Data(peer, data) => {
+                    if let Some(relay) = relay {
+                        out.push(Packet {
+                            proto: Protocol::Udp,
+                            source: peer,
+                            destination: relay,
+                            data,
+                        });
+                    }
+                }
+                TurnEvent::Failed(why) => {
+                    tracing::warn!("TURN allocation: {why}");
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.servers.remove(&id);
+        }
+    }
+
+    /// Moves a TURN server's waiting messages to its socket or connection.
+    fn flush(&mut self, id: usize) {
+        let Some(s) = self.servers.get_mut(&id) else {
+            return;
+        };
+        if let (Role::Turn(client), Some(w)) = (&mut s.role, &s.writer) {
+            while let Some(m) = client.poll() {
+                let _ = w.try_send(m);
+            }
+        }
+    }
+
+    /// When [`timeout`](Self::timeout) wants to run next.
+    pub(crate) fn next_timeout(&self) -> Option<Instant> {
+        let servers = self.servers.values().filter_map(|s| match &s.role {
+            Role::Stun { sent, tries, .. } => s
+                .addr
+                .map(|_| sent.map_or_else(Instant::now, |t| t + STUN_RTO * (1 << tries))),
+            Role::Turn(c) => c.next_timeout(),
+        });
+        let shaped = self
+            .shaper
+            .as_ref()
+            .and_then(|s| s.queue.front().map(|q| q.0));
+        servers.chain(shaped).min()
+    }
+
+    /// Retransmissions, refreshes, the simulated link's queue.
+    pub(crate) fn timeout(&mut self, now: Instant) {
+        let ids: Vec<usize> = self.servers.keys().copied().collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(s) = self.servers.get_mut(&id) else {
+                continue;
+            };
+            match &mut s.role {
+                Role::Stun { tid, sent, tries } => {
+                    let (Some(addr), Some(udp)) = (s.addr, &self.udp) else {
+                        continue;
+                    };
+                    if sent.is_some_and(|t| now < t + STUN_RTO * (1 << *tries)) {
+                        continue;
+                    }
+                    if *tries >= 3 {
+                        tracing::debug!("no STUN answer from {addr}");
+                        self.servers.remove(&id);
+                        continue;
+                    }
+                    let m = crate::stun::Builder::new(
+                        crate::stun::BINDING,
+                        crate::stun::Class::Request,
+                        *tid,
+                    )
+                    .finish(None);
+                    let _ = udp.try_send_to(&m, addr);
+                    if sent.is_some() {
+                        *tries += 1;
+                    }
+                    *sent = Some(now);
+                }
+                Role::Turn(client) => {
+                    client.timeout(now);
+                    self.flush(id);
+                    self.turn_events(id, &mut out);
+                }
+            }
+        }
+        while let Some(s) = &mut self.shaper {
+            if s.queue.front().is_none_or(|q| q.0 > now) {
+                break;
+            }
+            let (_, proto, source, destination, data) = s.queue.pop_front().expect("front");
+            self.route(proto, source, destination, &data, now);
+        }
+    }
+}
+
+/// STUN binding retransmissions: 500 ms, doubling, 3 tries.
+const STUN_RTO: Duration = Duration::from_millis(500);
+
+/// Reads the UDP socket until the driver is gone.
+async fn read_udp(socket: Arc<UdpSocket>, tx: mpsc::Sender<NetIn>) {
+    let mut buf = vec![0u8; 2048];
+    loop {
+        let r = tokio::select! {
+            r = socket.recv_from(&mut buf) => r,
+            () = tx.closed() => return,
+        };
+        match r {
+            Ok((n, from)) => {
+                if tx.send(NetIn::Udp(from, buf[..n].to_vec())).await.is_err() {
+                    return;
+                }
+            }
+            // ICMP errors (port unreachable) surface here on some platforms.
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+}
+
+async fn lookup(url: &Url) -> Result<SocketAddr, String> {
+    tokio::net::lookup_host((url.host.as_str(), url.port))
+        .await
+        .map_err(|e| e.to_string())?
+        .find(SocketAddr::is_ipv4)
+        .ok_or_else(|| "no IPv4 address".to_owned())
+}
+
+async fn resolve(id: usize, url: Url, tx: mpsc::Sender<NetIn>) {
+    let r = lookup(&url).await;
+    let _ = tx.send(NetIn::Resolved(id, r)).await;
+}
+
+/// A TURN server over UDP (a socket of its own: one allocation per 5-tuple, and new
+/// credentials need a new allocation), TCP or TLS (STUN messages and ChannelData padded to 4
+/// bytes back to back, RFC 8656 §12.5).
+async fn connect(
+    id: usize,
+    url: Url,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    frames: mpsc::Receiver<Vec<u8>>,
+    tx: mpsc::Sender<NetIn>,
+) {
+    if url.transport == Transport::Udp {
+        let end = match turn_udp(id, &url, frames, &tx).await {
+            Ok(never) => match never {},
+            Err(e) => e,
+        };
+        let _ = tx.send(NetIn::Resolved(id, Err(end))).await;
+        return;
+    }
+    let r = async {
+        let addr = lookup(&url).await?;
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| "connect timed out".to_owned())?
+            .map_err(|e| e.to_string())?;
+        let _ = stream.set_nodelay(true);
+        Ok::<_, String>((addr, stream))
+    }
+    .await;
+    let (addr, stream) = match r {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = tx.send(NetIn::Resolved(id, Err(e))).await;
+            return;
+        }
+    };
+    let end = if let Some(config) = tls {
+        {
+            let name = match rustls::pki_types::ServerName::try_from(url.host.clone()) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = tx.send(NetIn::Resolved(id, Err(e.to_string()))).await;
+                    return;
+                }
+            };
+            let connector = tokio_rustls::TlsConnector::from(config);
+            match tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, stream)).await {
+                Ok(Ok(s)) => {
+                    let _ = tx.send(NetIn::Resolved(id, Ok(addr))).await;
+                    turn_stream(id, s, frames, &tx).await
+                }
+                Ok(Err(e)) => format!("TLS: {e}"),
+                Err(_) => "TLS handshake timed out".to_owned(),
+            }
+        }
+    } else {
+        let _ = tx.send(NetIn::Resolved(id, Ok(addr))).await;
+        turn_stream(id, stream, frames, &tx).await
+    };
+    let _ = tx.send(NetIn::Resolved(id, Err(end))).await;
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn turn_udp(
+    id: usize,
+    url: &Url,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    tx: &mpsc::Sender<NetIn>,
+) -> Result<std::convert::Infallible, String> {
+    let addr = lookup(url).await?;
+    let socket = UdpSocket::bind(SocketAddr::new(IpAddr::from([0, 0, 0, 0]), 0))
+        .await
+        .map_err(|e| e.to_string())?;
+    socket.connect(addr).await.map_err(|e| e.to_string())?;
+    let _ = tx.send(NetIn::Resolved(id, Ok(addr))).await;
+    let mut buf = vec![0u8; 2048];
+    loop {
+        tokio::select! {
+            f = frames.recv() => {
+                let f = f.ok_or("closed")?;
+                let _ = socket.send(&f).await;
+            }
+            r = socket.recv(&mut buf) => {
+                // ICMP errors (port unreachable) surface here; the client retransmits.
+                if let Ok(n) = r && tx.send(NetIn::Server(id, buf[..n].to_vec())).await.is_err() {
+                    return Err("closed".into());
+                }
+            }
+        }
+    }
+}
+
+/// Moves messages both ways until either side ends; gives the reason.
+async fn turn_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    id: usize,
+    stream: S,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    tx: &mpsc::Sender<NetIn>,
+) -> String {
+    let (mut read, mut write) = tokio::io::split(stream);
+    let writer = async {
+        while let Some(f) = frames.recv().await {
+            if write.write_all(&f).await.is_err() {
+                return "write failed".to_owned();
+            }
+        }
+        "closed".to_owned()
+    };
+    let reader = async {
+        loop {
+            let mut head = [0u8; 4];
+            if read.read_exact(&mut head).await.is_err() {
+                return "connection closed".to_owned();
+            }
+            let len = usize::from(u16::from_be_bytes([head[2], head[3]]));
+            // STUN: 20-byte header; ChannelData: 4, padded to 4 over streams.
+            let rest = if head[0] & 0xC0 == 0 {
+                len + 16
+            } else {
+                len.div_ceil(4) * 4
+            };
+            let mut msg = head.to_vec();
+            msg.resize(4 + rest, 0);
+            if read.read_exact(&mut msg[4..]).await.is_err() {
+                return "connection closed".to_owned();
+            }
+            if tx.send(NetIn::Server(id, msg)).await.is_err() {
+                return "closed".to_owned();
+            }
+        }
+    };
+    tokio::select! {
+        r = writer => r,
+        r = reader => r,
+        () = tx.closed() => "closed".to_owned(),
+    }
+}
+
+/// An ICE-TCP connection to a host's passive candidate: RFC 4571 frames both ways.
+async fn ice_tcp(peer: SocketAddr, mut frames: mpsc::Receiver<Vec<u8>>, tx: mpsc::Sender<NetIn>) {
+    if let Ok(Ok(stream)) = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(peer)).await {
+        let _ = stream.set_nodelay(true);
+        let (mut read, mut write) = stream.into_split();
+        let writer = async {
+            while let Some(f) = frames.recv().await {
+                let Ok(len) = u16::try_from(f.len()) else {
+                    continue;
+                };
+                let mut out = Vec::with_capacity(f.len() + 2);
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(&f);
+                if write.write_all(&out).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let reader = async {
+            loop {
+                let Ok(len) = read.read_u16().await else {
+                    return;
+                };
+                let mut data = vec![0u8; usize::from(len)];
+                if read.read_exact(&mut data).await.is_err() {
+                    return;
+                }
+                if tx.send(NetIn::Tcp(peer, data)).await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            () = writer => {}
+            () = reader => {}
+            () = tx.closed() => {}
+        }
+    }
+    let _ = tx.send(NetIn::TcpClosed(peer)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ice_server_urls_parse() {
+        let u = parse_url("turns:turn.example.org?transport=tcp").unwrap();
+        assert_eq!(
+            (u.turn, u.host.as_str(), u.port, u.transport),
+            (true, "turn.example.org", 5349, Transport::Tls)
+        );
+        let u = parse_url("turn:[2001:db8::1]:3479?transport=tcp").unwrap();
+        assert_eq!(
+            (u.host.as_str(), u.port, u.transport),
+            ("2001:db8::1", 3479, Transport::Tcp)
+        );
+        let u = parse_url("stun:127.0.0.1").unwrap();
+        assert_eq!((u.turn, u.port, u.transport), (false, 3478, Transport::Udp));
+        assert!(parse_url("http://x").is_none());
+    }
+}

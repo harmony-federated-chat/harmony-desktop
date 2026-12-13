@@ -26,7 +26,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+.PHONY: test-turn media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -66,6 +66,12 @@ test-db-only:
 	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
 		$(IMAGE) cargo test $(T) -- --nocapture
+
+# Runs only the given tests next to a coturn container (TLS too) and a throwaway PostgreSQL: the
+# media engine's TURN, STUN and ICE-TCP tests, e.g.
+#   make test-turn T="-p harmony-media --test engine_net"
+test-turn:
+	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CARGO_TARGET_VOL="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" T="$(T)" scripts/test-turn.sh
 
 # The desktop client against the compose stack, two users chatting through the real backend.
 desktop-smoke:

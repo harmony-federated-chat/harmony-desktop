@@ -78,6 +78,13 @@ impl AudioEncoder for OpusEncoder {
     fn encode(&mut self, pcm: &[i16]) -> Result<Vec<u8>, MediaError> {
         self.0.encode_vec(pcm, 1500).map_err(failed)
     }
+
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MediaError> {
+        let bits = i32::try_from(bitrate).map_err(failed)?;
+        self.0
+            .set_bitrate(opus::Bitrate::Bits(bits))
+            .map_err(failed)
+    }
 }
 
 struct OpusDecoder(opus::Decoder);
@@ -102,6 +109,14 @@ struct Vp8Encoder {
 }
 
 impl VideoEncoder for Vp8Encoder {
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MediaError> {
+        let params = shiguredo_libvpx::ReconfigureParams {
+            target_bitrate: Some(bitrate as usize),
+            ..Default::default()
+        };
+        self.enc.reconfigure(&params).map_err(failed)
+    }
+
     fn encode(
         &mut self,
         frame: &VideoFrame,

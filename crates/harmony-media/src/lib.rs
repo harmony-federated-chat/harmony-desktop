@@ -33,7 +33,10 @@ pub mod frame;
 pub mod glue;
 #[cfg(target_os = "linux")]
 pub mod linux;
+mod net;
 mod playout;
+mod stun;
+mod turn;
 
 pub use apm::AudioProcessing;
 pub use backend::{
@@ -43,3 +46,4 @@ pub use backend::{
 pub use codec::Codecs;
 pub use engine::{EngineConfig, EngineEvent, EngineStats, MediaEngine, TrackLookup};
 pub use frame::{AudioFrame, VideoFrame};
+pub use net::{IceOptions, Impairment};

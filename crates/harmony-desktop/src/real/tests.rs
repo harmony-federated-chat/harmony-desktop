@@ -117,15 +117,21 @@ impl World {
             .unwrap();
         harmony_server::db::migrate(&pool).await.unwrap();
         let attachments = tempfile::tempdir().unwrap();
-        let vars = [
-            ("HARMONY_DATABASE_URL", db.as_str()),
-            ("HARMONY_DOMAIN", DOMAIN),
-            ("HARMONY_WEB_DIR", "/nonexistent/harmony-web"),
+        let mut vars = vec![
+            ("HARMONY_DATABASE_URL", db.clone()),
+            ("HARMONY_DOMAIN", DOMAIN.to_owned()),
+            ("HARMONY_WEB_DIR", "/nonexistent/harmony-web".to_owned()),
         ];
+        // The coturn of `make test-turn`: joins hand out its TURN/TCP and TURN/TLS URLs.
+        if let (true, Some((host, secret))) = (voice, test_turn()) {
+            let urls = format!("turn:{host}:3478?transport=tcp,turns:{host}:5349?transport=tcp");
+            vars.push(("HARMONY_VOICE_TURN_URLS", urls));
+            vars.push(("HARMONY_VOICE_TURN_SECRET", secret));
+        }
         let config = Config::from_sources(None, |name| {
             vars.iter()
                 .find(|(k, _)| *k == name)
-                .map(|(_, v)| (*v).to_owned())
+                .map(|(_, v)| v.clone())
         })
         .unwrap();
         let tokens = Arc::new(StaticTokens::default());
@@ -2851,6 +2857,14 @@ impl VoiceSide {
     }
 }
 
+/// The coturn of `make test-turn` (address, shared secret), if the tests run next to one.
+fn test_turn() -> Option<(String, String)> {
+    Some((
+        std::env::var("HARMONY_TEST_TURN_HOST").ok()?,
+        std::env::var("HARMONY_TEST_TURN_SECRET").ok()?,
+    ))
+}
+
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(30);
     while !done() {
@@ -2861,10 +2875,75 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_desktop_engines_exchange_audio_and_video_through_the_sfu() {
-    use harmony_client::chat::{LayerChoice, NewChannel, PeerMedia};
-    let Some(mut world) = World::with_voice().await else {
+    let Some(world) = World::with_voice().await else {
         return;
     };
+    let ice = harmony_media::IceOptions::default();
+    let (a, _) = sfu_call(world, ice.clone(), ice).await;
+    let st = a.engine().stats();
+    assert!(st.sent_udp > 0, "{st:?}");
+}
+
+/// UDP blocked (the engines open no UDP socket): ICE-TCP to the SFU's TCP candidate carries
+/// the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_desktop_engines_talk_over_ice_tcp_with_udp_blocked() {
+    let Some(world) = World::with_voice().await else {
+        return;
+    };
+    let ice = harmony_media::IceOptions {
+        udp: false,
+        ..harmony_media::IceOptions::default()
+    };
+    let (a, b) = sfu_call(world, ice.clone(), ice).await;
+    // Under `make test-turn` the join also hands out TURN servers: ICE may check (not use)
+    // relayed pairs too.
+    for s in [a.engine().stats(), b.engine().stats()] {
+        assert!(s.sent_tcp > 10 * s.sent_relayed.max(1), "{s:?}");
+        assert_eq!(s.sent_udp, 0, "{s:?}");
+    }
+}
+
+/// UDP blocked and no host candidates: both reach the SFU only through the TURN relay (over
+/// TCP and TLS, the URLs of the join response), with the TURN credentials the host issues.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_desktop_engines_talk_through_the_turn_relay_only() {
+    let Some(ca) = std::env::var("HARMONY_TEST_TURN_CA").ok() else {
+        eprintln!("skipped: no TURN server (make test-turn)");
+        return;
+    };
+    let Some(world) = World::with_voice().await else {
+        return;
+    };
+    let pem = std::fs::read_to_string(ca).unwrap();
+    let ca = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        pem.lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let ice = harmony_media::IceOptions {
+        udp: false,
+        relay_only: true,
+        tls_roots: vec![ca],
+        ..harmony_media::IceOptions::default()
+    };
+    let (a, b) = sfu_call(world, ice.clone(), ice).await;
+    for s in [a.engine().stats(), b.engine().stats()] {
+        assert!(s.relay_allocations >= 1 && s.sent_relayed > 0, "{s:?}");
+        assert_eq!((s.sent_udp, s.sent_tcp), (0, 0), "{s:?}");
+    }
+}
+
+/// Alice and bob join a voice room with these ICE options: each hears the other, bob's camera
+/// arrives at alice in two layers; they leave. Gives both sides (their engines keep the stats).
+async fn sfu_call(
+    mut world: World,
+    alice_ice: harmony_media::IceOptions,
+    bob_ice: harmony_media::IceOptions,
+) -> (VoiceSide, VoiceSide) {
+    use harmony_client::chat::{LayerChoice, NewChannel, PeerMedia};
     let (mut alice, _) = world.desktop("alice").await;
     let (mut bob, _) = world.desktop("bob").await;
     alice.sign_in().await;
@@ -2902,8 +2981,10 @@ async fn two_desktop_engines_exchange_audio_and_video_through_the_sfu() {
     }
     assert!(bc.voice_available(&room).await, "bob sees the voice room");
 
-    let (a, a_config) = VoiceSide::new(440.0);
-    let (b, b_config) = VoiceSide::new(660.0);
+    let (a, mut a_config) = VoiceSide::new(440.0);
+    let (b, mut b_config) = VoiceSide::new(660.0);
+    a_config.ice = alice_ice;
+    b_config.ice = bob_ice;
     let a_join = a.join(&ac, &room, a_config).await;
     let b_join = b.join(&bc, &room, b_config).await;
     let (a_conn, b_conn) = (a_join.state.connection_id, b_join.state.connection_id);
@@ -2953,4 +3034,5 @@ async fn two_desktop_engines_exchange_audio_and_video_through_the_sfu() {
     ac.voice_leave(&room).await.unwrap();
     bc.voice_leave(&room).await.unwrap();
     assert_eq!(a.engine().state(), harmony_client::chat::MediaState::Closed);
+    (a, b)
 }

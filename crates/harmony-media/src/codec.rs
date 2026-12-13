@@ -16,6 +16,13 @@ pub trait AudioEncoder: Send {
     ///
     /// The codec failed.
     fn encode(&mut self, pcm: &[i16]) -> Result<Vec<u8>, MediaError>;
+
+    /// Changes the bit rate (bit/s) for the next frames (bandwidth adaptation).
+    ///
+    /// # Errors
+    ///
+    /// The codec refused the rate.
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MediaError>;
 }
 
 /// Decodes Opus packets to 48 kHz mono.
@@ -51,6 +58,13 @@ pub trait VideoEncoder: Send {
         frame: &VideoFrame,
         keyframe: bool,
     ) -> Result<Vec<EncodedFrame>, MediaError>;
+
+    /// Changes the target bit rate (bit/s) for the next frames (bandwidth adaptation).
+    ///
+    /// # Errors
+    ///
+    /// The codec refused the rate.
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MediaError>;
 }
 
 /// Decodes VP8 frames.
