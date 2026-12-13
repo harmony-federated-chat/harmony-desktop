@@ -28,8 +28,12 @@ struct Side {
 }
 
 fn side(conn: &str, freq: f64) -> Side {
+    side_with(conn, freq, FakeVideo::new(640, 360, 30))
+}
+
+fn side_with(conn: &str, freq: f64, video: FakeVideo) -> Side {
     let audio = Arc::new(FakeAudio::tone(freq));
-    let video = Arc::new(FakeVideo::new(640, 360, 30));
+    let video = Arc::new(video);
     let mut config = EngineConfig::new(
         audio.clone(),
         video.clone(),
@@ -241,4 +245,91 @@ async fn a_screen_share_renegotiates_and_arrives_as_decoded_pictures() {
     a.engine.stop_screen();
     a.engine.close();
     b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_audio_is_a_track_of_its_own_next_to_the_voice() {
+    // A speaks a 440 Hz tone and shares a screen whose system audio is 1000 Hz.
+    let mut a = side_with("ca", 440.0, FakeVideo::new(640, 360, 30).with_audio(1000.0));
+    let b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+
+    a.engine
+        .start_screen(ScreenOptions {
+            audio: true,
+            ..ScreenOptions::default()
+        })
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    let tracks: Vec<String> = b
+        .remote
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.track.clone())
+        .collect();
+    assert_eq!(tracks, ["audio", "screen", "screen_audio"]);
+    // Two audio streams of one sender are mixed, not one over the other: both tones are in
+    // what B plays (a spectrum check through two single-frequency probes).
+    eventually("B hears both tones", 15, || {
+        let tail = b.audio.played_tail(9600);
+        tone_power(&tail, 440.0) > 1e6 && tone_power(&tail, 1000.0) > 1e6
+    })
+    .await;
+
+    assert!(a.engine.stats().screen_audio_sent > 0);
+
+    // Stopping the share stops the system audio too: the track goes inactive with the offer.
+    a.engine.stop_screen();
+    let sent = a.engine.stats().screen_audio_sent;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.engine.stats().screen_audio_sent, sent);
+    a.engine.close();
+    b.engine.close();
+}
+
+#[allow(clippy::cast_precision_loss)]
+/// Goertzel power of `freq` Hz in 48 kHz `samples`.
+fn tone_power(samples: &[i16], freq: f64) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * freq / 48_000.0;
+    let c = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &x in samples {
+        let s0 = f64::from(x) + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    (s1 * s1 + s2 * s2 - c * s1 * s2) / samples.len() as f64
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_without_system_audio_refuses_the_share_that_asks_for_it() {
+    let a = side("ca", 0.0);
+    let err = a
+        .engine
+        .start_screen(ScreenOptions {
+            audio: true,
+            ..ScreenOptions::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, harmony_media::MediaError::Unsupported(_)),
+        "{err}"
+    );
+    // Nothing was started: the plain share still can.
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    a.engine.close();
 }

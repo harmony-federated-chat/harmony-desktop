@@ -153,6 +153,8 @@ pub enum EngineEvent {
 pub struct EngineStats {
     /// Audio frames sent (encrypted).
     pub audio_sent: u64,
+    /// Frames of the screen share's system audio sent.
+    pub screen_audio_sent: u64,
     /// Video frames sent, all layers.
     pub video_sent: u64,
     /// Frames not sent because there were no SFrame keys yet (C-8).
@@ -195,6 +197,9 @@ const INITIAL_ESTIMATE: u64 = 1_000_000;
 /// The lowest rates worth sending: the camera's smallest layer, a screen share.
 const MIN_CAMERA: u32 = 50_000;
 const MIN_SCREEN: u32 = 150_000;
+/// System audio of a screen share: mono Opus at this rate, lowered on a poor link.
+const SCREEN_AUDIO_RATE: u32 = 64_000;
+const MIN_SCREEN_AUDIO: u32 = 24_000;
 
 /// What the bandwidth estimate allows now (harmony-voice §4.5): a rate per camera layer
 /// (`None`: the layer is not sent), the screen's rate, Opus's.
@@ -205,9 +210,13 @@ struct Rates {
     camera_on: bool,
     /// The screen share's nominal rate while it runs.
     screen_nominal: Option<u32>,
+    /// The screen share carries system audio.
+    screen_audio_on: bool,
     camera: [Option<u32>; 3],
     screen: u32,
     audio: u32,
+    /// The system audio of the screen share (0: none).
+    screen_audio: u32,
 }
 
 impl Rates {
@@ -229,6 +238,12 @@ impl Rates {
         }
         .min(audio_max);
         budget = budget.saturating_sub(self.audio + 8_000);
+        self.screen_audio = if self.screen_audio_on {
+            budget.clamp(MIN_SCREEN_AUDIO, SCREEN_AUDIO_RATE)
+        } else {
+            0
+        };
+        budget = budget.saturating_sub(self.screen_audio);
         self.screen = self
             .screen_nominal
             .map_or(0, |n| budget.clamp(MIN_SCREEN, n));
@@ -262,14 +277,19 @@ impl Rates {
             0
         };
         let camera: u32 = self.camera.iter().flatten().sum();
-        u64::from(self.audio + self.screen + camera + next)
+        u64::from(self.audio + self.screen_audio + self.screen + camera + next)
     }
 
     /// What all of it would take at the nominal rates: what str0m should probe for.
     fn desired(&self, audio_max: u32) -> u64 {
         let camera: u32 = CAMERA_LAYERS.iter().map(|l| l.2).sum();
         let video = self.screen_nominal.unwrap_or(0) + if self.camera_on { camera } else { 0 };
-        u64::from(audio_max + video) * 115 / 100
+        let screen_audio = if self.screen_audio_on {
+            SCREEN_AUDIO_RATE
+        } else {
+            0
+        };
+        u64::from(audio_max + screen_audio + video) * 115 / 100
     }
 }
 
@@ -367,6 +387,8 @@ struct Inner {
     apm: Mutex<Apm>,
     mic: Mutex<Option<Stream>>,
     speakers: Mutex<Option<Stream>>,
+    /// The system audio capture of a screen share.
+    screen_audio: Mutex<Option<Stream>>,
     video: Mutex<HashMap<&'static str, VideoPipe>>,
     /// Bit rates from the bandwidth estimate.
     rates: Mutex<Rates>,
@@ -451,12 +473,15 @@ impl MediaEngine {
             playout: Playout::default(),
             mic: Mutex::new(None),
             speakers: Mutex::new(None),
+            screen_audio: Mutex::new(None),
             video: Mutex::default(),
             ice_servers: Mutex::default(),
             rates: Mutex::new(Rates {
                 estimate: 0,
                 camera_on: false,
                 screen_nominal: None,
+                screen_audio_on: false,
+                screen_audio: 0,
                 camera: [None; 3],
                 screen: 0,
                 audio: 0,
@@ -505,12 +530,23 @@ impl MediaEngine {
     pub async fn start_screen(&self, options: ScreenOptions) -> Result<(), MediaError> {
         let screen = self.inner.config.screen.clone();
         let fps = options.fps;
+        // The system audio first: when the backend cannot capture it, nothing was started.
+        let audio = if options.audio {
+            Some(Inner::open_screen_audio(&self.inner, &*screen)?)
+        } else {
+            None
+        };
         let pipe = self
             .start_video_pipe("screen", fps, options.max_height, move |sink| {
                 screen.open(options, sink)
             })
             .await?;
-        self.inner.rates.lock().unwrap().screen_nominal = Some(screen_rate(fps));
+        {
+            let mut rates = self.inner.rates.lock().unwrap();
+            rates.screen_nominal = Some(screen_rate(fps));
+            rates.screen_audio_on = audio.is_some();
+        }
+        *self.inner.screen_audio.lock().unwrap() = audio;
         self.install("screen", pipe);
         Ok(())
     }
@@ -592,6 +628,13 @@ impl MediaEngine {
         if !sig.want.contains(&track) {
             sig.want.push(track);
         }
+        // A screen share with system audio offers its second track with it.
+        let audio = track == "screen" && self.inner.screen_audio.lock().unwrap().is_some();
+        if audio && !sig.want.contains(&"screen_audio") {
+            sig.want.push("screen_audio");
+        } else if track == "screen" && !audio {
+            sig.want.retain(|t| *t != "screen_audio");
+        }
         drop(sig);
         self.inner.reallocate(None);
         self.inner.emit(EngineEvent::NegotiationNeeded);
@@ -600,15 +643,28 @@ impl MediaEngine {
     fn stop_video(&self, track: &'static str) {
         let pipe = self.inner.video.lock().unwrap().remove(track);
         drop(pipe);
+        let audio = if track == "screen" {
+            self.inner.screen_audio.lock().unwrap().take()
+        } else {
+            None
+        };
+        drop(audio);
         {
             let mut rates = self.inner.rates.lock().unwrap();
-            match track {
-                "camera" => rates.camera_on = false,
-                _ => rates.screen_nominal = None,
+            if track == "camera" {
+                rates.camera_on = false;
+            } else {
+                rates.screen_nominal = None;
+                rates.screen_audio_on = false;
             }
         }
         self.inner.reallocate(None);
-        self.inner.sig.lock().unwrap().want.retain(|t| *t != track);
+        self.inner
+            .sig
+            .lock()
+            .unwrap()
+            .want
+            .retain(|t| *t != track && !(track == "screen" && *t == "screen_audio"));
         self.inner.emit(EngineEvent::NegotiationNeeded);
     }
 }
@@ -774,6 +830,44 @@ impl Inner {
         )
     }
 
+    /// Captures the system audio of a screen share and sends it as the `screen_audio` track
+    /// (mono Opus at up to [`SCREEN_AUDIO_RATE`]; it is not muted with the microphone).
+    fn open_screen_audio(
+        this: &Arc<Self>,
+        backend: &dyn ScreenBackend,
+    ) -> Result<Stream, MediaError> {
+        let weak = Arc::downgrade(this);
+        let enc: Box<dyn AudioEncoder> = this.config.codecs.opus_encoder(SCREEN_AUDIO_RATE)?;
+        let state = Mutex::new((enc, Vec::<i16>::new(), 0u64, SCREEN_AUDIO_RATE));
+        backend.open_audio(Arc::new(move |frame| {
+            let Some(inner) = weak.upgrade() else { return };
+            if inner.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut guard = state.lock().unwrap();
+            let (enc, acc, samples, rate) = &mut *guard;
+            let want = inner.rates.lock().unwrap().screen_audio;
+            if want >= MIN_SCREEN_AUDIO && want != *rate && enc.set_bitrate(want).is_ok() {
+                *rate = want;
+            }
+            acc.extend_from_slice(&frame.samples);
+            if acc.len() < FRAME_SAMPLES * 2 {
+                return;
+            }
+            let pcm = std::mem::take(acc);
+            let time = MediaTime::new(*samples, Frequency::FORTY_EIGHT_KHZ);
+            *samples += pcm.len() as u64;
+            let Some(mid) = inner.send_mid("screen_audio") else {
+                return;
+            };
+            let Ok(packet) = enc.encode(&pcm) else { return };
+            drop(guard);
+            if inner.send_frame(mid, None, Codec::Opus, time, &packet, None) {
+                inner.stats.lock().unwrap().screen_audio_sent += 1;
+            }
+        }))
+    }
+
     fn open_speakers(this: &Arc<Self>) -> Result<Stream, MediaError> {
         let weak = Arc::downgrade(this);
         let device = this.config.output_device.clone();
@@ -883,7 +977,7 @@ impl Inner {
             l
         });
         drop(r);
-        self.playout.push(&track.source, &pcm);
+        self.playout.push(&track.source, &track.track, &pcm);
         self.stats.lock().unwrap().audio_decoded += 1;
         if let Some(level) = report {
             self.emit(EngineEvent::Level {
@@ -1210,7 +1304,7 @@ impl PeerMedia for MediaEngine {
                 continue;
             }
             let (kind, simulcast) = match track {
-                "audio" => (MediaKind::Audio, None),
+                "audio" | "screen_audio" => (MediaKind::Audio, None),
                 "camera" => {
                     let mut s = Simulcast::new();
                     for (rid, _, _) in CAMERA_LAYERS {
@@ -1374,6 +1468,7 @@ impl PeerMedia for MediaEngine {
         // Take the streams out before dropping them: their threads may want these locks.
         let mic = inner.mic.lock().unwrap().take();
         let speakers = inner.speakers.lock().unwrap().take();
+        let screen_audio = inner.screen_audio.lock().unwrap().take();
         let video: Vec<VideoPipe> = inner
             .video
             .lock()
@@ -1381,7 +1476,7 @@ impl PeerMedia for MediaEngine {
             .drain()
             .map(|(_, p)| p)
             .collect();
-        drop((mic, speakers, video));
+        drop((mic, speakers, screen_audio, video));
         inner.receiving.lock().unwrap().video.clear();
         inner.rtc.lock().unwrap().disconnect();
         inner.set_state(MediaState::Closed);

@@ -17,8 +17,8 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 
 use crate::backend::{
-    BoxFuture, CameraBackend, MediaError, ScreenBackend, ScreenOptions, ScreenSource, Stream,
-    VideoSink,
+    AudioSink, BoxFuture, CameraBackend, MediaError, ScreenBackend, ScreenOptions, ScreenSource,
+    Stream, VideoSink,
 };
 use crate::frame::VideoFrame;
 
@@ -94,6 +94,10 @@ impl ScreenBackend for PortalScreen {
             // The portal session ends with the share.
             Ok(Stream::new((stream, SessionGuard(Some(session)))))
         })
+    }
+
+    fn open_audio(&self, sink: AudioSink) -> Result<Stream, MediaError> {
+        super::system_audio::open(sink)
     }
 }
 

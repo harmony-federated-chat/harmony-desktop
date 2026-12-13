@@ -123,6 +123,8 @@ pub struct ScreenOptions {
     pub fps: u32,
     /// Frames are scaled down to at most this height (1080).
     pub max_height: u32,
+    /// Also share what the computer plays (the `screen_audio` track, harmony-voice §4.3).
+    pub audio: bool,
 }
 
 impl Default for ScreenOptions {
@@ -132,6 +134,7 @@ impl Default for ScreenOptions {
             cursor: true,
             fps: 30,
             max_height: 1080,
+            audio: false,
         }
     }
 }
@@ -145,4 +148,16 @@ pub trait ScreenBackend: Send + Sync {
         options: ScreenOptions,
         sink: VideoSink,
     ) -> BoxFuture<'static, Result<Stream, MediaError>>;
+
+    /// Starts capturing what the system plays (the default output's monitor), converted to
+    /// 10 ms frames of 48 kHz mono, into `sink`. Called with the screen share when
+    /// [`ScreenOptions::audio`] is set.
+    ///
+    /// # Errors
+    ///
+    /// No such source, or this backend cannot capture system audio (the default).
+    fn open_audio(&self, sink: AudioSink) -> Result<Stream, MediaError> {
+        let _ = sink;
+        Err(MediaError::Unsupported("system audio capture".into()))
+    }
 }

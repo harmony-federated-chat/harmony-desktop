@@ -8,3 +8,4 @@
 pub mod apm;
 pub mod codecs;
 pub mod portal;
+pub mod system_audio;

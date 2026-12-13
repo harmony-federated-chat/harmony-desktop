@@ -27,10 +27,11 @@ pub(crate) struct Playout {
 }
 
 impl Playout {
-    /// Decoded audio of `source`.
-    pub(crate) fn push(&self, source: &str, samples: &[i16]) {
+    /// Decoded audio of `track` (`audio` or `screen_audio`) of `source`: each has a buffer of
+    /// its own, since two streams of one sender run on separate clocks.
+    pub(crate) fn push(&self, source: &str, track: &str, samples: &[i16]) {
         let mut queues = self.queues.lock().unwrap();
-        let q = queues.entry(source.to_owned()).or_default();
+        let q = queues.entry(format!("{source}/{track}")).or_default();
         q.buf.extend(samples.iter().copied());
         if q.buf.len() > MAX {
             let cut = q.buf.len() - TRIM_TO;
@@ -70,4 +71,23 @@ pub(crate) fn level(samples: &[i16]) -> f32 {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     let rms = ((sum / samples.len() as f64).sqrt() / 32768.0) as f32;
     rms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sender_s_two_audio_tracks_have_buffers_of_their_own() {
+        let p = Playout::default();
+        // Voice (value 100) and screen audio (value 7) of one sender, 60 ms each.
+        p.push("conn", "audio", &[100; FRAME_SAMPLES * 6]);
+        p.push("conn", "screen_audio", &[7; FRAME_SAMPLES * 6]);
+        let mut out = vec![0i16; FRAME_SAMPLES];
+        p.pull(&mut out);
+        // Mixed, not queued behind each other.
+        assert!(out.iter().all(|&s| s == 107), "{:?}", &out[..4]);
+        p.pull(&mut out);
+        assert!(out.iter().all(|&s| s == 107));
+    }
 }

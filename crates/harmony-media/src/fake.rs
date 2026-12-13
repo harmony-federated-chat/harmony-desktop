@@ -133,6 +133,8 @@ pub struct FakeVideo {
     /// Noise instead of the test pattern: nothing to compress, so every layer needs its full
     /// bit rate (bandwidth tests).
     pub noise: bool,
+    /// A tone (Hz) to offer as the system audio of a screen share.
+    pub audio_tone: Option<f64>,
 }
 
 impl FakeVideo {
@@ -144,7 +146,15 @@ impl FakeVideo {
             height,
             fps,
             noise: false,
+            audio_tone: None,
         }
+    }
+
+    /// The same source with a tone of `freq` Hz as its system audio.
+    #[must_use]
+    pub fn with_audio(mut self, freq: f64) -> Self {
+        self.audio_tone = Some(freq);
+        self
     }
 
     /// A `width` x `height` source of noise at `fps`.
@@ -196,5 +206,15 @@ impl ScreenBackend for FakeVideo {
     ) -> BoxFuture<'static, Result<Stream, MediaError>> {
         let stream = self.start(sink);
         Box::pin(async move { Ok(stream) })
+    }
+
+    fn open_audio(&self, sink: AudioSink) -> Result<Stream, MediaError> {
+        let freq = self
+            .audio_tone
+            .ok_or_else(|| MediaError::Unsupported("system audio capture".into()))?;
+        let mut phase = 0.0;
+        Ok(Stream::new(ticker(Duration::from_millis(10), move |_| {
+            sink(AudioFrame::tone(freq, &mut phase));
+        })))
     }
 }
