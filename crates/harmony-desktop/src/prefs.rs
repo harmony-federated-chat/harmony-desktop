@@ -152,6 +152,29 @@ pub fn save_lanes(m: &crate::lanes::Memory) {
     }
 }
 
+const VOICE_FILE: &str = "voice_devices.json";
+
+/// The devices chosen for calls, or the defaults.
+pub fn load_voice_devices() -> crate::voice::ChosenDevices {
+    DIR.get()
+        .and_then(|d| std::fs::read_to_string(d.join(VOICE_FILE)).ok())
+        .map(|s| crate::voice::ChosenDevices::parse(&s))
+        .unwrap_or_default()
+}
+
+/// Saves the device choices; failures are logged, never shown.
+pub fn save_voice_devices(c: &crate::voice::ChosenDevices) {
+    let Some(d) = DIR.get() else { return };
+    let result = std::fs::create_dir_all(d).and_then(|()| {
+        let tmp = d.join(format!("{VOICE_FILE}.tmp"));
+        std::fs::write(&tmp, c.to_json())?;
+        std::fs::rename(tmp, d.join(VOICE_FILE))
+    });
+    if let Err(e) = result {
+        eprintln!("harmony-desktop: could not save the voice devices: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,28 +213,5 @@ mod tests {
         .unwrap();
         let raw = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(raw.contains(r#""theme": "light""#), "{raw}");
-    }
-}
-
-const VOICE_FILE: &str = "voice_devices.json";
-
-/// The devices chosen for calls, or the defaults.
-pub fn load_voice_devices() -> crate::voice::ChosenDevices {
-    DIR.get()
-        .and_then(|d| std::fs::read_to_string(d.join(VOICE_FILE)).ok())
-        .map(|s| crate::voice::ChosenDevices::parse(&s))
-        .unwrap_or_default()
-}
-
-/// Saves the device choices; failures are logged, never shown.
-pub fn save_voice_devices(c: &crate::voice::ChosenDevices) {
-    let Some(d) = DIR.get() else { return };
-    let result = std::fs::create_dir_all(d).and_then(|()| {
-        let tmp = d.join(format!("{VOICE_FILE}.tmp"));
-        std::fs::write(&tmp, c.to_json())?;
-        std::fs::rename(tmp, d.join(VOICE_FILE))
-    });
-    if let Err(e) = result {
-        eprintln!("harmony-desktop: could not save the voice devices: {e}");
     }
 }

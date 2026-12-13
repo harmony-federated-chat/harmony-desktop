@@ -17,7 +17,13 @@
     clippy::cast_possible_wrap,
     clippy::elidable_lifetime_names,
     clippy::assert_is_empty,
-    clippy::single_match
+    clippy::single_match,
+    clippy::struct_excessive_bools,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::doc_markdown
 )]
 
 mod account;

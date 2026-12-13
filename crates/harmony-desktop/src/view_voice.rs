@@ -5,7 +5,9 @@
 //! panel in the sidebar, the video grid (the call view) and the device popover. The state is in
 //! [`crate::voice`], the messages in `app/voice.rs`.
 
-use iced::widget::{Column, Row, button, column, container, mouse_area, row, rule, scrollable, slider, space, text};
+use iced::widget::{
+    Column, Row, button, column, container, mouse_area, row, rule, scrollable, slider, space, text,
+};
 use iced::{Alignment, Color, ContentFit, Length};
 
 use crate::app::{App, Msg};
@@ -28,8 +30,13 @@ pub(super) fn channels<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<
     }
     let mut col = Column::new().spacing(1);
     col = col.push(
-        container(text("VOICE CHANNELS").size(11).font(BOLD).color(theme::t().text_faint))
-            .padding([8, 6]),
+        container(
+            text("VOICE CHANNELS")
+                .size(11)
+                .font(BOLD)
+                .color(theme::t().text_faint),
+        )
+        .padding([8, 6]),
     );
     for ch in &detail.voice {
         col = col.push(room(app, detail, ch));
@@ -40,13 +47,19 @@ pub(super) fn channels<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<
 fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a> {
     let ui = &app.voice;
     let inside = ui.snap.channel.as_ref() == Some(&ch.id);
-    let msg = if inside { v(VoiceMsg::OpenView) } else { v(VoiceMsg::Join(ch.id.clone())) };
+    let msg = if inside {
+        v(VoiceMsg::OpenView)
+    } else {
+        v(VoiceMsg::Join(ch.id.clone()))
+    };
     let mut col = Column::new().spacing(1);
     col = col.push(
         button(
             row![
                 text("\u{266a}").size(14).color(theme::t().text_faint),
-                text(ch.name.as_str()).size(14).font(if inside { BOLD } else { SEMI }),
+                text(ch.name.as_str())
+                    .size(14)
+                    .font(if inside { BOLD } else { SEMI }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -56,7 +69,13 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
         .on_press(msg)
         .style(theme::flat(inside && ui.view, 6.0)),
     );
-    for m in ui.snap.rooms.get(&ch.id).map(Vec::as_slice).unwrap_or_default() {
+    for m in ui
+        .snap
+        .rooms
+        .get(&ch.id)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
         col = col.push(member_row(app, detail, &ch.id, m));
         if ui.menu.as_ref() == Some(&(ch.id.clone(), m.user.clone())) {
             col = col.push(member_menu(detail, &ch.id, m, &subject(detail, &ch.id, m)));
@@ -74,17 +93,32 @@ pub(crate) fn subject(detail: &CommunityDetail, room: &ChannelId, m: &RoomMember
         move_members: detail.perms.move_members,
         server_muted: m.server_muted,
         server_deaf: m.server_deaf,
-        others: detail.voice.iter().map(|c| (c.id.0.clone(), c.name.clone())).collect(),
+        others: detail
+            .voice
+            .iter()
+            .map(|c| (c.id.0.clone(), c.name.clone()))
+            .collect(),
     }
 }
 
-fn member_row<'a>(_app: &'a App, detail: &'a CommunityDetail, room: &ChannelId, m: &'a RoomMember) -> El<'a> {
+fn member_row<'a>(
+    _app: &'a App,
+    detail: &'a CommunityDetail,
+    room: &ChannelId,
+    m: &'a RoomMember,
+) -> El<'a> {
     let t = theme::t();
     // The speaking ring: a lit dot in front of the name.
-    let dot = text("\u{25cf}").size(10).color(if m.speaking { t.success } else { t.text_faint });
+    let dot = text("\u{25cf}")
+        .size(10)
+        .color(if m.speaking { t.success } else { t.text_faint });
     let mut r = Row::new()
         .push(dot)
-        .push(text(m.name.as_str()).size(13).color(if m.speaking { t.text } else { t.text_muted }))
+        .push(
+            text(m.name.as_str())
+                .size(13)
+                .color(if m.speaking { t.text } else { t.text_muted }),
+        )
         .spacing(8)
         .align_y(Alignment::Center);
     let flags: Vec<&str> = [
@@ -99,7 +133,11 @@ fn member_row<'a>(_app: &'a App, detail: &'a CommunityDetail, room: &ChannelId, 
     .flatten()
     .collect();
     if !flags.is_empty() {
-        r = r.push(text(flags.join(", ")).size(11).color(if m.unverified { t.danger } else { t.text_faint }));
+        r = r.push(text(flags.join(", ")).size(11).color(if m.unverified {
+            t.danger
+        } else {
+            t.text_faint
+        }));
     }
     let who = (room.clone(), m.user.clone());
     let can = !voice_items(&subject(detail, room, m)).is_empty();
@@ -111,7 +149,12 @@ fn member_row<'a>(_app: &'a App, detail: &'a CommunityDetail, room: &ChannelId, 
     }
 }
 
-fn member_menu<'a>(detail: &'a CommunityDetail, room: &ChannelId, m: &RoomMember, s: &VoiceSubject) -> El<'a> {
+fn member_menu<'a>(
+    detail: &'a CommunityDetail,
+    room: &ChannelId,
+    m: &RoomMember,
+    s: &VoiceSubject,
+) -> El<'a> {
     let _ = detail;
     let items: Vec<El<'a>> = voice_items(s)
         .into_iter()
@@ -125,14 +168,24 @@ fn member_menu<'a>(detail: &'a CommunityDetail, room: &ChannelId, m: &RoomMember
                 .into()
         })
         .collect();
-    container(container(Column::with_children(items).spacing(2)).padding(6).style(theme::card))
-        .padding([2, 8])
-        .into()
+    container(
+        container(Column::with_children(items).spacing(2))
+            .padding(6)
+            .style(theme::card),
+    )
+    .padding([2, 8])
+    .into()
 }
 
 fn control<'a>(label: &str, on: bool, msg: VoiceMsg, accent: Color) -> El<'a> {
-    let b = button(text(label.to_owned()).size(12)).padding([4, 8]).on_press(v(msg));
-    if on { b.style(theme::primary(accent)).into() } else { b.style(theme::secondary).into() }
+    let b = button(text(label.to_owned()).size(12))
+        .padding([4, 8])
+        .on_press(v(msg));
+    if on {
+        b.style(theme::primary(accent)).into()
+    } else {
+        b.style(theme::secondary).into()
+    }
 }
 
 /// The call panel at the bottom of the sidebar while this device is in a room.
@@ -194,13 +247,35 @@ fn devices<'a>(app: &'a App) -> El<'a> {
     let ui = &app.voice;
     let mut items: Vec<El<'a>> = vec![];
     let groups = [
-        ("MICROPHONE", DeviceKind::Mic, &ui.devices.mics, ui.chosen.mic.as_str()),
-        ("CAMERA", DeviceKind::Camera, &ui.devices.cameras, ui.chosen.camera.as_str()),
-        ("SPEAKERS", DeviceKind::Speaker, &ui.devices.speakers, ui.chosen.speaker.as_str()),
+        (
+            "MICROPHONE",
+            DeviceKind::Mic,
+            &ui.devices.mics,
+            ui.chosen.mic.as_str(),
+        ),
+        (
+            "CAMERA",
+            DeviceKind::Camera,
+            &ui.devices.cameras,
+            ui.chosen.camera.as_str(),
+        ),
+        (
+            "SPEAKERS",
+            DeviceKind::Speaker,
+            &ui.devices.speakers,
+            ui.chosen.speaker.as_str(),
+        ),
     ];
     for (title, kind, list, chosen) in groups {
-        items.push(text(title).size(11).font(BOLD).color(theme::t().text_faint).into());
-        let all = std::iter::once(("", "System default")).chain(list.iter().map(|d| (d.id.as_str(), d.name.as_str())));
+        items.push(
+            text(title)
+                .size(11)
+                .font(BOLD)
+                .color(theme::t().text_faint)
+                .into(),
+        );
+        let all = std::iter::once(("", "System default"))
+            .chain(list.iter().map(|d| (d.id.as_str(), d.name.as_str())));
         for (id, name) in all {
             items.push(
                 button(text(name.to_owned()).size(12))
@@ -213,13 +288,23 @@ fn devices<'a>(app: &'a App) -> El<'a> {
         }
     }
     items.push(
-        button(text(if ui.share_audio { "Screen share includes sound: on" } else { "Screen share includes sound: off" }).size(12))
-            .padding([3, 8])
-            .on_press(v(VoiceMsg::ShareAudio))
-            .style(theme::flat(ui.share_audio, 4.0))
-            .into(),
+        button(
+            text(if ui.share_audio {
+                "Screen share includes sound: on"
+            } else {
+                "Screen share includes sound: off"
+            })
+            .size(12),
+        )
+        .padding([3, 8])
+        .on_press(v(VoiceMsg::ShareAudio))
+        .style(theme::flat(ui.share_audio, 4.0))
+        .into(),
     );
-    container(Column::with_children(items).spacing(3)).padding(6).style(theme::card).into()
+    container(Column::with_children(items).spacing(3))
+        .padding(6)
+        .style(theme::card)
+        .into()
 }
 
 /// The call view: the video grid, or the speaker view, in place of the chat.
@@ -228,7 +313,10 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
     let p = panel(&ui.snap);
     let t = theme::t();
     let header = row![
-        text(format!("\u{266a} {}", p.title)).size(18).font(SERIF).width(Length::Fill),
+        text(format!("\u{266a} {}", p.title))
+            .size(18)
+            .font(SERIF)
+            .width(Length::Fill),
         text(p.status.clone()).size(12).color(t.text_faint),
     ]
     .align_y(Alignment::Center)
@@ -243,7 +331,10 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
         control(&p.deafen, p.deafen_on, VoiceMsg::Deafen, accent),
         control(&p.camera, p.camera_on, VoiceMsg::Camera, accent),
         control(&p.screen, p.screen_on, VoiceMsg::Screen, accent),
-        button(text("Leave").size(12)).padding([4, 10]).on_press(v(VoiceMsg::Leave)).style(theme::danger),
+        button(text("Leave").size(12))
+            .padding([4, 10])
+            .on_press(v(VoiceMsg::Leave))
+            .style(theme::danger),
     ]
     .spacing(6)
     .padding([10, 16]);
@@ -258,7 +349,14 @@ fn voices_only<'a>(app: &'a App) -> El<'a> {
     let ui = &app.voice;
     let t = theme::t();
     let mut r = Row::new().spacing(12);
-    for m in ui.snap.channel.as_ref().and_then(|c| ui.snap.rooms.get(c)).into_iter().flatten() {
+    for m in ui
+        .snap
+        .channel
+        .as_ref()
+        .and_then(|c| ui.snap.rooms.get(c))
+        .into_iter()
+        .flatten()
+    {
         let ring = if m.speaking { t.success } else { t.border };
         r = r.push(
             container(
@@ -272,16 +370,24 @@ fn voices_only<'a>(app: &'a App) -> El<'a> {
             .padding(18)
             .width(110)
             .style(move |_: &iced::Theme| iced::widget::container::Style {
-                border: iced::Border { color: ring, width: 3.0, radius: 12.0.into() },
+                border: iced::Border {
+                    color: ring,
+                    width: 3.0,
+                    radius: 12.0.into(),
+                },
                 ..Default::default()
             }),
         );
     }
-    container(scrollable(r.wrap()).direction(iced::widget::scrollable::Direction::Vertical(Default::default())))
-        .padding(16)
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    container(
+        scrollable(r.wrap()).direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::default(),
+        )),
+    )
+    .padding(16)
+    .height(Length::Fill)
+    .width(Length::Fill)
+    .into()
 }
 
 fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a> {
@@ -294,7 +400,9 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a>
             .height(Length::Fill)
             .content_fit(ContentFit::Contain)
             .into(),
-        None => container(muted("Waiting for video...")).center(Length::Fill).into(),
+        None => container(muted("Waiting for video..."))
+            .center(Length::Fill)
+            .into(),
     };
     let label = match t.tile.kind {
         TileKind::Camera => t.name.clone(),
@@ -312,7 +420,12 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a>
     }
     let mut col = Column::new().push(pic).push(caption);
     if t.tile.kind == TileKind::Screen && !t.tile.local {
-        let (vol, muted_) = ui.snap.screen_volume.get(&t.tile.connection_id).copied().unwrap_or((1.0, false));
+        let (vol, muted_) = ui
+            .snap
+            .screen_volume
+            .get(&t.tile.connection_id)
+            .copied()
+            .unwrap_or((1.0, false));
         let conn = t.tile.connection_id.clone();
         let conn2 = conn.clone();
         col = col.push(
@@ -321,8 +434,15 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a>
                     .padding([2, 6])
                     .on_press(v(VoiceMsg::ScreenMute(conn)))
                     .style(theme::secondary),
-                slider(0.0..=1.5, vol, move |x| v(VoiceMsg::ScreenVolume(conn2.clone(), x))).step(0.05_f32).width(120),
-                text(format!("{}%", (vol * 100.0).round())).size(11).color(th.text_faint),
+                slider(0.0..=1.5, vol, move |x| v(VoiceMsg::ScreenVolume(
+                    conn2.clone(),
+                    x
+                )))
+                .step(0.05_f32)
+                .width(120),
+                text(format!("{}%", (vol * 100.0).round()))
+                    .size(11)
+                    .color(th.text_faint),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -336,11 +456,19 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a>
             .height(height)
             .width(Length::Fill)
             .style(move |_: &iced::Theme| iced::widget::container::Style {
-                border: iced::Border { color: ring, width: if focused { 2.0 } else { 1.0 }, radius: 8.0.into() },
+                border: iced::Border {
+                    color: ring,
+                    width: if focused { 2.0 } else { 1.0 },
+                    radius: 8.0.into(),
+                },
                 ..Default::default()
             }),
     )
-    .on_press(v(VoiceMsg::Focus(if focused { None } else { Some(t.tile.id.clone()) })))
+    .on_press(v(VoiceMsg::Focus(if focused {
+        None
+    } else {
+        Some(t.tile.id.clone())
+    })))
     .into()
 }
 
@@ -354,20 +482,27 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         let mut thumbs = Row::new().spacing(6);
         for id in &arr.others {
             if let Some(t) = by_id(id) {
-                thumbs = thumbs.push(container(tile_el(app, t, 110.0, false)).width(crate::voice::THUMB_W));
+                thumbs = thumbs
+                    .push(container(tile_el(app, t, 110.0, false)).width(crate::voice::THUMB_W));
             }
         }
         let mut col = Column::new().spacing(6).padding(8).height(Length::Fill);
         if let Some(m) = main {
             col = col.push(tile_el(app, m, h - 140.0, true));
         }
-        col = col.push(scrollable(thumbs).direction(iced::widget::scrollable::Direction::Horizontal(Default::default())));
+        col = col.push(scrollable(thumbs).direction(
+            iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::default(),
+            ),
+        ));
         col.into()
     } else {
         let n = ui.snap.tiles.len();
         let (cols, rows) = crate::voice::grid_dims(n, w / h);
         let cell_h = ((h - 40.0) / rows as f32).max(90.0);
-        let mut grid = Column::new().spacing(crate::voice::GRID_GAP as u32).padding(8);
+        let mut grid = Column::new()
+            .spacing(crate::voice::GRID_GAP as u32)
+            .padding(8);
         for chunk in ui.snap.tiles.chunks(cols) {
             let mut r = Row::new().spacing(crate::voice::GRID_GAP as u32);
             for t in chunk {

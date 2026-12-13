@@ -457,7 +457,10 @@ impl MockBackend {
             .iter()
             .map(|u| (u.id.clone(), u.name.clone()))
             .collect();
-        let voice = Arc::new(crate::mock_voice::MockVoice::new(state.me.id.clone(), &names));
+        let voice = Arc::new(crate::mock_voice::MockVoice::new(
+            state.me.id.clone(),
+            &names,
+        ));
         Self {
             voice,
             state: Arc::new(Mutex::new(state)),

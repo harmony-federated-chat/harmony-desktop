@@ -52,17 +52,7 @@ impl App {
                 Task::perform(
                     async move {
                         let _ = b.voice_set_devices(chosen).await;
-                        // A new room's group may still be on its way: try again a few times.
-                        let mut last = Ok(());
-                        for pause in std::iter::once(&0).chain(crate::voice::RETRY_JOIN.iter()) {
-                            tokio::time::sleep(std::time::Duration::from_millis(*pause)).await;
-                            last = b.voice_join(channel.clone()).await;
-                            match &last {
-                                Err(e) if crate::voice::group_pending(&e.0) => {}
-                                _ => break,
-                            }
-                        }
-                        last
+                        b.voice_join(channel).await
                     },
                     |r| Msg::Voice(VoiceMsg::Joined(r)),
                 )
@@ -111,10 +101,6 @@ impl App {
                 self.voice_refresh();
                 Task::none()
             }
-            VoiceMsg::Changed => {
-                self.voice_refresh();
-                Task::none()
-            }
             VoiceMsg::OpenView => {
                 self.voice.view = true;
                 self.voice_refresh();
@@ -155,13 +141,25 @@ impl App {
                 self.voice_task(move |b| b.voice_set_devices(chosen))
             }
             VoiceMsg::ScreenVolume(conn, v) => {
-                let (_, muted) = self.voice.snap.screen_volume.get(&conn).copied().unwrap_or((1.0, false));
+                let (_, muted) = self
+                    .voice
+                    .snap
+                    .screen_volume
+                    .get(&conn)
+                    .copied()
+                    .unwrap_or((1.0, false));
                 self.backend.voice_screen_volume(conn, v, muted);
                 self.voice_refresh();
                 Task::none()
             }
             VoiceMsg::ScreenMute(conn) => {
-                let (v, muted) = self.voice.snap.screen_volume.get(&conn).copied().unwrap_or((1.0, false));
+                let (v, muted) = self
+                    .voice
+                    .snap
+                    .screen_volume
+                    .get(&conn)
+                    .copied()
+                    .unwrap_or((1.0, false));
                 self.backend.voice_screen_volume(conn, v, !muted);
                 self.voice_refresh();
                 Task::none()
@@ -188,9 +186,11 @@ impl App {
 
 /// The part of the window the call view's tiles fill (the window less the rail and sidebar).
 pub fn call_area(window: iced::Size) -> (f32, f32) {
-    ((window.width - 300.0).max(320.0), (window.height - 140.0).max(240.0))
+    (
+        (window.width - 300.0).max(320.0),
+        (window.height - 140.0).max(240.0),
+    )
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -219,10 +219,23 @@ mod tests {
     async fn the_community_lists_its_voice_channels_apart_from_text() {
         let (app, _) = signed_in().await;
         let chat = app.chat.as_ref().unwrap();
-        let d = chat.detail(chat.current_community().unwrap_or(&CommunityId::new("g-hq")));
-        let d = d.or_else(|| chat.detail(&CommunityId::new("g-hq"))).unwrap();
-        assert_eq!(d.voice.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Lounge", "Games"]);
-        assert!(d.categories.iter().flat_map(|c| &c.channels).all(|c| c.name != "Lounge"));
+        let d = chat.detail(
+            chat.current_community()
+                .unwrap_or(&CommunityId::new("g-hq")),
+        );
+        let d = d
+            .or_else(|| chat.detail(&CommunityId::new("g-hq")))
+            .unwrap();
+        assert_eq!(
+            d.voice.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["Lounge", "Games"]
+        );
+        assert!(
+            d.categories
+                .iter()
+                .flat_map(|c| &c.channels)
+                .all(|c| c.name != "Lounge")
+        );
     }
 
     #[tokio::test]
@@ -233,7 +246,10 @@ mod tests {
         let snap = &app.voice.snap;
         assert_eq!(snap.channel, Some(ChannelId::new(LOUNGE)));
         let p = crate::voice::panel(snap);
-        assert_eq!((p.title.as_str(), p.status.as_str()), ("Lounge", "Voice connected"));
+        assert_eq!(
+            (p.title.as_str(), p.status.as_str()),
+            ("Lounge", "Voice connected")
+        );
         let room = &snap.rooms[&ChannelId::new(LOUNGE)];
         // Three people were there; I am the fourth, in join order.
         assert_eq!(room.len(), 4);
@@ -254,7 +270,9 @@ mod tests {
         let (mut app, _) = signed_in().await;
         let _ = app.update(Msg::Voice(VoiceMsg::Join(ChannelId::new(LOUNGE))));
         assert!(app.voice.view && app.voice.joining.is_some());
-        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Err(BackendError("No permission.".into())))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Err(BackendError(
+            "No permission.".into(),
+        )))));
         assert!(!app.voice.view && app.voice.joining.is_none());
         assert!(app.toast.is_some());
     }
@@ -266,9 +284,16 @@ mod tests {
         let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
         let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
         assert!(app.voice.view);
-        let _ = app.update(Msg::SelectChannel(CommunityId::new("g-hq"), ChannelId::new("g-hq-general")));
+        let _ = app.update(Msg::SelectChannel(
+            CommunityId::new("g-hq"),
+            ChannelId::new("g-hq-general"),
+        ));
         assert!(!app.voice.view, "the chat is back");
-        assert_eq!(app.voice.snap.channel, Some(ChannelId::new(LOUNGE)), "still in the call");
+        assert_eq!(
+            app.voice.snap.channel,
+            Some(ChannelId::new(LOUNGE)),
+            "still in the call"
+        );
     }
 
     #[tokio::test]
@@ -295,27 +320,63 @@ mod tests {
         b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
         let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
         let ada = UserId::new("u-ada");
-        b.voice_moderate(ChannelId::new(LOUNGE), ada.clone(), Some(true), None).await.unwrap();
-        b.voice_move(ChannelId::new(LOUNGE), UserId::new("u-bob"), ChannelId::new(GAMES)).await.unwrap();
+        b.voice_moderate(ChannelId::new(LOUNGE), ada.clone(), Some(true), None)
+            .await
+            .unwrap();
+        b.voice_move(
+            ChannelId::new(LOUNGE),
+            UserId::new("u-bob"),
+            ChannelId::new(GAMES),
+        )
+        .await
+        .unwrap();
         let _ = app.update(Msg::Event(crate::backend::Event::VoiceChanged));
         let rooms = &app.voice.snap.rooms;
-        assert!(rooms[&ChannelId::new(LOUNGE)].iter().any(|m| m.user == ada && m.server_muted));
-        assert!(rooms[&ChannelId::new(GAMES)].iter().any(|m| m.user.0 == "u-bob"));
+        assert!(
+            rooms[&ChannelId::new(LOUNGE)]
+                .iter()
+                .any(|m| m.user == ada && m.server_muted)
+        );
+        assert!(
+            rooms[&ChannelId::new(GAMES)]
+                .iter()
+                .any(|m| m.user.0 == "u-bob")
+        );
         // The menu on ada offers what the community's permissions allow (the mock user may all).
         let chat = app.chat.as_ref().unwrap();
         let d = chat.detail(&CommunityId::new("g-hq")).unwrap();
-        let m = rooms[&ChannelId::new(LOUNGE)].iter().find(|m| m.user == ada).unwrap();
+        let m = rooms[&ChannelId::new(LOUNGE)]
+            .iter()
+            .find(|m| m.user == ada)
+            .unwrap();
         let s = crate::view_voice::subject(d, &ChannelId::new(LOUNGE), m);
-        let labels: Vec<String> = crate::voice::voice_items(&s).iter().map(|i| crate::voice::voice_item_label(i, &s)).collect();
-        assert_eq!(labels, ["Remove server mute", "Server deafen", "Move to Games", "Disconnect from voice"]);
+        let labels: Vec<String> = crate::voice::voice_items(&s)
+            .iter()
+            .map(|i| crate::voice::voice_item_label(i, &s))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Remove server mute",
+                "Server deafen",
+                "Move to Games",
+                "Disconnect from voice"
+            ]
+        );
     }
 
     #[tokio::test]
     async fn device_choices_are_remembered_in_the_state() {
         let (mut app, _) = signed_in().await;
-        let _ = app.update(Msg::Voice(VoiceMsg::Choose(crate::voice::DeviceKind::Mic, "m2".into())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(
+            crate::voice::DeviceKind::Mic,
+            "m2".into(),
+        )));
         assert_eq!(app.voice.chosen.mic, "m2");
-        let _ = app.update(Msg::Voice(VoiceMsg::Choose(crate::voice::DeviceKind::Mic, String::new())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(
+            crate::voice::DeviceKind::Mic,
+            String::new(),
+        )));
         assert_eq!(app.voice.chosen.pick(&app.voice.chosen.mic), None);
         let _ = app.update(Msg::Voice(VoiceMsg::ShareAudio));
         assert!(!app.voice.share_audio);

@@ -2936,6 +2936,136 @@ async fn two_desktop_engines_talk_through_the_turn_relay_only() {
     }
 }
 
+/// The desktop backend's own voice path (what the UI calls): alice joins through `Backend`
+/// with fake devices, bob through the raw client. Snapshot, camera tile, self mute, server
+/// mute by the owner, and leaving.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_backend_joins_a_voice_channel_with_fake_devices() {
+    use crate::backend::Backend;
+    use crate::voice::CallPhase;
+    use harmony_client::chat::NewChannel;
+    let Some(mut world) = World::with_voice().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let (ac, bc) = (
+        alice.backend.chat_client().unwrap(),
+        bob.backend.chat_client().unwrap(),
+    );
+    let room = ac
+        .create_channel(
+            &club.id.0,
+            &NewChannel {
+                kind: "voice".into(),
+                name: "lounge".into(),
+                topic: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    for _ in 0..200 {
+        if bc.voice_available(&room).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The community lists the room as a voice channel, apart from the text ones.
+    let detail = alice
+        .backend
+        .community_detail(club.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        detail
+            .voice
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["lounge"]
+    );
+    assert!(
+        detail.perms.mute_members && detail.perms.move_members,
+        "the owner may moderate voice"
+    );
+
+    let (a_side, a_config) = VoiceSide::new(440.0);
+    alice
+        .backend
+        .set_voice_config(Arc::new(move |_| Ok(a_config.clone())));
+    let ch = crate::backend::ChannelId::new(&room);
+    alice.backend.voice_join(ch.clone()).await.unwrap();
+    let (b, b_config) = VoiceSide::new(660.0);
+    b.join(&bc, &room, b_config).await;
+    until("alice's snapshot: two in the room, connected", || {
+        let s = alice.backend.voice_snapshot();
+        s.phase == CallPhase::Connected && s.rooms.get(&ch).is_some_and(|r| r.len() == 2)
+    })
+    .await;
+    until("alice hears bob", || a_side.hears(660.0)).await;
+    let snap = alice.backend.voice_snapshot();
+    assert_eq!(snap.channel, Some(ch.clone()));
+    assert_eq!(snap.channel_name, "lounge");
+    assert!(snap.rooms[&ch].iter().any(|m| m.is_me));
+
+    // Bob's camera becomes a tile with a picture.
+    b.engine().start_camera(None).await.unwrap();
+    until("a camera tile with a picture", || {
+        alice
+            .backend
+            .voice_snapshot()
+            .tiles
+            .iter()
+            .any(|t| t.picture.is_some())
+    })
+    .await;
+
+    // Mute through the backend: alice's state in the room follows.
+    alice.backend.voice_set_self(true, false).await.unwrap();
+    until("alice muted in the room", || {
+        let s = alice.backend.voice_snapshot();
+        s.self_mute && s.rooms[&ch].iter().any(|m| m.is_me && m.muted)
+    })
+    .await;
+
+    // The owner server-mutes bob.
+    let bob_user = alice.backend.voice_snapshot().rooms[&ch]
+        .iter()
+        .find(|m| !m.is_me)
+        .unwrap()
+        .user
+        .clone();
+    alice
+        .backend
+        .voice_moderate(ch.clone(), bob_user, Some(true), None)
+        .await
+        .unwrap();
+    until("bob server muted", || {
+        alice.backend.voice_snapshot().rooms[&ch]
+            .iter()
+            .any(|m| !m.is_me && m.server_muted)
+    })
+    .await;
+
+    alice.backend.voice_leave().await.unwrap();
+    until("alice left", || {
+        alice.backend.voice_snapshot().channel.is_none()
+    })
+    .await;
+}
+
 /// Alice and bob join a voice room with these ICE options: each hears the other, bob's camera
 /// arrives at alice in two layers; they leave. Gives both sides (their engines keep the stats).
 async fn sfu_call(

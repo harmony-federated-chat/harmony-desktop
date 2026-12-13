@@ -40,7 +40,7 @@ pub struct RoomMember {
     pub server_deaf: bool,
     pub camera: bool,
     pub screen: bool,
-    /// The SFrame source check failed repeatedly for their media (§6.5).
+    /// The SFrame source check failed repeatedly for their media (section 6.5).
     pub unverified: bool,
     pub is_me: bool,
 }
@@ -104,7 +104,7 @@ pub enum MediaConn {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MediaStatus {
     pub state: MediaConn,
-    /// The SFrame keys of the room arrived.
+    /// The room's SFrame keys arrived.
     pub keys_ready: bool,
 }
 
@@ -229,7 +229,11 @@ pub fn arrange_tiles(tiles: &[TileRef], active: Option<&str>, focus: Option<&str
         .iter()
         .find(|t| focus == Some(t.id.as_str()))
         .or_else(|| tiles.iter().find(|t| t.kind == TileKind::Screen))
-        .or_else(|| tiles.iter().find(|t| active == Some(t.connection_id.as_str())))
+        .or_else(|| {
+            tiles
+                .iter()
+                .find(|t| active == Some(t.connection_id.as_str()))
+        })
         .or_else(|| tiles.first());
     Arrangement {
         main: main.map(|t| t.id.clone()),
@@ -351,11 +355,13 @@ impl SpeakingMeter {
 /// Counts consecutive failed source checks per sender (§6.5, the SFU swapped streams): after
 /// `limit` in a row the sender is "not verified" until a good frame arrives.
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // the engine's verification events drive it (not built yet)
 pub struct MismatchCounter {
     limit: u32,
     runs: HashMap<String, u32>,
 }
 
+#[allow(dead_code)] // see above
 impl MismatchCounter {
     pub fn new(limit: u32) -> Self {
         Self {
@@ -405,7 +411,12 @@ impl ChosenDevices {
     /// Anything unreadable is "the default".
     pub fn parse(raw: &str) -> Self {
         let v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
-        let get = |k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or_default().to_owned();
+        let get = |k: &str| {
+            v.get(k)
+                .and_then(|s| s.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
         Self {
             mic: get("mic"),
             camera: get("camera"),
@@ -547,13 +558,25 @@ pub fn tile_sizes(
             } else {
                 THUMB_W
             };
-            out.insert(t.id.clone(), TileSize { width: w, visible: true });
+            out.insert(
+                t.id.clone(),
+                TileSize {
+                    width: w,
+                    visible: true,
+                },
+            );
         }
     } else {
         let (cols, _) = grid_dims(tiles.len(), width / height.max(1.0));
         let w = width / cols as f32 - GRID_GAP;
         for t in tiles {
-            out.insert(t.id.clone(), TileSize { width: w, visible: true });
+            out.insert(
+                t.id.clone(),
+                TileSize {
+                    width: w,
+                    visible: true,
+                },
+            );
         }
     }
     out
@@ -601,8 +624,6 @@ pub enum VoiceMsg {
     ShareAudio,
     /// A call or setting change finished.
     Done(Result<(), crate::backend::BackendError>),
-    /// The backend says voice changed.
-    Changed,
     /// Show the call view (the grid) in place of the chat.
     OpenView,
     Focus(Option<String>),
@@ -637,7 +658,11 @@ impl VoiceUi {
     /// Whether the call view shows a main tile and thumbnails (speaker view) rather than a grid.
     pub fn speaker_view(&self) -> bool {
         self.focus.is_some()
-            || self.snap.tiles.iter().any(|t| t.tile.kind == TileKind::Screen)
+            || self
+                .snap
+                .tiles
+                .iter()
+                .any(|t| t.tile.kind == TileKind::Screen)
     }
 
     pub fn tile_refs(&self) -> Vec<TileRef> {
@@ -645,16 +670,29 @@ impl VoiceUi {
     }
 
     pub fn arrangement(&self) -> Arrangement {
-        arrange_tiles(&self.tile_refs(), self.snap.active.as_deref(), self.focus.as_deref())
+        arrange_tiles(
+            &self.tile_refs(),
+            self.snap.active.as_deref(),
+            self.focus.as_deref(),
+        )
     }
 
     /// Takes a new snapshot; returns the layers to ask for when they changed.
-    pub fn apply(&mut self, snap: VoiceSnapshot, width: f32, height: f32) -> Option<Vec<(String, Layer)>> {
+    pub fn apply(
+        &mut self,
+        snap: VoiceSnapshot,
+        width: f32,
+        height: f32,
+    ) -> Option<Vec<(String, Layer)>> {
         self.snap = snap;
         if self.snap.channel.is_none() {
             self.view = false;
         }
-        if self.focus.as_ref().is_some_and(|f| !self.snap.tiles.iter().any(|t| &t.tile.id == f)) {
+        if self
+            .focus
+            .as_ref()
+            .is_some_and(|f| !self.snap.tiles.iter().any(|t| &t.tile.id == f))
+        {
             self.focus = None;
         }
         self.relayer(width, height)
@@ -667,7 +705,13 @@ impl VoiceUi {
     /// The layer choices for the tiles as shown now, if they differ from the last sent.
     pub fn relayer(&mut self, width: f32, height: f32) -> Option<Vec<(String, Layer)>> {
         let tiles = self.tile_refs();
-        let mut sizes = tile_sizes(&tiles, &self.arrangement(), self.speaker_view(), width, height);
+        let mut sizes = tile_sizes(
+            &tiles,
+            &self.arrangement(),
+            self.speaker_view(),
+            width,
+            height,
+        );
         if !self.view {
             // Nothing is on screen: pause every video.
             for s in sizes.values_mut() {
@@ -704,11 +748,19 @@ mod tests {
         let mut muted = st("b", "c2", 5);
         muted.self_mute = true;
         let states = vec![muted, st("a", "c1", 9), st("z", "c0", 1)];
-        let m = room_members(&states, &["c1".into(), "c2".into()], &name, &RoomExtras::default());
+        let m = room_members(
+            &states,
+            &["c1".into(), "c2".into()],
+            &name,
+            &RoomExtras::default(),
+        );
         let order: Vec<_> = m.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(order, ["Z", "B", "A"]);
         // The host says c2 speaks, but they are muted: no ring.
-        assert_eq!(m.iter().map(|m| m.speaking).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(
+            m.iter().map(|m| m.speaking).collect::<Vec<_>>(),
+            [false, false, true]
+        );
         assert!(m[1].muted && !m[1].deafened);
     }
 
@@ -718,7 +770,12 @@ mod tests {
         d.server_mute = true;
         let mut e = st("b", "c2", 2);
         e.self_deaf = true;
-        let m = room_members(&[d, e], &["c1".into(), "c2".into()], &name, &RoomExtras::default());
+        let m = room_members(
+            &[d, e],
+            &["c1".into(), "c2".into()],
+            &name,
+            &RoomExtras::default(),
+        );
         assert!(m[0].server_muted && m[0].muted && !m[0].speaking);
         assert!(m[1].deafened && !m[1].speaking);
     }
@@ -764,7 +821,12 @@ mod tests {
     }
 
     fn tile(id: &str, kind: TileKind, conn: &str, local: bool) -> TileRef {
-        TileRef { id: id.into(), kind, connection_id: conn.into(), local }
+        TileRef {
+            id: id.into(),
+            kind,
+            connection_id: conn.into(),
+            local,
+        }
     }
 
     #[test]
@@ -775,7 +837,13 @@ mod tests {
             tile("c3/screen", TileKind::Screen, "c3", false),
         ];
         let mut sizes = std::collections::HashMap::new();
-        sizes.insert("c2/camera".to_owned(), TileSize { width: 300.0, visible: true });
+        sizes.insert(
+            "c2/camera".to_owned(),
+            TileSize {
+                width: 300.0,
+                visible: true,
+            },
+        );
         let c = layer_choices(&tiles, &sizes, Some("c3/screen"));
         assert_eq!(
             c,
@@ -785,7 +853,13 @@ mod tests {
             ]
         );
         // Focused but never laid out: still off (not visible).
-        sizes.insert("c3/screen".to_owned(), TileSize { width: 900.0, visible: true });
+        sizes.insert(
+            "c3/screen".to_owned(),
+            TileSize {
+                width: 900.0,
+                visible: true,
+            },
+        );
         let c = layer_choices(&tiles, &sizes, Some("c3/screen"));
         assert_eq!(c[1].1, Layer::F);
     }
@@ -798,11 +872,20 @@ mod tests {
             tile("b/screen", TileKind::Screen, "b", false),
         ];
         let arr = |active: Option<&str>, focus: Option<&str>| arrange_tiles(&tiles, active, focus);
-        assert_eq!(arr(None, Some("a/camera")).main.as_deref(), Some("a/camera"));
+        assert_eq!(
+            arr(None, Some("a/camera")).main.as_deref(),
+            Some("a/camera")
+        );
         assert_eq!(arr(Some("a"), None).main.as_deref(), Some("b/screen"));
         let cams = &tiles[..2];
-        assert_eq!(arrange_tiles(cams, Some("b"), None).main.as_deref(), Some("b/camera"));
-        assert_eq!(arrange_tiles(cams, None, None).main.as_deref(), Some("a/camera"));
+        assert_eq!(
+            arrange_tiles(cams, Some("b"), None).main.as_deref(),
+            Some("b/camera")
+        );
+        assert_eq!(
+            arrange_tiles(cams, None, None).main.as_deref(),
+            Some("a/camera")
+        );
         assert_eq!(arrange_tiles(cams, None, None).others, ["b/camera"]);
         assert_eq!(arrange_tiles(&[], None, None).main, None);
     }
@@ -828,7 +911,10 @@ mod tests {
             move_members: true,
             server_muted: false,
             server_deaf: true,
-            others: vec![("r1".into(), "Lounge".into()), ("r2".into(), "Games".into())],
+            others: vec![
+                ("r1".into(), "Lounge".into()),
+                ("r2".into(), "Games".into()),
+            ],
         }
     }
 
@@ -840,7 +926,10 @@ mod tests {
             [
                 VoiceItem::Mute,
                 VoiceItem::Deafen,
-                VoiceItem::Move { to: "r2".into(), name: "Games".into() },
+                VoiceItem::Move {
+                    to: "r2".into(),
+                    name: "Games".into()
+                },
                 VoiceItem::Disconnect
             ]
         );
@@ -849,11 +938,21 @@ mod tests {
         assert_eq!(voice_item_label(&items[1], &s), "Remove server deafen");
         assert_eq!(voice_item_label(&items[2], &s), "Move to Games");
         assert_eq!(voice_item_label(&items[3], &s), "Disconnect from voice");
-        let me = VoiceSubject { is_me: true, ..subject() };
+        let me = VoiceSubject {
+            is_me: true,
+            ..subject()
+        };
         assert!(voice_items(&me).is_empty());
-        let out = VoiceSubject { in_room: None, ..subject() };
+        let out = VoiceSubject {
+            in_room: None,
+            ..subject()
+        };
         assert!(voice_items(&out).is_empty());
-        let only_mute = VoiceSubject { deafen: false, move_members: false, ..subject() };
+        let only_mute = VoiceSubject {
+            deafen: false,
+            move_members: false,
+            ..subject()
+        };
         assert_eq!(voice_items(&only_mute), [VoiceItem::Mute]);
     }
 
@@ -880,15 +979,22 @@ mod tests {
 
     #[test]
     fn call_panel_says_what_each_button_does() {
-        let mut s = VoiceSnapshot::default();
-        s.channel = Some(ChannelId::new("r1"));
-        s.channel_name = "Lounge".into();
-        s.phase = CallPhase::Connected;
+        let mut s = VoiceSnapshot {
+            channel: Some(ChannelId::new("r1")),
+            channel_name: "Lounge".into(),
+            phase: CallPhase::Connected,
+            ..VoiceSnapshot::default()
+        };
         let p = panel(&s);
         assert_eq!(p.title, "Lounge");
         assert_eq!(p.status, "Voice connected");
         assert_eq!(
-            [p.mute.as_str(), p.deafen.as_str(), p.camera.as_str(), p.screen.as_str()],
+            [
+                p.mute.as_str(),
+                p.deafen.as_str(),
+                p.camera.as_str(),
+                p.screen.as_str()
+            ],
             ["Mute", "Deafen", "Turn camera on", "Share your screen"]
         );
         s.self_mute = true;
@@ -897,7 +1003,12 @@ mod tests {
         s.screen = true;
         let p = panel(&s);
         assert_eq!(
-            [p.mute.as_str(), p.deafen.as_str(), p.camera.as_str(), p.screen.as_str()],
+            [
+                p.mute.as_str(),
+                p.deafen.as_str(),
+                p.camera.as_str(),
+                p.screen.as_str()
+            ],
             ["Unmute", "Undeafen", "Turn camera off", "Stop sharing"]
         );
         // Deafening mutes too: the mute button shows it.
@@ -906,29 +1017,55 @@ mod tests {
 
     #[test]
     fn device_choices_round_trip_and_survive_junk() {
-        let d = ChosenDevices { mic: "m".into(), camera: String::new(), speaker: "s".into() };
+        let d = ChosenDevices {
+            mic: "m".into(),
+            camera: String::new(),
+            speaker: "s".into(),
+        };
         assert_eq!(ChosenDevices::parse(&d.to_json()), d);
         assert_eq!(ChosenDevices::parse("not json"), ChosenDevices::default());
-        assert_eq!(ChosenDevices::parse(r#"{"mic":3}"#), ChosenDevices::default());
+        assert_eq!(
+            ChosenDevices::parse(r#"{"mic":3}"#),
+            ChosenDevices::default()
+        );
         assert_eq!(d.pick(&d.mic), Some("m"));
         assert_eq!(d.pick(""), None);
     }
 
     fn vt(conn: &str, kind: TileKind, local: bool) -> VideoTile {
         VideoTile {
-            tile: tile(&format!("{conn}/{}", if kind == TileKind::Camera { "camera" } else { "screen" }), kind, conn, local),
+            tile: tile(
+                &format!(
+                    "{conn}/{}",
+                    if kind == TileKind::Camera {
+                        "camera"
+                    } else {
+                        "screen"
+                    }
+                ),
+                kind,
+                conn,
+                local,
+            ),
             name: conn.to_uppercase(),
             picture: None,
         }
     }
 
     fn snap_with(tiles: Vec<VideoTile>) -> VoiceSnapshot {
-        VoiceSnapshot { channel: Some(ChannelId::new("r1")), tiles, ..VoiceSnapshot::default() }
+        VoiceSnapshot {
+            channel: Some(ChannelId::new("r1")),
+            tiles,
+            ..VoiceSnapshot::default()
+        }
     }
 
     #[test]
     fn tile_sizes_follow_the_arrangement() {
-        let tiles = [tile("a/camera", TileKind::Camera, "a", false), tile("b/camera", TileKind::Camera, "b", false)];
+        let tiles = [
+            tile("a/camera", TileKind::Camera, "a", false),
+            tile("b/camera", TileKind::Camera, "b", false),
+        ];
         // Grid, no focus and no screen share: two columns in 1000 px.
         let sizes = tile_sizes(&tiles, &Arrangement::default(), false, 1000.0, 600.0);
         assert_eq!(sizes["a/camera"].width, 500.0 - GRID_GAP);
@@ -942,8 +1079,14 @@ mod tests {
 
     #[test]
     fn ui_sends_layers_only_when_they_change() {
-        let mut ui = VoiceUi { view: true, ..VoiceUi::default() };
-        let snap = snap_with(vec![vt("me", TileKind::Camera, true), vt("b", TileKind::Camera, false)]);
+        let mut ui = VoiceUi {
+            view: true,
+            ..VoiceUi::default()
+        };
+        let snap = snap_with(vec![
+            vt("me", TileKind::Camera, true),
+            vt("b", TileKind::Camera, false),
+        ]);
         let first = ui.apply(snap.clone(), 1000.0, 600.0).expect("first choice");
         assert_eq!(first, [("b/camera".to_owned(), Layer::H)]);
         // The same call again: nothing to send.
@@ -964,7 +1107,10 @@ mod tests {
 
     #[test]
     fn leaving_forgets_the_call_view() {
-        let mut ui = VoiceUi { view: true, ..VoiceUi::default() };
+        let mut ui = VoiceUi {
+            view: true,
+            ..VoiceUi::default()
+        };
         ui.apply(VoiceSnapshot::default(), 800.0, 600.0);
         assert!(!ui.view);
     }

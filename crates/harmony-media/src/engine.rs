@@ -130,6 +130,8 @@ pub enum EngineEvent {
     /// Frames of a newer key epoch arrived: fetch the missed commits
     /// (`voice_media_catch_up`); they are held for up to 500 ms.
     CatchUp,
+    /// The SFrame keys of the room arrived (the first set): media can flow and be read.
+    KeysReady,
     /// A decoded picture of a participant's camera or screen.
     Video {
         /// The sender's connection.
@@ -388,6 +390,7 @@ struct Inner {
     closed: AtomicBool,
     playout: Playout,
     apm: Mutex<Apm>,
+    keys_ready: AtomicBool,
     mic: Mutex<Option<Stream>>,
     speakers: Mutex<Option<Stream>>,
     /// The system audio capture of a screen share.
@@ -454,6 +457,7 @@ impl MediaEngine {
         let inner = Arc::new(Inner {
             conn: connection_id.to_owned(),
             apm: Mutex::new(Apm::new(config.processing)),
+            keys_ready: AtomicBool::new(false),
             config,
             tracks,
             events,
@@ -1469,6 +1473,9 @@ impl PeerMedia for MediaEngine {
         };
         for h in held {
             inner.receive(h.data);
+        }
+        if !inner.keys_ready.swap(true, Ordering::SeqCst) {
+            inner.emit(EngineEvent::KeysReady);
         }
     }
 

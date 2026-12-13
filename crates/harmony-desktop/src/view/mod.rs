@@ -319,8 +319,7 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     if let Some(f) = chat.rail.open_folder() {
         content = content.push(folder_column(app, chat, f, accent));
     }
-    let content = content
-        .push(sidebar(app, chat, accent));
+    let content = content.push(sidebar(app, chat, accent));
     let content = if app.voice.view && app.voice.snap.channel.is_some() {
         content.push(crate::view_voice::call_view(app, accent))
     } else {

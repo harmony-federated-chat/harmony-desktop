@@ -51,7 +51,11 @@ fn pattern(seed: u8, t: u64) -> Picture {
                 _ => (60, 190, 190),
             };
             let stripe = (x + t as u32 * 4) % w < 8;
-            let (r, g, b) = if stripe || y < 4 { (240, 240, 240) } else { (r, g, b) };
+            let (r, g, b) = if stripe || y < 4 {
+                (240, 240, 240)
+            } else {
+                (r, g, b)
+            };
             rgba.extend_from_slice(&[r, g, b, 255]);
         }
     }
@@ -110,7 +114,11 @@ impl MockVoice {
         let v = self.lock();
         let name_of = |u: &UserId| v.names.get(u).cloned().unwrap_or_else(|| u.0.clone());
         let own = v.channel.as_ref().map(|_| "c-me".to_owned());
-        let talking = if v.ticks % 4 < 2 { vec!["c-ada".to_owned()] } else { vec![] };
+        let talking = if v.ticks % 4 < 2 {
+            vec!["c-ada".to_owned()]
+        } else {
+            vec![]
+        };
         let mut rooms = HashMap::new();
         for (ch, states) in &v.rooms {
             let extra = RoomExtras {
@@ -159,7 +167,7 @@ impl MockVoice {
             camera: v.camera,
             screen: v.screen,
             rooms,
-            active: Some("c-ada".to_owned()).filter(|_| v.channel.is_some()),
+            active: v.channel.is_some().then(|| "c-ada".to_owned()),
             tiles,
             screen_volume: v.screen_volume.clone(),
             ..VoiceSnapshot::default()
@@ -235,7 +243,13 @@ impl MockVoice {
         self.lock().layers = choices;
     }
 
-    pub fn moderate(&self, channel: &ChannelId, user: &UserId, mute: Option<bool>, deaf: Option<bool>) {
+    pub fn moderate(
+        &self,
+        channel: &ChannelId,
+        user: &UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) {
         let mut v = self.lock();
         if let Some(m) = v
             .rooms

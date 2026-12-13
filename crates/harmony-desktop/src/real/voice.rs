@@ -1,0 +1,486 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The real backend's voice: the media engine (harmony-media) over the chat client's voice
+//! calls. The UI reads a [`VoiceSnapshot`] built from the client's room states and what the
+//! engine reported (connection, decoded pictures, the own microphone level).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use harmony_client::chat::{JoinOptions, LayerChoice, ModerationPatch};
+use harmony_media::{EngineConfig, EngineEvent, MediaEngine, MediaError, ScreenOptions};
+
+use super::live::Live;
+use crate::backend::{BackendError, ChannelId, Result, UserId};
+use crate::voice::{
+    ChosenDevices, DeviceInfo, DeviceLists, Layer, MediaConn, MediaStatus, MemberState, Picture,
+    RoomExtras, SpeakingMeter, TileKind, TileRef, VideoTile, VoiceSnapshot, call_phase,
+    room_members,
+};
+
+/// Makes the engine's config for a join: the system's devices (or fakes in tests).
+pub type ConfigMaker =
+    Arc<dyn Fn(&ChosenDevices) -> std::result::Result<EngineConfig, MediaError> + Send + Sync>;
+
+fn system_config(c: &ChosenDevices) -> std::result::Result<EngineConfig, MediaError> {
+    let mut cfg = EngineConfig::system()?;
+    cfg.input_device = c.pick(&c.mic).map(str::to_owned);
+    cfg.output_device = c.pick(&c.speaker).map(str::to_owned);
+    Ok(cfg)
+}
+
+struct Vs {
+    engine: Option<MediaEngine>,
+    channel: Option<String>,
+    status: MediaStatus,
+    chosen: ChosenDevices,
+    self_mute: bool,
+    self_deaf: bool,
+    camera: bool,
+    screen: bool,
+    note: Option<String>,
+    pics: HashMap<String, (TileRef, Picture)>,
+    meter: SpeakingMeter,
+    own_speaking: bool,
+    started: Instant,
+    last_emit: Option<Instant>,
+    volumes: HashMap<String, (f32, bool)>,
+}
+
+pub struct VoiceHost {
+    s: Arc<Mutex<Vs>>,
+    maker: Mutex<ConfigMaker>,
+}
+
+fn media(e: &MediaError) -> BackendError {
+    BackendError(format!("Voice: {e}"))
+}
+
+impl Default for VoiceHost {
+    fn default() -> Self {
+        Self {
+            s: Arc::new(Mutex::new(Vs {
+                engine: None,
+                channel: None,
+                status: MediaStatus::default(),
+                chosen: super::super::prefs::load_voice_devices(),
+                self_mute: false,
+                self_deaf: false,
+                camera: false,
+                screen: false,
+                note: None,
+                pics: HashMap::new(),
+                meter: SpeakingMeter::new(0.02, 300),
+                own_speaking: false,
+                started: Instant::now(),
+                last_emit: None,
+                volumes: HashMap::new(),
+            })),
+            maker: Mutex::new(Arc::new(system_config)),
+        }
+    }
+}
+
+/// I420 to RGBA (BT.601, limited range).
+fn rgba(f: &harmony_media::VideoFrame) -> Vec<u8> {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let yy = f64::from(f.y[y * w + x]) - 16.0;
+            let (u, v) = (
+                f64::from(f.u[(y / 2) * (w / 2) + x / 2]) - 128.0,
+                f64::from(f.v[(y / 2) * (w / 2) + x / 2]) - 128.0,
+            );
+            let c = |n: f64| n.clamp(0.0, 255.0) as u8;
+            out.extend_from_slice(&[
+                c(1.164 * yy + 1.596 * v),
+                c(1.164 * yy - 0.392 * u - 0.813 * v),
+                c(1.164 * yy + 2.017 * u),
+                255,
+            ]);
+        }
+    }
+    out
+}
+
+impl VoiceHost {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vs> {
+        self.s.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub fn set_config(&self, m: ConfigMaker) {
+        *self.maker.lock().unwrap_or_else(PoisonError::into_inner) = m;
+    }
+
+    pub async fn join(&self, live: &Arc<Live>, channel: &ChannelId) -> Result<()> {
+        let client = live.client.clone();
+        if let Some(own) = client.voice_own() {
+            let _ = client.voice_leave(&own.channel_id).await;
+        }
+        let (chosen, mute, deaf) = {
+            let v = self.lock();
+            (v.chosen.clone(), v.self_mute, v.self_deaf)
+        };
+        let maker = self
+            .maker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let config = maker(&chosen).map_err(|e| media(&e))?;
+        let (s_engine, s_event, l) = (self.s.clone(), self.s.clone(), live.clone());
+        let factory = harmony_media::glue::factory(
+            client.clone(),
+            config,
+            Arc::new(move |_, e| {
+                let mut v = s_engine.lock().unwrap_or_else(PoisonError::into_inner);
+                e.set_muted(v.self_mute || v.self_deaf);
+                e.set_deafened(v.self_deaf);
+                v.engine = Some(e);
+                v.status = MediaStatus::default();
+                v.pics.clear();
+                v.camera = false;
+                v.screen = false;
+            }),
+            Arc::new(move |ev| on_event(&s_event, &l, ev)),
+        );
+        let opts = JoinOptions {
+            self_mute: mute || deaf,
+            self_deaf: deaf,
+            ring: false,
+        };
+        // A new room's MLS group may still be on its way (`GroupPending`): try again a few times.
+        let mut tried = Ok(());
+        for pause in std::iter::once(&0).chain(crate::voice::RETRY_JOIN.iter()) {
+            tokio::time::sleep(std::time::Duration::from_millis(*pause)).await;
+            let r = client
+                .voice_join(&channel.0, opts.clone(), factory.clone())
+                .await;
+            tried = r.map(|_| ()).map_err(|e| format!("{e:?}"));
+            match &tried {
+                Err(e) if crate::voice::group_pending(e) => {}
+                _ => break,
+            }
+        }
+        tried.map_err(BackendError)?;
+        self.lock().channel = Some(channel.0.clone());
+        live.notify_voice();
+        Ok(())
+    }
+
+    pub async fn leave(&self, live: &Arc<Live>) -> Result<()> {
+        let client = &live.client;
+        let own = client.voice_own().map(|o| o.channel_id);
+        if let Some(ch) = own {
+            client
+                .voice_leave(&ch)
+                .await
+                .map_err(|e| BackendError(format!("{e:?}")))?;
+        }
+        let mut v = self.lock();
+        v.engine = None;
+        v.channel = None;
+        v.pics.clear();
+        v.camera = false;
+        v.screen = false;
+        drop(v);
+        live.notify_voice();
+        Ok(())
+    }
+
+    pub async fn set_self(&self, live: &Arc<Live>, mute: bool, deaf: bool) -> Result<()> {
+        let engine = {
+            let mut v = self.lock();
+            v.self_mute = mute;
+            v.self_deaf = deaf;
+            v.engine.clone()
+        };
+        if let Some(e) = engine {
+            e.set_muted(mute || deaf);
+            e.set_deafened(deaf);
+        }
+        if let Some(own) = live.client.voice_own() {
+            live.client
+                .voice_set_self(&own.channel_id, Some(mute || deaf), Some(deaf))
+                .await
+                .map_err(|e| BackendError(format!("{e:?}")))?;
+        }
+        live.notify_voice();
+        Ok(())
+    }
+
+    pub async fn camera(&self, live: &Arc<Live>, on: bool) -> Result<()> {
+        let (engine, device) = {
+            let v = self.lock();
+            (
+                v.engine.clone(),
+                v.chosen.pick(&v.chosen.camera).map(str::to_owned),
+            )
+        };
+        let engine = engine.ok_or_else(|| BackendError("Join a voice channel first.".into()))?;
+        let result = if on {
+            engine.start_camera(device).await.map_err(|e| media(&e))
+        } else {
+            engine.stop_camera();
+            Ok(())
+        };
+        {
+            let mut v = self.lock();
+            v.camera = on && result.is_ok();
+            v.note = result.as_ref().err().map(|e| e.0.clone());
+        }
+        live.notify_voice();
+        result
+    }
+
+    pub async fn screen(&self, live: &Arc<Live>, on: bool, audio: bool) -> Result<()> {
+        let engine = self
+            .lock()
+            .engine
+            .clone()
+            .ok_or_else(|| BackendError("Join a voice channel first.".into()))?;
+        let result = if on {
+            engine
+                .start_screen(ScreenOptions {
+                    audio,
+                    ..ScreenOptions::default()
+                })
+                .await
+                .map_err(|e| media(&e))
+        } else {
+            engine.stop_screen();
+            Ok(())
+        };
+        {
+            let mut v = self.lock();
+            v.screen = on && result.is_ok();
+            v.note = result.as_ref().err().map(|e| e.0.clone());
+        }
+        live.notify_voice();
+        result
+    }
+
+    /// The layer to ask the host for each tile (by tile id `connection/track`).
+    pub fn subscribe(&self, live: &Arc<Live>, choices: &[(String, Layer)]) {
+        let Some(own) = live.client.voice_own() else {
+            return;
+        };
+        let tracks = live.client.voice_tracks(&own.channel_id);
+        let list: Vec<LayerChoice> = choices
+            .iter()
+            .filter_map(|(id, layer)| {
+                let (conn, track) = id.split_once('/')?;
+                let t = tracks
+                    .iter()
+                    .find(|t| t.source == conn && t.track == track)?;
+                Some(LayerChoice {
+                    mid: t.mid.clone(),
+                    layer: layer.as_str().to_owned(),
+                })
+            })
+            .collect();
+        live.client.voice_subscribe(&own.channel_id, &list);
+    }
+
+    pub async fn moderate(
+        &self,
+        live: &Arc<Live>,
+        channel: &ChannelId,
+        user: &UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) -> Result<()> {
+        live.client
+            .voice_moderate(
+                &channel.0,
+                &user.0,
+                &ModerationPatch {
+                    server_mute: mute,
+                    server_deaf: deaf,
+                },
+            )
+            .await
+            .map_err(|e| BackendError(format!("{e:?}")))?;
+        Ok(())
+    }
+
+    pub async fn devices(&self) -> Result<DeviceLists> {
+        let maker = self
+            .maker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let cfg = maker(&ChosenDevices::default()).map_err(|e| media(&e))?;
+        let d = |l: Vec<harmony_media::Device>| {
+            l.into_iter()
+                .map(|d| DeviceInfo {
+                    id: d.id,
+                    name: d.name,
+                })
+                .collect::<Vec<_>>()
+        };
+        Ok(DeviceLists {
+            mics: d(cfg.audio.inputs()),
+            speakers: d(cfg.audio.outputs()),
+            cameras: d(cfg.camera.list().await.unwrap_or_default()),
+        })
+    }
+
+    pub fn set_devices(&self, c: ChosenDevices) {
+        self.lock().chosen = c;
+    }
+
+    pub fn set_screen_volume(&self, conn: String, volume: f32, muted: bool) {
+        self.lock().volumes.insert(conn, (volume, muted));
+    }
+
+    pub fn snapshot(&self, live: &Arc<Live>) -> VoiceSnapshot {
+        let client = &live.client;
+        let own = client.voice_own();
+        let own_channel = own.as_ref().map(|o| o.channel_id.clone());
+        let mut rooms = HashMap::new();
+        let mut room_ids: Vec<String> = client
+            .voice_busy_rooms()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        room_ids.extend(own_channel.clone());
+        room_ids.sort();
+        room_ids.dedup();
+        let v = self.lock();
+        let speaking = own_channel
+            .as_deref()
+            .and_then(|c| client.voice_speaking(c))
+            .unwrap_or_default();
+        let name_of = |u: &UserId| live.display_name(&u.0);
+        for id in room_ids {
+            let states: Vec<MemberState> = client
+                .voice_room(&id)
+                .into_iter()
+                .map(|s| MemberState {
+                    user: UserId::new(s.fid),
+                    connection_id: s.connection_id,
+                    joined_at: s.joined_at,
+                    self_mute: s.self_mute,
+                    self_deaf: s.self_deaf,
+                    server_mute: s.server_mute,
+                    server_deaf: s.server_deaf,
+                    camera: s.camera,
+                    screen: s.screen,
+                })
+                .collect();
+            let mine = own_channel.as_deref() == Some(id.as_str());
+            let extra = RoomExtras {
+                own: own
+                    .as_ref()
+                    .filter(|_| mine)
+                    .map(|o| o.connection_id.clone()),
+                own_speaking: v.own_speaking,
+                unverified: vec![],
+            };
+            rooms.insert(
+                ChannelId::new(&id),
+                room_members(&states, &speaking.speaking, &name_of, &extra),
+            );
+        }
+        let mut tiles: Vec<VideoTile> = v
+            .pics
+            .values()
+            .map(|(t, p)| VideoTile {
+                tile: t.clone(),
+                name: rooms
+                    .values()
+                    .flatten()
+                    .find(|m| m.connection_id == t.connection_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default(),
+                picture: Some(p.clone()),
+            })
+            .collect();
+        tiles.sort_by(|a, b| a.tile.id.cmp(&b.tile.id));
+        VoiceSnapshot {
+            channel_name: own_channel
+                .as_deref()
+                .map(|c| live.voice_channel_name(c))
+                .unwrap_or_default(),
+            channel: own_channel.map(ChannelId::new),
+            phase: call_phase(v.status),
+            self_mute: v.self_mute,
+            self_deaf: v.self_deaf,
+            camera: v.camera,
+            screen: v.screen,
+            rooms,
+            active: speaking.active,
+            tiles,
+            screen_volume: v.volumes.clone(),
+            note: v.note.clone(),
+            ..VoiceSnapshot::default()
+        }
+    }
+}
+
+/// What the engine reports: the connection, pictures and the own microphone level.
+fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
+    let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = match ev {
+        EngineEvent::State(m) => {
+            v.status.state = match m {
+                harmony_client::chat::MediaState::New => MediaConn::New,
+                harmony_client::chat::MediaState::Connecting => MediaConn::Connecting,
+                harmony_client::chat::MediaState::Connected => MediaConn::Connected,
+                harmony_client::chat::MediaState::Disconnected => MediaConn::Disconnected,
+                harmony_client::chat::MediaState::Failed => MediaConn::Failed,
+                harmony_client::chat::MediaState::Closed => MediaConn::Closed,
+            };
+            true
+        }
+        EngineEvent::KeysReady => {
+            v.status.keys_ready = true;
+            true
+        }
+        EngineEvent::Video {
+            connection_id,
+            track,
+            frame,
+        } => {
+            // At most about 15 pictures a second reach the UI, however many arrive.
+            let due = v.last_emit.is_none_or(|t| t.elapsed().as_millis() >= 66);
+            let kind = if track == "screen" {
+                TileKind::Screen
+            } else {
+                TileKind::Camera
+            };
+            let id = format!("{connection_id}/{track}");
+            let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
+            let tile = TileRef {
+                id: id.clone(),
+                kind,
+                connection_id,
+                local: false,
+            };
+            v.pics.insert(id, (tile, pic));
+            if due {
+                v.last_emit = Some(Instant::now());
+            }
+            due
+        }
+        EngineEvent::Level {
+            connection_id: None,
+            level,
+        } => {
+            let now = v.started.elapsed().as_millis() as u64;
+            let on = v.meter.push(level, now);
+            let flipped = on != v.own_speaking;
+            v.own_speaking = on;
+            flipped
+        }
+        _ => false,
+    };
+    drop(v);
+    if changed {
+        live.notify_voice();
+    }
+}

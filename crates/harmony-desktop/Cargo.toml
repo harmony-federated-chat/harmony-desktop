@@ -37,6 +37,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The QR code of the new-device link. Pure Rust, no image codecs.
 qrcode = { version = "0.14", default-features = false }
+# Voice and video: the str0m media engine (V1i) with the system's audio, camera and screen.
+harmony-media = { path = "../harmony-media" }
 
 # The OS keychain holds the key that encrypts the profile: the Secret Service (KWallet, GNOME
 # Keyring; pure Rust over zbus, no libdbus) on Linux, the native stores on macOS and Windows.
@@ -48,8 +50,6 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
-# Voice and video: the str0m media engine (V1i), only in the voice test until the UI (V1j).
-harmony-media = { path = "../harmony-media" }
 harmony-core = { workspace = true, features = ["test-utils"] }
 harmony-server = { workspace = true }
 axum = "0.8"

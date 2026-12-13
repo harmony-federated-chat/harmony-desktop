@@ -46,6 +46,8 @@ struct Cache {
     attachments: HashMap<String, harmony_e2ee::attachment::AttachmentRef>,
     /// The compiled content rules of channels read so far (`None`: it has none).
     rules: HashMap<String, Option<Arc<sdk::CompiledRules>>>,
+    /// The names of the voice channels seen, by channel id.
+    voice_names: HashMap<String, String>,
 }
 
 pub struct Live {
@@ -215,6 +217,25 @@ impl Live {
 
     fn emit(&self, e: Event) {
         let _ = self.ui.send(e);
+    }
+
+    /// Tells the UI that voice changed (a room, the connection, a picture).
+    pub(super) fn notify_voice(&self) {
+        self.emit(Event::VoiceChanged);
+    }
+
+    /// The name shown for someone in a voice room.
+    pub(super) fn display_name(&self, fid: &str) -> String {
+        lock(&self.cache).people.user(fid).name
+    }
+
+    /// The name of a voice channel of a community seen so far.
+    pub(super) fn voice_channel_name(&self, id: &str) -> String {
+        lock(&self.cache)
+            .voice_names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| "Voice".to_owned())
     }
 
     /// Looks at `community` (typing and presence of its members are sent for it).
@@ -542,6 +563,13 @@ impl Live {
         }
         self.learn_names(members.iter().map(|m| m.fid.clone()).collect())
             .await;
+        {
+            let mut c = lock(&self.cache);
+            for ch in view.channels.iter().filter(|ch| ch.kind == "voice") {
+                c.voice_names
+                    .insert(ch.id.clone(), ch.name.clone().unwrap_or_default());
+            }
+        }
         self.remember_view(view.clone());
         let personas = self.member_personas(id, &members).await;
         // The emoji and stickers are an extra: a server without them leaves the lists empty.
@@ -1242,6 +1270,7 @@ impl Live {
             E::CommandError {
                 command, message, ..
             } => vec![Event::Notice(format!("{command}: {message}"))],
+            E::Voice { .. } => vec![Event::VoiceChanged],
             _ => vec![],
         }
     }

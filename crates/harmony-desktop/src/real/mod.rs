@@ -25,6 +25,7 @@ mod roles;
 mod stack;
 #[cfg(test)]
 mod tests;
+mod voice;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -138,6 +139,8 @@ pub struct RealBackend {
     /// The secret of the new-device link pasted at sign-in (its fragment, §4.2.7), proven once
     /// the chat client runs.
     link_secret: Mutex<Option<String>>,
+    /// The media engine and what it reported (voice, V1j).
+    voice: voice::VoiceHost,
 }
 
 /// The fragment parameter of a new-device link that carries its secret.
@@ -269,12 +272,18 @@ impl RealBackend {
             device: Mutex::new(None),
             device_epoch: std::sync::atomic::AtomicU64::new(0),
             link_secret: Mutex::new(None),
+            voice: voice::VoiceHost::default(),
         }
     }
 
     /// The signed-in session's chat client, for the voice media engine (harmony-media's
     /// `glue::factory`).
-    // The voice UI (V1j) calls this; until then only the voice test does.
+    /// Replaces how voice joins make their engine's config (tests use fake devices).
+    #[cfg(test)]
+    pub fn set_voice_config(&self, m: voice::ConfigMaker) {
+        self.voice.set_config(m);
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn chat_client(&self) -> Result<Client> {
         Ok(self.live()?.client.clone())
@@ -1619,6 +1628,91 @@ impl Backend for RealBackend {
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {
         Box::pin(async move { Ok(self.live()?.communities()) })
+    }
+
+    fn voice_available(&self) -> bool {
+        self.live().is_ok()
+    }
+
+    fn voice_snapshot(&self) -> crate::voice::VoiceSnapshot {
+        self.live()
+            .map(|l| self.voice.snapshot(&l))
+            .unwrap_or_default()
+    }
+
+    fn voice_join(&self, channel: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.join(&self.live()?, &channel).await })
+    }
+
+    fn voice_leave(&self) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.leave(&self.live()?).await })
+    }
+
+    fn voice_set_self(&self, mute: bool, deaf: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.set_self(&self.live()?, mute, deaf).await })
+    }
+
+    fn voice_camera(&self, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.camera(&self.live()?, on).await })
+    }
+
+    fn voice_screen(&self, on: bool, audio: bool) -> Fut<'_, ()> {
+        Box::pin(async move { self.voice.screen(&self.live()?, on, audio).await })
+    }
+
+    fn voice_subscribe(&self, choices: Vec<(String, crate::voice::Layer)>) {
+        if let Ok(l) = self.live() {
+            self.voice.subscribe(&l, &choices);
+        }
+    }
+
+    fn voice_moderate(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+        mute: Option<bool>,
+        deaf: Option<bool>,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice
+                .moderate(&self.live()?, &channel, &user, mute, deaf)
+                .await
+        })
+    }
+
+    fn voice_move(&self, channel: ChannelId, user: UserId, to: ChannelId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            live.client
+                .voice_move(&channel.0, &user.0, &to.0)
+                .await
+                .map_err(|e| BackendError(format!("{e:?}")))
+        })
+    }
+
+    fn voice_disconnect(&self, channel: ChannelId, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            live.client
+                .voice_disconnect(&channel.0, &user.0)
+                .await
+                .map_err(|e| BackendError(format!("{e:?}")))
+        })
+    }
+
+    fn voice_devices(&self) -> Fut<'_, crate::voice::DeviceLists> {
+        Box::pin(async move { self.voice.devices().await })
+    }
+
+    fn voice_set_devices(&self, chosen: crate::voice::ChosenDevices) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.voice.set_devices(chosen);
+            Ok(())
+        })
+    }
+
+    fn voice_screen_volume(&self, connection: String, volume: f32, muted: bool) {
+        self.voice.set_screen_volume(connection, volume, muted);
     }
 
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail> {
