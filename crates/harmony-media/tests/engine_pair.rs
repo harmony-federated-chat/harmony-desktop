@@ -22,6 +22,7 @@ struct Side {
     engine: MediaEngine,
     events: UnboundedReceiver<EngineEvent>,
     audio: Arc<FakeAudio>,
+    video: Arc<FakeVideo>,
     /// The mids the other side sends, as `rtc.tracks` would name them.
     remote: Arc<Mutex<Vec<TrackInfo>>>,
     conn: String,
@@ -37,7 +38,7 @@ fn side_with(conn: &str, freq: f64, video: FakeVideo) -> Side {
     let mut config = EngineConfig::new(
         audio.clone(),
         video.clone(),
-        video,
+        video.clone(),
         harmony_media::codec::native().unwrap(),
     );
     config.processing = AudioProcessing::off();
@@ -50,6 +51,7 @@ fn side_with(conn: &str, freq: f64, video: FakeVideo) -> Side {
         engine,
         events,
         audio,
+        video,
         remote,
         conn: conn.to_owned(),
     }
@@ -331,5 +333,28 @@ async fn a_backend_without_system_audio_refuses_the_share_that_asks_for_it() {
         .start_screen(ScreenOptions::default())
         .await
         .unwrap();
+    a.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_camera_can_be_chosen_from_the_listed_ones() {
+    let video = FakeVideo::new(640, 360, 30).with_cameras(&[("cam0", "Front"), ("cam1", "Desk")]);
+    let a = side_with("ca", 0.0, video);
+    let list = a.engine.cameras().await.unwrap();
+    let list: Vec<(&str, &str)> = list.iter().map(|d| (&*d.id, &*d.name)).collect();
+    assert_eq!(list, [("cam0", "Front"), ("cam1", "Desk")]);
+    // A camera that is not there.
+    let err = a
+        .engine
+        .start_camera(Some("cam9".into()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, harmony_media::MediaError::NoDevice(_)),
+        "{err}"
+    );
+    a.engine.start_camera(Some("cam1".into())).await.unwrap();
+    assert_eq!(a.video.opened().as_deref(), Some("cam1"));
+    a.engine.stop_camera();
     a.engine.close();
 }

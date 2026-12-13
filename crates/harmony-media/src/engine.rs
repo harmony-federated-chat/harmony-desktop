@@ -37,7 +37,8 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::apm::{Apm, AudioProcessing};
 use crate::backend::{
-    AudioBackend, CameraBackend, MediaError, ScreenBackend, ScreenOptions, Stream, VideoSink,
+    AudioBackend, CameraBackend, Device, MediaError, ScreenBackend, ScreenOptions, Stream,
+    VideoSink,
 };
 use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
@@ -515,6 +516,16 @@ impl MediaEngine {
         let camera = self.inner.config.camera.clone();
         self.start_video("camera", move |sink| camera.open(device, sink))
             .await
+    }
+
+    /// The cameras to choose from for [`start_camera`](Self::start_camera) (empty: only the
+    /// default one; ask again when a camera was plugged in).
+    ///
+    /// # Errors
+    ///
+    /// The camera permission was denied, or listing failed.
+    pub async fn cameras(&self) -> Result<Vec<Device>, MediaError> {
+        self.inner.config.camera.list().await
     }
 
     /// Stops the camera; its track goes inactive with the next offer.

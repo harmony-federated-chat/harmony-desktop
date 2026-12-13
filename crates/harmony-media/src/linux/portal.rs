@@ -17,8 +17,8 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 
 use crate::backend::{
-    AudioSink, BoxFuture, CameraBackend, MediaError, ScreenBackend, ScreenOptions, ScreenSource,
-    Stream, VideoSink,
+    AudioSink, BoxFuture, CameraBackend, Device, MediaError, ScreenBackend, ScreenOptions,
+    ScreenSource, Stream, VideoSink,
 };
 use crate::frame::VideoFrame;
 
@@ -34,20 +34,99 @@ fn denied(e: impl std::fmt::Display) -> MediaError {
     MediaError::Denied(e.to_string())
 }
 
+/// The camera portal's PipeWire remote (asks for access once per app).
+async fn camera_remote() -> Result<OwnedFd, MediaError> {
+    ashpd::desktop::camera::request()
+        .await
+        .map_err(denied)?
+        .ok_or_else(|| MediaError::NoDevice("no camera".into()))
+}
+
+/// The video sources on a PipeWire remote: a registry walk until the daemon has answered every
+/// request (the portal's remote shows only the cameras the app may use). The id is the node id.
+fn video_sources(fd: OwnedFd) -> Result<Vec<Device>, MediaError> {
+    let failed = |e: pw::Error| MediaError::Failed(e.to_string());
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(failed)?;
+    let context = pw::context::ContextRc::new(&mainloop, None).map_err(failed)?;
+    let core = context.connect_fd_rc(fd, None).map_err(failed)?;
+    let registry = core.get_registry_rc().map_err(failed)?;
+    let found = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Device>::new()));
+    let f = found.clone();
+    let _registry = registry
+        .add_listener_local()
+        .global(move |obj| {
+            let Some(props) = obj.props else { return };
+            if obj.type_ != pw::types::ObjectType::Node
+                || props.get("media.class") != Some("Video/Source")
+            {
+                return;
+            }
+            let name = props
+                .get("node.description")
+                .or_else(|| props.get("node.nick"))
+                .or_else(|| props.get("node.name"))
+                .unwrap_or("Camera");
+            f.borrow_mut().push(Device {
+                id: obj.id.to_string(),
+                name: name.to_owned(),
+            });
+        })
+        .register();
+    // `done` answers the sync once all the globals before it were announced.
+    let pending = core.sync(0).map_err(failed)?;
+    let ml = mainloop.clone();
+    let _core = core
+        .add_listener_local()
+        .done(move |id, seq| {
+            if id == pw::core::PW_ID_CORE && seq == pending {
+                ml.quit();
+            }
+        })
+        .register();
+    mainloop.run();
+    let list = found.borrow().clone();
+    Ok(list)
+}
+
 impl CameraBackend for PortalCamera {
+    fn list(&self) -> BoxFuture<'static, Result<Vec<Device>, MediaError>> {
+        Box::pin(async move {
+            let fd = camera_remote().await?;
+            tokio::task::spawn_blocking(move || video_sources(fd))
+                .await
+                .map_err(|e| MediaError::Failed(e.to_string()))?
+        })
+    }
+
     fn open(
         &self,
-        _device: Option<String>,
+        device: Option<String>,
         sink: VideoSink,
     ) -> BoxFuture<'static, Result<Stream, MediaError>> {
         Box::pin(async move {
-            // Asks for access (once per app), then opens the camera's PipeWire remote. Which
-            // camera: the session manager's default (device choice: an open issue).
-            let fd = ashpd::desktop::camera::request()
-                .await
-                .map_err(denied)?
-                .ok_or_else(|| MediaError::NoDevice("no camera".into()))?;
-            capture(fd, None, "Camera", sink)
+            // Asks for access (once per app), then opens the camera's PipeWire remote.
+            let fd = camera_remote().await?;
+            let node = match device {
+                // `None`: whatever the session manager links.
+                None => None,
+                Some(id) => {
+                    let wanted: u32 = id
+                        .parse()
+                        .map_err(|_| MediaError::NoDevice(format!("no camera {id}")))?;
+                    let copy = fd
+                        .try_clone()
+                        .map_err(|e| MediaError::Failed(e.to_string()))?;
+                    let sources = tokio::task::spawn_blocking(move || video_sources(copy))
+                        .await
+                        .map_err(|e| MediaError::Failed(e.to_string()))??;
+                    if !sources.iter().any(|d| d.id == id) {
+                        return Err(MediaError::NoDevice(format!("no camera {id}")));
+                    }
+                    Some(wanted)
+                }
+            };
+            capture(fd, node, "Camera", sink)
         })
     }
 }

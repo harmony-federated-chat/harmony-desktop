@@ -91,8 +91,16 @@ pub trait AudioBackend: Send + Sync {
 
 /// Cameras (on Linux through the Camera portal and PipeWire).
 pub trait CameraBackend: Send + Sync {
-    /// Asks for access if needed and starts the camera (`None`: the default one), delivering
-    /// I420 frames to `sink` at up to 30 fps and at most 1280x720.
+    /// The cameras the user can choose from (empty: only the default one can be opened). Each
+    /// [`Device::id`] can be passed to [`open`](Self::open).
+    fn list(&self) -> BoxFuture<'static, Result<Vec<Device>, MediaError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Asks for access if needed and starts the camera (`None`: the default one; else a
+    /// [`Device::id`] from [`list`](Self::list)), delivering I420 frames to `sink` at up to
+    /// 30 fps and at most 1280x720. An id that is not (or no longer) there is
+    /// [`MediaError::NoDevice`].
     fn open(
         &self,
         device: Option<String>,

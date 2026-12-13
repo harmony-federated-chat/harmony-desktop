@@ -135,6 +135,10 @@ pub struct FakeVideo {
     pub noise: bool,
     /// A tone (Hz) to offer as the system audio of a screen share.
     pub audio_tone: Option<f64>,
+    /// The cameras `list` offers (id, name); empty: only the default one.
+    cameras: Vec<(String, String)>,
+    /// The device the camera was last opened with.
+    opened: Arc<Mutex<Option<String>>>,
 }
 
 impl FakeVideo {
@@ -147,7 +151,25 @@ impl FakeVideo {
             fps,
             noise: false,
             audio_tone: None,
+            cameras: Vec::new(),
+            opened: Arc::default(),
         }
+    }
+
+    /// The same source offering these cameras (id, name) for the camera choice.
+    #[must_use]
+    pub fn with_cameras(mut self, cameras: &[(&str, &str)]) -> Self {
+        self.cameras = cameras
+            .iter()
+            .map(|&(i, n)| (i.to_owned(), n.to_owned()))
+            .collect();
+        self
+    }
+
+    /// The device id the camera was last opened with (`None`: the default).
+    #[must_use]
+    pub fn opened(&self) -> Option<String> {
+        self.opened.lock().unwrap().clone()
     }
 
     /// The same source with a tone of `freq` Hz as its system audio.
@@ -188,11 +210,31 @@ impl FakeVideo {
 }
 
 impl CameraBackend for FakeVideo {
+    fn list(&self) -> BoxFuture<'static, Result<Vec<Device>, MediaError>> {
+        let list = self
+            .cameras
+            .iter()
+            .map(|(id, name)| Device {
+                id: id.clone(),
+                name: name.clone(),
+            })
+            .collect();
+        Box::pin(async move { Ok(list) })
+    }
+
     fn open(
         &self,
-        _device: Option<String>,
+        device: Option<String>,
         sink: VideoSink,
     ) -> BoxFuture<'static, Result<Stream, MediaError>> {
+        if let Some(id) = &device
+            && !self.cameras.is_empty()
+            && !self.cameras.iter().any(|(i, _)| i == id)
+        {
+            let err = MediaError::NoDevice(format!("no camera {id}"));
+            return Box::pin(async move { Err(err) });
+        }
+        *self.opened.lock().unwrap() = device;
         let stream = self.start(sink);
         Box::pin(async move { Ok(stream) })
     }
