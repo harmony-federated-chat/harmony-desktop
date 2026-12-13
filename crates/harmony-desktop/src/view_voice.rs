@@ -6,17 +6,18 @@
 //! [`crate::voice`], the messages in `app/voice.rs`.
 
 use iced::widget::{
-    Column, Row, button, column, container, mouse_area, row, rule, scrollable, slider, space, text,
+    Column, Row, button, column, container, mouse_area, opaque, row, rule, scrollable, slider,
+    space, text,
 };
-use iced::{Alignment, Color, ContentFit, Length};
+use iced::{Alignment, Color, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 use crate::voice::{
-    DeviceKind, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject, panel,
-    voice_item_label, voice_items,
+    DeviceKind, MENU_WIDTH, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject,
+    menu_origin, panel, voice_item_label, voice_items,
 };
 
 fn v(m: VoiceMsg) -> Msg {
@@ -77,9 +78,6 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
         .unwrap_or_default()
     {
         col = col.push(member_row(app, detail, &ch.id, m));
-        if ui.menu.as_ref() == Some(&(ch.id.clone(), m.user.clone())) {
-            col = col.push(member_menu(detail, &ch.id, m, &subject(detail, &ch.id, m)));
-        }
     }
     col.into()
 }
@@ -149,13 +147,43 @@ fn member_row<'a>(
     }
 }
 
-fn member_menu<'a>(
-    detail: &'a CommunityDetail,
-    room: &ChannelId,
-    m: &RoomMember,
-    s: &VoiceSubject,
-) -> El<'a> {
-    let _ = detail;
+/// The member menu as an overlay at the pointer, kept inside the window (like the user menu).
+pub(crate) fn menu_overlay<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<El<'a>> {
+    let (room, user) = app.voice.menu.as_ref()?;
+    let m = app
+        .voice
+        .snap
+        .rooms
+        .get(room)?
+        .iter()
+        .find(|m| m.user == *user)?;
+    let s = subject(detail, room, m);
+    let n = voice_items(&s).len();
+    #[allow(clippy::cast_precision_loss)]
+    let height = n as f32 * 34.0 + 20.0;
+    let (left, top) = menu_origin(
+        app.voice.menu_at,
+        MENU_WIDTH,
+        height,
+        crate::pointer::window(),
+    );
+    Some(opaque(
+        mouse_area(
+            container(opaque(member_menu(room, m, &s)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    left,
+                    top,
+                    ..Padding::ZERO
+                }),
+        )
+        .on_press(v(VoiceMsg::Menu(None)))
+        .on_right_press(v(VoiceMsg::Menu(None))),
+    ))
+}
+
+fn member_menu<'a>(room: &ChannelId, m: &RoomMember, s: &VoiceSubject) -> El<'a> {
     let items: Vec<El<'a>> = voice_items(s)
         .into_iter()
         .map(|i: VoiceItem| {
@@ -168,13 +196,11 @@ fn member_menu<'a>(
                 .into()
         })
         .collect();
-    container(
-        container(Column::with_children(items).spacing(2))
-            .padding(6)
-            .style(theme::card),
-    )
-    .padding([2, 8])
-    .into()
+    container(Column::with_children(items).spacing(2))
+        .width(MENU_WIDTH)
+        .padding(6)
+        .style(theme::card)
+        .into()
 }
 
 fn control<'a>(label: &str, on: bool, msg: VoiceMsg, accent: Color) -> El<'a> {

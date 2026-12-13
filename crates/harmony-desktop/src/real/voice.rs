@@ -40,6 +40,8 @@ struct Vs {
     self_deaf: bool,
     camera: bool,
     screen: bool,
+    /// Own tracks being sent; a `Preview` queued before a stop is dropped.
+    sending: Sending,
     note: Option<String>,
     pics: HashMap<String, (TileRef, Picture)>,
     meter: SpeakingMeter,
@@ -49,6 +51,30 @@ struct Vs {
     volumes: HashMap<String, (f32, bool)>,
     /// Failed sender checks in a row per connection (three: "not verified").
     mismatch: MismatchCounter,
+}
+
+/// Which of the own tracks are being sent; a `Preview` of one that is not is stale.
+#[derive(Default)]
+struct Sending {
+    camera: bool,
+    screen: bool,
+}
+
+impl Sending {
+    fn accepts(&self, track: &str) -> bool {
+        if track == "screen" {
+            self.screen
+        } else {
+            self.camera
+        }
+    }
+    fn set(&mut self, track: &str, on: bool) {
+        if track == "screen" {
+            self.screen = on;
+        } else {
+            self.camera = on;
+        }
+    }
 }
 
 pub struct VoiceHost {
@@ -72,6 +98,7 @@ impl Default for VoiceHost {
                 self_deaf: false,
                 camera: false,
                 screen: false,
+                sending: Sending::default(),
                 note: None,
                 pics: HashMap::new(),
                 meter: SpeakingMeter::new(0.02, 300),
@@ -144,6 +171,8 @@ impl VoiceHost {
                 e.set_deafened(v.self_deaf);
                 v.status = MediaStatus::default();
                 v.pics.clear();
+                v.sending = Sending::default();
+                v.sending = Sending::default();
                 v.camera = false;
                 v.screen = false;
                 v.mismatch = MismatchCounter::new(3);
@@ -229,6 +258,7 @@ impl VoiceHost {
             )
         };
         let engine = engine.ok_or_else(|| BackendError("Join a voice channel first.".into()))?;
+        self.lock().sending.set("camera", on);
         let result = if on {
             engine.start_camera(device).await.map_err(|e| media(&e))
         } else {
@@ -241,6 +271,7 @@ impl VoiceHost {
                 v.pics
                     .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Camera));
             }
+            v.sending.set("camera", on && result.is_ok());
             v.camera = on && result.is_ok();
             v.note = result.as_ref().err().map(|e| e.0.clone());
         }
@@ -254,6 +285,7 @@ impl VoiceHost {
             .engine
             .clone()
             .ok_or_else(|| BackendError("Join a voice channel first.".into()))?;
+        self.lock().sending.set("screen", on);
         let result = if on {
             engine
                 .start_screen(ScreenOptions {
@@ -272,6 +304,7 @@ impl VoiceHost {
                 v.pics
                     .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Screen));
             }
+            v.sending.set("screen", on && result.is_ok());
             v.screen = on && result.is_ok();
             v.note = result.as_ref().err().map(|e| e.0.clone());
         }
@@ -524,6 +557,9 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
         }
         EngineEvent::Preview { track, frame } => {
             // The own camera or screen as it is sent: a local tile of the own connection.
+            if !v.sending.accepts(&track) {
+                return;
+            }
             let Some(own) = live.client.voice_own() else {
                 return;
             };
@@ -572,6 +608,21 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_after_stop_is_dropped() {
+        let mut s = Sending::default();
+        assert!(!s.accepts("camera"), "nothing is sent yet");
+        s.set("camera", true);
+        assert!(s.accepts("camera") && !s.accepts("screen"));
+        s.set("camera", false);
+        assert!(
+            !s.accepts("camera"),
+            "a queued preview after stop is dropped"
+        );
+        s.set("screen", true);
+        assert!(s.accepts("screen"));
+    }
 
     #[test]
     fn three_failed_sender_checks_in_a_row_make_a_sender_not_verified_until_a_good_frame() {

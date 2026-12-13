@@ -81,6 +81,14 @@ pub fn view(app: &App) -> El<'_> {
     if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
         layers.push(rail_menu(chat, &m.item, m.y));
     }
+    if let Some(chat) = &app.chat
+        && let crate::state::Nav::Channel(g, _) = &chat.nav
+        && let Some(menu) = chat
+            .detail(g)
+            .and_then(|d| crate::view_voice::menu_overlay(app, d))
+    {
+        layers.push(menu);
+    }
     if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
         layers.push(dialog(app, chat, d));
     }

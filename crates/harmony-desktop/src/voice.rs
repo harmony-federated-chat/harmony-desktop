@@ -580,6 +580,16 @@ pub fn tile_sizes(
     out
 }
 
+pub const MENU_WIDTH: f32 = 200.0;
+
+/// Top left corner of a menu card of `w` x `h` opened at `at`, kept inside `window`.
+pub fn menu_origin(at: iced::Point, w: f32, h: f32, window: iced::Size) -> (f32, f32) {
+    (
+        at.x.min(window.width - w - 8.0).max(8.0),
+        at.y.min(window.height - h - 8.0).max(8.0),
+    )
+}
+
 /// The voice state of the app: the latest snapshot and what the user chose to look at.
 #[derive(Debug, Clone)]
 pub struct VoiceUi {
@@ -596,6 +606,8 @@ pub struct VoiceUi {
     pub devices_open: bool,
     /// The moderator menu of a person in a room: (room, user).
     pub menu: Option<(ChannelId, UserId)>,
+    /// Where the pointer was when the menu opened; the menu is drawn there.
+    pub menu_at: iced::Point,
     /// A join is under way.
     pub joining: Option<ChannelId>,
     /// A screen share also shares the computer's sound.
@@ -646,6 +658,7 @@ impl Default for VoiceUi {
             chosen: ChosenDevices::default(),
             devices_open: false,
             menu: None,
+            menu_at: iced::Point::ORIGIN,
             joining: None,
             share_audio: true,
         }
@@ -727,6 +740,30 @@ impl VoiceUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_member_menu_is_clamped_to_the_window() {
+        let win = iced::Size::new(1200.0, 720.0);
+        let (w, h) = (MENU_WIDTH, 100.0);
+        // Near the bottom right: pulled back so the whole card is visible.
+        let (l, t) = menu_origin(iced::Point::new(1190.0, 700.0), w, h, win);
+        assert!(l + w <= win.width && t + h <= win.height, "{l} {t}");
+        // In the middle: exactly where the pointer is.
+        assert_eq!(
+            menu_origin(iced::Point::new(300.0, 200.0), w, h, win),
+            (300.0, 200.0)
+        );
+        // Tiny window: never off the top left.
+        assert_eq!(
+            menu_origin(
+                iced::Point::new(5.0, 5.0),
+                w,
+                h,
+                iced::Size::new(100.0, 50.0)
+            ),
+            (8.0, 8.0)
+        );
+    }
 
     fn st(user: &str, conn: &str, at: u64) -> MemberState {
         MemberState {

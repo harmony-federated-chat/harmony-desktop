@@ -165,6 +165,7 @@ impl App {
                 Task::none()
             }
             VoiceMsg::Menu(m) => {
+                self.voice.menu_at = crate::pointer::position();
                 self.voice.menu = m;
                 Task::none()
             }
@@ -312,6 +313,17 @@ mod tests {
         b.voice_leave().await.unwrap();
         let _ = app.update(Msg::Voice(VoiceMsg::Done(Ok(()))));
         assert!(!app.voice.view && app.voice.snap.channel.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_member_menu_opens_at_the_pointer() {
+        let (mut app, _b) = signed_in().await;
+        crate::pointer::moved(iced::Point::new(120.0, 340.0));
+        let _ = app.update(Msg::Voice(VoiceMsg::Menu(Some((
+            ChannelId::new(LOUNGE),
+            UserId::new("u-ada"),
+        )))));
+        assert_eq!(app.voice.menu_at, iced::Point::new(120.0, 340.0));
     }
 
     #[tokio::test]
