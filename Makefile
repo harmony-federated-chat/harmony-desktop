@@ -84,7 +84,7 @@ desktop:
 # Portability: the clients must still compile for Windows (mingw, no Windows SDK needed).
 # macOS can't be checked here (no Apple SDK); see docs/portability.md.
 check-windows:
-	$(RUN) cargo check -p harmony-desktop --target x86_64-pc-windows-gnu
+	$(RUN) cargo check -p harmony-desktop -p harmony-media --target x86_64-pc-windows-gnu
 
 check: lint test check-windows
 
