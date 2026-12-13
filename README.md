@@ -42,8 +42,8 @@ build its server image with the web client from `WEB_DIR` (default `../harmony-w
 `make flatpak` and `make appimage` build the packages in containers into `dist/` (CI builds both on `v*` tags and attaches them to the GitHub release).
 
 - Flatpak (app ID `org.harmony.Harmony`, freedesktop runtime 25.08; needs the Flathub remote for the runtime):
-  `flatpak install --user harmony-desktop.flatpak`, then `flatpak run org.harmony.Harmony`. It may use the network, Wayland/X11, the GPU, and the Secret Service (`org.freedesktop.secrets`) and notifications over D-Bus; file choosers go through the portal.
-- AppImage (built on Debian bookworm, glibc 2.36 or newer needed): `chmod +x harmony-desktop-x86_64.AppImage && ./harmony-desktop-x86_64.AppImage`. It needs the usual desktop libraries of the host (fontconfig, freetype, Wayland or X11, GL or Vulkan drivers) and a Secret Service (KWallet, GNOME Keyring) for the profile key.
+  `flatpak install --user harmony-desktop.flatpak`, then `flatpak run org.harmony.Harmony`. It may use the network, Wayland/X11, the GPU, the Secret Service (`org.freedesktop.secrets`) and notifications over D-Bus, and audio (PulseAudio socket, for voice); file choosers, the camera and screen sharing go through the portals.
+- AppImage (built on Debian bookworm, glibc 2.36 or newer needed): `chmod +x harmony-desktop-x86_64.AppImage && ./harmony-desktop-x86_64.AppImage`. It needs the usual desktop libraries of the host (fontconfig, freetype, Wayland or X11, GL or Vulkan drivers) a Secret Service (KWallet, GNOME Keyring) for the profile key, and for voice and video ALSA (`libasound.so.2`, served by PipeWire or PulseAudio), PipeWire (`libpipewire-0.3.so.0`), `libstdc++` and xdg-desktop-portal with a backend that has the Camera and ScreenCast portals (KDE, GNOME). libvpx, libopus and WebRTC's audio processing are built into the binary.
 
 ## Design assets
 

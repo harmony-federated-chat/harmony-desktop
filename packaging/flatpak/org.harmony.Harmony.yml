@@ -19,6 +19,12 @@ finish-args:
   # through the Secret portal). File choosers (rfd) use the portal, which needs no permission;
   # the app has no desktop notifications yet, and when it does they go through the portal too.
   - --talk-name=org.freedesktop.secrets
+  # Voice and video (harmony-media): microphone and speakers through cpal's ALSA backend, which
+  # the runtime routes to PulseAudio (pipewire-pulse on PipeWire hosts). The camera and screen
+  # sharing go through the Camera and ScreenCast portals, which hand the app a PipeWire stream:
+  # no device or PipeWire socket permission needed. libvpx, libopus and WebRTC's audio
+  # processing are linked statically; the runtime brings libasound, libpipewire and libstdc++.
+  - --socket=pulseaudio
   - --env=HARMONY_APP_ID=org.harmony.Harmony
 modules:
   - name: harmony-desktop
