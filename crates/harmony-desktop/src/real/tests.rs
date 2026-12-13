@@ -3032,6 +3032,28 @@ async fn the_backend_joins_a_voice_channel_with_fake_devices() {
     })
     .await;
 
+    // Alice's own camera shows as a local tile, and is gone with the camera.
+    alice.backend.voice_camera(true).await.unwrap();
+    until("a local preview tile with a picture", || {
+        alice
+            .backend
+            .voice_snapshot()
+            .tiles
+            .iter()
+            .any(|t| t.tile.local && t.picture.is_some())
+    })
+    .await;
+    alice.backend.voice_camera(false).await.unwrap();
+    until("the preview is gone", || {
+        !alice
+            .backend
+            .voice_snapshot()
+            .tiles
+            .iter()
+            .any(|t| t.tile.local)
+    })
+    .await;
+
     // Other devices chosen in the call take effect at once.
     assert_eq!(a_side.audio.opened_input(), None);
     alice

@@ -237,6 +237,10 @@ impl VoiceHost {
         };
         {
             let mut v = self.lock();
+            if !on {
+                v.pics
+                    .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Camera));
+            }
             v.camera = on && result.is_ok();
             v.note = result.as_ref().err().map(|e| e.0.clone());
         }
@@ -264,6 +268,10 @@ impl VoiceHost {
         };
         {
             let mut v = self.lock();
+            if !on {
+                v.pics
+                    .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Screen));
+            }
             v.screen = on && result.is_ok();
             v.note = result.as_ref().err().map(|e| e.0.clone());
         }
@@ -508,6 +516,31 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
                 connection_id,
                 local: false,
             };
+            v.pics.insert(id, (tile, pic));
+            if due {
+                v.last_emit = Some(Instant::now());
+            }
+            due
+        }
+        EngineEvent::Preview { track, frame } => {
+            // The own camera or screen as it is sent: a local tile of the own connection.
+            let Some(own) = live.client.voice_own() else {
+                return;
+            };
+            let due = v.last_emit.is_none_or(|t| t.elapsed().as_millis() >= 66);
+            let kind = if track == "screen" {
+                TileKind::Screen
+            } else {
+                TileKind::Camera
+            };
+            let id = format!("{}/{track}", own.connection_id);
+            let tile = TileRef {
+                id: id.clone(),
+                kind,
+                connection_id: own.connection_id,
+                local: true,
+            };
+            let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
             v.pics.insert(id, (tile, pic));
             if due {
                 v.last_emit = Some(Instant::now());

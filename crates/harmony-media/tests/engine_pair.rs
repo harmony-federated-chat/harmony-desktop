@@ -539,3 +539,34 @@ async fn the_camera_can_be_switched_while_it_runs() {
     assert_eq!(a.video.opened().as_deref(), Some("c2"));
     a.engine.close();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_own_camera_and_screen_are_previewed_even_before_anyone_listens() {
+    let mut a = side("ca", 0.0);
+    a.engine.start_camera(None).await.unwrap();
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    let mut seen: Vec<(String, u32)> = Vec::new();
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end
+        && !(seen.iter().any(|(t, _)| t == "camera") && seen.iter().any(|(t, _)| t == "screen"))
+    {
+        if let Ok(Some(EngineEvent::Preview { track, frame })) =
+            tokio::time::timeout(Duration::from_millis(200), a.events.recv()).await
+        {
+            seen.push((track, frame.height));
+        }
+    }
+    assert!(
+        seen.iter()
+            .any(|(t, h)| t == "camera" && *h > 0 && *h <= 360),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|(t, _)| t == "screen"), "{seen:?}");
+    // About 15 a second at most, not the camera's 30.
+    let n = seen.len();
+    assert!(n < 80, "{n} previews in the wait");
+    a.engine.close();
+}

@@ -141,6 +141,14 @@ pub enum EngineEvent {
         /// False: a frame of this sender did not match the member named for it.
         verified: bool,
     },
+    /// A picture of the own camera or screen share as it is being sent (at most about 15 a
+    /// second, at most 360 high), for the preview tile.
+    Preview {
+        /// `camera` or `screen`.
+        track: String,
+        /// The picture (I420).
+        frame: Arc<VideoFrame>,
+    },
     /// A decoded picture of a participant's camera or screen.
     Video {
         /// The sender's connection.
@@ -1280,6 +1288,10 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
 type LayerEncoder = Option<(u32, u32, Box<dyn VideoEncoder>, u32)>;
 
 /// The encoder thread of a camera or screen: scale, encode each layer, encrypt, write.
+/// The preview of the own video: how often, and the largest height.
+const PREVIEW_EVERY: Duration = Duration::from_millis(66);
+const PREVIEW_HEIGHT: u32 = 360;
+
 fn encode_loop(
     weak: &Weak<Inner>,
     track: &'static str,
@@ -1300,11 +1312,19 @@ fn encode_loop(
     let mut encoders: Vec<LayerEncoder> = layers.iter().map(|_| None).collect();
     let mut sent_on: Vec<Option<Mid>> = layers.iter().map(|_| None).collect();
     let start = Instant::now();
+    let mut previewed: Option<Instant> = None;
     while !stop.load(Ordering::SeqCst) {
         let Ok(frame) = rx.recv_timeout(Duration::from_millis(100)) else {
             continue;
         };
         let Some(inner) = weak.upgrade() else { return };
+        if previewed.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) {
+            previewed = Some(Instant::now());
+            inner.emit(EngineEvent::Preview {
+                track: track.to_owned(),
+                frame: Arc::new(fit(&frame, PREVIEW_HEIGHT)),
+            });
+        }
         let Some(mid) = inner.send_mid(track) else {
             continue;
         };
