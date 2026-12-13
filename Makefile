@@ -116,8 +116,9 @@ media-check:
 
 # Portability: the clients must still compile for Windows (mingw, no Windows SDK needed).
 # macOS can't be checked here (no Apple SDK); see docs/portability.md.
+# Needs the Windows image (make windows-image): libvpx and AudioProcessing build for mingw there.
 check-windows:
-	$(RUN) cargo check -p harmony-desktop -p harmony-media --target x86_64-pc-windows-gnu
+	$(RUN_WIN) cargo check -p harmony-desktop -p harmony-media --target x86_64-pc-windows-gnu
 
 check: lint test check-windows
 
