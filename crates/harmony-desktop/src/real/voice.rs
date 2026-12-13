@@ -337,8 +337,33 @@ impl VoiceHost {
         })
     }
 
-    pub fn set_devices(&self, c: ChosenDevices) {
-        self.lock().chosen = c;
+    /// Remembers the choice and applies it to the running call: the engine opens the new
+    /// microphone, speakers or camera first and keeps the old one when that fails.
+    pub async fn set_devices(&self, live: Option<&Arc<Live>>, c: ChosenDevices) -> Result<()> {
+        let (engine, old, camera_on) = {
+            let mut v = self.lock();
+            let old = std::mem::replace(&mut v.chosen, c.clone());
+            (v.engine.clone(), old, v.camera)
+        };
+        let Some(engine) = engine else {
+            return Ok(());
+        };
+        let pick = |s: &str| c.pick(s).map(str::to_owned);
+        let mut failed = None;
+        if old.mic != c.mic {
+            failed = engine.set_input_device(pick(&c.mic)).err().or(failed);
+        }
+        if old.speaker != c.speaker {
+            failed = engine.set_output_device(pick(&c.speaker)).err().or(failed);
+        }
+        if old.camera != c.camera && camera_on {
+            failed = engine.switch_camera(pick(&c.camera)).await.err().or(failed);
+        }
+        self.lock().note = failed.as_ref().map(|e| media(e).0);
+        if let Some(live) = live {
+            live.notify_voice();
+        }
+        failed.map_or(Ok(()), |e| Err(media(&e)))
     }
 
     pub fn set_screen_volume(&self, conn: String, volume: f32, muted: bool) {

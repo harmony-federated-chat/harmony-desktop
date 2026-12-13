@@ -1706,8 +1706,9 @@ impl Backend for RealBackend {
 
     fn voice_set_devices(&self, chosen: crate::voice::ChosenDevices) -> Fut<'_, ()> {
         Box::pin(async move {
-            self.voice.set_devices(chosen);
-            Ok(())
+            self.voice
+                .set_devices(self.live().ok().as_ref(), chosen)
+                .await
         })
     }
 

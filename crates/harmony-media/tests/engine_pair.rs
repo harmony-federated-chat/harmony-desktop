@@ -488,3 +488,54 @@ async fn the_screen_audio_capture_does_not_carry_the_calls_own_playout() {
     a.engine.close();
     b.engine.close();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn microphone_and_speakers_can_be_switched_during_the_call() {
+    let a = side("ca", 440.0);
+    let b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    eventually("B plays A's tone", 10, || {
+        (tone_frequency(&b.audio.played_tail(9600)) - 440.0).abs() < 15.0
+    })
+    .await;
+    assert_eq!(a.audio.opened_input(), None, "the default microphone");
+
+    // Another microphone: the stream follows, and sending goes on (the RTP clock too).
+    a.engine.set_input_device(Some("usb".into())).unwrap();
+    assert_eq!(a.audio.opened_input().as_deref(), Some("usb"));
+    let sent = a.engine.stats().audio_sent;
+    eventually("A sends on", 5, || a.engine.stats().audio_sent > sent + 20).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(tone_power(&b.audio.played_tail(4800), 440.0) > 1e6);
+
+    // Other speakers: B's playout continues on the new device.
+    assert_eq!(b.audio.opened_output(), None);
+    b.engine.set_output_device(Some("hdmi".into())).unwrap();
+    assert_eq!(b.audio.opened_output().as_deref(), Some("hdmi"));
+    let n = b.audio.played().len();
+    eventually("B plays on", 5, || b.audio.played().len() > n + 4800).await;
+    // An unknown device keeps the old one.
+    assert!(a.engine.set_input_device(Some("nope".into())).is_err());
+    assert_eq!(a.audio.opened_input().as_deref(), Some("usb"));
+    a.engine.close();
+    b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_camera_can_be_switched_while_it_runs() {
+    let a = side_with(
+        "ca",
+        0.0,
+        FakeVideo::new(640, 360, 30).with_cameras(&[("c1", "One"), ("c2", "Two")]),
+    );
+    a.engine.start_camera(Some("c1".into())).await.unwrap();
+    assert_eq!(a.video.opened().as_deref(), Some("c1"));
+    a.engine.switch_camera(Some("c2".into())).await.unwrap();
+    assert_eq!(a.video.opened().as_deref(), Some("c2"));
+    // A camera that cannot be opened leaves the running one alone.
+    assert!(a.engine.switch_camera(Some("c9".into())).await.is_err());
+    assert_eq!(a.video.opened().as_deref(), Some("c2"));
+    a.engine.close();
+}

@@ -59,6 +59,9 @@ fn ticker(period: Duration, mut tick: impl FnMut(u64) + Send + 'static) -> Ticke
 pub struct FakeAudio {
     freq: f64,
     played: Arc<Mutex<Vec<i16>>>,
+    /// The devices the streams were last opened with.
+    input: Arc<Mutex<Option<String>>>,
+    output: Arc<Mutex<Option<String>>>,
 }
 
 impl FakeAudio {
@@ -68,7 +71,20 @@ impl FakeAudio {
         Self {
             freq,
             played: Arc::default(),
+            ..Self::default()
         }
+    }
+
+    /// The microphone the input was last opened with (`None`: the default).
+    #[must_use]
+    pub fn opened_input(&self) -> Option<String> {
+        self.input.lock().unwrap().clone()
+    }
+
+    /// The speakers the output was last opened with (`None`: the default).
+    #[must_use]
+    pub fn opened_output(&self) -> Option<String> {
+        self.output.lock().unwrap().clone()
     }
 
     /// Everything the speakers played so far.
@@ -87,20 +103,38 @@ impl FakeAudio {
 
 impl AudioBackend for FakeAudio {
     fn inputs(&self) -> Vec<Device> {
-        vec![Device {
-            id: "tone".into(),
-            name: format!("Tone {} Hz", self.freq),
-        }]
+        vec![
+            Device {
+                id: "tone".into(),
+                name: format!("Tone {} Hz", self.freq),
+            },
+            Device {
+                id: "usb".into(),
+                name: "USB headset".into(),
+            },
+        ]
     }
 
     fn outputs(&self) -> Vec<Device> {
-        vec![Device {
-            id: "recorder".into(),
-            name: "Recorder".into(),
-        }]
+        vec![
+            Device {
+                id: "recorder".into(),
+                name: "Recorder".into(),
+            },
+            Device {
+                id: "hdmi".into(),
+                name: "HDMI".into(),
+            },
+        ]
     }
 
-    fn open_input(&self, _device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+    fn open_input(&self, device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+        if let Some(d) = device
+            && !self.inputs().iter().any(|i| i.id == d)
+        {
+            return Err(MediaError::NoDevice(format!("no microphone {d}")));
+        }
+        *self.input.lock().unwrap() = device.map(str::to_owned);
         let freq = self.freq;
         let mut phase = 0.0;
         Ok(Stream::new(ticker(Duration::from_millis(10), move |_| {
@@ -108,11 +142,13 @@ impl AudioBackend for FakeAudio {
         })))
     }
 
-    fn open_output(
-        &self,
-        _device: Option<&str>,
-        source: AudioSource,
-    ) -> Result<Stream, MediaError> {
+    fn open_output(&self, device: Option<&str>, source: AudioSource) -> Result<Stream, MediaError> {
+        if let Some(d) = device
+            && !self.outputs().iter().any(|i| i.id == d)
+        {
+            return Err(MediaError::NoDevice(format!("no speakers {d}")));
+        }
+        *self.output.lock().unwrap() = device.map(str::to_owned);
         let played = self.played.clone();
         Ok(Stream::new(ticker(Duration::from_millis(10), move |_| {
             let mut buf = vec![0i16; FRAME_SAMPLES];

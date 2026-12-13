@@ -3032,6 +3032,24 @@ async fn the_backend_joins_a_voice_channel_with_fake_devices() {
     })
     .await;
 
+    // Other devices chosen in the call take effect at once.
+    assert_eq!(a_side.audio.opened_input(), None);
+    alice
+        .backend
+        .voice_set_devices(crate::voice::ChosenDevices {
+            mic: "usb".into(),
+            speaker: "hdmi".into(),
+            camera: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(a_side.audio.opened_input().as_deref(), Some("usb"));
+    assert_eq!(a_side.audio.opened_output().as_deref(), Some("hdmi"));
+    until("alice still hears bob on the new speakers", || {
+        a_side.hears(660.0)
+    })
+    .await;
+
     // Mute through the backend: alice's state in the room follows.
     alice.backend.voice_set_self(true, false).await.unwrap();
     until("alice muted in the room", || {

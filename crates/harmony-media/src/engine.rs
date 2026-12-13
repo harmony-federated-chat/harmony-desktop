@@ -13,7 +13,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket as StdUdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -405,6 +405,11 @@ struct Inner {
     /// Echo cancellation of the screen share's system audio against what the speakers play (the
     /// monitor of the output also carries the call itself); present while a share has audio.
     screen_apm: Mutex<Option<Apm>>,
+    /// The microphone and the speakers now in use (`None`: the default); they change during a
+    /// call.
+    devices: Mutex<(Option<String>, Option<String>)>,
+    /// The RTP clock of the voice (samples sent), kept across microphone switches.
+    mic_clock: AtomicU64,
     /// Senders whose last frame did not match their named member.
     mismatching: Mutex<HashSet<String>>,
     keys_ready: AtomicBool,
@@ -475,6 +480,8 @@ impl MediaEngine {
             conn: connection_id.to_owned(),
             apm: Mutex::new(Apm::new(config.processing)),
             screen_apm: Mutex::new(None),
+            devices: Mutex::new((config.input_device.clone(), config.output_device.clone())),
+            mic_clock: AtomicU64::new(0),
             mismatching: Mutex::default(),
             keys_ready: AtomicBool::new(false),
             config,
@@ -527,6 +534,47 @@ impl MediaEngine {
         self.inner.muted.store(muted, Ordering::SeqCst);
     }
 
+    /// Switches the microphone (`None`: the default) while the call goes on. The new one is
+    /// opened first: when that fails the old one keeps running.
+    ///
+    /// # Errors
+    ///
+    /// No such device, or it cannot be opened.
+    pub fn set_input_device(&self, device: Option<String>) -> Result<(), MediaError> {
+        let old = std::mem::replace(&mut self.inner.devices.lock().unwrap().0, device);
+        let mic = Inner::open_mic(&self.inner);
+        match mic {
+            Ok(m) => {
+                drop(self.inner.mic.lock().unwrap().replace(m));
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.devices.lock().unwrap().0 = old;
+                Err(e)
+            }
+        }
+    }
+
+    /// Switches the speakers (`None`: the default) while the call goes on; the old ones keep
+    /// playing when the new ones cannot be opened.
+    ///
+    /// # Errors
+    ///
+    /// No such device, or it cannot be opened.
+    pub fn set_output_device(&self, device: Option<String>) -> Result<(), MediaError> {
+        let old = std::mem::replace(&mut self.inner.devices.lock().unwrap().1, device);
+        match Inner::open_speakers(&self.inner) {
+            Ok(s) => {
+                drop(self.inner.speakers.lock().unwrap().replace(s));
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.devices.lock().unwrap().1 = old;
+                Err(e)
+            }
+        }
+    }
+
     /// Sets the volume (0.0 mute to 1.0) of the screen share audio received from `connection_id`.
     pub fn set_screen_volume(&self, connection_id: &str, gain: f32) {
         self.inner.playout.set_screen_gain(connection_id, gain);
@@ -552,6 +600,16 @@ impl MediaEngine {
         let camera = self.inner.config.camera.clone();
         self.start_video("camera", move |sink| camera.open(device, sink))
             .await
+    }
+
+    /// Switches to another camera (`None`: the default) while one runs, or starts it. The new
+    /// camera is opened first: when that fails the running one stays.
+    ///
+    /// # Errors
+    ///
+    /// The camera cannot be opened.
+    pub async fn switch_camera(&self, device: Option<String>) -> Result<(), MediaError> {
+        self.start_camera(device).await
     }
 
     /// The cameras to choose from for [`start_camera`](Self::start_camera) (empty: only the
@@ -823,11 +881,11 @@ impl Inner {
         let state = Mutex::new((
             enc,
             Vec::<i16>::new(),
-            0u64,
+            this.mic_clock.load(Ordering::SeqCst),
             (Vec::<i16>::new(), 0u32),
             rate,
         ));
-        let device = this.config.input_device.clone();
+        let device = this.devices.lock().unwrap().0.clone();
         this.config.audio.open_input(
             device.as_deref(),
             Arc::new(move |mut frame| {
@@ -866,6 +924,7 @@ impl Inner {
                 let pcm = std::mem::take(acc);
                 let time = MediaTime::new(*samples, Frequency::FORTY_EIGHT_KHZ);
                 *samples += pcm.len() as u64;
+                inner.mic_clock.store(*samples, Ordering::SeqCst);
                 let Some(mid) = inner.send_mid("audio") else {
                     return;
                 };
@@ -931,7 +990,7 @@ impl Inner {
 
     fn open_speakers(this: &Arc<Self>) -> Result<Stream, MediaError> {
         let weak = Arc::downgrade(this);
-        let device = this.config.output_device.clone();
+        let device = this.devices.lock().unwrap().1.clone();
         this.config.audio.open_output(
             device.as_deref(),
             Arc::new(move |buf: &mut [i16]| {
