@@ -3,7 +3,7 @@
 
 # All targets run inside the dev container. Override with PODMAN=docker etc.
 PODMAN ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)
-IMAGE  := localhost/harmony-dev
+IMAGE  := localhost/harmony-desktop-dev
 # Separate target caches let parallel worktrees build without blocking each other.
 CARGO_TARGET_VOL ?= harmony-cargo-target
 # The harmony repository (libraries and server), mounted read-only at /harmony. The container's
