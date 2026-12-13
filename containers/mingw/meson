@@ -6,6 +6,11 @@
 # image every meson build is for Windows (the only one is that crate's), so add it here.
 if [ "$1" = setup ]; then
     shift
+    # A static library for Windows must not mark its API __declspec(dllexport): the linker then
+    # tries to export the (renamed, see the sys crate) symbols from the executable and fails.
+    for d in "$@"; do
+        [ -f "$d/meson.build" ] && sed -i '/WEBRTC_ENABLE_SYMBOL_EXPORT/d' "$d/meson.build"
+    done
     exec /opt/reuse/bin/meson setup --cross-file /opt/mingw/meson-mingw.cross "$@"
 fi
 exec /opt/reuse/bin/meson "$@"

@@ -26,7 +26,27 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: test-turn media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+.PHONY: windows-image test-windows windows test-turn media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+
+# The Windows cross-build image (mingw-w64 + Wine) is built on top of the dev image.
+WIN_IMAGE := localhost/harmony-desktop-win
+RUN_WIN = $(subst $(IMAGE),$(WIN_IMAGE),$(RUN))
+
+windows-image:
+	$(PODMAN) build -t $(WIN_IMAGE) --build-arg BASE=$(IMAGE) -f containers/windows.Containerfile containers
+
+# The media engine's tests (the backend contract on the Windows backends, codecs, audio processing,
+# two engines through the SFU fakes) cross-compiled for Windows and run under Wine, e.g.
+#   make test-windows T="-p harmony-media --test windows_contract"
+test-windows:
+	$(RUN_WIN) /opt/mingw/wine-test.sh $(or $(T),-p harmony-media)
+
+# dist/harmony-desktop.exe: the release desktop for 64-bit Windows (GNU toolchain, mingw-w64),
+# with the mingw runtime linked in statically so the .exe needs no DLLs next to it.
+windows:
+	$(RUN_WIN) sh -ec 'RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-static" \
+		cargo build --release --target x86_64-pc-windows-gnu -p harmony-desktop; \
+		mkdir -p dist; cp /cache/target/x86_64-pc-windows-gnu/release/harmony-desktop.exe dist/'
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
