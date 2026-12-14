@@ -449,6 +449,21 @@ async fn screen_audio_is_a_track_of_its_own_next_to_the_voice() {
 
     assert!(a.engine.stats().screen_audio_sent > 0);
 
+    // Muting the microphone keeps the screen's sound (voice 2.2); deafening silences both.
+    a.engine.set_muted(true);
+    eventually("B hears the screen, not the muted voice", 15, || {
+        let tail = b.audio.played_tail(9600);
+        tone_power(&tail, 440.0) < 1e4 && tone_power(&tail, 1000.0) > 1e6
+    })
+    .await;
+    b.engine.set_deafened(true);
+    eventually("a deafened B plays nothing", 5, || {
+        tone_power(&b.audio.played_tail(9600), 1000.0) < 1e4
+    })
+    .await;
+    b.engine.set_deafened(false);
+    a.engine.set_muted(false);
+
     // Stopping the share stops the system audio too: the track goes inactive with the offer.
     a.engine.stop_screen();
     let sent = a.engine.stats().screen_audio_sent;
