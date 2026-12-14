@@ -763,8 +763,15 @@ impl MediaEngine {
     }
 
     fn install(&self, track: &'static str, pipe: VideoPipe) {
-        let old = self.inner.video.lock().unwrap().insert(track, pipe);
+        let (old, first) = {
+            let mut video = self.inner.video.lock().unwrap();
+            let old = video.insert(track, pipe);
+            (old, video.len() == 1)
+        };
         drop(old);
+        if first {
+            self.inner.restart_estimate();
+        }
         let mut sig = self.inner.sig.lock().unwrap();
         if !sig.want.contains(&track) {
             sig.want.push(track);
@@ -812,6 +819,26 @@ impl MediaEngine {
 }
 
 impl Inner {
+    /// The first video track after audio alone: while only audio was sent, the estimate can
+    /// fall to about the audio's rate (after any short congestion, and audio never shows more
+    /// capacity), and str0m paces all packets at that rate. A video starting there would wait in
+    /// the pacer for most of a second, then arrive in a burst (a late first picture and a jump
+    /// forward). It starts from the starting estimate instead, as at the start of a call; the
+    /// congestion control then follows the video's own feedback.
+    fn restart_estimate(&self) {
+        let mut rates = self.rates.lock().unwrap();
+        if rates.estimate == 0 || rates.estimate >= INITIAL_ESTIMATE {
+            return;
+        }
+        rates.estimate = INITIAL_ESTIMATE;
+        drop(rates);
+        self.rtc
+            .lock()
+            .unwrap()
+            .bwe()
+            .reset(Bitrate::bps(INITIAL_ESTIMATE));
+    }
+
     /// Splits the bandwidth estimate (a new one, or the last) between the tracks running now
     /// and tells str0m what to probe for.
     fn reallocate(&self, estimate: Option<u64>) {

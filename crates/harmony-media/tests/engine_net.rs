@@ -14,7 +14,7 @@ use base64::Engine as _;
 use harmony_client::chat::{IceServer, KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::frame::tone_frequency;
-use harmony_media::{AudioProcessing, EngineConfig, IceOptions, Impairment, MediaEngine};
+use harmony_media::{AudioProcessing, EngineConfig, IceOptions, Impairment, MediaEngine, ScreenOptions};
 use hmac::{Hmac, Mac};
 
 struct Side {
@@ -269,6 +269,45 @@ async fn camera_bitrate_follows_the_bandwidth_estimate_on_an_impaired_link() {
         st.video_layers == 3 && st.video_bitrate >= 1_500_000
     })
     .await;
+    a.engine.close();
+    b.engine.close();
+}
+
+/// An audio-only call's estimate falls to what the audio uses (a short congestion is enough,
+/// and audio alone never shows more capacity). A screen share then starts from the starting
+/// estimate again, not paced at the audio's rate: its first frames would otherwise wait in the
+/// pacer for most of a second and then arrive in a burst (a late first picture, then a jump).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_after_an_audio_only_call_does_not_start_at_the_audio_rate() {
+    let a = side("ca", 440.0, host_only(), FakeVideo::new(1280, 720, 30));
+    let b = side("cb", 0.0, host_only(), FakeVideo::new(64, 64, 5));
+    call(&a, &b).await;
+    eventually("connected", 10, || {
+        a.engine.state() == MediaState::Connected
+    })
+    .await;
+    a.engine
+        .set_impairment(Some(Impairment { rate_bps: 40_000 }));
+    eventually("the estimate drops to the audio's rate", 30, || {
+        a.engine.stats().estimate < 200_000
+    })
+    .await;
+    a.engine.set_impairment(None);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        a.engine.stats().estimate < 200_000,
+        "audio alone does not raise it: {:?}",
+        a.engine.stats()
+    );
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    let st = a.engine.stats();
+    assert!(
+        st.estimate >= 1_000_000 && st.video_bitrate >= 500_000,
+        "{st:?}"
+    );
     a.engine.close();
     b.engine.close();
 }
