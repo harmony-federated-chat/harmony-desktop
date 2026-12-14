@@ -111,6 +111,20 @@ impl App {
         })
     }
 
+    /// The window goes fullscreen for the call view (the rail and sidebar give way), or back.
+    pub(super) fn set_fullscreen(&mut self, on: bool) -> Task<Msg> {
+        if self.voice.fullscreen == on {
+            return Task::none();
+        }
+        self.voice.fullscreen = on;
+        let mode = if on {
+            iced::window::Mode::Fullscreen
+        } else {
+            iced::window::Mode::Windowed
+        };
+        iced::window::latest().and_then(move |id| iced::window::set_mode(id, mode))
+    }
+
     pub(super) fn update_voice(&mut self, msg: VoiceMsg) -> Task<Msg> {
         match msg {
             VoiceMsg::Join(channel) => {
@@ -159,7 +173,28 @@ impl App {
             }
             VoiceMsg::Leave => {
                 self.voice.view = false;
-                self.voice_task(|b| b.voice_leave())
+                let back = self.set_fullscreen(false);
+                Task::batch([back, self.voice_task(|b| b.voice_leave())])
+            }
+            VoiceMsg::Fullscreen => {
+                let on = !self.voice.fullscreen;
+                self.set_fullscreen(on)
+            }
+            VoiceMsg::PreviewPress => {
+                let window = crate::pointer::window();
+                let origin = self.voice.preview_origin(window);
+                self.voice.preview_press(crate::pointer::position(), origin);
+                Task::none()
+            }
+            VoiceMsg::PreviewMove(p) => {
+                self.voice.preview_move(p, crate::pointer::window());
+                Task::none()
+            }
+            VoiceMsg::PreviewRelease => {
+                if self.voice.preview_release() == crate::voice::PreviewEnd::Click {
+                    return self.update_voice(VoiceMsg::OpenView);
+                }
+                Task::none()
             }
             VoiceMsg::Mute => {
                 let (mute, deaf) = (self.voice.snap.self_mute, self.voice.snap.self_deaf);
@@ -392,9 +427,10 @@ mod tests {
     async fn layers_follow_what_is_on_screen() {
         let (mut app, b) = signed_in().await;
         b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
-        // Eve's camera is in the room. The chat is showing: nothing is watched, so it is paused.
+        // Eve's camera is in the room. The chat is showing: only the small floating preview is.
         let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
-        assert_eq!(b.voice_layers(), [("c-eve/camera".to_owned(), Layer::Off)]);
+        assert!(app.voice.preview_shown());
+        assert_eq!(b.voice_layers(), [("c-eve/camera".to_owned(), Layer::Q)]);
         // The call view opens: a layer is chosen. Focusing makes it the full one.
         let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
         assert_ne!(b.voice_layers()[0].1, Layer::Off);

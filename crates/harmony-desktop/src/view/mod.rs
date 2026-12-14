@@ -89,6 +89,9 @@ pub fn view(app: &App) -> El<'_> {
     {
         layers.push(menu);
     }
+    if let Some(preview) = crate::view_voice::preview_overlay(app) {
+        layers.push(preview);
+    }
     if let Some(incoming) = crate::view_voice::incoming_overlay(app) {
         layers.push(incoming);
     }
@@ -326,6 +329,12 @@ pub(crate) fn human_size(bytes: u64) -> String {
 
 fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let accent = theme::accent(app.accent);
+    // Fullscreen call view: the window is the call, without rail and sidebar.
+    if app.voice.fullscreen && app.voice.view && app.voice.snap.channel.is_some() {
+        return container(crate::view_voice::call_view(app, accent))
+            .style(theme::bg(theme::t().bg_main))
+            .into();
+    }
     let mut content = Row::new().push(rail(app, chat, accent));
     if let Some(f) = chat.rail.open_folder() {
         content = content.push(folder_column(app, chat, f, accent));

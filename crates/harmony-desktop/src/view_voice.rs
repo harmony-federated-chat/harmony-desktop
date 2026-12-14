@@ -344,7 +344,19 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
             .font(SERIF)
             .width(Length::Fill),
         text(p.status.clone()).size(12).color(t.text_faint),
+        button(
+            text(if ui.fullscreen {
+                "Leave full screen"
+            } else {
+                "Full screen"
+            })
+            .size(12)
+        )
+        .padding([4, 10])
+        .on_press(v(VoiceMsg::Fullscreen))
+        .style(theme::secondary),
     ]
+    .spacing(12)
     .align_y(Alignment::Center)
     .padding([12, 16]);
     let body: El<'a> = if ui.snap.tiles.is_empty() {
@@ -413,6 +425,33 @@ fn voices_only<'a>(app: &'a App) -> El<'a> {
     .padding(16)
     .height(Length::Fill)
     .width(Length::Fill)
+    .into()
+}
+
+/// A participant without a camera picture, as a tile among the pictures.
+fn avatar_tile<'a>(m: &'a RoomMember, big: bool) -> El<'a> {
+    let t = theme::t();
+    let ring = if m.speaking { t.success } else { t.border };
+    let size = if big { 28 } else { 18 };
+    container(
+        column![
+            text(crate::app::initials(&m.name)).size(size).font(BOLD),
+            text(m.name.as_str()).size(12).color(t.text_muted),
+        ]
+        .align_x(Alignment::Center)
+        .spacing(4),
+    )
+    .center(Length::Fill)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_: &iced::Theme| iced::widget::container::Style {
+        border: iced::Border {
+            color: ring,
+            width: 2.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    })
     .into()
 }
 
@@ -502,6 +541,13 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
     let ui = &app.voice;
     let (w, h) = crate::app::call_area(crate::pointer::window());
     let by_id = |id: &str| ui.snap.tiles.iter().find(|t| t.tile.id == id);
+    let room: &[RoomMember] = ui
+        .snap
+        .channel
+        .as_ref()
+        .and_then(|c| ui.snap.rooms.get(c))
+        .map_or(&[], Vec::as_slice);
+    let members = crate::voice::avatar_members(&ui.snap.tiles, room);
     if ui.speaker_view() {
         let arr = ui.arrangement();
         let main = arr.main.as_deref().and_then(by_id);
@@ -511,6 +557,13 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
                 thumbs = thumbs
                     .push(container(tile_el(app, t, 110.0, false)).width(crate::voice::THUMB_W));
             }
+        }
+        for m in &members {
+            thumbs = thumbs.push(
+                container(avatar_tile(m, false))
+                    .width(crate::voice::THUMB_W)
+                    .height(110.0),
+            );
         }
         let mut col = Column::new().spacing(6).padding(8).height(Length::Fill);
         if let Some(m) = main {
@@ -523,18 +576,32 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         ));
         col.into()
     } else {
-        let n = ui.snap.tiles.len();
+        let n = ui.snap.tiles.len() + members.len();
         let (cols, rows) = crate::voice::grid_dims(n, w / h);
         let cell_h = ((h - 40.0) / rows as f32).max(90.0);
+        let mut cells: Vec<El<'a>> = ui
+            .snap
+            .tiles
+            .iter()
+            .map(|t| tile_el(app, t, cell_h, false))
+            .collect();
+        cells.extend(
+            members
+                .iter()
+                .map(|m| container(avatar_tile(m, false)).height(cell_h).into()),
+        );
         let mut grid = Column::new()
             .spacing(crate::voice::GRID_GAP as u32)
             .padding(8);
-        for chunk in ui.snap.tiles.chunks(cols) {
+        let mut cells = cells.into_iter();
+        for _ in 0..rows {
             let mut r = Row::new().spacing(crate::voice::GRID_GAP as u32);
-            for t in chunk {
-                r = r.push(tile_el(app, t, cell_h, false));
+            let mut filled = 0;
+            for c in cells.by_ref().take(cols) {
+                r = r.push(c);
+                filled += 1;
             }
-            for _ in chunk.len()..cols {
+            for _ in filled..cols {
                 r = r.push(space().width(Length::Fill));
             }
             grid = grid.push(r);
@@ -675,6 +742,60 @@ pub(crate) fn incoming_overlay(app: &App) -> Option<El<'_>> {
             .padding(Padding {
                 top: 60.0,
                 right: 16.0,
+                ..Padding::ZERO
+            })
+            .into(),
+    )
+}
+
+/// The floating preview over the pages other than the call view: the share or the speaker, small.
+/// Press and drag moves it; a click opens the call view.
+pub(crate) fn preview_overlay(app: &App) -> Option<El<'_>> {
+    let ui = &app.voice;
+    if !ui.preview_shown() {
+        return None;
+    }
+    let t = ui.preview_tile()?;
+    let th = theme::t();
+    let pic: El<'_> = match &t.picture {
+        Some(p) => iced::widget::image(p.handle.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .into(),
+        None => container(muted("Waiting for video..."))
+            .center(Length::Fill)
+            .into(),
+    };
+    let label = match t.tile.kind {
+        TileKind::Camera => t.name.clone(),
+        TileKind::Screen => format!("{} (screen)", t.name),
+    };
+    let card = mouse_area(
+        container(column![pic, text(label).size(11).font(SEMI)].spacing(2))
+            .padding(4)
+            .width(crate::voice::PREVIEW_W)
+            .height(crate::voice::PREVIEW_H)
+            .style(move |_: &iced::Theme| iced::widget::container::Style {
+                background: Some(th.bg_sidebar.into()),
+                border: iced::Border {
+                    color: th.accents[0],
+                    width: 2.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .on_press(v(VoiceMsg::PreviewPress))
+    .interaction(iced::mouse::Interaction::Grab);
+    let at = ui.preview_origin(crate::pointer::window());
+    Some(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                left: at.x,
+                top: at.y,
                 ..Padding::ZERO
             })
             .into(),

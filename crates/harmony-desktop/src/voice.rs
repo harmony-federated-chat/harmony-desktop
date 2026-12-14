@@ -594,6 +594,47 @@ pub fn menu_origin(at: iced::Point, w: f32, h: f32, window: iced::Size) -> (f32,
     )
 }
 
+/// The floating preview of the call over other pages: its size, and the gap kept to the edges.
+pub const PREVIEW_W: f32 = 200.0;
+pub const PREVIEW_H: f32 = 130.0;
+pub const PREVIEW_GAP: f32 = 12.0;
+
+/// Keeps a preview whose top left is `p` inside `window`.
+pub fn clamp_preview(p: iced::Point, window: iced::Size) -> iced::Point {
+    iced::Point::new(
+        p.x.clamp(0.0, (window.width - PREVIEW_W).max(0.0)),
+        p.y.clamp(0.0, (window.height - PREVIEW_H).max(0.0)),
+    )
+}
+
+/// The people in the room without a camera picture: they get an avatar tile among the pictures.
+pub fn avatar_members<'a>(tiles: &[VideoTile], members: &'a [RoomMember]) -> Vec<&'a RoomMember> {
+    members
+        .iter()
+        .filter(|m| {
+            !tiles
+                .iter()
+                .any(|t| t.tile.kind == TileKind::Camera && t.tile.connection_id == m.connection_id)
+        })
+        .collect()
+}
+
+/// A press on the preview that may turn into a drag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewDrag {
+    /// Where the pointer was in the preview.
+    grab: iced::Vector,
+    start: iced::Point,
+    moved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewEnd {
+    /// Released without moving: the user clicked it.
+    Click,
+    Moved,
+}
+
 /// The voice state of the app: the latest snapshot and what the user chose to look at.
 #[derive(Debug, Clone)]
 pub struct VoiceUi {
@@ -616,6 +657,11 @@ pub struct VoiceUi {
     pub joining: Option<ChannelId>,
     /// A screen share also shares the computer's sound.
     pub share_audio: bool,
+    /// Where the user dragged the floating preview (its top left); none: the default corner.
+    pub preview_at: Option<iced::Point>,
+    pub preview_drag: Option<PreviewDrag>,
+    /// The window is fullscreen for the call view.
+    pub fullscreen: bool,
     /// The ended calls of each DM looked at, newest first (§3.4).
     pub records: HashMap<ChannelId, Vec<crate::calls::CallInfo>>,
     /// The DMs whose records were asked for and are still current.
@@ -644,6 +690,12 @@ pub enum VoiceMsg {
     Done(Result<(), crate::backend::BackendError>),
     /// Show the call view (the grid) in place of the chat.
     OpenView,
+    /// The window goes fullscreen for the call view, or back.
+    Fullscreen,
+    /// A press on the floating preview, the pointer moving with it down, and the release.
+    PreviewPress,
+    PreviewMove(iced::Point),
+    PreviewRelease,
     Focus(Option<String>),
     /// Opens or closes the device popover.
     Devices,
@@ -699,6 +751,9 @@ impl Default for VoiceUi {
             menu_at: iced::Point::ORIGIN,
             joining: None,
             share_audio: true,
+            preview_at: None,
+            preview_drag: None,
+            fullscreen: false,
             records: HashMap::new(),
             records_asked: std::collections::HashSet::new(),
         }
@@ -706,6 +761,57 @@ impl Default for VoiceUi {
 }
 
 impl VoiceUi {
+    /// A small picture floats over the other pages while in a call with pictures (the share, else
+    /// the speaker); clicking it opens the call view.
+    pub fn preview_shown(&self) -> bool {
+        !self.view && self.snap.channel.is_some() && !self.snap.tiles.is_empty()
+    }
+
+    /// The tile the preview shows: the main tile of the arrangement.
+    pub fn preview_tile(&self) -> Option<&VideoTile> {
+        let arr = self.arrangement();
+        let id = arr.main.as_deref()?;
+        self.snap.tiles.iter().find(|t| t.tile.id == id)
+    }
+
+    /// The preview's top left: where it was dragged to, else the top right corner.
+    pub fn preview_origin(&self, window: iced::Size) -> iced::Point {
+        self.preview_at.unwrap_or_else(|| {
+            iced::Point::new(window.width - PREVIEW_W - PREVIEW_GAP, PREVIEW_GAP + 48.0)
+        })
+    }
+
+    /// A press on the preview at `pointer`, when the preview's top left is `origin`.
+    pub fn preview_press(&mut self, pointer: iced::Point, origin: iced::Point) {
+        self.preview_drag = Some(PreviewDrag {
+            grab: pointer - origin,
+            start: pointer,
+            moved: false,
+        });
+    }
+
+    pub fn preview_move(&mut self, pointer: iced::Point, window: iced::Size) {
+        let Some(d) = self.preview_drag.as_mut() else {
+            return;
+        };
+        if !d.moved && (pointer.x - d.start.x).hypot(pointer.y - d.start.y) < 4.0 {
+            return;
+        }
+        d.moved = true;
+        let grab = d.grab;
+        self.preview_at = Some(clamp_preview(
+            iced::Point::new(pointer.x - grab.x, pointer.y - grab.y),
+            window,
+        ));
+    }
+
+    pub fn preview_release(&mut self) -> PreviewEnd {
+        match self.preview_drag.take() {
+            Some(d) if d.moved => PreviewEnd::Moved,
+            _ => PreviewEnd::Click,
+        }
+    }
+
     /// Whether the call view shows a main tile and thumbnails (speaker view) rather than a grid.
     pub fn speaker_view(&self) -> bool {
         self.focus.is_some()
@@ -764,9 +870,17 @@ impl VoiceUi {
             height,
         );
         if !self.view {
-            // Nothing is on screen: pause every video.
-            for s in sizes.values_mut() {
-                s.visible = false;
+            // Only the floating preview (the main tile, small) is on screen; the rest pauses.
+            let shown = self
+                .preview_shown()
+                .then(|| self.preview_tile().map(|t| t.tile.id.clone()))
+                .flatten();
+            for (id, s) in &mut sizes {
+                if shown.as_deref() == Some(id.as_str()) {
+                    s.width = PREVIEW_W;
+                } else {
+                    s.visible = false;
+                }
             }
         }
         let choices = layer_choices(&tiles, &sizes, self.focus.as_deref());
@@ -1170,14 +1284,107 @@ mod tests {
         ui.set_focus(Some("b/camera".into()));
         let again = ui.relayer(1000.0, 600.0).expect("changed");
         assert_eq!(again, [("b/camera".to_owned(), Layer::F)]);
-        // The call view is closed: nothing is shown, so the layers pause.
+        // The call view is closed: the floating preview still shows the focused tile, so its layer stays.
         ui.view = false;
-        let paused = ui.relayer(1000.0, 600.0).expect("changed");
-        assert_eq!(paused, [("b/camera".to_owned(), Layer::Off)]);
+        assert_eq!(ui.relayer(1000.0, 600.0), None);
         // Focus on a tile that is gone is dropped.
         ui.view = true;
         ui.apply(snap_with(vec![]), 1000.0, 600.0);
         assert_eq!(ui.focus, None);
+    }
+
+    fn member(conn: &str, name: &str) -> RoomMember {
+        RoomMember {
+            user: UserId::new(conn),
+            connection_id: conn.to_owned(),
+            name: name.to_owned(),
+            speaking: false,
+            muted: false,
+            deafened: false,
+            server_muted: false,
+            server_deaf: false,
+            camera: false,
+            screen: false,
+            unverified: false,
+            is_me: false,
+        }
+    }
+
+    #[test]
+    fn people_without_a_camera_picture_get_an_avatar_tile() {
+        let tiles = [
+            vt("a", TileKind::Camera, false),
+            vt("b", TileKind::Screen, false),
+        ];
+        let members = [member("a", "Ann"), member("b", "Bo"), member("c", "Cy")];
+        let names: Vec<_> = avatar_members(&tiles, &members)
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        // Ann has a camera tile; a screen share alone is not a face.
+        assert_eq!(names, ["Bo", "Cy"]);
+    }
+
+    #[test]
+    fn the_preview_shows_in_a_call_with_pictures_when_the_view_is_closed() {
+        let mut ui = VoiceUi::default();
+        assert!(!ui.preview_shown(), "no call");
+        ui.apply(
+            snap_with(vec![vt("b", TileKind::Camera, false)]),
+            1000.0,
+            600.0,
+        );
+        assert!(ui.preview_shown());
+        ui.view = true;
+        assert!(!ui.preview_shown(), "the view itself is open");
+        ui.view = false;
+        ui.apply(snap_with(vec![]), 1000.0, 600.0);
+        assert!(!ui.preview_shown(), "no pictures");
+    }
+
+    #[test]
+    fn the_preview_shows_the_main_tile_and_asks_only_for_it() {
+        let mut ui = VoiceUi::default();
+        let snap = snap_with(vec![
+            vt("a", TileKind::Camera, false),
+            vt("b", TileKind::Screen, false),
+        ]);
+        let layers = ui.apply(snap, 1000.0, 600.0).expect("choice");
+        assert_eq!(
+            ui.preview_tile().map(|t| t.tile.id.as_str()),
+            Some("b/screen")
+        );
+        let on = |id: &str| layers.iter().find(|(i, _)| i == id).map(|(_, l)| *l);
+        assert_eq!(on("a/camera"), Some(Layer::Off));
+        assert_ne!(on("b/screen"), Some(Layer::Off));
+    }
+
+    #[test]
+    fn a_dragged_preview_stays_inside_the_window_and_a_click_is_not_a_drag() {
+        let win = iced::Size::new(800.0, 600.0);
+        assert_eq!(
+            clamp_preview(iced::Point::new(-5.0, 700.0), win),
+            iced::Point::new(0.0, 600.0 - PREVIEW_H)
+        );
+        assert_eq!(
+            clamp_preview(iced::Point::new(900.0, 10.0), win),
+            iced::Point::new(800.0 - PREVIEW_W, 10.0)
+        );
+        let mut ui = VoiceUi::default();
+        ui.preview_press(
+            iced::Point::new(700.0, 100.0),
+            iced::Point::new(600.0, 80.0),
+        );
+        ui.preview_move(iced::Point::new(702.0, 101.0), win);
+        assert_eq!(ui.preview_release(), PreviewEnd::Click);
+        assert_eq!(ui.preview_at, None);
+        ui.preview_press(
+            iced::Point::new(700.0, 100.0),
+            iced::Point::new(600.0, 80.0),
+        );
+        ui.preview_move(iced::Point::new(500.0, 200.0), win);
+        assert_eq!(ui.preview_release(), PreviewEnd::Moved);
+        assert_eq!(ui.preview_at, Some(iced::Point::new(400.0, 180.0)));
     }
 
     #[test]

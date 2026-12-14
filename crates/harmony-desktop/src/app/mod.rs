@@ -895,6 +895,20 @@ impl App {
                 _ => None,
             }));
         }
+        if self.voice.preview_drag.is_some() {
+            subs.push(event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Msg::Voice(crate::voice::VoiceMsg::PreviewMove(position)))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                ))
+                | iced::Event::Window(window::Event::Unfocused) => {
+                    Some(Msg::Voice(crate::voice::VoiceMsg::PreviewRelease))
+                }
+                _ => None,
+            }));
+        }
         if self.chat.is_some() {
             subs.push(Subscription::run_with(
                 EventSource(Arc::clone(&self.backend)),
@@ -921,6 +935,8 @@ impl App {
         {
             self.voice.view = false;
             self.voice_refresh();
+            let back = self.set_fullscreen(false);
+            return Task::batch([back, self.update_msg(msg)]);
         }
         match msg {
             Msg::LoginChecked(..)
@@ -1119,6 +1135,8 @@ impl App {
             Msg::Escape => {
                 if self.lane_drag.is_some() {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
+                } else if self.voice.fullscreen {
+                    return self.set_fullscreen(false);
                 } else if std::mem::take(&mut self.lane_menu)
                     || self
                         .chat
