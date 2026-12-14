@@ -165,7 +165,7 @@ if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
         -e FED_POCKET_A="http://localhost:$PA" -e FED_POCKET_B="http://localhost:$PB" -e FED_KEY_A="$(key_of a)" -e FED_KEY_B="$(key_of b)" \
         -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 -e MIXED_ROUNDS="${MIXED_ROUNDS:-5}" -e MIXED_SECONDS="${MIXED_SECONDS:-30}" \
         "mcr.microsoft.com/playwright:v$pw-noble" \
-        npx playwright test -c playwright.fed.config.ts --project "$project" "$spec" > "$workdir/web.log" 2>&1 &
+        npx playwright test -c playwright.fed.config.ts --project="$project" "$spec" > "$workdir/web.log" 2>&1 &
     web_pid=$!
     status=0
     in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed -e HARMONY_MIXED_SECONDS="${MIXED_SECONDS:-30}" \
