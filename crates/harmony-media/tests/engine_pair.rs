@@ -295,6 +295,116 @@ async fn video_shows_soon_after_the_keys_arrive_late() {
     b.engine.close();
 }
 
+/// Frames lost on the way (here: they waited too long for a late key) break the chain of
+/// references: the frames after them must not be decoded (they would show garbage, V1n: a
+/// browser's share smeared into blocks on the desktop) until the next keyframe, which the
+/// receiver asks for. The last good picture stays meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_lost_frames_nothing_is_shown_until_a_keyframe() {
+    let mut a = side("ca", 440.0);
+    let mut b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    eventually("B shows A's screen", 10, || b.engine.stats().video_decoded > 10).await;
+    // The room rekeys and B's keys come late: A's frames of the new epoch wait at B, and those
+    // that waited too long are dropped when the keys arrive; the rest follow a gap.
+    let mut next = keys("ca", 0, 8);
+    next.epoch = 2;
+    a.engine.set_media_keys(next);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let keyframes = a.engine.stats().keyframes_sent;
+    while b.events.try_recv().is_ok() {}
+    let mut next = keys("cb", 1, 8);
+    next.epoch = 2;
+    b.engine.set_media_keys(next);
+    let first = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b.events.recv().await {
+                Some(EngineEvent::Video { track, .. }) if track == "screen" => {
+                    return a.engine.stats().keyframes_sent;
+                }
+                Some(_) => {}
+                None => panic!("events ended"),
+            }
+        }
+    })
+    .await
+    .expect("the picture comes back");
+    assert!(
+        first > keyframes,
+        "a picture decoded from frames after the loss, before a keyframe; a {:?}; b {:?}",
+        a.engine.stats(),
+        b.engine.stats()
+    );
+    assert!(b.engine.stats().video_skipped > 0, "{:?}", b.engine.stats());
+    a.engine.close();
+    b.engine.close();
+}
+
+/// A screen that stands still sends no new captures (PipeWire delivers frames on change only).
+/// The share must still reach a receiver that missed its first frames: the encoder repeats the
+/// last picture now and then, and answers a keyframe request with a keyframe of it (V1n: a share
+/// watched in the browser stayed blank).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_still_screen_keeps_sending_and_reaches_a_late_receiver() {
+    let mut a = side_with("ca", 440.0, FakeVideo::new(640, 360, 30).still_after(5));
+    let mut b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    connected(&a).await;
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    // The screen stood still before the track was even negotiated, and B holds no keys yet.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let sent = a.engine.stats().video_sent;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        a.engine.stats().video_sent > sent,
+        "a still screen sends nothing; a {:?}",
+        a.engine.stats()
+    );
+    while b.events.try_recv().is_ok() {}
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    let shown = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b.events.recv().await {
+                Some(EngineEvent::Video { track, .. }) if track == "screen" => return,
+                Some(_) => {}
+                None => panic!("events ended"),
+            }
+        }
+    })
+    .await;
+    assert!(
+        shown.is_ok(),
+        "no picture of the still screen 3 s after the keys; a {:?}; b {:?}",
+        a.engine.stats(),
+        b.engine.stats()
+    );
+    a.engine.close();
+    b.engine.close();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn screen_audio_is_a_track_of_its_own_next_to_the_voice() {
     // A speaks a 440 Hz tone and shares a screen whose system audio is 1000 Hz.

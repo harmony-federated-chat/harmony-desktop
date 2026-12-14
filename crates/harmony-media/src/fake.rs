@@ -171,6 +171,9 @@ pub struct FakeVideo {
     pub noise: bool,
     /// A tone (Hz) to offer as the system audio of a screen share.
     pub audio_tone: Option<f64>,
+    /// Frames after which the picture stands still: like a screen capture of an unchanging
+    /// screen, no more frames come (`None`: frames keep coming).
+    pub still_after: Option<u64>,
     /// The cameras `list` offers (id, name); empty: only the default one.
     cameras: Vec<(String, String)>,
     /// The device the camera was last opened with.
@@ -189,6 +192,7 @@ impl FakeVideo {
             fps,
             noise: false,
             audio_tone: None,
+            still_after: None,
             cameras: Vec::new(),
             opened: Arc::default(),
             monitor: Mutex::new(None),
@@ -224,6 +228,13 @@ impl FakeVideo {
         self
     }
 
+    /// The same source standing still after `frames` frames (no more frames come).
+    #[must_use]
+    pub fn still_after(mut self, frames: u64) -> Self {
+        self.still_after = Some(frames);
+        self
+    }
+
     /// A `width` x `height` source of noise at `fps`.
     #[must_use]
     pub fn noisy(width: u32, height: u32, fps: u32) -> Self {
@@ -234,9 +245,12 @@ impl FakeVideo {
     }
 
     fn start(&self, sink: VideoSink) -> Stream {
-        let (w, h, noise) = (self.width, self.height, self.noise);
+        let (w, h, noise, still) = (self.width, self.height, self.noise, self.still_after);
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         Stream::new(ticker(Duration::from_secs(1) / self.fps.max(1), move |n| {
+            if still.is_some_and(|s| n >= s) {
+                return;
+            }
             let mut frame = VideoFrame::test_pattern(w, h, n);
             if noise {
                 for p in frame.y.iter_mut().chain(&mut frame.u).chain(&mut frame.v) {

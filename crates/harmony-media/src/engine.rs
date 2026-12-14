@@ -223,6 +223,9 @@ pub struct EngineStats {
     pub keyframe_requests_sent: u64,
     /// Received video frames the decoder refused (no keyframe before them, corrupt).
     pub video_decode_failed: u64,
+    /// Received video frames not decoded because one before them was lost (they would show
+    /// garbage): skipped until the next keyframe.
+    pub video_skipped: u64,
 }
 
 /// Simulcast layers of the camera: rid and downscale factor, bit rate (harmony-voice §4.5).
@@ -400,7 +403,9 @@ struct Receiving {
     audio: HashMap<Mid, Box<dyn AudioDecoder>>,
     /// The last RTP sequence number received per audio mid, to count lost packets.
     audio_seq: HashMap<Mid, u64>,
-    video: HashMap<Mid, (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>)>,
+    /// Per received video mid: the decoder thread's queue, the layer taken, and the flag that a
+    /// frame was lost before reaching it (it then skips to the next keyframe).
+    video: HashMap<Mid, (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>, Arc<AtomicBool>)>,
     levels: HashMap<String, (Vec<i16>, u32)>,
 }
 
@@ -1081,6 +1086,9 @@ impl Inner {
             }
             Err(e) => {
                 drop(rx);
+                if video {
+                    self.video_gap(data.mid);
+                }
                 let mismatch = matches!(e, sframe::Error::SourceMismatch);
                 {
                     let mut st = self.stats.lock().unwrap();
@@ -1162,20 +1170,28 @@ impl Inner {
             let (tx, rx) = std_mpsc::sync_channel::<Vec<u8>>(30);
             let weak = Arc::downgrade(self);
             let (mid, source, name) = (data.mid, track.source.clone(), track.track.clone());
-            std::thread::spawn(move || decode_loop(&weak, mid, &source, &name, dec, &rx));
+            let gap = Arc::new(AtomicBool::new(false));
+            let g = gap.clone();
+            std::thread::spawn(move || decode_loop(&weak, mid, &source, &name, dec, &rx, &g));
             // A host sends one layer per mid; a peer (tests) may send several: keep the first.
-            v.insert((tx, data.rid));
+            v.insert((tx, data.rid, gap));
         }
-        let (tx, rid) = r.video.get(&data.mid).expect("inserted");
+        let (tx, rid, gap) = r.video.get(&data.mid).expect("inserted");
         if *rid != data.rid {
             return;
         }
-        if !data.contiguous {
-            drop(r);
-            self.request_keyframe(data.mid);
-            return;
+        // A frame lost before this one (or one the decoder cannot keep up with): the frames
+        // after it refer to it, so the decoder skips to the next keyframe.
+        if !data.contiguous || tx.try_send(frame).is_err() {
+            gap.store(true, Ordering::SeqCst);
         }
-        let _ = tx.try_send(frame);
+    }
+
+    /// A received video frame of `mid` was lost before the decoder (it failed to decrypt).
+    fn video_gap(&self, mid: Mid) {
+        if let Some((_, _, gap)) = self.receiving.lock().unwrap().video.get(&mid) {
+            gap.store(true, Ordering::SeqCst);
+        }
     }
 
     fn request_keyframe(&self, mid: Mid) {
@@ -1311,74 +1327,72 @@ type LayerEncoder = Option<(u32, u32, Box<dyn VideoEncoder>, u32)>;
 /// The preview of the own video: how often, and the largest height.
 const PREVIEW_EVERY: Duration = Duration::from_millis(66);
 const PREVIEW_HEIGHT: u32 = 360;
+/// A capture that stands still (a screen that does not change sends no frames): the last
+/// picture is sent again this often, so receivers and the SFU see the track alive, and at once
+/// when a keyframe is asked for (a receiver that missed the start).
+const REPEAT_STILL: Duration = Duration::from_millis(500);
 
-fn encode_loop(
-    weak: &Weak<Inner>,
+/// One video track's encoders and what they last sent.
+struct Layers {
     track: &'static str,
     fps: u32,
-    max_height: u32,
-    rx: &std_mpsc::Receiver<VideoFrame>,
-    keyframe: &Mutex<Vec<Option<String>>>,
-    stop: &AtomicBool,
-) {
-    let layers: Vec<(Option<&str>, u32)> = if track == "camera" {
-        CAMERA_LAYERS
-            .iter()
-            .map(|&(rid, f, _)| (Some(rid), f))
-            .collect()
-    } else {
-        vec![(None, 1)]
-    };
-    let mut encoders: Vec<LayerEncoder> = layers.iter().map(|_| None).collect();
-    let mut sent_on: Vec<Option<Mid>> = layers.iter().map(|_| None).collect();
-    let start = Instant::now();
-    let mut previewed: Option<Instant> = None;
-    while !stop.load(Ordering::SeqCst) {
-        let Ok(frame) = rx.recv_timeout(Duration::from_millis(100)) else {
-            continue;
+    layers: Vec<(Option<&'static str>, u32)>,
+    encoders: Vec<LayerEncoder>,
+    sent_on: Vec<Option<Mid>>,
+    start: Instant,
+}
+
+impl Layers {
+    fn new(track: &'static str, fps: u32) -> Self {
+        let layers: Vec<(Option<&str>, u32)> = if track == "camera" {
+            CAMERA_LAYERS
+                .iter()
+                .map(|&(rid, f, _)| (Some(rid), f))
+                .collect()
+        } else {
+            vec![(None, 1)]
         };
-        let Some(inner) = weak.upgrade() else { return };
-        if previewed.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) {
-            previewed = Some(Instant::now());
-            inner.emit(EngineEvent::Preview {
-                track: track.to_owned(),
-                frame: Arc::new(fit(&frame, PREVIEW_HEIGHT)),
-            });
+        Self {
+            track,
+            fps,
+            encoders: layers.iter().map(|_| None).collect(),
+            sent_on: layers.iter().map(|_| None).collect(),
+            layers,
+            start: Instant::now(),
         }
-        let Some(mid) = inner.send_mid(track) else {
-            continue;
-        };
-        let frame = fit(&frame, max_height);
-        let wanted = std::mem::take(&mut *keyframe.lock().unwrap());
+    }
+
+    /// Encodes `frame` on every layer the link carries now and writes it on `mid`.
+    fn send(&mut self, inner: &Inner, mid: Mid, frame: &VideoFrame, wanted: &[Option<String>]) {
         #[allow(clippy::cast_possible_truncation)]
         let time = MediaTime::new(
-            (start.elapsed().as_micros() * 9 / 100) as u64,
+            (self.start.elapsed().as_micros() * 9 / 100) as u64,
             Frequency::NINETY_KHZ,
         );
         let rates = inner.rates.lock().unwrap().clone();
-        for (i, &(rid, factor)) in layers.iter().enumerate() {
-            let bitrate = if track == "camera" {
+        for (i, &(rid, factor)) in self.layers.iter().enumerate() {
+            let bitrate = if self.track == "camera" {
                 rates.camera[i]
             } else {
                 Some(rates.screen.max(MIN_SCREEN))
             };
             // A layer the link cannot carry now: not sent; it restarts with a keyframe.
             let Some(bitrate) = bitrate else {
-                encoders[i] = None;
+                self.encoders[i] = None;
                 continue;
             };
             let scaled = frame.downscale(factor);
             if scaled.width < 16 || scaled.height < 16 {
                 continue;
             }
-            let fresh = !matches!(&encoders[i], Some((w, h, _, _)) if (*w, *h) == (scaled.width, scaled.height));
+            let fresh = !matches!(&self.encoders[i], Some((w, h, _, _)) if (*w, *h) == (scaled.width, scaled.height));
             if fresh {
                 match inner
                     .config
                     .codecs
-                    .vp8_encoder(scaled.width, scaled.height, fps, bitrate)
+                    .vp8_encoder(scaled.width, scaled.height, self.fps, bitrate)
                 {
-                    Ok(e) => encoders[i] = Some((scaled.width, scaled.height, e, bitrate)),
+                    Ok(e) => self.encoders[i] = Some((scaled.width, scaled.height, e, bitrate)),
                     Err(e) => {
                         tracing::warn!("vp8 encoder: {e}");
                         continue;
@@ -1386,9 +1400,9 @@ fn encode_loop(
                 }
             }
             let key = fresh
-                || sent_on[i] != Some(mid)
+                || self.sent_on[i] != Some(mid)
                 || wanted.iter().any(|w| w.is_none() || w.as_deref() == rid);
-            let (_, _, enc, rate) = encoders[i].as_mut().expect("made");
+            let (_, _, enc, rate) = self.encoders[i].as_mut().expect("made");
             // Small changes are not worth a reconfiguration.
             if bitrate.abs_diff(*rate) > *rate / 10 {
                 match enc.set_bitrate(bitrate) {
@@ -1401,13 +1415,63 @@ fn encode_loop(
             };
             for e in out {
                 if inner.send_frame(mid, rid, Codec::Vp8, time, &e.data, None) {
-                    sent_on[i] = Some(mid);
+                    self.sent_on[i] = Some(mid);
                     let mut st = inner.stats.lock().unwrap();
                     st.video_sent += 1;
                     st.keyframes_sent += u64::from(e.keyframe);
                 }
             }
         }
+    }
+}
+
+fn encode_loop(
+    weak: &Weak<Inner>,
+    track: &'static str,
+    fps: u32,
+    max_height: u32,
+    rx: &std_mpsc::Receiver<VideoFrame>,
+    keyframe: &Mutex<Vec<Option<String>>>,
+    stop: &AtomicBool,
+) {
+    let mut layers = Layers::new(track, fps);
+    let mut previewed: Option<Instant> = None;
+    // The last picture (scaled to fit) and when it was last sent.
+    let mut last: Option<(VideoFrame, Instant)> = None;
+    while !stop.load(Ordering::SeqCst) {
+        let captured = rx.recv_timeout(Duration::from_millis(50)).ok();
+        let Some(inner) = weak.upgrade() else { return };
+        let frame = match captured {
+            Some(frame) => {
+                if previewed.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) {
+                    previewed = Some(Instant::now());
+                    inner.emit(EngineEvent::Preview {
+                        track: track.to_owned(),
+                        frame: Arc::new(fit(&frame, PREVIEW_HEIGHT)),
+                    });
+                }
+                fit(&frame, max_height)
+            }
+            // Nothing new: the last picture again when it is due or a keyframe is wanted.
+            None => match last.take() {
+                Some((frame, at))
+                    if at.elapsed() >= REPEAT_STILL || !keyframe.lock().unwrap().is_empty() =>
+                {
+                    frame
+                }
+                other => {
+                    last = other;
+                    continue;
+                }
+            },
+        };
+        let Some(mid) = inner.send_mid(track) else {
+            last = Some((frame, Instant::now()));
+            continue;
+        };
+        let wanted = std::mem::take(&mut *keyframe.lock().unwrap());
+        layers.send(&inner, mid, &frame, &wanted);
+        last = Some((frame, Instant::now()));
     }
 }
 
@@ -1420,7 +1484,20 @@ fn fit(frame: &VideoFrame, max_height: u32) -> VideoFrame {
     frame.resize(w, max_height)
 }
 
-/// The decoder thread of a received video mid.
+/// How often a receiver that waits for a keyframe asks again (the SFU forwards at most one
+/// request per layer per second; a request can be lost).
+const KEYFRAME_ASK_EVERY: Duration = Duration::from_millis(300);
+
+/// Whether a (decrypted) VP8 frame is a keyframe: the inverse key frame bit of its frame tag
+/// (RFC 6386 §9.1) is clear.
+fn is_vp8_keyframe(frame: &[u8]) -> bool {
+    frame.first().is_some_and(|tag| tag & 0x01 == 0)
+}
+
+/// The decoder thread of a received video mid. It decodes only from a keyframe on: at the
+/// start, and after a frame was lost (`gap`) or refused, the frames up to the next keyframe are
+/// skipped (they would decode to garbage) and a keyframe is asked for; the last good picture
+/// stays shown meanwhile.
 fn decode_loop(
     weak: &Weak<Inner>,
     mid: Mid,
@@ -1428,15 +1505,36 @@ fn decode_loop(
     track: &str,
     mut dec: Box<dyn crate::codec::VideoDecoder>,
     rx: &std_mpsc::Receiver<Vec<u8>>,
+    gap: &AtomicBool,
 ) {
+    let mut waiting = true;
+    let mut asked: Option<Instant> = None;
     while let Ok(data) = rx.recv() {
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(pictures) = dec.decode(&data) else {
+        if gap.swap(false, Ordering::SeqCst) {
+            waiting = true;
+        }
+        if waiting && is_vp8_keyframe(&data) {
+            waiting = false;
+        }
+        let pictures = if waiting {
+            inner.stats.lock().unwrap().video_skipped += 1;
+            None
+        } else if let Ok(p) = dec.decode(&data) {
+            Some(p)
+        } else {
             inner.stats.lock().unwrap().video_decode_failed += 1;
-            inner.request_keyframe(mid);
+            waiting = true;
+            None
+        };
+        let Some(pictures) = pictures else {
+            if asked.is_none_or(|t| t.elapsed() >= KEYFRAME_ASK_EVERY) {
+                asked = Some(Instant::now());
+                inner.request_keyframe(mid);
+            }
             continue;
         };
         for p in pictures {
@@ -1635,11 +1733,21 @@ impl PeerMedia for MediaEngine {
         let inner = &self.inner;
         let now = now_ms();
         inner.sender.lock().unwrap().set_keys(&keys);
-        let held = {
+        let (held, lost) = {
             let mut rx = inner.receiver.lock().unwrap();
             rx.0.set_keys(&keys, now);
-            rx.1.take(now)
+            let waiting = rx.1.len();
+            let held = rx.1.take(now);
+            let lost = held.len() < waiting;
+            (held, lost)
         };
+        // Frames that waited too long for these keys are gone: the video after them skips to
+        // the next keyframe.
+        if lost {
+            for (_, _, gap) in inner.receiving.lock().unwrap().video.values() {
+                gap.store(true, Ordering::SeqCst);
+            }
+        }
         for h in held {
             inner.receive(h.data);
         }
