@@ -253,6 +253,8 @@ struct Rates {
     /// The last estimate (bit/s; 0: none yet, send everything at its nominal rate).
     estimate: u64,
     camera_on: bool,
+    /// A video track was installed in this call before (the estimate then came with video).
+    video_started: bool,
     /// The screen share's nominal rate while it runs.
     screen_nominal: Option<u32>,
     /// The screen share carries system audio.
@@ -398,6 +400,10 @@ struct Held {
     data: MediaData,
 }
 
+/// The sframe receiver, the frames held for keys, when a key catch-up was last asked for, and
+/// since when video frames of each mid are held.
+type ReceiverState = (sframe::Receiver, FutureBuffer<Held>, u64, HashMap<Mid, u64>);
+
 /// A received video mid's decoder queue, the layer taken, and its lost-frame flag.
 type VideoRx = (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>, Arc<AtomicBool>);
 
@@ -427,7 +433,7 @@ struct Inner {
     state: Mutex<MediaState>,
     stats: Mutex<EngineStats>,
     sender: Mutex<sframe::Sender>,
-    receiver: Mutex<(sframe::Receiver, FutureBuffer<Held>, u64)>,
+    receiver: Mutex<ReceiverState>,
     receiving: Mutex<Receiving>,
     muted: AtomicBool,
     deafened: AtomicBool,
@@ -532,7 +538,12 @@ impl MediaEngine {
             state: Mutex::new(MediaState::New),
             stats: Mutex::default(),
             sender: Mutex::default(),
-            receiver: Mutex::new((sframe::Receiver::new(), FutureBuffer::new(), 0)),
+            receiver: Mutex::new((
+                sframe::Receiver::new(),
+                FutureBuffer::new(),
+                0,
+                HashMap::new(),
+            )),
             receiving: Mutex::default(),
             muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
@@ -547,6 +558,7 @@ impl MediaEngine {
             rates: Mutex::new(Rates {
                 estimate: 0,
                 camera_on: false,
+                video_started: false,
                 screen_nominal: None,
                 screen_audio_on: false,
                 screen_audio: 0,
@@ -769,7 +781,10 @@ impl MediaEngine {
             (old, video.len() == 1)
         };
         drop(old);
-        if first {
+        // Only the call's first video: a later one (camera switch, share restart) keeps the
+        // estimate it has, or a slow link would take a burst at the starting rate each time.
+        let started = std::mem::replace(&mut self.inner.rates.lock().unwrap().video_started, true);
+        if first && !started {
             self.inner.restart_estimate();
         }
         let mut sig = self.inner.sig.lock().unwrap();
@@ -1109,6 +1124,9 @@ impl Inner {
         let clear = match rx.0.decrypt_frame(codec, &data.data, &source, now) {
             Ok(c) => c,
             Err(sframe::Error::FutureEpoch) => {
+                if video {
+                    note_held(&mut rx.3, data.mid, now);
+                }
                 rx.1.push(Held { data }, now);
                 let ask = now.saturating_sub(rx.2) >= FUTURE_HOLD_MS;
                 if ask {
@@ -1222,9 +1240,7 @@ impl Inner {
         }
         // A frame lost before this one (or one the decoder cannot keep up with): the frames
         // after it refer to it, so the decoder skips to the next keyframe.
-        if !data.contiguous || tx.try_send(frame).is_err() {
-            gap.store(true, Ordering::SeqCst);
-        }
+        queue_video(tx, gap, data.contiguous, frame);
     }
 
     /// A received video frame of `mid` was lost before the decoder (it failed to decrypt).
@@ -1590,6 +1606,35 @@ fn decode_loop(
     }
 }
 
+/// Hands a received video frame to its decoder. The frame is passed on even when frames before
+/// it are missing: it may be the keyframe that answers a request after a loss (a browser's
+/// keyframe can look non-contiguous), and the decoder skips the deltas after a gap by itself.
+fn queue_video(
+    tx: &std_mpsc::SyncSender<Vec<u8>>,
+    gap: &AtomicBool,
+    contiguous: bool,
+    frame: Vec<u8>,
+) {
+    if !contiguous | tx.try_send(frame).is_err() {
+        gap.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Notes that a video frame of `mid` is held for keys (only the first time counts: the oldest
+/// decides when a gap is certain).
+fn note_held(held: &mut HashMap<Mid, u64>, mid: Mid, now: u64) {
+    held.entry(mid).or_insert(now);
+}
+
+/// The mids whose held frames waited too long for their keys: they are dropped now, so the video
+/// of these mids (and only these) skips to the next keyframe. Forgets all held mids.
+fn take_expired(held: &mut HashMap<Mid, u64>, now: u64) -> Vec<Mid> {
+    held.drain()
+        .filter(|(_, at)| now.saturating_sub(*at) > sframe::FUTURE_BUFFER_MS)
+        .map(|(mid, _)| mid)
+        .collect()
+}
+
 /// The level of `pcm` in -dBov (0 loudest, -127 silence), as RFC 6464 carries it.
 fn dbov(pcm: &[i16]) -> i8 {
     let rms = f64::from(level(pcm));
@@ -1775,20 +1820,16 @@ impl PeerMedia for MediaEngine {
         let inner = &self.inner;
         let now = now_ms();
         inner.sender.lock().unwrap().set_keys(&keys);
-        let (held, lost) = {
+        let (held, expired) = {
             let mut rx = inner.receiver.lock().unwrap();
             rx.0.set_keys(&keys, now);
-            let waiting = rx.1.len();
             let held = rx.1.take(now);
-            let lost = held.len() < waiting;
-            (held, lost)
+            (held, take_expired(&mut rx.3, now))
         };
-        // Frames that waited too long for these keys are gone: the video after them skips to
-        // the next keyframe.
-        if lost {
-            for (_, _, gap) in inner.receiving.lock().unwrap().video.values() {
-                gap.store(true, Ordering::SeqCst);
-            }
+        // Video frames that waited too long for these keys are gone: the video of their mids
+        // skips to the next keyframe.
+        for mid in expired {
+            inner.video_gap(mid);
         }
         for h in held {
             inner.receive(h.data);
@@ -1818,5 +1859,35 @@ impl PeerMedia for MediaEngine {
         inner.set_state(MediaState::Closed);
         *inner.state.lock().unwrap() = MediaState::Closed;
         inner.wake.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_non_contiguous_frame_still_reaches_the_decoder_with_a_gap_marked() {
+        let (tx, rx) = std_mpsc::sync_channel::<Vec<u8>>(4);
+        let gap = AtomicBool::new(false);
+        queue_video(&tx, &gap, false, vec![1]);
+        assert_eq!(rx.try_recv().unwrap(), vec![1]);
+        assert!(gap.load(Ordering::SeqCst));
+        let gap = AtomicBool::new(false);
+        queue_video(&tx, &gap, true, vec![2]);
+        assert_eq!(rx.try_recv().unwrap(), vec![2]);
+        assert!(!gap.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn only_the_mids_with_expired_frames_get_a_gap() {
+        let mut held = HashMap::new();
+        let (old, young) = (Mid::from("1"), Mid::from("2"));
+        note_held(&mut held, old, 1_000);
+        note_held(&mut held, old, 1_300);
+        note_held(&mut held, young, 1_400);
+        let expired = take_expired(&mut held, 1_000 + sframe::FUTURE_BUFFER_MS + 1);
+        assert_eq!(expired, vec![old]);
+        assert!(held.is_empty());
     }
 }

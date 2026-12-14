@@ -313,3 +313,36 @@ async fn a_share_after_an_audio_only_call_does_not_start_at_the_audio_rate() {
     a.engine.close();
     b.engine.close();
 }
+
+/// Only the call's first video starts from the starting estimate: a camera or share restarted on
+/// a link that is truly slow must not burst at that rate each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_video_does_not_restart_the_estimate() {
+    let a = side("ca", 440.0, host_only(), FakeVideo::new(1280, 720, 30));
+    let b = side("cb", 0.0, host_only(), FakeVideo::new(64, 64, 5));
+    call(&a, &b).await;
+    eventually("connected", 10, || {
+        a.engine.state() == MediaState::Connected
+    })
+    .await;
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    a.engine.stop_screen();
+    a.engine
+        .set_impairment(Some(Impairment { rate_bps: 40_000 }));
+    eventually("the estimate drops to the audio's rate", 30, || {
+        a.engine.stats().estimate < 200_000
+    })
+    .await;
+    a.engine.set_impairment(None);
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    let st = a.engine.stats();
+    assert!(st.estimate < 200_000, "{st:?}");
+    a.engine.close();
+    b.engine.close();
+}
