@@ -344,7 +344,7 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
     .expect("the web side never wrote the invite link");
     let club = bob.accept_invite(link).await.unwrap();
     let detail = bob.community_detail(club.id.clone()).await.unwrap();
-    let room = detail
+    let lounge = detail
         .voice
         .iter()
         .find(|c| c.name == "lounge")
@@ -354,13 +354,13 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
         .clone();
     let bc = bob.chat_client().unwrap();
     for _ in 0..200 {
-        if bc.voice_available(&room).await {
+        if bc.voice_available(&lounge).await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let (b, b_config) = VoiceSide::new(660.0);
-    b.join(&bc, &room, b_config).await;
+    b.join(&bc, &lounge, b_config).await;
     until("bob (desktop, B) hears the web user (A)", || b.hears(440.0)).await;
     // Frames sent under a key bob does not hold yet may fail while the room rekeys for his join;
     // what counts is that it settles: decrypted frames keep coming, failures stop.
@@ -380,5 +380,5 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
     })
     .await
     .expect("the web side did not finish");
-    bc.voice_leave(&room).await.unwrap();
+    bc.voice_leave(&lounge).await.unwrap();
 }
