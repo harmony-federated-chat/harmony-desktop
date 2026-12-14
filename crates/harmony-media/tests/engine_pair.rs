@@ -356,7 +356,7 @@ async fn after_lost_frames_nothing_is_shown_until_a_keyframe() {
     b.engine.close();
 }
 
-/// A screen that stands still sends no new captures (PipeWire delivers frames on change only).
+/// A screen that stands still sends no new captures (`PipeWire` delivers frames on change only).
 /// The share must still reach a receiver that missed its first frames: the encoder repeats the
 /// last picture now and then, and answers a keyframe request with a keyframe of it (V1n: a share
 /// watched in the browser stayed blank).

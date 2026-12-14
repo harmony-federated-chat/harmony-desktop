@@ -398,6 +398,9 @@ struct Held {
     data: MediaData,
 }
 
+/// A received video mid's decoder queue, the layer taken, and its lost-frame flag.
+type VideoRx = (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>, Arc<AtomicBool>);
+
 /// Receive-side state, touched by the driver only.
 #[derive(Default)]
 struct Receiving {
@@ -407,7 +410,7 @@ struct Receiving {
     audio_seq: HashMap<Mid, u64>,
     /// Per received video mid: the decoder thread's queue, the layer taken, and the flag that a
     /// frame was lost before reaching it (it then skips to the next keyframe).
-    video: HashMap<Mid, (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>, Arc<AtomicBool>)>,
+    video: HashMap<Mid, VideoRx>,
     levels: HashMap<String, (Vec<i16>, u32)>,
 }
 
@@ -1346,7 +1349,8 @@ const REPEAT_STILL: Duration = Duration::from_millis(500);
 struct Layers {
     track: &'static str,
     fps: u32,
-    layers: Vec<(Option<&'static str>, u32)>,
+    /// Per layer: its rid and how much it is scaled down.
+    scales: Vec<(Option<&'static str>, u32)>,
     encoders: Vec<LayerEncoder>,
     sent_on: Vec<Option<Mid>>,
     start: Instant,
@@ -1367,7 +1371,7 @@ impl Layers {
             fps,
             encoders: layers.iter().map(|_| None).collect(),
             sent_on: layers.iter().map(|_| None).collect(),
-            layers,
+            scales: layers,
             start: Instant::now(),
         }
     }
@@ -1380,7 +1384,7 @@ impl Layers {
             Frequency::NINETY_KHZ,
         );
         let rates = inner.rates.lock().unwrap().clone();
-        for (i, &(rid, factor)) in self.layers.iter().enumerate() {
+        for (i, &(rid, factor)) in self.scales.iter().enumerate() {
             let bitrate = if self.track == "camera" {
                 rates.camera[i]
             } else {
