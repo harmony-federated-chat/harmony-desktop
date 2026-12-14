@@ -23,6 +23,7 @@ pub fn icon<'a>(lane: Lane, size: f32, color: iced::Color) -> El<'a> {
         Lane::Threads | Lane::Extra(_) => include_bytes!("../assets/icons/thread.svg"),
         Lane::Pins => include_bytes!("../assets/icons/pin.svg"),
         Lane::Members => include_bytes!("../assets/icons/people.svg"),
+        Lane::Voice => include_bytes!("../assets/icons/voice.svg"),
     };
     svg_icon(bytes, size, color)
 }
@@ -188,7 +189,7 @@ fn grip<'a>(lane: Lane) -> El<'a> {
 
 /// An expanded lane `width` wide with a grip over its left edge: drag to resize, double-click for
 /// the default width.
-fn resizable<'a>(lane: Lane, width: f32, body: El<'a>) -> El<'a> {
+pub(crate) fn resizable<'a>(lane: Lane, width: f32, body: El<'a>) -> El<'a> {
     container(stack![body, row![grip(lane), space().width(Length::Fill)]])
         .width(width)
         .height(Length::Fill)
@@ -200,7 +201,7 @@ fn badge(chat: &Chat, channel: &ChannelId, lane: Lane) -> usize {
     match lane {
         Lane::Threads => chat.threads.unread_in(channel),
         Lane::Pins => chat.pins(channel).len(),
-        Lane::Members | Lane::Extra(_) => 0,
+        Lane::Members | Lane::Extra(_) | Lane::Voice => 0,
     }
 }
 
@@ -226,7 +227,7 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                 return Some(strip(p.lane, badge(chat, channel, p.lane)));
             }
             let el = match p.lane {
-                Lane::Extra(_) => return None,
+                Lane::Extra(_) | Lane::Voice => return None,
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {
@@ -261,6 +262,7 @@ fn label(lane: Lane) -> &'static str {
         Lane::Threads => "Threads",
         Lane::Members => "Members",
         Lane::Extra(_) => "Chat",
+        Lane::Voice => "Voice channel",
     }
 }
 

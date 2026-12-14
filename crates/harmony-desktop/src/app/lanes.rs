@@ -91,6 +91,7 @@ impl App {
                 }
             }
             LaneMsg::Close(Lane::Extra(id)) => self.close_extra(*id),
+            LaneMsg::Close(Lane::Voice) => return self.close_voice_lane(),
             LaneMsg::Close(l) => self.lanes.close(*l),
             LaneMsg::AddMenu => self.lane_menu = !self.lane_menu,
             LaneMsg::AddClose => self.lane_menu = false,
@@ -103,7 +104,7 @@ impl App {
                 return match l {
                     Lane::Pins => self.update_expr(crate::expressions::ExprMsg::TogglePins),
                     Lane::Threads => self.update_thread(crate::threads::ThreadMsg::ToggleList),
-                    Lane::Members | Lane::Extra(_) => {
+                    Lane::Members | Lane::Extra(_) | Lane::Voice => {
                         self.lanes.open(*l);
                         Task::none()
                     }

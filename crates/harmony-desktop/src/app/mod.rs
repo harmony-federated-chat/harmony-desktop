@@ -49,7 +49,6 @@ mod status;
 mod timeline;
 pub use timeline::JumpMsg;
 mod voice;
-pub(crate) use voice::call_area;
 
 pub const TIMELINE: &str = "timeline";
 pub const PAGE_SIZE: usize = 40;
@@ -920,24 +919,14 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let task = self.update_msg(msg);
+        let relayer = self.sync_voice_lane();
         self.sync_lanes();
         let extras = self.sync_extras();
         let records = self.records_task();
-        Task::batch([task, extras, records, self.fetch_images()])
+        Task::batch([task, relayer, extras, records, self.fetch_images()])
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
-        // Opening a channel or conversation leaves the call view (the call goes on).
-        if matches!(
-            msg,
-            Msg::SelectChannel(..) | Msg::SelectDm(..) | Msg::GoHome | Msg::SelectCommunity(..)
-        ) && self.voice.view
-        {
-            self.voice.view = false;
-            self.voice_refresh();
-            let back = self.set_fullscreen(false);
-            return Task::batch([back, self.update_msg(msg)]);
-        }
         match msg {
             Msg::LoginChecked(..)
             | Msg::ServerInput(..)

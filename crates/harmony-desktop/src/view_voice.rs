@@ -13,6 +13,7 @@ use iced::{Alignment, Color, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
+use crate::lanes::Lane;
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 use crate::voice::{
@@ -333,32 +334,26 @@ fn devices<'a>(app: &'a App) -> El<'a> {
         .into()
 }
 
-/// The call view: the video grid, or the speaker view, in place of the chat.
-pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
+/// The full screen button.
+fn fullscreen_button<'a>(ui: &crate::voice::VoiceUi) -> El<'a> {
+    button(
+        text(if ui.fullscreen {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        })
+        .size(12),
+    )
+    .padding([4, 10])
+    .on_press(v(VoiceMsg::Fullscreen))
+    .style(theme::secondary)
+    .into()
+}
+
+/// The tiles (or the people, while there is no video) and the control bar below them.
+fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
     let ui = &app.voice;
     let p = panel(&ui.snap);
-    let t = theme::t();
-    let header = row![
-        text(format!("\u{266a} {}", p.title))
-            .size(18)
-            .font(SERIF)
-            .width(Length::Fill),
-        text(p.status.clone()).size(12).color(t.text_faint),
-        button(
-            text(if ui.fullscreen {
-                "Leave full screen"
-            } else {
-                "Full screen"
-            })
-            .size(12)
-        )
-        .padding([4, 10])
-        .on_press(v(VoiceMsg::Fullscreen))
-        .style(theme::secondary),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .padding([12, 16]);
     let body: El<'a> = if ui.snap.tiles.is_empty() {
         voices_only(app)
     } else {
@@ -375,11 +370,65 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
             .style(theme::danger),
     ]
     .spacing(6)
-    .padding([10, 16]);
-    container(column![header, rule::horizontal(1), body, bar].height(Length::Fill))
+    .padding([10, 16])
+    .wrap();
+    column![body, bar].height(Length::Fill).into()
+}
+
+/// The call view alone, filling the window (full screen).
+pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
+    let ui = &app.voice;
+    let p = panel(&ui.snap);
+    let t = theme::t();
+    let header = row![
+        text(format!("\u{266a} {}", p.title))
+            .size(18)
+            .font(SERIF)
+            .width(Length::Fill),
+        text(p.status.clone()).size(12).color(t.text_faint),
+        fullscreen_button(ui),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .padding([12, 16]);
+    container(column![header, rule::horizontal(1), call_body(app, accent)].height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// The voice channel as a lane right of the chat (widenable like the others): the focused tile
+/// big, the strip below, the controls under it. A strip while folded or short of room.
+pub(super) fn lane<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
+    let ui = &app.voice;
+    ui.snap.channel.as_ref()?;
+    if !ui.view {
+        return None;
+    }
+    let placed = app
+        .lanes
+        .layout(App::lane_room())
+        .into_iter()
+        .find(|p| p.lane == Lane::Voice)?;
+    if placed.collapsed {
+        return Some(crate::view_lanes::strip(Lane::Voice, 0));
+    }
+    let p = panel(&ui.snap);
+    let title = text(format!("{}  {}", p.title, p.status))
+        .size(15)
+        .font(SERIF)
+        .into();
+    let el = crate::view_lanes::frame(
+        Lane::Voice,
+        title,
+        Some(fullscreen_button(ui)),
+        call_body(app, accent),
+    );
+    Some(crate::view_lanes::resizable(
+        Lane::Voice,
+        app.lanes.width(Lane::Voice),
+        el,
+    ))
 }
 
 /// No video yet: the people in the room, large.
@@ -455,7 +504,7 @@ fn avatar_tile<'a>(m: &'a RoomMember, big: bool) -> El<'a> {
     .into()
 }
 
-fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a> {
+fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: impl Into<Length>, big: bool) -> El<'a> {
     let th = theme::t();
     let ui = &app.voice;
     let focused = ui.focus.as_deref() == Some(t.tile.id.as_str());
@@ -539,7 +588,7 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: f32, big: bool) -> El<'a>
 
 fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
     let ui = &app.voice;
-    let (w, h) = crate::app::call_area(crate::pointer::window());
+    let (w, h) = app.call_size();
     let by_id = |id: &str| ui.snap.tiles.iter().find(|t| t.tile.id == id);
     let room: &[RoomMember] = ui
         .snap
@@ -567,7 +616,7 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         }
         let mut col = Column::new().spacing(6).padding(8).height(Length::Fill);
         if let Some(m) = main {
-            col = col.push(tile_el(app, m, h - 140.0, true));
+            col = col.push(tile_el(app, m, Length::Fill, true));
         }
         col = col.push(scrollable(thumbs).direction(
             iced::widget::scrollable::Direction::Horizontal(

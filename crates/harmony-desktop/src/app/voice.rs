@@ -16,8 +16,7 @@ impl App {
         if !self.backend.voice_available() {
             return;
         }
-        let size = crate::pointer::window();
-        let (w, h) = call_area(size);
+        let (w, h) = self.call_size();
         let before = std::mem::take(&mut self.voice.snap.rings);
         let ended: Vec<ChannelId> = self
             .voice
@@ -94,8 +93,17 @@ impl App {
         )
     }
 
+    /// What the call view's tiles fill now.
+    pub(crate) fn call_size(&self) -> (f32, f32) {
+        call_area(
+            crate::pointer::window(),
+            self.lanes.width(crate::lanes::Lane::Voice),
+            self.voice.fullscreen,
+        )
+    }
+
     fn voice_relayer(&mut self) {
-        let (w, h) = call_area(crate::pointer::window());
+        let (w, h) = self.call_size();
         if let Some(choices) = self.voice.relayer(w, h) {
             self.backend.voice_subscribe(choices);
         }
@@ -109,6 +117,33 @@ impl App {
         Task::perform(async move { f(b.as_ref()).await }, |r| {
             Msg::Voice(VoiceMsg::Done(r))
         })
+    }
+
+    /// Keeps the voice lane in step with the call view: open while it is, closed when it ends, and
+    /// the layers asked for when the lane is hidden (folded or short of room) or shown again.
+    pub(crate) fn sync_voice_lane(&mut self) -> Task<Msg> {
+        if !self.voice.view {
+            self.lanes.close(crate::lanes::Lane::Voice);
+        } else if !self.lanes.is_open(crate::lanes::Lane::Voice) {
+            self.lanes.open(crate::lanes::Lane::Voice);
+        }
+        let hidden = self.voice.view
+            && !self.voice.fullscreen
+            && !self
+                .lanes
+                .is_shown(crate::lanes::Lane::Voice, Self::lane_room());
+        if self.voice.lane_hidden != hidden {
+            self.voice.lane_hidden = hidden;
+            self.voice_relayer();
+        }
+        Task::none()
+    }
+
+    /// The lane's close button: the view closes, the call goes on (the preview shows).
+    pub(crate) fn close_voice_lane(&mut self) -> Task<Msg> {
+        self.voice.view = false;
+        self.voice_refresh();
+        self.set_fullscreen(false)
     }
 
     /// The window goes fullscreen for the call view (the rail and sidebar give way), or back.
@@ -311,12 +346,11 @@ impl App {
     }
 }
 
-/// The part of the window the call view's tiles fill (the window less the rail and sidebar).
-pub fn call_area(window: iced::Size) -> (f32, f32) {
-    (
-        (window.width - 300.0).max(320.0),
-        (window.height - 140.0).max(240.0),
-    )
+/// The part of the window the call view's tiles fill: the voice lane's width (the window in full
+/// screen) and the window less the header, the controls and the strip.
+pub fn call_area(window: iced::Size, lane: f32, fullscreen: bool) -> (f32, f32) {
+    let w = if fullscreen { window.width } else { lane };
+    ((w - 20.0).max(300.0), (window.height - 140.0).max(240.0))
 }
 
 #[cfg(test)]
@@ -405,22 +439,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opening_a_channel_leaves_the_call_view_but_not_the_call() {
+    async fn joining_opens_the_voice_lane_beside_the_chat() {
+        use crate::lanes::Lane;
+        let (mut app, _) = signed_in().await;
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(ChannelId::new(LOUNGE))));
+        assert!(app.voice.view && app.lanes.is_open(Lane::Voice));
+        // The members lane (and the chat) are still there.
+        assert!(app.lanes.is_open(Lane::Members));
+        // A failed join takes it back.
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Err(BackendError("no".into())))));
+        assert!(!app.lanes.is_open(Lane::Voice));
+    }
+
+    #[tokio::test]
+    async fn opening_a_channel_keeps_the_voice_lane_and_the_call() {
+        use crate::lanes::Lane;
         let (mut app, b) = signed_in().await;
         b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
         let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
         let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
-        assert!(app.voice.view);
+        assert!(app.voice.view && app.lanes.is_open(Lane::Voice));
         let _ = app.update(Msg::SelectChannel(
             CommunityId::new("g-hq"),
             ChannelId::new("g-hq-general"),
         ));
-        assert!(!app.voice.view, "the chat is back");
-        assert_eq!(
-            app.voice.snap.channel,
-            Some(ChannelId::new(LOUNGE)),
-            "still in the call"
+        assert!(
+            app.voice.view && app.lanes.is_open(Lane::Voice),
+            "beside the new chat"
         );
+        assert!(!app.voice.preview_shown(), "the lane shows the call");
+        assert_eq!(app.voice.snap.channel, Some(ChannelId::new(LOUNGE)));
+    }
+
+    #[tokio::test]
+    async fn closing_the_lane_leaves_the_preview_and_clicking_it_reopens_the_lane() {
+        use crate::app::LaneMsg;
+        use crate::lanes::Lane;
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        assert!(!app.voice.preview_shown());
+        let _ = app.update(Msg::Lane(LaneMsg::Close(Lane::Voice)));
+        assert!(!app.voice.view && !app.lanes.is_open(Lane::Voice));
+        assert!(app.voice.snap.channel.is_some(), "still in the call");
+        assert!(app.voice.preview_shown());
+        // A click on the preview (press and release without moving).
+        let _ = app.update(Msg::Voice(VoiceMsg::PreviewPress));
+        let _ = app.update(Msg::Voice(VoiceMsg::PreviewRelease));
+        assert!(app.voice.view && app.lanes.is_open(Lane::Voice));
+        assert!(!app.voice.preview_shown());
+    }
+
+    #[tokio::test]
+    async fn a_folded_voice_lane_shows_the_preview_and_asks_for_small_layers() {
+        use crate::app::LaneMsg;
+        use crate::lanes::Lane;
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        assert_ne!(b.voice_layers()[0].1, Layer::Q);
+        let _ = app.update(Msg::Lane(LaneMsg::Collapse(Lane::Voice)));
+        assert!(app.voice.preview_shown());
+        assert_eq!(b.voice_layers(), [("c-eve/camera".to_owned(), Layer::Q)]);
+        let _ = app.update(Msg::Lane(LaneMsg::Expand(Lane::Voice)));
+        assert!(!app.voice.preview_shown());
+        assert_ne!(b.voice_layers()[0].1, Layer::Q);
     }
 
     #[tokio::test]

@@ -639,7 +639,7 @@ pub enum PreviewEnd {
 #[derive(Debug, Clone)]
 pub struct VoiceUi {
     pub snap: VoiceSnapshot,
-    /// The call view (the video grid) is shown in place of the chat.
+    /// The call view (the video grid) is open, as a lane beside the chat.
     pub view: bool,
     /// The tile the user made the big one.
     pub focus: Option<String>,
@@ -662,6 +662,9 @@ pub struct VoiceUi {
     pub preview_drag: Option<PreviewDrag>,
     /// The window is fullscreen for the call view.
     pub fullscreen: bool,
+    /// The voice lane is open but folded to a strip or short of room: nothing of the call shows
+    /// but the floating preview.
+    pub lane_hidden: bool,
     /// The ended calls of each DM looked at, newest first (§3.4).
     pub records: HashMap<ChannelId, Vec<crate::calls::CallInfo>>,
     /// The DMs whose records were asked for and are still current.
@@ -754,6 +757,7 @@ impl Default for VoiceUi {
             preview_at: None,
             preview_drag: None,
             fullscreen: false,
+            lane_hidden: false,
             records: HashMap::new(),
             records_asked: std::collections::HashSet::new(),
         }
@@ -764,7 +768,9 @@ impl VoiceUi {
     /// A small picture floats over the other pages while in a call with pictures (the share, else
     /// the speaker); clicking it opens the call view.
     pub fn preview_shown(&self) -> bool {
-        !self.view && self.snap.channel.is_some() && !self.snap.tiles.is_empty()
+        (!self.view || self.lane_hidden)
+            && self.snap.channel.is_some()
+            && !self.snap.tiles.is_empty()
     }
 
     /// The tile the preview shows: the main tile of the arrangement.
@@ -869,7 +875,7 @@ impl VoiceUi {
             width,
             height,
         );
-        if !self.view {
+        if !self.view || self.lane_hidden {
             // Only the floating preview (the main tile, small) is on screen; the rest pauses.
             let shown = self
                 .preview_shown()

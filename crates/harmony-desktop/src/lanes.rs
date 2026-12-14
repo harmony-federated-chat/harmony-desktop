@@ -20,6 +20,9 @@ pub enum Lane {
     Members,
     /// Another conversation beside the main chat (its id is [`crate::extras`]'s).
     Extra(u32),
+    /// The voice channel the user is in: the call view as a lane (widenable). It belongs to the
+    /// call, not to a channel, so it stays when the channel changes and is not remembered.
+    Voice,
 }
 
 /// The width of an extra chat lane when expanded.
@@ -33,6 +36,15 @@ impl Lane {
             Lane::Pins => 300.0,
             Lane::Members => 220.0,
             Lane::Extra(_) => EXTRA_WIDTH,
+            Lane::Voice => VOICE_WIDTH,
+        }
+    }
+
+    /// The narrowest and widest the lane can be dragged.
+    pub fn limits(self) -> (f32, f32) {
+        match self {
+            Lane::Voice => (VOICE_MIN, VOICE_MAX),
+            _ => (MIN_WIDTH, MAX_WIDTH),
         }
     }
 
@@ -43,6 +55,7 @@ impl Lane {
             Lane::Threads | Lane::Pins => 0,
             Lane::Extra(_) => 1,
             Lane::Members => 2,
+            Lane::Voice => 3,
         }
     }
 }
@@ -50,6 +63,10 @@ impl Lane {
 /// The narrowest and widest a lane can be dragged.
 pub const MIN_WIDTH: f32 = 200.0;
 pub const MAX_WIDTH: f32 = 600.0;
+/// The voice lane shows video, so it starts wider and can be pulled much wider.
+pub const VOICE_WIDTH: f32 = 560.0;
+pub const VOICE_MIN: f32 = 320.0;
+pub const VOICE_MAX: f32 = 2400.0;
 
 /// The widths the user dragged the lanes to (none: the default), the same in every channel.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +75,7 @@ pub struct Widths {
     threads: Option<f32>,
     pins: Option<f32>,
     members: Option<f32>,
+    voice: Option<f32>,
     /// Extra chat lanes by id.
     extras: Vec<(u32, f32)>,
 }
@@ -68,6 +86,7 @@ impl Widths {
             Lane::Threads => self.threads,
             Lane::Pins => self.pins,
             Lane::Members => self.members,
+            Lane::Voice => self.voice,
             Lane::Extra(id) => self.extras.iter().find(|(i, _)| *i == id).map(|(_, w)| *w),
         }
     }
@@ -77,6 +96,7 @@ impl Widths {
             Lane::Threads => self.threads = w,
             Lane::Pins => self.pins = w,
             Lane::Members => self.members = w,
+            Lane::Voice => self.voice = w,
             Lane::Extra(id) => {
                 self.extras.retain(|(i, _)| *i != id);
                 if let Some(w) = w {
@@ -247,8 +267,9 @@ impl Lanes {
                 }
             })
             .sum();
-        let max = (room - MIN_CHAT - others).clamp(MIN_WIDTH, MAX_WIDTH);
-        let w = w.clamp(MIN_WIDTH, max);
+        let (lo, hi) = lane.limits();
+        let max = (room - MIN_CHAT - others).clamp(lo, hi);
+        let w = w.clamp(lo, max);
         self.widths.set(lane, Some(w));
         w
     }
@@ -328,23 +349,25 @@ impl Lanes {
         }
     }
 
-    /// The same lanes without the extra chats (what is remembered per channel).
+    /// The same lanes without the extra chats and the voice lane (what is remembered per channel).
     fn without_extras(&self) -> Lanes {
         let mut l = self.clone();
-        l.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
+        l.slots
+            .retain(|s| !matches!(s.lane, Lane::Extra(_) | Lane::Voice));
         // Opening an extra moves the clock; that is not a change of this channel's lanes.
         l.tick = l.slots.iter().map(|s| s.used).max().unwrap_or(0);
         l
     }
 
-    /// Takes over the extra chats of `other`: they stay when the channel changes.
+    /// Takes over the extra chats and the voice lane of `other`: they stay when the channel changes.
     fn take_extras(&mut self, other: &Lanes) {
-        self.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
+        self.slots
+            .retain(|s| !matches!(s.lane, Lane::Extra(_) | Lane::Voice));
         self.slots.extend(
             other
                 .slots
                 .iter()
-                .filter(|s| matches!(s.lane, Lane::Extra(_))),
+                .filter(|s| matches!(s.lane, Lane::Extra(_) | Lane::Voice)),
         );
         // Keep the row order (the member list rightmost); the sort is stable, so the extras keep
         // theirs.
@@ -965,5 +988,58 @@ mod tests {
         // Old files without widths still load.
         let old: Memory = serde_json::from_str(r#"{"by_channel":{}}"#).unwrap();
         assert_eq!(old.widths, Widths::default());
+    }
+
+    #[test]
+    fn the_voice_lane_sits_right_of_everything_and_stays_across_channels() {
+        let mut l = lanes(&[Pins, Members]);
+        l.open(Voice);
+        l.open(ex(1));
+        assert_eq!(l.open_lanes(), vec![Pins, ex(1), Members, Voice]);
+        assert_eq!(addable(&l, Ctx::Text), vec![Threads]);
+        // Not remembered per channel, but it goes along to the next one.
+        let mut mem = Memory::default();
+        let a = ChannelId::new("a");
+        assert!(mem.remember(&a, &l));
+        l.close(Voice);
+        let back = mem.restore(&a, &l);
+        assert!(!back.is_open(Voice), "the call ended: no voice lane");
+        let mut l = lanes(&[Pins, Members]);
+        l.open(Voice);
+        assert!(mem.restore(&a, &l).is_open(Voice));
+        assert!(mem.restore(&ChannelId::new("new"), &l).is_open(Voice));
+    }
+
+    #[test]
+    fn the_voice_lane_widens_past_the_limit_of_the_others_and_resets() {
+        let mut l = lanes(&[Members]);
+        l.open(Voice);
+        assert_eq!(l.width(Voice), VOICE_WIDTH);
+        // Plenty of room: wider than any side lane may be.
+        assert_eq!(l.resize(Voice, 1000.0, 2000.0), 1000.0);
+        // The chat keeps its minimum; the member list folds to a strip for lack of room.
+        let w = l.resize(Voice, 1500.0, 1000.0);
+        assert_eq!(w, 1000.0 - MIN_CHAT - STRIP);
+        assert_eq!(l.resize(Voice, 10.0, 2000.0), VOICE_MIN);
+        l.reset_width(Voice);
+        assert_eq!(l.width(Voice), VOICE_WIDTH);
+    }
+
+    #[test]
+    fn the_voice_lane_width_is_remembered() {
+        let mut w = Widths::default();
+        w.set(Voice, Some(900.0));
+        let json = serde_json::to_string(&w).unwrap();
+        let back: Widths = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.of(Voice), Some(900.0));
+    }
+
+    #[test]
+    fn a_drag_of_the_voice_lane_edge_widens_it() {
+        let mut l = lanes(&[]);
+        l.open(Voice);
+        let mut d = l.press(Voice, 800.0, 3000.0);
+        l.drag(&mut d, 600.0, 3000.0);
+        assert_eq!(l.width(Voice), VOICE_WIDTH + 200.0);
     }
 }
