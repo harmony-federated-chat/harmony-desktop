@@ -317,7 +317,10 @@ async fn after_lost_frames_nothing_is_shown_until_a_keyframe() {
         }
     }
     negotiate(&a, &b, "a@example.org", "sa").await;
-    eventually("B shows A's screen", 10, || b.engine.stats().video_decoded > 10).await;
+    eventually("B shows A's screen", 10, || {
+        b.engine.stats().video_decoded > 10
+    })
+    .await;
     // The room rekeys and B's keys come late: A's frames of the new epoch wait at B, and those
     // that waited too long are dropped when the keys arrive; the rest follow a gap.
     let mut next = keys("ca", 0, 8);

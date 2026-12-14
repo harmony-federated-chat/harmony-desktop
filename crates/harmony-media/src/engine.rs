@@ -1397,11 +1397,12 @@ impl Layers {
             }
             let fresh = !matches!(&self.encoders[i], Some((w, h, _, _)) if (*w, *h) == (scaled.width, scaled.height));
             if fresh {
-                match inner
-                    .config
-                    .codecs
-                    .vp8_encoder(scaled.width, scaled.height, self.fps, bitrate)
-                {
+                match inner.config.codecs.vp8_encoder(
+                    scaled.width,
+                    scaled.height,
+                    self.fps,
+                    bitrate,
+                ) {
                     Ok(e) => self.encoders[i] = Some((scaled.width, scaled.height, e, bitrate)),
                     Err(e) => {
                         tracing::warn!("vp8 encoder: {e}");

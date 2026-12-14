@@ -502,7 +502,12 @@ async fn bob_on_b_shares_his_screen_with_a_web_user_of_a() {
     let report = format!(
         "{{\"pictures\":{},\"corrupt\":{corrupt},\"widths\":{:?},\"switches\":{switches},\"skipped\":{},\"decode_failed\":{},\"keyframe_requests_sent\":{},\"decrypt_failed\":{},\"screen_audio_decoded\":{screen_audio}}}",
         pictures.len(),
-        pictures.iter().map(|p| p.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(),
+        pictures
+            .iter()
+            .map(|p| p.0)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>(),
         st.video_skipped,
         st.video_decode_failed,
         st.keyframe_requests_sent,
