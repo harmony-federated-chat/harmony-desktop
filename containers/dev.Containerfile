@@ -30,4 +30,10 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && /opt/reuse/bin/pip install --no-cache-dir meson==1.6.1 \
     && ln -s /opt/reuse/bin/meson /usr/local/bin/meson \
     && rm -rf /var/lib/apt/lists/*
+# Headless screenshots (`make screenshot`): a virtual X display (Xvfb) and Mesa's software
+# renderers (llvmpipe for GL, lavapipe for Vulkan), so the iced window renders without a GPU.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri mesa-vulkan-drivers \
+        libvulkan1 libegl1 \
+    && apt-get clean
 WORKDIR /src

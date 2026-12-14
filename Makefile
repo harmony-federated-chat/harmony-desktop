@@ -26,7 +26,7 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target -w /src $(IMAGE)
 
-.PHONY: windows-image test-windows windows test-turn media-check flatpak appimage desktop-install test-db-only dev-image fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
+.PHONY: windows-image test-windows windows test-turn media-check flatpak appimage desktop-install test-db-only dev-image screenshot fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
 
 # The Windows cross-build image (mingw-w64 + Wine) is built on top of the dev image.
 WIN_IMAGE := localhost/harmony-desktop-win
@@ -50,6 +50,22 @@ windows:
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
+
+# A screenshot of the mock app in a virtual display (Xvfb, software rendering), no real server and
+# nothing on the host's display. SHOT_OPEN is a HARMONY_MOCK_OPEN hook (e.g. voice-screen,
+# voice-screen-wide, voice-screen-closed), SHOT_WINDOW the size, SHOT_DELAY_MS the wait before the
+# picture (the debug build is slow). The PNG lands in $(SHOT_OUT) (gitignored dist/).
+SHOT_OPEN ?= voice-screen
+SHOT_WINDOW ?= 1400x800
+SHOT_DELAY_MS ?= 8000
+SHOT_OUT ?= dist/screenshot-$(SHOT_OPEN).png
+screenshot:
+	mkdir -p dist
+	$(RUN) sh -ec 'cargo build -p harmony-desktop && \
+		HOME=$$(mktemp -d) XDG_RUNTIME_DIR=$$(mktemp -d) HARMONY_DESKTOP_MOCK=1 HARMONY_MOCK_SIGNED_IN=1 \
+		HARMONY_MOCK_OPEN=$(SHOT_OPEN) HARMONY_DESKTOP_WINDOW=$(SHOT_WINDOW) \
+		HARMONY_DESKTOP_SCREENSHOT=/src/$(SHOT_OUT) HARMONY_DESKTOP_SCREENSHOT_DELAY_MS=$(SHOT_DELAY_MS) \
+		xvfb-run -a -s "-screen 0 $(SHOT_WINDOW)x24" "$$CARGO_TARGET_DIR/debug/harmony-desktop"'
 
 fmt:
 	$(RUN) cargo fmt --all
