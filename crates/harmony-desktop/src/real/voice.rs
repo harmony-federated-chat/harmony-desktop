@@ -112,6 +112,8 @@ struct Vs {
     sending: Sending,
     note: Option<String>,
     pics: HashMap<String, (TileRef, Picture)>,
+    /// Since when a remote tile's track has been missing from the host's list.
+    gone_since: HashMap<String, Instant>,
     meter: SpeakingMeter,
     own_speaking: bool,
     started: Instant,
@@ -171,6 +173,7 @@ impl Default for VoiceHost {
                 sending: Sending::default(),
                 note: None,
                 pics: HashMap::new(),
+                gone_since: HashMap::new(),
                 meter: SpeakingMeter::new(0.02, 300),
                 own_speaking: false,
                 started: Instant::now(),
@@ -567,7 +570,9 @@ impl VoiceHost {
                     .collect()
             })
             .unwrap_or_default();
-        keep_live_tiles(&mut v.pics, &tracks);
+        let st = &mut *v;
+        let (pics, gone) = (&mut st.pics, &mut st.gone_since);
+        keep_live_tiles(pics, gone, &tracks, Instant::now());
         let mut tiles: Vec<VideoTile> = v
             .pics
             .values()
@@ -606,19 +611,36 @@ impl VoiceHost {
     }
 }
 
-/// Drops the remote pictures whose track (source connection, track name) is not in `tracks`,
-/// the host's current `rtc.tracks`; the own previews stay.
-fn keep_live_tiles(pics: &mut HashMap<String, (TileRef, Picture)>, tracks: &[(String, String)]) {
-    pics.retain(|_, (t, _)| {
+/// How long a remote tile outlives its track missing from the host's list: during a resync or
+/// reconnect the list is briefly empty, and a still screen sends no picture to bring the tile back.
+const TILE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Drops the remote pictures whose track (source connection, track name) has been absent from
+/// `tracks`, the host's current `rtc.tracks`, for longer than [`TILE_GRACE`]; the own previews
+/// stay.
+fn keep_live_tiles(
+    pics: &mut HashMap<String, (TileRef, Picture)>,
+    gone_since: &mut HashMap<String, Instant>,
+    tracks: &[(String, String)],
+    now: Instant,
+) {
+    pics.retain(|id, (t, _)| {
         let track = match t.kind {
             TileKind::Screen => "screen",
             TileKind::Camera => "camera",
         };
-        t.local
+        let live = t.local
             || tracks
                 .iter()
-                .any(|(source, name)| *source == t.connection_id && name == track)
+                .any(|(source, name)| *source == t.connection_id && name == track);
+        if live {
+            gone_since.remove(id);
+            return true;
+        }
+        let since = *gone_since.entry(id.clone()).or_insert(now);
+        now.saturating_duration_since(since) < TILE_GRACE
     });
+    gone_since.retain(|id, _| pics.contains_key(id));
 }
 
 /// Feeds the engine's sender check into the counter; true if "not verified" flipped.
@@ -770,12 +792,48 @@ mod tests {
         .collect();
         // c2 stopped sharing: the host's tracks no longer list its screen.
         let tracks = [("c2".to_owned(), "camera".to_owned())];
-        keep_live_tiles(&mut pics, &tracks);
+        let mut gone = HashMap::new();
+        let t0 = Instant::now();
+        keep_live_tiles(&mut pics, &mut gone, &tracks, t0);
+        assert_eq!(pics.len(), 3, "a track missing for a moment keeps its tile");
+        let later = t0 + TILE_GRACE;
+        keep_live_tiles(&mut pics, &mut gone, &tracks, later);
         let mut left: Vec<&str> = pics.keys().map(String::as_str).collect();
         left.sort_unstable();
         assert_eq!(left, ["c1/camera", "c2/camera"], "the own preview stays");
-        keep_live_tiles(&mut pics, &[]);
+        keep_live_tiles(&mut pics, &mut gone, &[], later);
+        assert_eq!(pics.len(), 2);
+        keep_live_tiles(&mut pics, &mut gone, &[], later + TILE_GRACE);
         assert_eq!(pics.keys().collect::<Vec<_>>(), ["c1/camera"]);
+    }
+
+    #[test]
+    fn a_tile_whose_track_comes_back_in_time_stays() {
+        let mut pics: HashMap<String, (TileRef, Picture)> = [(
+            "c2/screen".to_owned(),
+            (
+                TileRef {
+                    id: "c2/screen".to_owned(),
+                    kind: TileKind::Screen,
+                    connection_id: "c2".to_owned(),
+                    local: false,
+                },
+                Picture::from_rgba(2, 2, vec![0; 16]),
+            ),
+        )]
+        .into_iter()
+        .collect();
+        let mut gone = HashMap::new();
+        let t0 = Instant::now();
+        keep_live_tiles(&mut pics, &mut gone, &[], t0);
+        let back = [("c2".to_owned(), "screen".to_owned())];
+        keep_live_tiles(&mut pics, &mut gone, &back, t0 + TILE_GRACE / 2);
+        keep_live_tiles(&mut pics, &mut gone, &[], t0 + TILE_GRACE);
+        assert_eq!(
+            pics.len(),
+            1,
+            "the timer restarts once the track was seen again"
+        );
     }
 
     #[test]
