@@ -309,3 +309,63 @@ async fn federated_voice(
     bob.voice_leave().await.unwrap();
     alice.voice_leave().await.unwrap();
 }
+
+/// A web user of A and a desktop user of B in one voice channel (V1l; `scripts/desktop-fed-smoke.sh`
+/// with FED_SMOKE_MIXED_WEB, which runs the web side, `e2e-fed/mixed.spec.ts` of harmony-web, at the
+/// same time). The web side writes the invite link of its community to `$HARMONY_MIXED_DIR/invite`;
+/// bob (B, fake devices, a 660 Hz tone) joins, hears the web user's 440 Hz microphone through the SFU
+/// of A, says so with `bob-in`, and stays until the web side writes `web-done` (it checked that it
+/// decrypted bob's audio).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs two running stacks and the web side: scripts/desktop-fed-smoke.sh with FED_SMOKE_MIXED_WEB=1"]
+async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
+    use super::tests::{VoiceSide, until};
+    let server_b = var("HARMONY_FED_SERVER_B");
+    let dir = std::path::PathBuf::from(var("HARMONY_MIXED_DIR"));
+    let root = std::path::PathBuf::from(var("HARMONY_STACK_ROOT"));
+    let (bob, _) = desktop(&root, "bob", &server_b).await;
+    let link = tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(dir.join("invite")) {
+                if !text.trim().is_empty() {
+                    return text.trim().to_owned();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the web side never wrote the invite link");
+    let club = bob.accept_invite(link).await.unwrap();
+    let detail = bob.community_detail(club.id.clone()).await.unwrap();
+    let room = detail
+        .categories
+        .iter()
+        .flat_map(|c| c.channels.iter())
+        .find(|c| c.name == "lounge")
+        .expect("the web user's voice channel")
+        .id
+        .0
+        .clone();
+    let bc = bob.chat_client().unwrap();
+    for _ in 0..200 {
+        if bc.voice_available(&room).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (b, b_config) = VoiceSide::new(660.0);
+    b.join(&bc, &room, b_config).await;
+    until("bob (desktop, B) hears the web user (A)", || b.hears(440.0)).await;
+    let s = b.engine().stats();
+    assert!(s.decrypted > 0 && s.decrypt_failed == 0, "{s:?}");
+    std::fs::write(dir.join("bob-in"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while !dir.join("web-done").exists() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the web side did not finish");
+    bc.voice_leave(&room).await.unwrap();
+}

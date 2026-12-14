@@ -135,5 +135,34 @@ in_dev -e HARMONY_HSAT="$bob_hsat" "$IMAGE" /cache/target/debug/harmony-desktop 
 ok "alice is enrolled on A and bob on B"
 in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_A=https://a.localhost:$PORT \
     -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT "$IMAGE" \
-    cargo test -p harmony-desktop real::fedstack -- --ignored --nocapture
+    cargo test -p harmony-desktop real::fedstack::bob_on_b_joins_alices_community_on_a -- --ignored --nocapture
+
+# FED_SMOKE_MIXED_WEB=1: a web user of A and bob (desktop, B) in one voice channel. The web side is
+# harmony-web's e2e-fed/mixed.spec.ts in Playwright's container, run at the same time as the
+# desktop side; they hand each other files in $workdir/mixed (the invite link, "bob-in", "web-done").
+if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
+    web=$(cd "$WEB_DIR" && pwd)
+    pw=$(sed -n 's/.*"@playwright\/test": "\([0-9.]*\)".*/\1/p' "$web/package.json")
+    mkdir -p "$workdir/mixed" && chmod 777 "$workdir/mixed"
+    id=$(pid_post a POST users '{"username":"axel","email":"axel@example.org","emailVerified":true,"firstName":"axel","lastName":"Test","displayName":"axel Test","isAdmin":false}' | json "d['id']")
+    provider=$(pid_api a oidc/clients/harmony/scim-service-provider | json "d['id']")
+    curl -fsS --max-time 60 -X POST -H "X-API-KEY: $(key_of a)" "http://localhost:$(port_of a)/api/scim/service-provider/$provider/sync" >/dev/null
+    wait_for "an actor for axel" test "$(sql a "SELECT count(*) FROM actors WHERE external_id = '$id' AND active" | tr -d '[:space:]')" = 1
+    $PODMAN run --rm -v "$web":/app:Z -v harmony-web-npm:/root/.npm -w /app docker.io/library/node:26-bookworm-slim \
+        npm ci --no-audit --no-fund --silent
+    $PODMAN run --rm --network host --ipc host --security-opt label=disable -v "$web":/app -v "$workdir/mixed":/mixed -w /app \
+        -e FED_PORT="$PORT" -e FED_USERS="{\"axel\":{\"id\":\"$id\",\"stack\":\"a\"}}" \
+        -e FED_POCKET_A="http://localhost:$PA" -e FED_POCKET_B="http://localhost:$PB" -e FED_KEY_A="$(key_of a)" -e FED_KEY_B="$(key_of b)" \
+        -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 "mcr.microsoft.com/playwright:v$pw-noble" \
+        npx playwright test -c playwright.fed.config.ts e2e-fed/mixed.spec.ts > "$workdir/web.log" 2>&1 &
+    web_pid=$!
+    status=0
+    in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed \
+        -v "$workdir/mixed":/mixed "$IMAGE" \
+        cargo test -p harmony-desktop bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a -- --ignored --nocapture || status=$?
+    wait "$web_pid" || status=$?
+    tail -15 "$workdir/web.log"
+    [ "$status" -eq 0 ] || die "the mixed web and desktop room failed"
+    ok "a web user of A and a desktop user of B hear each other"
+fi
 echo "desktop federation smoke test passed"
