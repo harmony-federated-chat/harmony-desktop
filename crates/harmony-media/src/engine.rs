@@ -197,6 +197,8 @@ pub struct EngineStats {
     pub source_mismatch: u64,
     /// Audio packets decoded.
     pub audio_decoded: u64,
+    /// Of those, packets of a `screen_audio` track.
+    pub screen_audio_decoded: u64,
     /// Video pictures decoded.
     pub video_decoded: u64,
     /// Packets sent to the host directly over UDP.
@@ -1054,6 +1056,10 @@ impl Inner {
 
     /// A received frame: decrypt, then decode (audio here, video on the mid's thread).
     fn receive(self: &Arc<Self>, data: MediaData) {
+        // Firefox sends empty frames for a disabled (muted) microphone: nothing to decrypt.
+        if data.data.is_empty() {
+            return;
+        }
         let Some(track) = self.track_of(data.mid) else {
             return;
         };
@@ -1152,7 +1158,11 @@ impl Inner {
         });
         drop(r);
         self.playout.push(&track.source, &track.track, &pcm);
-        self.stats.lock().unwrap().audio_decoded += 1;
+        {
+            let mut st = self.stats.lock().unwrap();
+            st.audio_decoded += 1;
+            st.screen_audio_decoded += u64::from(track.track == "screen_audio");
+        }
         if let Some(level) = report {
             self.emit(EngineEvent::Level {
                 connection_id: Some(track.source.clone()),

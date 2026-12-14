@@ -566,6 +566,7 @@ async fn received_screen_audio_has_its_own_volume_and_mute() {
         tone_power(&tail, 440.0) > 1e6 && tone_power(&tail, 1000.0) > 1e6
     })
     .await;
+    assert!(b.engine.stats().screen_audio_decoded > 0);
     // Let the 200 ms window fill with the steady tone.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let full = tone_power(&b.audio.played_tail(9600), 1000.0);
