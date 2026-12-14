@@ -256,7 +256,11 @@ async fn federated_voice(
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        eprintln!("{name}'s camera arrives; a {:?}; b {:?}", a.engine().stats(), b.engine().stats());
+        eprintln!(
+            "{name}'s camera arrives; a {:?}; b {:?}",
+            a.engine().stats(),
+            b.engine().stats()
+        );
         let mid = loop {
             if let Some(t) = client
                 .voice_tracks(&room)
@@ -288,7 +292,10 @@ async fn federated_voice(
         .start_screen(ScreenOptions::default())
         .await
         .unwrap();
-    for (side, from, name) in [(&a, &b_conn, "bob's screen reaches alice"), (&b, &a_conn, "alice's screen reaches bob")] {
+    for (side, from, name) in [
+        (&a, &b_conn, "bob's screen reaches alice"),
+        (&b, &a_conn, "alice's screen reaches bob"),
+    ] {
         let end = std::time::Instant::now() + Duration::from_secs(30);
         while side.saw_at_least(from, "screen", 160).is_none() {
             assert!(
@@ -299,7 +306,11 @@ async fn federated_voice(
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        eprintln!("{name}; a {:?}; b {:?}", a.engine().stats(), b.engine().stats());
+        eprintln!(
+            "{name}; a {:?}; b {:?}",
+            a.engine().stats(),
+            b.engine().stats()
+        );
     }
     a.engine().stop_screen();
     b.engine().stop_screen();
