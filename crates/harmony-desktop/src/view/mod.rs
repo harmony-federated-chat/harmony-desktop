@@ -341,7 +341,11 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     }
     let content = content.push(sidebar(app, chat, accent));
     let mut content = content.push(main_area(app, chat, accent));
-    if let Some(lane) = crate::view_voice::lane(app, accent) {
+    // With a conversation open the voice lane sits in its lane row (`view_lanes::lanes`); only
+    // without one (home) it is drawn here.
+    if chat.current_channel().is_none_or(|c| c.0.is_empty())
+        && let Some(lane) = crate::view_voice::lane(app, accent)
+    {
         content = content.push(lane);
     }
     let body: El<'a> = match crate::view_approval::banner(app) {

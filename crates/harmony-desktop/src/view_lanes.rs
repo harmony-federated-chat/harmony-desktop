@@ -227,7 +227,10 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                 return Some(strip(p.lane, badge(chat, channel, p.lane)));
             }
             let el = match p.lane {
-                Lane::Extra(_) | Lane::Voice => return None,
+                Lane::Extra(_) => return None,
+                Lane::Voice => {
+                    return crate::view_voice::lane(app, crate::theme::accent(app.accent));
+                }
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {

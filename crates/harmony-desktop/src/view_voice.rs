@@ -618,11 +618,14 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         if let Some(m) = main {
             col = col.push(tile_el(app, m, Length::Fill, true));
         }
-        col = col.push(scrollable(thumbs).direction(
-            iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::default(),
+        // Room under the tiles for the scrollbar, so it does not cover their name labels.
+        col = col.push(
+            scrollable(container(thumbs).padding(iced::Padding::ZERO.bottom(12))).direction(
+                iced::widget::scrollable::Direction::Horizontal(
+                    iced::widget::scrollable::Scrollbar::default(),
+                ),
             ),
-        ));
+        );
         col.into()
     } else {
         let n = ui.snap.tiles.len() + members.len();
