@@ -133,14 +133,24 @@ bob_hsat=$(login_user b bob)
 in_dev -e HARMONY_HSAT="$alice_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile alice --server https://a.localhost:$PORT
 in_dev -e HARMONY_HSAT="$bob_hsat" "$IMAGE" /cache/target/debug/harmony-desktop --enrol --profile bob --server https://b.localhost:$PORT
 ok "alice is enrolled on A and bob on B"
-in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_A=https://a.localhost:$PORT \
+# FED_SMOKE_ONLY_MIXED=1 skips this and runs only the mixed web room below.
+[ -n "${FED_SMOKE_ONLY_MIXED:-}" ] || in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_A=https://a.localhost:$PORT \
     -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT "$IMAGE" \
     cargo test -p harmony-desktop real::fedstack::bob_on_b_joins_alices_community_on_a -- --ignored --nocapture
 
 # FED_SMOKE_MIXED_WEB=1: a web user of A and bob (desktop, B) in one voice channel. The web side is
 # harmony-web's e2e-fed/mixed.spec.ts in Playwright's container, run at the same time as the
 # desktop side; they hand each other files in $workdir/mixed (the invite link, "bob-in", "web-done").
+# FED_SMOKE_MIXED_WEB=screen: bob shares his screen and its sound instead (e2e-fed/mixed-screen.spec.ts),
+# watched in FED_SMOKE_MIXED_BROWSER (firefox or chromium, default firefox) for MIXED_ROUNDS shares
+# of MIXED_SECONDS each; the measurements are in web.log and copied to FED_SMOKE_MIXED_OUT if set.
 if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
+    if [ "$FED_SMOKE_MIXED_WEB" = screen ]; then
+        spec=e2e-fed/mixed-screen.spec.ts project=${FED_SMOKE_MIXED_BROWSER:-firefox}
+        desktop_test=bob_on_b_shares_his_screen_with_a_web_user_of_a
+    else
+        spec=e2e-fed/mixed.spec.ts project=chromium desktop_test=bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a
+    fi
     web=$(cd "$WEB_DIR" && pwd)
     pw=$(sed -n 's/.*"@playwright\/test": "\([0-9.]*\)".*/\1/p' "$web/package.json")
     mkdir -p "$workdir/mixed" && chmod 777 "$workdir/mixed"
@@ -153,14 +163,16 @@ if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
     $PODMAN run --rm --network host --ipc host --security-opt label=disable -v "$web":/app -v "$workdir/mixed":/mixed -w /app \
         -e FED_PORT="$PORT" -e FED_USERS="{\"axel\":{\"id\":\"$id\",\"stack\":\"a\"}}" \
         -e FED_POCKET_A="http://localhost:$PA" -e FED_POCKET_B="http://localhost:$PB" -e FED_KEY_A="$(key_of a)" -e FED_KEY_B="$(key_of b)" \
-        -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 "mcr.microsoft.com/playwright:v$pw-noble" \
-        npx playwright test -c playwright.fed.config.ts e2e-fed/mixed.spec.ts > "$workdir/web.log" 2>&1 &
+        -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 -e MIXED_ROUNDS="${MIXED_ROUNDS:-5}" -e MIXED_SECONDS="${MIXED_SECONDS:-30}" \
+        "mcr.microsoft.com/playwright:v$pw-noble" \
+        npx playwright test -c playwright.fed.config.ts --project "$project" "$spec" > "$workdir/web.log" 2>&1 &
     web_pid=$!
     status=0
-    in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed \
+    in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed -e HARMONY_MIXED_SECONDS="${MIXED_SECONDS:-30}" \
         -v "$workdir/mixed":/mixed "$IMAGE" \
-        cargo test -p harmony-desktop bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a -- --ignored --nocapture || status=$?
+        cargo test -p harmony-desktop "$desktop_test" -- --ignored --nocapture || status=$?
     wait "$web_pid" || status=$?
+    [ -z "${FED_SMOKE_MIXED_OUT:-}" ] || cp "$workdir/web.log" "$workdir"/mixed/result-* "$FED_SMOKE_MIXED_OUT"/ 2>/dev/null || true
     tail -15 "$workdir/web.log"
     [ "$status" -eq 0 ] || die "the mixed web and desktop room failed"
     ok "a web user of A and a desktop user of B hear each other"

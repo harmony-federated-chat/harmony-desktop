@@ -2858,6 +2858,18 @@ impl VoiceSide {
             .map(|p| (p.4, p.5))
     }
 
+    /// Every decoded picture of `track` (any sender) so far: width, and the luma of the darkest
+    /// and brightest bar.
+    pub(super) fn pictures_of(&self, track: &str) -> Vec<(u32, f64, f64)> {
+        self.pictures
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.1 == track)
+            .map(|p| (p.2, p.4, p.5))
+            .collect()
+    }
+
     pub(super) fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
         self.pictures
             .lock()

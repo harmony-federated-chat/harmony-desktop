@@ -342,15 +342,18 @@ async fn federated_voice(
     alice.voice_leave().await.unwrap();
 }
 
-/// A web user of A and a desktop user of B in one voice channel (V1l; `scripts/desktop-fed-smoke.sh`
-/// with FED_SMOKE_MIXED_WEB, which runs the web side, `e2e-fed/mixed.spec.ts` of harmony-web, at the
-/// same time). The web side writes the invite link of its community to `$HARMONY_MIXED_DIR/invite`;
-/// bob (B, fake devices, a 660 Hz tone) joins, hears the web user's 440 Hz microphone through the SFU
-/// of A, says so with `bob-in`, and stays until the web side writes `web-done` (it checked that it
-/// decrypted bob's audio).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs two running stacks and the web side: scripts/desktop-fed-smoke.sh with FED_SMOKE_MIXED_WEB=1"]
-async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
+/// Bob (B, fake devices, a 660 Hz tone) joins the voice channel of the web side's community on A:
+/// the web side writes the invite link to `$HARMONY_MIXED_DIR/invite`. Returns once he hears the web
+/// user's 440 Hz microphone through the SFU of A and decrypts it steadily.
+async fn bob_joins_the_web_room(
+    config: impl FnOnce(&mut harmony_media::EngineConfig),
+) -> (
+    RealBackend,
+    Client,
+    String,
+    super::tests::VoiceSide,
+    std::path::PathBuf,
+) {
     use super::tests::{VoiceSide, until};
     let server_b = var("HARMONY_FED_SERVER_B");
     let dir = std::path::PathBuf::from(var("HARMONY_MIXED_DIR"));
@@ -385,7 +388,8 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let (b, b_config) = VoiceSide::new(660.0);
+    let (b, mut b_config) = VoiceSide::new(660.0);
+    config(&mut b_config);
     b.join(&bc, &lounge, b_config).await;
     until("bob (desktop, B) hears the web user (A)", || b.hears(440.0)).await;
     // Frames sent under a key bob does not hold yet may fail while the room rekeys for his join;
@@ -398,13 +402,106 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
         t.decrypted > s.decrypted && t.decrypt_failed == s.decrypt_failed,
         "{s:?} then {t:?}"
     );
-    std::fs::write(dir.join("bob-in"), "1").unwrap();
-    tokio::time::timeout(Duration::from_secs(120), async {
-        while !dir.join("web-done").exists() {
+    (bob, bc, lounge, b, dir)
+}
+
+/// Waits (up to `secs`) for the web side to write `name` to the shared directory.
+async fn web_wrote(dir: &std::path::Path, name: &str, secs: u64) {
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        while !dir.join(name).exists() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     })
     .await
-    .expect("the web side did not finish");
+    .unwrap_or_else(|_| panic!("the web side did not write {name}"));
+}
+
+/// A web user of A and a desktop user of B in one voice channel (V1l; `scripts/desktop-fed-smoke.sh`
+/// with FED_SMOKE_MIXED_WEB, which runs the web side, `e2e-fed/mixed.spec.ts` of harmony-web, at the
+/// same time). Bob joins ([`bob_joins_the_web_room`]), says so with `bob-in`, and stays until the
+/// web side writes `web-done` (it checked that it decrypted bob's audio).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs two running stacks and the web side: scripts/desktop-fed-smoke.sh with FED_SMOKE_MIXED_WEB=1"]
+async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
+    let (_bob, bc, lounge, _b, dir) = bob_joins_the_web_room(|_| {}).await;
+    std::fs::write(dir.join("bob-in"), "1").unwrap();
+    web_wrote(&dir, "web-done", 120).await;
     bc.voice_leave(&lounge).await.unwrap();
+}
+
+/// Bob shares his screen with its system audio to a web user of A (V1n; the smoke with
+/// FED_SMOKE_MIXED_WEB=screen runs `e2e-fed/mixed-screen.spec.ts`, in Firefox and in Chromium).
+/// The screen is a 1920x1080 picture at 30 fps whose bar moves every frame, its sound a 1000 Hz
+/// tone. Each round (`share-<n>` from the web side) bob writes `screen-on-<n>` with the time the
+/// share started (ms since the epoch) and shares until the web side writes `seen-<n>` (it measured
+/// the picture and the sound). After `shares-done` the web user shares a screen and bob checks
+/// the pictures he decodes (`bob-watched`), until `web-done`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs two running stacks and the web side: scripts/desktop-fed-smoke.sh with FED_SMOKE_MIXED_WEB=screen"]
+async fn bob_on_b_shares_his_screen_with_a_web_user_of_a() {
+    use harmony_media::ScreenOptions;
+    use harmony_media::fake::FakeVideo;
+    let (_bob, bc, lounge, b, dir) = bob_joins_the_web_room(|c| {
+        c.screen = std::sync::Arc::new(FakeVideo::new(1920, 1080, 30).with_audio(1000.0));
+    })
+    .await;
+    std::fs::write(dir.join("bob-in"), "1").unwrap();
+    for round in 0.. {
+        let go = format!("share-{round}");
+        tokio::time::timeout(Duration::from_secs(300), async {
+            while !dir.join(&go).exists() && !dir.join("shares-done").exists() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the web side neither asked for a share nor finished");
+        if dir.join("shares-done").exists() {
+            break;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        b.engine()
+            .start_screen(ScreenOptions {
+                audio: true,
+                ..ScreenOptions::default()
+            })
+            .await
+            .unwrap();
+        std::fs::write(dir.join(format!("screen-on-{round}")), at.to_string()).unwrap();
+        web_wrote(&dir, &format!("seen-{round}"), 120).await;
+        eprintln!("share {round}: bob {:?}", b.engine().stats());
+        b.engine().stop_screen();
+        std::fs::write(dir.join(format!("screen-off-{round}")), "1").unwrap();
+    }
+    // The other way: the web user shares a picture of the same bars (dark left, bright right) with
+    // noise in the middle (a video playing); bob checks every picture he decodes for garbage.
+    web_wrote(&dir, "web-share-on", 120).await;
+    let seconds: u64 = std::env::var("HARMONY_MIXED_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    let pictures = b.pictures_of("screen");
+    let corrupt = pictures
+        .iter()
+        .filter(|(_, dark, bright)| (dark - 16.0).abs() > 30.0 || (bright - 219.0).abs() > 30.0)
+        .count();
+    let st = b.engine().stats();
+    let report = format!(
+        "{{\"pictures\":{},\"corrupt\":{corrupt},\"widths\":{:?},\"skipped\":{},\"decode_failed\":{},\"keyframe_requests_sent\":{},\"decrypt_failed\":{}}}",
+        pictures.len(),
+        pictures.iter().map(|p| p.0).collect::<std::collections::BTreeSet<_>>(),
+        st.video_skipped,
+        st.video_decode_failed,
+        st.keyframe_requests_sent,
+        st.decrypt_failed
+    );
+    eprintln!("bob watched the web user's screen: {report}");
+    std::fs::write(dir.join("bob-watched"), &report).unwrap();
+    web_wrote(&dir, "web-done", 120).await;
+    bc.voice_leave(&lounge).await.unwrap();
+    assert!(pictures.len() as u64 > seconds * 15, "{report}");
+    assert_eq!(corrupt, 0, "{report}");
 }
