@@ -2846,6 +2846,18 @@ impl VoiceSide {
         (harmony_media::frame::tone_frequency(&tail) - freq).abs() < 15.0
     }
 
+    /// A picture of `track` from `from` at `width` or wider: which simulcast layer the SFU sends
+    /// without a choice depends on its bandwidth estimate for the receiver (q, h or f).
+    pub(super) fn saw_at_least(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
+        self.pictures
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|p| p.0 == from && p.1 == track && p.2 >= width)
+            .map(|p| (p.4, p.5))
+    }
+
     pub(super) fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
         self.pictures
             .lock()

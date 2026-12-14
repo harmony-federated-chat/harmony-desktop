@@ -237,10 +237,16 @@ async fn federated_voice(
     b.engine().start_camera(None).await.unwrap();
     for (client, side, from, name) in [(&ac, &a, &b_conn, "bob"), (&bc, &b, &a_conn, "alice")] {
         // The host's default layer first (q, 160 wide), then the full one.
-        until(&format!("{name}'s camera arrives at q"), || {
-            side.saw(from, "camera", 160).is_some()
-        })
-        .await;
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while side.saw_at_least(from, "camera", 160).is_none() {
+            assert!(
+                std::time::Instant::now() < end,
+                "timed out: {name}'s camera arrives; a {:?}; b {:?}",
+                a.engine().stats(),
+                b.engine().stats()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let mid = loop {
             if let Some(t) = client
                 .voice_tracks(&room)
@@ -273,11 +279,11 @@ async fn federated_voice(
         .await
         .unwrap();
     until("bob's screen reaches alice", || {
-        a.saw(&b_conn, "screen", 160).is_some() || a.saw(&b_conn, "screen", 640).is_some()
+        a.saw_at_least(&b_conn, "screen", 160).is_some()
     })
     .await;
     until("alice's screen reaches bob", || {
-        b.saw(&a_conn, "screen", 160).is_some() || b.saw(&a_conn, "screen", 640).is_some()
+        b.saw_at_least(&a_conn, "screen", 160).is_some()
     })
     .await;
     a.engine().stop_screen();
@@ -339,9 +345,8 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
     let club = bob.accept_invite(link).await.unwrap();
     let detail = bob.community_detail(club.id.clone()).await.unwrap();
     let room = detail
-        .categories
+        .voice
         .iter()
-        .flat_map(|c| c.channels.iter())
         .find(|c| c.name == "lounge")
         .expect("the web user's voice channel")
         .id
@@ -357,8 +362,16 @@ async fn bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a() {
     let (b, b_config) = VoiceSide::new(660.0);
     b.join(&bc, &room, b_config).await;
     until("bob (desktop, B) hears the web user (A)", || b.hears(440.0)).await;
+    // Frames sent under a key bob does not hold yet may fail while the room rekeys for his join;
+    // what counts is that it settles: decrypted frames keep coming, failures stop.
     let s = b.engine().stats();
-    assert!(s.decrypted > 0 && s.decrypt_failed == 0, "{s:?}");
+    assert!(s.decrypted > 0, "{s:?}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let t = b.engine().stats();
+    assert!(
+        t.decrypted > s.decrypted && t.decrypt_failed == s.decrypt_failed,
+        "{s:?} then {t:?}"
+    );
     std::fs::write(dir.join("bob-in"), "1").unwrap();
     tokio::time::timeout(Duration::from_secs(120), async {
         while !dir.join("web-done").exists() {
