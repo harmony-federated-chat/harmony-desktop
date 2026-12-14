@@ -41,6 +41,11 @@ export FED_HTTPS_PORT=$PORT POCKET_ID_A_PORT=$PA POCKET_ID_B_PORT=$PB FED_CACHE_
 # Each server's voice media port, published on the host (the SFU advertises 127.0.0.1:<port>).
 export FED_SFU_A_PORT=${FED_SMOKE_SFU_A_PORT:-20082} FED_SFU_B_PORT=${FED_SMOKE_SFU_B_PORT:-20083}
 export PODMAN
+# Firefox never uses loopback ICE candidates: offer the host's LAN address too.
+if [ -n "${FED_SMOKE_MIXED_WEB:-}" ] && [ "${FED_SMOKE_MIXED_BROWSER:-firefox}" = firefox ] && [ -z "${FED_VOICE_PUBLIC_IPS:-}" ]; then
+    lan=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+    export FED_VOICE_PUBLIC_IPS=127.0.0.1${lan:+,$lan}
+fi
 fed() { "$CORE_DIR/scripts/fed.sh" "$@"; }
 
 cleanup() {

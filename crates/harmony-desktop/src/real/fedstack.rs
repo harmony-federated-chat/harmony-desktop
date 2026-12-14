@@ -394,14 +394,18 @@ async fn bob_joins_the_web_room(
     until("bob (desktop, B) hears the web user (A)", || b.hears(440.0)).await;
     // Frames sent under a key bob does not hold yet may fail while the room rekeys for his join;
     // what counts is that it settles: decrypted frames keep coming, failures stop.
-    let s = b.engine().stats();
+    // It may take a few seconds (the web user's frames under the old key are still in flight).
+    let mut s = b.engine().stats();
     assert!(s.decrypted > 0, "{s:?}");
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let t = b.engine().stats();
-    assert!(
-        t.decrypted > s.decrypted && t.decrypt_failed == s.decrypt_failed,
-        "{s:?} then {t:?}"
-    );
+    for attempt in 0.. {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let t = b.engine().stats();
+        if t.decrypted > s.decrypted && t.decrypt_failed == s.decrypt_failed {
+            break;
+        }
+        assert!(attempt < 4, "{s:?} then {t:?}");
+        s = t;
+    }
     (bob, bc, lounge, b, dir)
 }
 
@@ -478,21 +482,27 @@ async fn bob_on_b_shares_his_screen_with_a_web_user_of_a() {
     // The other way: the web user shares a picture of the same bars (dark left, bright right) with
     // noise in the middle (a video playing); bob checks every picture he decodes for garbage.
     web_wrote(&dir, "web-share-on", 120).await;
+    let screen_audio_before = b.engine().stats().screen_audio_decoded;
     let seconds: u64 = std::env::var("HARMONY_MIXED_SECONDS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(30);
     tokio::time::sleep(Duration::from_secs(seconds)).await;
+    // The screen's sound (20 ms packets): most of them arrive and are decoded.
+    let screen_audio = b.engine().stats().screen_audio_decoded - screen_audio_before;
+    let heard = screen_audio > seconds * 40;
     let pictures = b.pictures_of("screen");
     let corrupt = pictures
         .iter()
         .filter(|(_, dark, bright)| (dark - 16.0).abs() > 30.0 || (bright - 219.0).abs() > 30.0)
         .count();
+    // A change of size between pictures: the sender's layers mixed (or a layer switch).
+    let switches = pictures.windows(2).filter(|w| w[0].0 != w[1].0).count();
     let st = b.engine().stats();
     let report = format!(
-        "{{\"pictures\":{},\"corrupt\":{corrupt},\"widths\":{:?},\"skipped\":{},\"decode_failed\":{},\"keyframe_requests_sent\":{},\"decrypt_failed\":{}}}",
+        "{{\"pictures\":{},\"corrupt\":{corrupt},\"widths\":{:?},\"switches\":{switches},\"skipped\":{},\"decode_failed\":{},\"keyframe_requests_sent\":{},\"decrypt_failed\":{},\"screen_audio_decoded\":{screen_audio}}}",
         pictures.len(),
-        pictures.iter().map(|p| p.0).collect::<std::collections::BTreeSet<_>>(),
+        pictures.iter().map(|p| p.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(),
         st.video_skipped,
         st.video_decode_failed,
         st.keyframe_requests_sent,
@@ -502,6 +512,8 @@ async fn bob_on_b_shares_his_screen_with_a_web_user_of_a() {
     std::fs::write(dir.join("bob-watched"), &report).unwrap();
     web_wrote(&dir, "web-done", 120).await;
     bc.voice_leave(&lounge).await.unwrap();
-    assert!(pictures.len() as u64 > seconds * 15, "{report}");
+    // Firefox in the test container encodes the noisy 720p canvas at 14-18 fps.
+    assert!(pictures.len() as u64 > seconds * 10, "{report}");
     assert_eq!(corrupt, 0, "{report}");
+    assert!(heard, "{report}");
 }
