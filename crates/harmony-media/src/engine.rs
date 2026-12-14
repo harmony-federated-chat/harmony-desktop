@@ -1434,21 +1434,18 @@ fn decode_loop(
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        match dec.decode(&data) {
-            Ok(pictures) => {
-                for p in pictures {
-                    inner.stats.lock().unwrap().video_decoded += 1;
-                    inner.emit(EngineEvent::Video {
-                        connection_id: source.to_owned(),
-                        track: track.to_owned(),
-                        frame: Arc::new(p),
-                    });
-                }
-            }
-            Err(_) => {
-                inner.stats.lock().unwrap().video_decode_failed += 1;
-                inner.request_keyframe(mid);
-            }
+        let Ok(pictures) = dec.decode(&data) else {
+            inner.stats.lock().unwrap().video_decode_failed += 1;
+            inner.request_keyframe(mid);
+            continue;
+        };
+        for p in pictures {
+            inner.stats.lock().unwrap().video_decoded += 1;
+            inner.emit(EngineEvent::Video {
+                connection_id: source.to_owned(),
+                track: track.to_owned(),
+                frame: Arc::new(p),
+            });
         }
     }
 }
