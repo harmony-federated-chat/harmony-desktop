@@ -249,6 +249,52 @@ async fn a_screen_share_renegotiates_and_arrives_as_decoded_pictures() {
     b.engine.close();
 }
 
+/// The first pictures of a video are sent before the receiver holds the keys (it joined while
+/// the room rekeyed): it cannot decrypt the keyframe, and once it can decrypt it must not wait
+/// for the sender's next periodic keyframe (10 s) but ask for one (PLI).
+#[tokio::test(flavor = "multi_thread")]
+async fn video_shows_soon_after_the_keys_arrive_late() {
+    let mut a = side("ca", 440.0);
+    let mut b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    connected(&a).await;
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    eventually("B drops A's first frames for lack of keys", 10, || {
+        b.engine.stats().decrypt_failed > 30 && a.engine.stats().keyframes_sent > 0
+    })
+    .await;
+    while b.events.try_recv().is_ok() {}
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    let shown = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b.events.recv().await {
+                Some(EngineEvent::Video { track, .. }) if track == "screen" => return,
+                Some(_) => {}
+                None => panic!("events ended"),
+            }
+        }
+    })
+    .await;
+    assert!(
+        shown.is_ok(),
+        "no picture 3 s after the keys; a {:?}; b {:?}",
+        a.engine.stats(),
+        b.engine.stats()
+    );
+    a.engine.close();
+    b.engine.close();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn screen_audio_is_a_track_of_its_own_next_to_the_voice() {
     // A speaks a 440 Hz tone and shares a screen whose system audio is 1000 Hz.

@@ -215,6 +215,14 @@ pub struct EngineStats {
     pub video_bitrate: u64,
     /// Camera simulcast layers sent now.
     pub video_layers: u32,
+    /// Video keyframes sent, all layers.
+    pub keyframes_sent: u64,
+    /// Keyframe requests (PLI) received from the host or peer.
+    pub keyframe_requests_received: u64,
+    /// Keyframe requests (PLI) sent for received video.
+    pub keyframe_requests_sent: u64,
+    /// Received video frames the decoder refused (no keyframe before them, corrupt).
+    pub video_decode_failed: u64,
 }
 
 /// Simulcast layers of the camera: rid and downscale factor, bit rate (harmony-voice §4.5).
@@ -1172,14 +1180,17 @@ impl Inner {
 
     fn request_keyframe(&self, mid: Mid) {
         let mut rtc = self.rtc.lock().unwrap();
-        if let Some(mut w) = rtc.writer(mid) {
-            let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
+        if let Some(mut w) = rtc.writer(mid)
+            && w.request_keyframe(None, KeyframeRequestKind::Pli).is_ok()
+        {
+            self.stats.lock().unwrap().keyframe_requests_sent += 1;
         }
         drop(rtc);
         self.wake.notify_one();
     }
 
     fn keyframe_wanted(&self, mid: Mid, rid: Option<Rid>) {
+        self.stats.lock().unwrap().keyframe_requests_received += 1;
         let track = self
             .sig
             .lock()
@@ -1391,7 +1402,9 @@ fn encode_loop(
             for e in out {
                 if inner.send_frame(mid, rid, Codec::Vp8, time, &e.data, None) {
                     sent_on[i] = Some(mid);
-                    inner.stats.lock().unwrap().video_sent += 1;
+                    let mut st = inner.stats.lock().unwrap();
+                    st.video_sent += 1;
+                    st.keyframes_sent += u64::from(e.keyframe);
                 }
             }
         }
@@ -1432,7 +1445,10 @@ fn decode_loop(
                     });
                 }
             }
-            Err(_) => inner.request_keyframe(mid),
+            Err(_) => {
+                inner.stats.lock().unwrap().video_decode_failed += 1;
+                inner.request_keyframe(mid);
+            }
         }
     }
 }

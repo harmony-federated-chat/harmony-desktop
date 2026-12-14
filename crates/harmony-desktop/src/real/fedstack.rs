@@ -99,6 +99,15 @@ async fn bob_on_b_joins_alices_community_on_a() {
     let got = expect_text(&alice, &channel, "Hello from server B").await;
     assert_eq!(got.author.0, b_me.handle);
 
+    if std::env::var_os("HARMONY_FED_VOICE_AGAIN").is_some() {
+        // Repeated runs on one stack (voice debugging): the DM is there from the first run.
+        let dm = alice
+            .open_dm(vec![UserId::new(&b_me.handle)])
+            .await
+            .unwrap();
+        federated_voice(&alice, &a_me, &bob, &club.id.0, &dm.id).await;
+        return;
+    }
     // A DM across the servers: bob finds it through his inbox and both read each other.
     let dm = alice
         .open_dm(vec![UserId::new(&b_me.handle)])
@@ -247,6 +256,7 @@ async fn federated_voice(
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        eprintln!("{name}'s camera arrives; a {:?}; b {:?}", a.engine().stats(), b.engine().stats());
         let mid = loop {
             if let Some(t) = client
                 .voice_tracks(&room)
@@ -278,14 +288,19 @@ async fn federated_voice(
         .start_screen(ScreenOptions::default())
         .await
         .unwrap();
-    until("bob's screen reaches alice", || {
-        a.saw_at_least(&b_conn, "screen", 160).is_some()
-    })
-    .await;
-    until("alice's screen reaches bob", || {
-        b.saw_at_least(&a_conn, "screen", 160).is_some()
-    })
-    .await;
+    for (side, from, name) in [(&a, &b_conn, "bob's screen reaches alice"), (&b, &a_conn, "alice's screen reaches bob")] {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while side.saw_at_least(from, "screen", 160).is_none() {
+            assert!(
+                std::time::Instant::now() < end,
+                "timed out: {name}; a {:?}; b {:?}",
+                a.engine().stats(),
+                b.engine().stats()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        eprintln!("{name}; a {:?}; b {:?}", a.engine().stats(), b.engine().stats());
+    }
     a.engine().stop_screen();
     b.engine().stop_screen();
     ac.voice_leave(&room).await.unwrap();
