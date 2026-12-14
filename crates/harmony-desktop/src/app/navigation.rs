@@ -413,9 +413,15 @@ impl App {
                         });
                     }
                     // Voice: join the Lounge (`voice`), with the camera on (`voice-grid`), or
-                    // also sharing the screen (`voice-screen`).
+                    // also sharing the screen (`voice-screen`; `-wide` widens the lane, `-closed`
+                    // closes it so the preview shows).
                     Ok(
-                        v @ ("voice" | "voice-grid" | "voice-screen" | "voice-devices"
+                        v @ ("voice"
+                        | "voice-grid"
+                        | "voice-screen"
+                        | "voice-screen-wide"
+                        | "voice-screen-closed"
+                        | "voice-devices"
                         | "voice-menu"),
                     ) => {
                         // `voice-devices` also opens the device popover, `voice-menu` the member
@@ -428,15 +434,22 @@ impl App {
                                 ChannelId::new(crate::mock_voice::LOUNGE),
                                 crate::backend::UserId::new("u-ada"),
                             ))))),
+                            "voice-screen-closed" => {
+                                Some(Msg::Lane(LaneMsg::Close(crate::lanes::Lane::Voice)))
+                            }
                             _ => None,
                         };
+                        if v == "voice-screen-wide" {
+                            self.lanes
+                                .resize(crate::lanes::Lane::Voice, 1000.0, Self::lane_room());
+                        }
                         hook = Task::perform(
                             async move {
                                 let _ = b.voice_join(joined).await;
                                 if v != "voice" {
                                     let _ = b.voice_camera(true).await;
                                 }
-                                if v == "voice-screen" {
+                                if v.starts_with("voice-screen") {
                                     let _ = b.voice_screen(true, false).await;
                                 }
                             },
