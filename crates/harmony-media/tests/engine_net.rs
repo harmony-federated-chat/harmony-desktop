@@ -14,7 +14,9 @@ use base64::Engine as _;
 use harmony_client::chat::{IceServer, KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::frame::tone_frequency;
-use harmony_media::{AudioProcessing, EngineConfig, IceOptions, Impairment, MediaEngine, ScreenOptions};
+use harmony_media::{
+    AudioProcessing, EngineConfig, IceOptions, Impairment, MediaEngine, ScreenOptions,
+};
 use hmac::{Hmac, Mac};
 
 struct Side {
