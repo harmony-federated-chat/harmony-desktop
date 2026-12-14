@@ -520,7 +520,7 @@ impl VoiceHost {
         room_ids.extend(own_channel.clone());
         room_ids.sort();
         room_ids.dedup();
-        let v = self.lock();
+        let mut v = self.lock();
         let speaking = own_channel
             .as_deref()
             .and_then(|c| client.voice_speaking(c))
@@ -556,6 +556,18 @@ impl VoiceHost {
                 room_members(&states, &speaking.speaking, &name_of, &extra),
             );
         }
+        // Pictures of tracks the host no longer sends us (a share stopped) go with them.
+        let tracks: Vec<(String, String)> = own_channel
+            .as_deref()
+            .map(|c| {
+                client
+                    .voice_tracks(c)
+                    .into_iter()
+                    .map(|t| (t.source, t.track))
+                    .collect()
+            })
+            .unwrap_or_default();
+        keep_live_tiles(&mut v.pics, &tracks);
         let mut tiles: Vec<VideoTile> = v
             .pics
             .values()
@@ -592,6 +604,21 @@ impl VoiceHost {
             ..VoiceSnapshot::default()
         }
     }
+}
+
+/// Drops the remote pictures whose track (source connection, track name) is not in `tracks`,
+/// the host's current `rtc.tracks`; the own previews stay.
+fn keep_live_tiles(pics: &mut HashMap<String, (TileRef, Picture)>, tracks: &[(String, String)]) {
+    pics.retain(|_, (t, _)| {
+        let track = match t.kind {
+            TileKind::Screen => "screen",
+            TileKind::Camera => "camera",
+        };
+        t.local
+            || tracks
+                .iter()
+                .any(|(source, name)| *source == t.connection_id && name == track)
+    });
 }
 
 /// Feeds the engine's sender check into the counter; true if "not verified" flipped.
@@ -716,6 +743,39 @@ mod tests {
         );
         s.set("screen", true);
         assert!(s.accepts("screen"));
+    }
+
+    #[test]
+    fn a_remote_tile_goes_when_its_track_is_gone() {
+        let tile = |id: &str, conn: &str, kind, local| {
+            (
+                id.to_owned(),
+                (
+                    TileRef {
+                        id: id.to_owned(),
+                        kind,
+                        connection_id: conn.to_owned(),
+                        local,
+                    },
+                    Picture::from_rgba(2, 2, vec![0; 16]),
+                ),
+            )
+        };
+        let mut pics: HashMap<String, (TileRef, Picture)> = [
+            tile("c2/screen", "c2", TileKind::Screen, false),
+            tile("c2/camera", "c2", TileKind::Camera, false),
+            tile("c1/camera", "c1", TileKind::Camera, true),
+        ]
+        .into_iter()
+        .collect();
+        // c2 stopped sharing: the host's tracks no longer list its screen.
+        let tracks = [("c2".to_owned(), "camera".to_owned())];
+        keep_live_tiles(&mut pics, &tracks);
+        let mut left: Vec<&str> = pics.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["c1/camera", "c2/camera"], "the own preview stays");
+        keep_live_tiles(&mut pics, &[]);
+        assert_eq!(pics.keys().collect::<Vec<_>>(), ["c1/camera"]);
     }
 
     #[test]
