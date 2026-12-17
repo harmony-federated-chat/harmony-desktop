@@ -6,7 +6,9 @@
 //! The delay is adaptive: a buffer starts playing once it holds its target (at least 40 ms),
 //! and the target follows how late packets arrive (the peak lateness against the earliest
 //! arrival, held and decayed slowly) and rises when the buffer runs dry. A backlog far over the
-//! target is cut back (late audio is worse than a skip).
+//! target is cut back (late audio is worse than a skip). Lateness is measured against the RTP
+//! clock, so a sender's pause (a mute) is not lateness; after a long silence the timing starts
+//! afresh (a sender whose clock stands still while muted looks the same).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -30,14 +32,20 @@ const DECAY_MS: f64 = 0.2;
 const DRIFT_MS: f64 = 0.02;
 /// What a buffer running dry adds to the target.
 const UNDERRUN_MS: f64 = 20.0;
+/// No packet for this long: the sender paused, and the timing starts again with the next one.
+const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Default)]
 struct Queue {
     buf: VecDeque<i16>,
     playing: bool,
-    /// When the first packet arrived, and the audio received before the current packet (ms).
+    /// When the first packet of this run arrived, and when the last one did.
     first: Option<Instant>,
-    media_ms: f64,
+    last: Option<Instant>,
+    /// The RTP time of the first packet of this run (ms), and the audio counted so far (ms), for
+    /// a source without RTP time.
+    first_rtp: Option<f64>,
+    counted_ms: f64,
     /// The smallest transit (arrival minus media time) so far.
     base_ms: f64,
     /// The jitter the target covers (ms over [`START_MS`]).
@@ -53,12 +61,27 @@ impl Queue {
         (steps * FRAME_SAMPLES).max(START)
     }
 
-    /// Notes the arrival of `n` samples at `now`.
-    fn arrived(&mut self, now: Instant, n: usize) {
+    /// Notes the arrival of `n` samples at `now`; `rtp_ms` is the packet's RTP time (ms), or
+    /// `None` to count the samples received.
+    fn arrived(&mut self, now: Instant, n: usize, rtp_ms: Option<f64>) {
+        if self
+            .last
+            .is_some_and(|l| now.saturating_duration_since(l) >= PAUSE)
+        {
+            self.first = None;
+            self.first_rtp = None;
+            self.counted_ms = 0.0;
+            self.peak_ms = 0.0;
+        }
+        self.last = Some(now);
+        let fresh = self.first.is_none();
         let first = *self.first.get_or_insert(now);
-        #[allow(clippy::cast_precision_loss)]
-        let transit = now.saturating_duration_since(first).as_secs_f64() * 1000.0 - self.media_ms;
-        if self.media_ms == 0.0 {
+        let media_ms = match rtp_ms {
+            Some(t) => t - *self.first_rtp.get_or_insert(t),
+            None => self.counted_ms,
+        };
+        let transit = now.saturating_duration_since(first).as_secs_f64() * 1000.0 - media_ms;
+        if fresh {
             self.base_ms = transit;
         }
         self.base_ms = (self.base_ms + DRIFT_MS).min(transit);
@@ -66,7 +89,7 @@ impl Queue {
         self.peak_ms = (self.peak_ms - DECAY_MS).max(late).max(0.0);
         #[allow(clippy::cast_precision_loss)]
         {
-            self.media_ms += n as f64 * 1000.0 / 48_000.0;
+            self.counted_ms += n as f64 * 1000.0 / 48_000.0;
         }
     }
 }
@@ -82,15 +105,23 @@ pub(crate) struct Playout {
 impl Playout {
     /// Decoded audio of `track` (`audio` or `screen_audio`) of `source`: each has a buffer of
     /// its own, since two streams of one sender run on separate clocks.
-    pub(crate) fn push(&self, source: &str, track: &str, samples: &[i16]) {
-        self.push_at(source, track, samples, Instant::now());
+    /// `rtp_ms` is the RTP time of the packet's first sample in ms (`None`: count the samples).
+    pub(crate) fn push(&self, source: &str, track: &str, samples: &[i16], rtp_ms: Option<f64>) {
+        self.push_at(source, track, samples, Instant::now(), rtp_ms);
     }
 
     /// [`push`](Self::push) for a packet that arrived at `now`.
-    pub(crate) fn push_at(&self, source: &str, track: &str, samples: &[i16], now: Instant) {
+    pub(crate) fn push_at(
+        &self,
+        source: &str,
+        track: &str,
+        samples: &[i16],
+        now: Instant,
+        rtp_ms: Option<f64>,
+    ) {
         let mut queues = self.queues.lock().unwrap();
         let q = queues.entry(format!("{source}/{track}")).or_default();
-        q.arrived(now, samples.len());
+        q.arrived(now, samples.len(), rtp_ms);
         q.buf.extend(samples.iter().copied());
         let limit = q.target() + SLACK;
         if q.buf.len() > limit {
@@ -164,8 +195,8 @@ pub(crate) fn level(samples: &[i16]) -> f32 {
 
 /// Decodes `packet` after `lost` packets that never arrived (by sequence number): Opus's packet
 /// loss concealment for all but the last of them, whose audio the in-band FEC data in `packet`
-/// rebuilds. Beyond [`MAX_CONCEALED`] lost packets the gap is left as it is (a long outage is
-/// better skipped than extrapolated).
+/// rebuilds. At most [`MAX_CONCEALED`] packets are concealed, the oldest ones; the rest of a long
+/// gap is left as it is (a long outage is better skipped than extrapolated).
 pub(crate) fn decode_after_loss(
     dec: &mut dyn AudioDecoder,
     packet: &[u8],
@@ -208,6 +239,7 @@ mod tests {
                 "audio",
                 &frame20(),
                 t0 + Duration::from_millis(20 * k + late(k)),
+                Some(20.0 * k as f64),
             );
         }
     }
@@ -233,6 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_of_the_sender_is_not_lateness() {
+        let p = Playout::default();
+        let t0 = Instant::now();
+        feed(&p, t0, 0, 50, |_| 0);
+        // Muted for 10 s: nothing arrives, then the voice goes on.
+        feed(&p, t0, 550, 700, |_| 0);
+        assert_eq!(p.target_ms("c", "audio"), 40);
+    }
+
+    #[test]
+    fn a_sender_whose_clock_stands_still_while_muted_is_not_late_either() {
+        let p = Playout::default();
+        let t0 = Instant::now();
+        let at = |k: u64| t0 + Duration::from_millis(20 * k);
+        // No RTP time: the audio received is the clock, and the mute leaves a 10 s hole.
+        for k in (0..50).chain(550..700) {
+            p.push_at("c", "audio", &frame20(), at(k), None);
+        }
+        assert_eq!(p.target_ms("c", "audio"), 40);
+    }
+
+    #[test]
     fn running_dry_raises_the_delay() {
         let p = Playout::default();
         feed(&p, Instant::now(), 0, 3, |_| 0);
@@ -253,8 +307,8 @@ mod tests {
         let p = Playout::default();
         let t0 = Instant::now();
         for _ in 0..6 {
-            p.push_at("s", "screen_audio", &[1000; FRAME_SAMPLES * 2], t0);
-            p.push_at("s", "audio", &[200; FRAME_SAMPLES * 2], t0);
+            p.push_at("s", "screen_audio", &[1000; FRAME_SAMPLES * 2], t0, None);
+            p.push_at("s", "audio", &[200; FRAME_SAMPLES * 2], t0, None);
         }
         p.set_screen_gain("s", 0.5);
         let mut out = vec![0i16; FRAME_SAMPLES];
@@ -307,8 +361,8 @@ mod tests {
     fn a_sender_s_two_audio_tracks_have_buffers_of_their_own() {
         let p = Playout::default();
         // Voice (value 100) and screen audio (value 7) of one sender, 60 ms each.
-        p.push("conn", "audio", &[100; FRAME_SAMPLES * 6]);
-        p.push("conn", "screen_audio", &[7; FRAME_SAMPLES * 6]);
+        p.push("conn", "audio", &[100; FRAME_SAMPLES * 6], None);
+        p.push("conn", "screen_audio", &[7; FRAME_SAMPLES * 6], None);
         let mut out = vec![0i16; FRAME_SAMPLES];
         p.pull(&mut out);
         // Mixed, not queued behind each other.

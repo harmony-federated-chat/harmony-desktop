@@ -630,7 +630,7 @@ impl MediaEngine {
     /// Plays `samples` (48 kHz mono) as if `source` had sent them (tests).
     #[doc(hidden)]
     pub fn inject_playout_for_tests(&self, source: &str, samples: &[i16]) {
-        self.inner.playout.push(source, "audio", samples);
+        self.inner.playout.push(source, "audio", samples, None);
     }
 
     /// Deafens: nothing is played.
@@ -1205,7 +1205,10 @@ impl Inner {
             l
         });
         drop(r);
-        self.playout.push(&track.source, &track.track, &pcm);
+        #[allow(clippy::cast_precision_loss)]
+        let rtp_ms = data.time.as_seconds() * 1000.0;
+        self.playout
+            .push(&track.source, &track.track, &pcm, Some(rtp_ms));
         {
             let mut st = self.stats.lock().unwrap();
             st.audio_decoded += 1;
