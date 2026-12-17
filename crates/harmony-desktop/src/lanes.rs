@@ -48,15 +48,21 @@ impl Lane {
         }
     }
 
-    /// Where it sits in the row: side lanes, then the extra chats, and the member list always
-    /// rightmost (Henrik, 2026-12-07; until lanes can be reordered).
+    /// Where it sits in the row: the voice lane leftmost, between the channel list and the chat
+    /// (Henrik, 2026-12-17); right of the chat the side lanes, then the extra chats, and the member
+    /// list always rightmost (Henrik, 2026-12-07; until lanes can be reordered).
     fn rank(self) -> u8 {
         match self {
-            Lane::Threads | Lane::Pins => 0,
-            Lane::Extra(_) => 1,
-            Lane::Members => 2,
-            Lane::Voice => 3,
+            Lane::Voice => 0,
+            Lane::Threads | Lane::Pins => 1,
+            Lane::Extra(_) => 2,
+            Lane::Members => 3,
         }
+    }
+
+    /// Sits left of the chat: its grip is on its right edge and it grows to the right.
+    pub fn is_left(self) -> bool {
+        self == Lane::Voice
     }
 }
 
@@ -139,7 +145,11 @@ impl LaneDrag {
 
     /// The width with the pointer at `x` (the lane grows as the edge moves left), not yet clamped.
     pub fn width_at(&self, x: f32) -> f32 {
-        self.start + self.origin - x
+        if self.lane.is_left() {
+            self.start + x - self.origin
+        } else {
+            self.start + self.origin - x
+        }
     }
 }
 
@@ -213,6 +223,9 @@ pub struct Lanes {
     /// Kept in [`Memory`], not per channel.
     #[serde(skip)]
     pub widths: Widths,
+    /// The voice lane fills the whole lane row (the chat and other lanes hidden).
+    #[serde(skip)]
+    voice_expanded: bool,
 }
 
 impl Default for Lanes {
@@ -226,6 +239,7 @@ impl Default for Lanes {
             }],
             tick: 0,
             widths: Widths::default(),
+            voice_expanded: false,
         }
     }
 }
@@ -312,7 +326,11 @@ impl Lanes {
             self.open(d.lane);
         }
         // Lanes right of this one may fold or unfold as it grows: measure from the row's end.
-        let want = d.end - self.after(d.lane, room) - x;
+        let want = if d.lane.is_left() {
+            d.width_at(x)
+        } else {
+            d.end - self.after(d.lane, room) - x
+        };
         d.last = self.resize(d.lane, want, room);
     }
 
@@ -344,6 +362,9 @@ impl Lanes {
 
     pub fn close(&mut self, lane: Lane) {
         self.slots.retain(|s| s.lane != lane);
+        if lane == Lane::Voice {
+            self.voice_expanded = false;
+        }
         if matches!(lane, Lane::Extra(_)) {
             self.widths.set(lane, None);
         }
@@ -356,6 +377,7 @@ impl Lanes {
             .retain(|s| !matches!(s.lane, Lane::Extra(_) | Lane::Voice));
         // Opening an extra moves the clock; that is not a change of this channel's lanes.
         l.tick = l.slots.iter().map(|s| s.used).max().unwrap_or(0);
+        l.voice_expanded = false;
         l
     }
 
@@ -373,6 +395,22 @@ impl Lanes {
         // theirs.
         self.slots.sort_by_key(|s| s.lane.rank());
         self.tick = self.tick.max(other.tick);
+        self.voice_expanded = other.voice_expanded;
+    }
+
+    /// Whether the voice lane fills the lane row.
+    pub fn voice_expanded(&self) -> bool {
+        self.voice_expanded && self.is_open(Lane::Voice)
+    }
+
+    /// Expand the voice lane over the lane row, or restore the row (widths are untouched).
+    pub fn toggle_voice_expanded(&mut self) {
+        self.voice_expanded = !self.voice_expanded && self.is_open(Lane::Voice);
+    }
+
+    /// Back to the normal row.
+    pub fn restore_voice(&mut self) {
+        self.voice_expanded = false;
     }
 
     /// The open extra chats, left to right, with whether each was folded by the user.
@@ -390,6 +428,9 @@ impl Lanes {
     pub fn collapse(&mut self, lane: Lane) {
         if let Some(s) = self.slots.iter_mut().find(|s| s.lane == lane) {
             s.collapsed = true;
+        }
+        if lane == Lane::Voice {
+            self.voice_expanded = false;
         }
     }
 
@@ -991,11 +1032,11 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_lane_sits_right_of_everything_and_stays_across_channels() {
+    fn the_voice_lane_sits_left_of_everything_and_stays_across_channels() {
         let mut l = lanes(&[Pins, Members]);
         l.open(Voice);
         l.open(ex(1));
-        assert_eq!(l.open_lanes(), vec![Pins, ex(1), Members, Voice]);
+        assert_eq!(l.open_lanes(), vec![Voice, Pins, ex(1), Members]);
         assert_eq!(addable(&l, Ctx::Text), vec![Threads]);
         // Not remembered per channel, but it goes along to the next one.
         let mut mem = Memory::default();
@@ -1035,11 +1076,49 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_of_the_voice_lane_edge_widens_it() {
+    fn expanding_the_voice_lane_toggles_and_keeps_the_widths() {
+        let mut l = lanes(&[Pins, Members]);
+        // Nothing to expand without the lane.
+        l.toggle_voice_expanded();
+        assert!(!l.voice_expanded());
+        l.open(Voice);
+        l.resize(Voice, 700.0, 3000.0);
+        l.resize(Pins, 250.0, 3000.0);
+        let before = (shown(&l, 3000.0), l.width(Voice), l.width(Pins));
+        l.toggle_voice_expanded();
+        assert!(l.voice_expanded());
+        l.toggle_voice_expanded();
+        assert!(!l.voice_expanded());
+        assert_eq!(before, (shown(&l, 3000.0), l.width(Voice), l.width(Pins)));
+    }
+
+    #[test]
+    fn expanded_ends_when_the_voice_lane_closes_or_collapses_and_stays_across_channels() {
+        let mut l = lanes(&[Members]);
+        l.open(Voice);
+        l.toggle_voice_expanded();
+        l.collapse(Voice);
+        assert!(!l.voice_expanded());
+        l.open(Voice);
+        l.toggle_voice_expanded();
+        l.close(Voice);
+        assert!(!l.voice_expanded());
+        // Another conversation: kept.
+        l.open(Voice);
+        l.toggle_voice_expanded();
+        let mut mem = Memory::default();
+        let a = ChannelId::new("a");
+        mem.remember(&a, &l);
+        assert!(mem.restore(&a, &l).voice_expanded());
+        assert!(mem.restore(&ChannelId::new("new"), &l).voice_expanded());
+    }
+
+    #[test]
+    fn a_drag_of_the_voice_lane_right_edge_widens_it_to_the_right() {
         let mut l = lanes(&[]);
         l.open(Voice);
         let mut d = l.press(Voice, 800.0, 3000.0);
-        l.drag(&mut d, 600.0, 3000.0);
+        l.drag(&mut d, 1000.0, 3000.0);
         assert_eq!(l.width(Voice), VOICE_WIDTH + 200.0);
     }
 }

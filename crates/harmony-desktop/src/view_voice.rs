@@ -350,6 +350,22 @@ fn fullscreen_button<'a>(ui: &crate::voice::VoiceUi) -> El<'a> {
     .into()
 }
 
+/// The expand / restore button of the voice lane.
+fn expand_button<'a>(app: &App) -> El<'a> {
+    button(
+        text(if app.lanes.voice_expanded() {
+            "Restore"
+        } else {
+            "Expand"
+        })
+        .size(12),
+    )
+    .padding([4, 10])
+    .on_press(v(VoiceMsg::Expand))
+    .style(theme::secondary)
+    .into()
+}
+
 /// The tiles (or the people, while there is no video) and the control bar below them.
 fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
     let ui = &app.voice;
@@ -410,7 +426,7 @@ pub(super) fn lane<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
         .layout(App::lane_room())
         .into_iter()
         .find(|p| p.lane == Lane::Voice)?;
-    if placed.collapsed {
+    if placed.collapsed && !app.lanes.voice_expanded() {
         return Some(crate::view_lanes::strip(Lane::Voice, 0));
     }
     let p = panel(&ui.snap);
@@ -421,9 +437,21 @@ pub(super) fn lane<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
     let el = crate::view_lanes::frame(
         Lane::Voice,
         title,
-        Some(fullscreen_button(ui)),
+        Some(
+            row![expand_button(app), fullscreen_button(ui)]
+                .spacing(6)
+                .into(),
+        ),
         call_body(app, accent),
     );
+    if app.lanes.voice_expanded() {
+        return Some(
+            container(el)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        );
+    }
     Some(crate::view_lanes::resizable(
         Lane::Voice,
         app.lanes.width(Lane::Voice),

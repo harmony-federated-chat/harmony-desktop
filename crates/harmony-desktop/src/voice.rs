@@ -695,6 +695,8 @@ pub enum VoiceMsg {
     OpenView,
     /// The window goes fullscreen for the call view, or back.
     Fullscreen,
+    /// The voice lane fills the lane row, or is restored.
+    Expand,
     /// A press on the floating preview, the pointer moving with it down, and the release.
     PreviewPress,
     PreviewMove(iced::Point),
@@ -782,9 +784,11 @@ impl VoiceUi {
 
     /// The preview's top left: where it was dragged to, else the top right corner.
     pub fn preview_origin(&self, window: iced::Size) -> iced::Point {
-        self.preview_at.unwrap_or_else(|| {
-            iced::Point::new(window.width - PREVIEW_W - PREVIEW_GAP, PREVIEW_GAP + 48.0)
-        })
+        self.preview_at.map_or_else(
+            || iced::Point::new(window.width - PREVIEW_W - PREVIEW_GAP, PREVIEW_GAP + 48.0),
+            // Kept in the window when it shrinks after the drag.
+            |p| clamp_preview(p, window),
+        )
     }
 
     /// A press on the preview at `pointer`, when the preview's top left is `origin`.
@@ -1409,5 +1413,21 @@ mod tests {
         assert!(group_pending("GROUP_PENDING"));
         assert!(!group_pending("permission denied"));
         assert_eq!(RETRY_JOIN.len(), 10);
+    }
+
+    #[test]
+    fn a_dragged_preview_stays_in_the_window_when_it_shrinks() {
+        let ui = VoiceUi {
+            preview_at: Some(iced::Point::new(1500.0, 900.0)),
+            ..VoiceUi::default()
+        };
+        let o = ui.preview_origin(iced::Size::new(800.0, 600.0));
+        assert_eq!(
+            o,
+            clamp_preview(
+                iced::Point::new(1500.0, 900.0),
+                iced::Size::new(800.0, 600.0)
+            )
+        );
     }
 }

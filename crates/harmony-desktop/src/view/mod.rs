@@ -339,14 +339,16 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     if let Some(f) = chat.rail.open_folder() {
         content = content.push(folder_column(app, chat, f, accent));
     }
-    let content = content.push(sidebar(app, chat, accent));
-    let mut content = content.push(main_area(app, chat, accent));
-    // With a conversation open the voice lane sits in its lane row (`view_lanes::lanes`); only
-    // without one (home) it is drawn here.
-    if chat.current_channel().is_none_or(|c| c.0.is_empty())
-        && let Some(lane) = crate::view_voice::lane(app, accent)
-    {
+    let mut content = content.push(sidebar(app, chat, accent));
+    // The voice lane is the leftmost lane: right of the channel list, left of the chat. Expanded,
+    // it takes the place of the chat and the other lanes.
+    let voice = crate::view_voice::lane(app, accent);
+    let expanded = voice.is_some() && app.lanes.voice_expanded();
+    if let Some(lane) = voice {
         content = content.push(lane);
+    }
+    if !expanded {
+        content = content.push(main_area(app, chat, accent));
     }
     let body: El<'a> = match crate::view_approval::banner(app) {
         Some(banner) => column![banner, content.height(Length::Fill)].into(),

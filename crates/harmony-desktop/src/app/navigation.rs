@@ -414,13 +414,14 @@ impl App {
                     }
                     // Voice: join the Lounge (`voice`), with the camera on (`voice-grid`), or
                     // also sharing the screen (`voice-screen`; `-wide` widens the lane, `-closed`
-                    // closes it so the preview shows).
+                    // closes it so the preview shows, `-expanded` expands it over the chat).
                     Ok(
                         v @ ("voice"
                         | "voice-grid"
                         | "voice-screen"
                         | "voice-screen-wide"
                         | "voice-screen-closed"
+                        | "voice-screen-expanded"
                         | "voice-devices"
                         | "voice-menu"),
                     ) => {
@@ -434,6 +435,9 @@ impl App {
                                 ChannelId::new(crate::mock_voice::LOUNGE),
                                 crate::backend::UserId::new("u-ada"),
                             ))))),
+                            "voice-screen-expanded" => {
+                                Some(Msg::Voice(crate::voice::VoiceMsg::Expand))
+                            }
                             "voice-screen-closed" => {
                                 Some(Msg::Lane(LaneMsg::Close(crate::lanes::Lane::Voice)))
                             }

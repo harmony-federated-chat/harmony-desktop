@@ -135,9 +135,18 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
 /// A collapsed lane with `top` (an icon or avatar) over the expand arrow, then a count or a dot.
 pub fn strip_with<'a>(lane: Lane, top: El<'a>, badge: usize, dot: bool) -> El<'a> {
     // The expand arrow sits right under the icon, where the eye lands (the whole strip is clickable).
-    let mut col = column![top, text("\u{2039}").size(14).color(theme::t().text_muted)]
-        .spacing(6)
-        .align_x(Alignment::Center);
+    let mut col = column![
+        top,
+        text(if lane.is_left() {
+            "\u{203A}"
+        } else {
+            "\u{2039}"
+        })
+        .size(14)
+        .color(theme::t().text_muted)
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
     if dot {
         col = col.push(crate::view_threads::dot());
     }
@@ -175,7 +184,16 @@ pub fn strip_with<'a>(lane: Lane, top: El<'a>, badge: usize, dot: bool) -> El<'a
             }
         });
     // The left edge drags like an open lane's: pulled left, it unfolds the lane.
-    stack![strip, row![grip(lane), space().width(Length::Fill)]].into()
+    stack![strip, grip_row(lane)].into()
+}
+
+/// The grip on the lane's resizing edge: left for the lanes right of the chat, right for the voice lane.
+fn grip_row<'a>(lane: Lane) -> El<'a> {
+    if lane.is_left() {
+        row![space().width(Length::Fill), grip(lane)].into()
+    } else {
+        row![grip(lane), space().width(Length::Fill)].into()
+    }
 }
 
 /// The resize grip over a lane's left edge.
@@ -190,7 +208,7 @@ fn grip<'a>(lane: Lane) -> El<'a> {
 /// An expanded lane `width` wide with a grip over its left edge: drag to resize, double-click for
 /// the default width.
 pub(crate) fn resizable<'a>(lane: Lane, width: f32, body: El<'a>) -> El<'a> {
-    container(stack![body, row![grip(lane), space().width(Length::Fill)]])
+    container(stack![body, grip_row(lane)])
         .width(width)
         .height(Length::Fill)
         .into()
@@ -223,14 +241,15 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                     Some(resizable(p.lane, widths.width(p.lane), el))
                 };
             }
+            if p.lane == Lane::Voice {
+                return None;
+            }
             if p.collapsed {
                 return Some(strip(p.lane, badge(chat, channel, p.lane)));
             }
             let el = match p.lane {
-                Lane::Extra(_) => return None,
-                Lane::Voice => {
-                    return crate::view_voice::lane(app, crate::theme::accent(app.accent));
-                }
+                // The voice lane sits left of the chat: `view_voice::lane` draws it in the main view.
+                Lane::Extra(_) | Lane::Voice => return None,
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {

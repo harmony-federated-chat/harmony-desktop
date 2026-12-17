@@ -95,11 +95,25 @@ impl App {
 
     /// What the call view's tiles fill now.
     pub(crate) fn call_size(&self) -> (f32, f32) {
-        call_area(
-            crate::pointer::window(),
-            self.lanes.width(crate::lanes::Lane::Voice),
-            self.voice.fullscreen,
-        )
+        let window = crate::pointer::window();
+        // The width actually drawn: short of room the lane may be narrower than its setting, and
+        // expanded it takes the row.
+        let lane = if self.lanes.voice_expanded() {
+            window.width - crate::lanes::CHROME + crate::lanes::ADD_W
+        } else {
+            self.lanes
+                .layout(Self::lane_room())
+                .iter()
+                .find(|p| p.lane == crate::lanes::Lane::Voice)
+                .map_or(0.0, |p| {
+                    if p.collapsed {
+                        crate::lanes::STRIP
+                    } else {
+                        self.lanes.width(p.lane)
+                    }
+                })
+        };
+        call_area(window, lane, self.voice.fullscreen)
     }
 
     fn voice_relayer(&mut self) {
@@ -122,8 +136,11 @@ impl App {
     /// Keeps the voice lane in step with the call view: open while it is, closed when it ends, and
     /// the layers asked for when the lane is hidden (folded or short of room) or shown again.
     pub(crate) fn sync_voice_lane(&mut self) -> Task<Msg> {
+        let mut task = Task::none();
         if !self.voice.view {
             self.lanes.close(crate::lanes::Lane::Voice);
+            // The call ended without a local Leave: the window leaves full screen too.
+            task = self.set_fullscreen(false);
         } else if !self.lanes.is_open(crate::lanes::Lane::Voice) {
             self.lanes.open(crate::lanes::Lane::Voice);
         }
@@ -134,14 +151,15 @@ impl App {
                 .is_shown(crate::lanes::Lane::Voice, Self::lane_room());
         if self.voice.lane_hidden != hidden {
             self.voice.lane_hidden = hidden;
-            self.voice_relayer();
         }
-        Task::none()
+        self.voice_relayer();
+        task
     }
 
     /// The lane's close button: the view closes, the call goes on (the preview shows).
     pub(crate) fn close_voice_lane(&mut self) -> Task<Msg> {
         self.voice.view = false;
+        self.lanes.restore_voice();
         self.voice_refresh();
         self.set_fullscreen(false)
     }
@@ -152,6 +170,7 @@ impl App {
             return Task::none();
         }
         self.voice.fullscreen = on;
+        self.voice_relayer();
         let mode = if on {
             iced::window::Mode::Fullscreen
         } else {
@@ -208,12 +227,18 @@ impl App {
             }
             VoiceMsg::Leave => {
                 self.voice.view = false;
+                self.lanes.restore_voice();
                 let back = self.set_fullscreen(false);
                 Task::batch([back, self.voice_task(|b| b.voice_leave())])
             }
             VoiceMsg::Fullscreen => {
                 let on = !self.voice.fullscreen;
                 self.set_fullscreen(on)
+            }
+            VoiceMsg::Expand => {
+                self.lanes.toggle_voice_expanded();
+                self.voice_relayer();
+                Task::none()
             }
             VoiceMsg::PreviewPress => {
                 let window = crate::pointer::window();
@@ -776,5 +801,51 @@ mod tests {
         assert!(app.voice.snap.calls.is_empty());
         let r: Vec<CallInfo> = b.call_records(dm).await.unwrap();
         assert_eq!(r.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_voice_lane_expands_and_restores_and_leaving_clears_it() {
+        use crate::lanes::Lane;
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        assert!(app.lanes.voice_expanded());
+        // Another conversation keeps it.
+        let _ = app.update(Msg::SelectChannel(
+            CommunityId::new("g-hq"),
+            ChannelId::new("g-hq-general"),
+        ));
+        assert!(app.lanes.voice_expanded() && app.lanes.is_open(Lane::Voice));
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        assert!(!app.lanes.voice_expanded());
+        // Leaving, closing and collapsing end it.
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        let _ = app.update(Msg::Voice(VoiceMsg::Leave));
+        assert!(!app.lanes.voice_expanded());
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        assert!(app.lanes.voice_expanded());
+        let _ = app.update(Msg::Lane(crate::app::LaneMsg::Collapse(Lane::Voice)));
+        assert!(!app.lanes.voice_expanded());
+        let _ = app.update(Msg::Lane(crate::app::LaneMsg::Expand(Lane::Voice)));
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        let _ = app.update(Msg::Lane(crate::app::LaneMsg::Close(Lane::Voice)));
+        assert!(!app.lanes.voice_expanded());
+    }
+
+    #[tokio::test]
+    async fn a_call_that_ends_by_itself_clears_fullscreen_and_expanded() {
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        let _ = app.update(Msg::Voice(VoiceMsg::Expand));
+        app.voice.fullscreen = true;
+        // The peer hung up: the snapshot has no channel, the view is gone.
+        app.voice.view = false;
+        let _ = app.sync_voice_lane();
+        assert!(!app.voice.fullscreen && !app.lanes.voice_expanded());
     }
 }
