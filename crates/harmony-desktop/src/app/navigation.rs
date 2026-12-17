@@ -413,15 +413,13 @@ impl App {
                         });
                     }
                     // Voice: join the Lounge (`voice`), with the camera on (`voice-grid`), or
-                    // also sharing the screen (`voice-screen`; `-wide` widens the lane, `-closed`
-                    // closes it so the preview shows, `-expanded` expands it over the chat).
+                    // also sharing the screen (`voice-screen`: the voice view; `-closed`: looking at
+                    // a text channel, so the preview floats).
                     Ok(
                         v @ ("voice"
                         | "voice-grid"
                         | "voice-screen"
-                        | "voice-screen-wide"
                         | "voice-screen-closed"
-                        | "voice-screen-expanded"
                         | "voice-devices"
                         | "voice-menu"),
                     ) => {
@@ -435,18 +433,12 @@ impl App {
                                 ChannelId::new(crate::mock_voice::LOUNGE),
                                 crate::backend::UserId::new("u-ada"),
                             ))))),
-                            "voice-screen-expanded" => {
-                                Some(Msg::Voice(crate::voice::VoiceMsg::Expand))
-                            }
-                            "voice-screen-closed" => {
-                                Some(Msg::Lane(LaneMsg::Close(crate::lanes::Lane::Voice)))
-                            }
+                            "voice-screen-closed" => Some(Msg::SelectChannel(
+                                CommunityId::new("g-hq"),
+                                ChannelId::new("g-hq-general"),
+                            )),
                             _ => None,
                         };
-                        if v == "voice-screen-wide" {
-                            self.lanes
-                                .resize(crate::lanes::Lane::Voice, 1000.0, Self::lane_room());
-                        }
                         hook = Task::perform(
                             async move {
                                 let _ = b.voice_join(joined).await;

@@ -918,8 +918,23 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // Opening any other conversation shows its chat; the call goes on with the floating
+        // preview. Only the voice channel (or the preview, "Open") brings the call view back.
+        if matches!(
+            msg,
+            Msg::GoHome
+                | Msg::SelectCommunity(..)
+                | Msg::SelectChannel(..)
+                | Msg::SelectDm(..)
+                | Msg::Jump(..)
+                | Msg::OpenDm(..)
+                | Msg::NavBack
+                | Msg::NavForward
+        ) {
+            self.voice.view = false;
+        }
         let task = self.update_msg(msg);
-        let relayer = self.sync_voice_lane();
+        let relayer = self.sync_voice();
         self.sync_lanes();
         let extras = self.sync_extras();
         let records = self.records_task();

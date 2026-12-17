@@ -53,7 +53,7 @@ dev-image:
 
 # A screenshot of the mock app in a virtual display (Xvfb, software rendering), no real server and
 # nothing on the host's display. SHOT_OPEN is a HARMONY_MOCK_OPEN hook (e.g. voice-screen,
-# voice-screen-wide, voice-screen-closed), SHOT_WINDOW the size, SHOT_DELAY_MS the wait before the
+# voice-screen-closed), SHOT_WINDOW the size, SHOT_DELAY_MS the wait before the
 # picture (the debug build is slow). The PNG lands in $(SHOT_OUT) (gitignored dist/).
 SHOT_OPEN ?= voice-screen
 SHOT_WINDOW ?= 1400x800

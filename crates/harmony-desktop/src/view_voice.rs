@@ -13,7 +13,6 @@ use iced::{Alignment, Color, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
-use crate::lanes::Lane;
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 use crate::voice::{
@@ -350,22 +349,6 @@ fn fullscreen_button<'a>(ui: &crate::voice::VoiceUi) -> El<'a> {
     .into()
 }
 
-/// The expand / restore button of the voice lane.
-fn expand_button<'a>(app: &App) -> El<'a> {
-    button(
-        text(if app.lanes.voice_expanded() {
-            "Restore"
-        } else {
-            "Expand"
-        })
-        .size(12),
-    )
-    .padding([4, 10])
-    .on_press(v(VoiceMsg::Expand))
-    .style(theme::secondary)
-    .into()
-}
-
 /// The tiles (or the people, while there is no video) and the control bar below them.
 fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
     let ui = &app.voice;
@@ -411,52 +394,6 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
-}
-
-/// The voice channel as a lane right of the chat (widenable like the others): the focused tile
-/// big, the strip below, the controls under it. A strip while folded or short of room.
-pub(super) fn lane<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
-    let ui = &app.voice;
-    ui.snap.channel.as_ref()?;
-    if !ui.view {
-        return None;
-    }
-    let placed = app
-        .lanes
-        .layout(App::lane_room())
-        .into_iter()
-        .find(|p| p.lane == Lane::Voice)?;
-    if placed.collapsed && !app.lanes.voice_expanded() {
-        return Some(crate::view_lanes::strip(Lane::Voice, 0));
-    }
-    let p = panel(&ui.snap);
-    let title = text(format!("{}  {}", p.title, p.status))
-        .size(15)
-        .font(SERIF)
-        .into();
-    let el = crate::view_lanes::frame(
-        Lane::Voice,
-        title,
-        Some(
-            row![expand_button(app), fullscreen_button(ui)]
-                .spacing(6)
-                .into(),
-        ),
-        call_body(app, accent),
-    );
-    if app.lanes.voice_expanded() {
-        return Some(
-            container(el)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-        );
-    }
-    Some(crate::view_lanes::resizable(
-        Lane::Voice,
-        app.lanes.width(Lane::Voice),
-        el,
-    ))
 }
 
 /// No video yet: the people in the room, large.

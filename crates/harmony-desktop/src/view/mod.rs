@@ -340,14 +340,10 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         content = content.push(folder_column(app, chat, f, accent));
     }
     let mut content = content.push(sidebar(app, chat, accent));
-    // The voice lane is the leftmost lane: right of the channel list, left of the chat. Expanded,
-    // it takes the place of the chat and the other lanes.
-    let voice = crate::view_voice::lane(app, accent);
-    let expanded = voice.is_some() && app.lanes.voice_expanded();
-    if let Some(lane) = voice {
-        content = content.push(lane);
-    }
-    if !expanded {
+    // The voice channel is a view of its own: the call takes the place of the chat.
+    if app.voice.view && app.voice.snap.channel.is_some() {
+        content = content.push(crate::view_voice::call_view(app, accent));
+    } else {
         content = content.push(main_area(app, chat, accent));
     }
     let body: El<'a> = match crate::view_approval::banner(app) {
