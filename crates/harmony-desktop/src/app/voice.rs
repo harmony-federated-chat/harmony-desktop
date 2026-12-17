@@ -94,12 +94,21 @@ impl App {
     }
 
     /// What the call view's tiles fill now: the main area, which the call view takes whole (the
-    /// window in full screen).
+    /// window in full screen). An open rail folder column takes 72 more.
     pub(crate) fn call_size(&self) -> (f32, f32) {
         let window = crate::pointer::window();
+        let folder = if self
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.rail.open_folder().is_some())
+        {
+            72.0
+        } else {
+            0.0
+        };
         call_area(
             window,
-            window.width - crate::lanes::CHROME + crate::lanes::ADD_W,
+            window.width - crate::lanes::CHROME + crate::lanes::ADD_W - folder,
             self.voice.fullscreen,
         )
     }
@@ -465,25 +474,81 @@ mod tests {
         assert!(app.voice.view && !app.voice.preview_shown());
     }
 
+    async fn in_view(app: &mut App, b: &MockBackend) {
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        assert!(app.voice.view);
+    }
+
+    #[tokio::test]
+    async fn a_sidebar_click_with_channel_management_hides_the_view() {
+        use crate::chanlayout::DragItem;
+        let (mut app, b) = signed_in().await;
+        let _ = app.update(Msg::SelectCommunity(CommunityId::new("g-hq")));
+        in_view(&mut app, &b).await;
+        let ch = DragItem::Channel(ChannelId::new("g-hq-general"));
+        let _ = app.update(Msg::ChanDragPress(ch.clone()));
+        let _ = app.update(Msg::ChanDragRelease(ch));
+        assert!(!app.voice.view, "view still up");
+        assert!(app.voice.preview_shown(), "no preview");
+        assert_eq!(
+            app.chat.as_ref().unwrap().current_channel(),
+            Some(&ChannelId::new("g-hq-general"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rail_click_hides_the_view() {
+        use crate::rail::RailItem;
+        let (mut app, b) = signed_in().await;
+        in_view(&mut app, &b).await;
+        let item = RailItem::Community(CommunityId::new("g-hq"));
+        let _ = app.update(Msg::RailPress(item.clone()));
+        let _ = app.update(Msg::RailRelease(item));
+        assert!(!app.voice.view);
+    }
+
     #[tokio::test]
     async fn leaving_returns_to_the_text_channel_behind_the_view() {
         let (mut app, b) = signed_in().await;
         let _ = app.update(Msg::SelectChannel(
             CommunityId::new("g-hq"),
-            ChannelId::new("g-hq-general"),
+            ChannelId::new("g-hq-random"),
         ));
-        let before = app.chat.as_ref().unwrap().current_channel().cloned();
-        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
-        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
-        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
-        assert!(app.voice.view);
+        in_view(&mut app, &b).await;
         let _ = app.update(Msg::Voice(VoiceMsg::Leave));
         assert!(!app.voice.view);
         assert_eq!(
-            app.chat.as_ref().unwrap().current_channel().cloned(),
-            before
+            app.chat.as_ref().unwrap().current_channel(),
+            Some(&ChannelId::new("g-hq-random"))
         );
-        assert!(before.is_some());
+    }
+
+    #[tokio::test]
+    async fn back_from_the_view_only_closes_it() {
+        let (mut app, b) = signed_in().await;
+        let _ = app.update(Msg::SelectChannel(
+            CommunityId::new("g-hq"),
+            ChannelId::new("g-hq-random"),
+        ));
+        let _ = app.update(Msg::SelectChannel(
+            CommunityId::new("g-hq"),
+            ChannelId::new("g-hq-general"),
+        ));
+        in_view(&mut app, &b).await;
+        let _ = app.update(Msg::NavBack);
+        assert!(!app.voice.view);
+        assert_eq!(
+            app.chat.as_ref().unwrap().current_channel(),
+            Some(&ChannelId::new("g-hq-general")),
+            "no step back in the history"
+        );
+        let _ = app.update(Msg::NavBack);
+        assert_eq!(
+            app.chat.as_ref().unwrap().current_channel(),
+            Some(&ChannelId::new("g-hq-random"))
+        );
     }
 
     #[tokio::test]
@@ -757,15 +822,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_that_ends_by_itself_clears_fullscreen() {
+    async fn a_call_that_ends_by_itself_clears_view_and_fullscreen() {
         let (mut app, b) = signed_in().await;
-        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
-        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
-        let _ = app.update(Msg::Voice(VoiceMsg::OpenView));
+        in_view(&mut app, &b).await;
         app.voice.fullscreen = true;
-        // The peer hung up: the snapshot has no channel, the view is gone.
-        app.voice.view = false;
-        let _ = app.sync_voice();
+        // The peer hung up: the next snapshot has no channel.
+        b.voice_leave().await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Done(Ok(()))));
+        assert!(!app.voice.view && app.voice.snap.channel.is_none());
         assert!(!app.voice.fullscreen);
     }
 }

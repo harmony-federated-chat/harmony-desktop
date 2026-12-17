@@ -117,6 +117,24 @@ impl App {
     }
 
     pub(super) fn update_navigation(&mut self, msg: Msg) -> Task<Msg> {
+        // Opening any other conversation shows its chat; the call goes on with the floating
+        // preview. Only the voice channel (or the preview, "Open") brings the call view back.
+        // Back from the view only closes it: the chat behind it is the place to go back to.
+        match msg {
+            Msg::NavBack if self.voice.view => {
+                self.voice.view = false;
+                return Task::none();
+            }
+            Msg::GoHome
+            | Msg::SelectCommunity(..)
+            | Msg::SelectChannel(..)
+            | Msg::SelectDm(..)
+            | Msg::Jump(..)
+            | Msg::OpenDm(..)
+            | Msg::NavBack
+            | Msg::NavForward => self.voice.view = false,
+            _ => {}
+        }
         match msg {
             Msg::InviteJoined(Ok(joined)) => match joined {
                 Joined::Community(c) => {
