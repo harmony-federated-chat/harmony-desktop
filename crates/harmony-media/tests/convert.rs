@@ -81,6 +81,52 @@ fn the_camera_mode_is_the_largest_that_fits_at_30_fps() {
         pick_mode(&[(1280, 720, 5), (1280, 720, 10)], 1280, 720),
         Some(1)
     );
-    assert_eq!(pick_mode(&[(1920, 1080, 30)], 1280, 720), None);
+    assert_eq!(
+        pick_mode(&[(1920, 1080, 30)], 1280, 720),
+        Some(0),
+        "only large modes: the smallest is used and the engine scales it"
+    );
+    assert_eq!(
+        pick_mode(
+            &[(3840, 2160, 30), (1920, 1080, 15), (1920, 1080, 60)],
+            1280,
+            720
+        ),
+        Some(2),
+        "the smallest picture, first at >= 30 fps"
+    );
     assert_eq!(pick_mode(&[], 1280, 720), None);
+}
+
+#[test]
+fn a_sample_read_is_judged_by_its_flags() {
+    use harmony_media::convert::{ReadFlow, read_flow};
+    assert_eq!(read_flow(0, true), ReadFlow::Frame);
+    assert_eq!(read_flow(0, false), ReadFlow::Skip, "a gap, no picture");
+    assert_eq!(read_flow(0x100, false), ReadFlow::Skip, "stream tick");
+    assert!(
+        matches!(read_flow(0x2, false), ReadFlow::End(_)),
+        "end of stream"
+    );
+    assert!(matches!(read_flow(0x1, false), ReadFlow::End(_)), "error");
+    assert!(
+        matches!(read_flow(0x2, true), ReadFlow::End(_)),
+        "end wins over a sample"
+    );
+}
+
+#[test]
+fn the_camera_formats_are_tried_nv12_first_and_both_convert() {
+    use harmony_media::convert::{FORMAT_PREFERENCE, PixelFormat, to_i420};
+    assert_eq!(FORMAT_PREFERENCE, [PixelFormat::Nv12, PixelFormat::Yuy2]);
+    let nv12 = vec![10u8; 4 * 2 + 4];
+    assert_eq!(
+        to_i420(PixelFormat::Nv12, &nv12, 4, 2).unwrap().y,
+        vec![10; 8]
+    );
+    let yuy2 = vec![20u8; 4 * 2 * 2];
+    assert_eq!(
+        to_i420(PixelFormat::Yuy2, &yuy2, 4, 2).unwrap().y,
+        vec![20; 8]
+    );
 }

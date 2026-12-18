@@ -154,6 +154,20 @@ pub enum EngineEvent {
         /// False: a frame of this sender did not match the member named for it.
         verified: bool,
     },
+    /// A camera or screen capture ended by itself (unplugged, failed, the shared window was
+    /// closed): the engine stopped sending that track's pictures; the application should stop
+    /// it (`stop_camera` / `stop_screen`), clear its state and tell the user `reason`.
+    CaptureEnded {
+        /// `camera` or `screen`.
+        track: String,
+        /// What happened, for the user.
+        reason: String,
+    },
+    /// The screen share runs without system audio: it could not be captured.
+    ScreenAudioUnavailable {
+        /// What went wrong.
+        reason: String,
+    },
     /// No usable microphone and/or speakers (none, no permission): the engine runs without
     /// them, a call without a microphone is listen-only.
     NoAudioDevice {
@@ -790,14 +804,18 @@ impl MediaEngine {
     pub async fn start_screen(&self, options: ScreenOptions) -> Result<(), MediaError> {
         let screen = self.inner.config.screen.clone();
         let fps = options.fps;
-        // The system audio first: when the backend cannot capture it, nothing was started.
+        // The system audio first. When the backend cannot capture it, the share starts without
+        // sound and says so.
         let previous_apm = self.inner.screen_apm.lock().unwrap().take();
         let audio = if options.audio {
             match Inner::open_screen_audio(&self.inner, &*screen) {
                 Ok(a) => Some(a),
                 Err(e) => {
-                    *self.inner.screen_apm.lock().unwrap() = previous_apm;
-                    return Err(e);
+                    *self.inner.screen_apm.lock().unwrap() = None;
+                    self.inner.emit(EngineEvent::ScreenAudioUnavailable {
+                        reason: e.to_string(),
+                    });
+                    None
                 }
             }
         } else {
@@ -880,12 +898,13 @@ impl MediaEngine {
             let _ = tx.try_send(f);
         }))
         .await?;
+        let ended = capture.end_signal();
         let keyframe = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let weak = Arc::downgrade(&self.inner);
         let (k, s) = (keyframe.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
-            encode_loop(&weak, track, fps, max_height, &rx, &k, &s);
+            encode_loop(&weak, track, fps, max_height, &rx, &k, &s, ended.as_ref());
         });
         Ok(VideoPipe {
             _capture: capture,
@@ -1692,6 +1711,7 @@ impl Layers {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_loop(
     weak: &Weak<Inner>,
     track: &'static str,
@@ -1700,6 +1720,7 @@ fn encode_loop(
     rx: &std_mpsc::Receiver<VideoFrame>,
     keyframe: &Mutex<Vec<Option<String>>>,
     stop: &AtomicBool,
+    ended: Option<&crate::backend::EndSignal>,
 ) {
     let Some(epoch) = weak.upgrade().map(|i| i.epoch) else {
         return;
@@ -1716,6 +1737,13 @@ fn encode_loop(
     while !stop.load(Ordering::SeqCst) {
         let captured = rx.recv_timeout(Duration::from_millis(50)).ok();
         let Some(inner) = weak.upgrade() else { return };
+        if let Some(reason) = ended.and_then(|e| e.lock().unwrap().clone()) {
+            inner.emit(EngineEvent::CaptureEnded {
+                track: track.to_owned(),
+                reason,
+            });
+            return;
+        }
         let frame = match captured {
             Some(frame) => {
                 if previewed.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) {

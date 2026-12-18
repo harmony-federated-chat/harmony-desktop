@@ -970,6 +970,32 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             }
             true
         }
+        EngineEvent::CaptureEnded { track, reason } => {
+            // The camera or share ended by itself: stop it for good and say why.
+            if track == "camera" {
+                v.camera = false;
+                v.sending.set("camera", false);
+                v.pics
+                    .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Camera));
+                if let Some(e) = &v.engine {
+                    e.stop_camera();
+                }
+            } else {
+                v.screen = false;
+                v.sending.set("screen", false);
+                v.pics
+                    .retain(|_, (t, _)| !(t.local && t.kind == TileKind::Screen));
+                if let Some(e) = &v.engine {
+                    e.stop_screen();
+                }
+            }
+            v.note = Some(reason);
+            true
+        }
+        EngineEvent::ScreenAudioUnavailable { reason } => {
+            v.note = Some(format!("Sharing without sound: {reason}"));
+            true
+        }
         EngineEvent::Verification {
             connection_id,
             track,

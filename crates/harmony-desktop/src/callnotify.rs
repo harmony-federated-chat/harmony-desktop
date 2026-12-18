@@ -115,6 +115,16 @@ impl Notifier for Toast {
             )
         })();
     }
+
+    fn withdraw_all(&self) {
+        use windows::UI::Notifications::ToastNotificationManager;
+        use windows::core::HSTRING;
+        // The whole "calls" group: a ringing call's toast does not outlive the app.
+        let _ = (|| -> windows::core::Result<()> {
+            ToastNotificationManager::History()?
+                .RemoveGroupWithId(&HSTRING::from("calls"), &HSTRING::from(APP_ID))
+        })();
+    }
 }
 
 /// What a test notifier saw.

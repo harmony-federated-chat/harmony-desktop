@@ -102,23 +102,77 @@ pub fn yuy2_to_i420(data: &[u8], stride: usize, width: u32, height: u32) -> Opti
 
 /// The index of the best capture mode of `modes` (`(width, height, fps)`): the largest picture
 /// that fits `max_w` x `max_h`, and among those the first with at least 30 fps (else the
-/// fastest). `None` when no mode fits.
+/// fastest). When none fits, the smallest picture with the same choice among its modes (the
+/// engine scales it down). `None` only for an empty list.
 #[must_use]
 pub fn pick_mode(modes: &[(u32, u32, u32)], max_w: u32, max_h: u32) -> Option<usize> {
-    let fits = |m: &&(usize, &(u32, u32, u32))| m.1.0 <= max_w && m.1.1 <= max_h;
-    let all: Vec<(usize, &(u32, u32, u32))> = modes.iter().enumerate().collect();
-    let biggest = all
-        .iter()
-        .filter(fits)
-        .map(|m| u64::from(m.1.0) * u64::from(m.1.1))
-        .max()?;
-    let same: Vec<_> = all
-        .iter()
-        .filter(fits)
-        .filter(|m| u64::from(m.1.0) * u64::from(m.1.1) == biggest)
+    let area = |m: &(u32, u32, u32)| u64::from(m.0) * u64::from(m.1);
+    let fitting: Vec<usize> = (0..modes.len())
+        .filter(|&i| modes[i].0 <= max_w && modes[i].1 <= max_h)
+        .collect();
+    let (pool, want) = if fitting.is_empty() {
+        let smallest = modes.iter().map(area).min()?;
+        let same = (0..modes.len())
+            .filter(|&i| area(&modes[i]) == smallest)
+            .collect();
+        (same, smallest)
+    } else {
+        let biggest = fitting.iter().map(|&i| area(&modes[i])).max()?;
+        (fitting, biggest)
+    };
+    let same: Vec<usize> = pool
+        .into_iter()
+        .filter(|&i| area(&modes[i]) == want)
         .collect();
     same.iter()
-        .find(|m| m.1.2 >= 30)
-        .or_else(|| same.iter().max_by_key(|m| m.1.2))
-        .map(|m| m.0)
+        .copied()
+        .find(|&i| modes[i].2 >= 30)
+        .or_else(|| same.iter().copied().max_by_key(|&i| modes[i].2))
+}
+
+/// A camera's raw pixel format as the Windows source reader delivers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// Planar Y, interleaved UV.
+    Nv12,
+    /// Packed Y0 U Y1 V.
+    Yuy2,
+}
+
+/// What to ask the reader for, in order: NV12 (cheapest), then YUY2 (converted here) when the
+/// reader cannot convert the native mode to NV12.
+pub const FORMAT_PREFERENCE: [PixelFormat; 2] = [PixelFormat::Nv12, PixelFormat::Yuy2];
+
+/// A tightly packed camera frame of `format` to I420.
+#[must_use]
+pub fn to_i420(format: PixelFormat, data: &[u8], width: u32, height: u32) -> Option<VideoFrame> {
+    match format {
+        PixelFormat::Nv12 => nv12_to_i420(data, width as usize, width, height),
+        PixelFormat::Yuy2 => yuy2_to_i420(data, width as usize * 2, width, height),
+    }
+}
+
+/// What to do with one `ReadSample` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadFlow {
+    /// A picture: convert and deliver it.
+    Frame,
+    /// No picture this time (a gap, a tick): read again.
+    Skip,
+    /// The capture is over; the text says why.
+    End(&'static str),
+}
+
+/// Judges the `MF_SOURCE_READER_FLAG` bits of a read (`ERROR` 0x1, `ENDOFSTREAM` 0x2).
+#[must_use]
+pub fn read_flow(flags: u32, has_sample: bool) -> ReadFlow {
+    if flags & 0x1 != 0 {
+        ReadFlow::End("The camera reported an error and stopped.")
+    } else if flags & 0x2 != 0 {
+        ReadFlow::End("The camera stopped delivering pictures.")
+    } else if has_sample {
+        ReadFlow::Frame
+    } else {
+        ReadFlow::Skip
+    }
 }

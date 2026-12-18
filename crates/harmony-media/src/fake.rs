@@ -197,6 +197,9 @@ pub struct FakeVideo {
     /// Frames after which the picture stands still: like a screen capture of an unchanging
     /// screen, no more frames come (`None`: frames keep coming).
     pub still_after: Option<u64>,
+    /// Frames after which the capture ends by itself with this reason (like an unplugged
+    /// camera or a closed shared window).
+    pub ends_after: Option<(u64, String)>,
     /// The cameras `list` offers (id, name); empty: only the default one.
     cameras: Vec<(String, String)>,
     /// The device the camera was last opened with.
@@ -216,6 +219,7 @@ impl FakeVideo {
             noise: false,
             audio_tone: None,
             still_after: None,
+            ends_after: None,
             cameras: Vec::new(),
             opened: Arc::default(),
             monitor: Mutex::new(None),
@@ -251,6 +255,13 @@ impl FakeVideo {
         self
     }
 
+    /// The capture ends by itself after `frames` frames, telling `reason`.
+    #[must_use]
+    pub fn ends_after(mut self, frames: u64, reason: &str) -> Self {
+        self.ends_after = Some((frames, reason.to_owned()));
+        self
+    }
+
     /// The same source standing still after `frames` frames (no more frames come).
     #[must_use]
     pub fn still_after(mut self, frames: u64) -> Self {
@@ -270,7 +281,16 @@ impl FakeVideo {
     fn start(&self, sink: VideoSink) -> Stream {
         let (w, h, noise, still) = (self.width, self.height, self.noise, self.still_after);
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-        Stream::new(ticker(Duration::from_secs(1) / self.fps.max(1), move |n| {
+        let end = self.ends_after.clone();
+        let signal = crate::backend::EndSignal::default();
+        let sig = signal.clone();
+        let ticking = ticker(Duration::from_secs(1) / self.fps.max(1), move |n| {
+            if let Some((after, reason)) = &end
+                && n >= *after
+            {
+                *sig.lock().unwrap() = Some(reason.clone());
+                return;
+            }
             if still.is_some_and(|s| n >= s) {
                 return;
             }
@@ -287,7 +307,8 @@ impl FakeVideo {
                 }
             }
             sink(frame);
-        }))
+        });
+        Stream::with_end(ticking, signal)
     }
 }
 

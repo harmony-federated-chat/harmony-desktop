@@ -7,7 +7,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::frame::{AudioFrame, VideoFrame};
 
@@ -51,14 +51,34 @@ pub struct Device {
 /// the drop returns (backends join their thread or stop their stream).
 pub struct Stream {
     _keep: Box<dyn Send>,
+    ended: Option<EndSignal>,
 }
+
+/// Set by a capture backend (with the reason, for the user) when its stream ended on its own:
+/// the camera failed or was unplugged, the shared window was closed.
+pub type EndSignal = Arc<Mutex<Option<String>>>;
 
 impl Stream {
     /// Wraps whatever keeps the stream running.
     pub fn new(keep: impl Send + 'static) -> Self {
         Self {
             _keep: Box::new(keep),
+            ended: None,
         }
+    }
+
+    /// Like [`new`](Self::new), for a capture that can end by itself: the backend sets `ended`.
+    pub fn with_end(keep: impl Send + 'static, ended: EndSignal) -> Self {
+        Self {
+            _keep: Box::new(keep),
+            ended: Some(ended),
+        }
+    }
+
+    /// The signal of a capture that can end by itself.
+    #[must_use]
+    pub fn end_signal(&self) -> Option<EndSignal> {
+        self.ended.clone()
     }
 }
 

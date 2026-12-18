@@ -178,6 +178,23 @@ impl Drop for StopOnDrop {
     }
 }
 
+/// Which of a device's default configs to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigSide {
+    Input,
+    Output,
+}
+
+/// A microphone has an input config; an output device captured as loopback only has an output
+/// config (cpal's WASAPI refuses `default_input_config` on a render device).
+fn config_side(input: bool) -> ConfigSide {
+    if input {
+        ConfigSide::Input
+    } else {
+        ConfigSide::Output
+    }
+}
+
 fn failed(e: impl std::fmt::Display) -> MediaError {
     MediaError::Failed(e.to_string())
 }
@@ -188,7 +205,11 @@ fn capture(input: bool, device: Option<&str>, sink: AudioSink) -> Result<Stream,
     let device = device.map(str::to_owned);
     on_thread(move || {
         let dev = find(input, device.as_deref())?;
-        let supported = dev.default_input_config().map_err(failed)?;
+        let supported = match config_side(input) {
+            ConfigSide::Input => dev.default_input_config(),
+            ConfigSide::Output => dev.default_output_config(),
+        }
+        .map_err(failed)?;
         let format = supported.sample_format();
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -311,6 +332,13 @@ impl AudioBackend for CpalAudio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loopback_takes_the_config_of_the_output_device() {
+        // cpal's WASAPI refuses `default_input_config` on a render device.
+        assert_eq!(super::config_side(true), super::ConfigSide::Input);
+        assert_eq!(super::config_side(false), super::ConfigSide::Output);
+    }
+
     use super::*;
 
     /// The resampler holds back its last input sample, so a request for exactly the missing

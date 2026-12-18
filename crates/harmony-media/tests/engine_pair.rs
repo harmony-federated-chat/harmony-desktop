@@ -498,25 +498,42 @@ fn tone_power(samples: &[i16], freq: f64) -> f64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_backend_without_system_audio_refuses_the_share_that_asks_for_it() {
-    let a = side("ca", 0.0);
-    let err = a
-        .engine
+async fn a_share_whose_system_audio_cannot_open_starts_without_it_and_says_so() {
+    let mut a = side("ca", 0.0);
+    a.engine
         .start_screen(ScreenOptions {
             audio: true,
             ..ScreenOptions::default()
         })
         .await
-        .unwrap_err();
-    assert!(
-        matches!(err, harmony_media::MediaError::Unsupported(_)),
-        "{err}"
-    );
-    // Nothing was started: the plain share still can.
-    a.engine
-        .start_screen(ScreenOptions::default())
-        .await
         .unwrap();
+    let mut told = false;
+    while let Ok(e) = a.events.try_recv() {
+        told |= matches!(e, EngineEvent::ScreenAudioUnavailable { .. });
+    }
+    assert!(told, "the engine reports that the share has no sound");
+    a.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_that_ends_by_itself_is_reported() {
+    let video =
+        FakeVideo::new(640, 360, 30).ends_after(3, "The camera stopped delivering pictures.");
+    let mut a = side_with("ca", 0.0, video);
+    a.engine.start_camera(None).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(e) = a.events.recv().await {
+            if let EngineEvent::CaptureEnded { track, reason } = e {
+                return (track, reason);
+            }
+        }
+        panic!("events ended");
+    })
+    .await
+    .expect("CaptureEnded");
+    assert_eq!(ended.0, "camera");
+    assert!(ended.1.contains("stopped delivering"));
+    a.engine.stop_camera();
     a.engine.close();
 }
 

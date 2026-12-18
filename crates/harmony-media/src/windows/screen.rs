@@ -34,12 +34,13 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Shell::IInitializeWithWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::{Interface, factory};
+use windows::core::{IInspectable, Interface, factory};
 
 use super::AssertSend;
 
 use crate::backend::{
-    AudioSink, BoxFuture, MediaError, ScreenBackend, ScreenOptions, ScreenSource, Stream, VideoSink,
+    AudioSink, BoxFuture, EndSignal, MediaError, ScreenBackend, ScreenOptions, ScreenSource,
+    Stream, VideoSink,
 };
 use crate::convert::bgra_to_i420;
 use crate::cpal_audio::CpalAudio;
@@ -208,6 +209,8 @@ struct Capture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     token: i64,
+    item: GraphicsCaptureItem,
+    closed_token: i64,
     stopped: Arc<AtomicBool>,
     state: Arc<Mutex<AssertSend<State>>>,
 }
@@ -215,6 +218,7 @@ struct Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
+        let _ = self.item.RemoveClosed(self.closed_token);
         let _ = self.pool.RemoveFrameArrived(self.token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
@@ -229,6 +233,7 @@ fn start(
     sink: VideoSink,
 ) -> Result<Stream, MediaError> {
     let gpu = gpu()?;
+    let ended = EndSignal::default();
     let size = item.Size().map_err(failed)?;
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         &gpu.winrt,
@@ -267,14 +272,31 @@ fn start(
             },
         ))
         .map_err(failed)?;
+    // The shared window was closed (or the monitor went away): no more frames come; the engine
+    // ends the share and tells the user.
+    let end = ended.clone();
+    let closed_token = item
+        .Closed(&windows::Foundation::TypedEventHandler::new(
+            move |_: windows::core::Ref<'_, GraphicsCaptureItem>,
+                  _: windows::core::Ref<'_, IInspectable>| {
+                *end.lock().unwrap() = Some("The shared window was closed.".to_owned());
+                Ok(())
+            },
+        ))
+        .map_err(failed)?;
     session.StartCapture().map_err(failed)?;
-    Ok(Stream::new(AssertSend(Capture {
-        pool,
-        session,
-        token,
-        stopped,
-        state,
-    })))
+    Ok(Stream::with_end(
+        AssertSend(Capture {
+            pool,
+            session,
+            token,
+            item: item.clone(),
+            closed_token,
+            stopped,
+            state,
+        }),
+        ended,
+    ))
 }
 
 impl ScreenBackend for WgcScreen {
