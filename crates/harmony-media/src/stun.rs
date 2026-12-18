@@ -18,6 +18,7 @@ pub(crate) const REFRESH: u16 = 0x004;
 pub(crate) const SEND: u16 = 0x006;
 pub(crate) const DATA: u16 = 0x007;
 pub(crate) const CHANNEL_BIND: u16 = 0x009;
+pub(crate) const CREATE_PERMISSION: u16 = 0x008;
 
 pub(crate) const USERNAME: u16 = 0x0006;
 const MESSAGE_INTEGRITY: u16 = 0x0008;

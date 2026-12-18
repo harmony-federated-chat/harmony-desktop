@@ -29,6 +29,7 @@ enum Req {
     Allocate,
     Refresh,
     Bind(SocketAddr),
+    Permission(SocketAddr),
 }
 
 struct Pending {
@@ -57,6 +58,9 @@ const RELIABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const PERMISSION_RENEW: Duration = Duration::from_secs(240);
 /// After a failed ChannelBind the peer waits 5 s, doubling per failure up to a minute.
 const BIND_BACKOFF: Duration = Duration::from_secs(5);
+/// A failed CreatePermission is tried again after this (without it the server drops the peer's
+/// Send indications, RFC 8656 §11.3).
+const PERMISSION_RETRY: Duration = Duration::from_secs(2);
 
 pub(crate) struct TurnClient {
     username: String,
@@ -70,6 +74,8 @@ pub(crate) struct TurnClient {
     refresh_at: Option<Instant>,
     pending: HashMap<TransId, Pending>,
     channels: HashMap<SocketAddr, Channel>,
+    /// Peers with a CreatePermission (independent of their channel bind): when to renew it.
+    permissions: HashMap<SocketAddr, Instant>,
     peers: HashMap<u16, SocketAddr>,
     next_channel: u16,
     out: VecDeque<Vec<u8>>,
@@ -91,6 +97,7 @@ impl TurnClient {
             refresh_at: None,
             pending: HashMap::new(),
             channels: HashMap::new(),
+            permissions: HashMap::new(),
             peers: HashMap::new(),
             next_channel: 0x4000,
             out: VecDeque::new(),
@@ -144,6 +151,8 @@ impl TurnClient {
                     .attr(stun::CHANNEL_NUMBER, &[hi, lo, 0, 0])
                     .addr(stun::XOR_PEER_ADDRESS, peer)
             }
+            Req::Permission(peer) => Builder::new(stun::CREATE_PERMISSION, Class::Request, tid)
+                .addr(stun::XOR_PEER_ADDRESS, peer),
         };
         if let Some(key) = self.key {
             b = b
@@ -166,6 +175,10 @@ impl TurnClient {
             c.fails += 1;
             c.retry_at = Some(now + BIND_BACKOFF * (1 << (c.fails - 1).min(4)));
         }
+    }
+
+    fn permission_failed(&mut self, peer: SocketAddr, now: Instant) {
+        self.permissions.insert(peer, now + PERMISSION_RETRY);
     }
 
     /// A client with a finished allocation at `relay` (for tests of its owner).
@@ -199,6 +212,10 @@ impl TurnClient {
     pub(crate) fn send_to(&mut self, peer: SocketAddr, data: &[u8], now: Instant) {
         if self.done || self.relay.is_none() {
             return;
+        }
+        if !self.permissions.contains_key(&peer) {
+            self.permissions.insert(peer, now + PERMISSION_RENEW);
+            self.request(Req::Permission(peer), now);
         }
         if !self.channels.contains_key(&peer) {
             if self.next_channel > 0x7FFF {
@@ -296,6 +313,7 @@ impl TurnClient {
             match p.req {
                 Req::Allocate | Req::Refresh => self.fail(format!("{:?}: error {code}", p.req)),
                 Req::Bind(peer) => self.bind_failed(peer, now),
+                Req::Permission(peer) => self.permission_failed(peer, now),
             }
             return;
         }
@@ -325,8 +343,12 @@ impl TurnClient {
             Req::Bind(peer) => {
                 if let Some(c) = self.channels.get_mut(&peer) {
                     c.bound = true;
+                    c.fails = 0;
                     c.renew = now + PERMISSION_RENEW;
                 }
+            }
+            Req::Permission(peer) => {
+                self.permissions.insert(peer, now + PERMISSION_RENEW);
             }
         }
     }
@@ -344,7 +366,11 @@ impl TurnClient {
             }
         });
         let renew = self.channels.values().filter(|c| c.bound).map(|c| c.renew);
-        retry.chain(renew).chain(self.refresh_at).min()
+        retry
+            .chain(renew)
+            .chain(self.permissions.values().copied())
+            .chain(self.refresh_at)
+            .min()
     }
 
     /// Retransmits, refreshes the allocation and the channels.
@@ -378,7 +404,18 @@ impl TurnClient {
                     return;
                 }
                 Req::Bind(peer) => self.bind_failed(peer, now),
+                Req::Permission(peer) => self.permission_failed(peer, now),
             }
+        }
+        let stale: Vec<SocketAddr> = self
+            .permissions
+            .iter()
+            .filter(|(_, t)| now >= **t)
+            .map(|(p, _)| *p)
+            .collect();
+        for peer in stale {
+            self.permissions.insert(peer, now + PERMISSION_RENEW);
+            self.request(Req::Permission(peer), now);
         }
         if self.refresh_at.is_some_and(|t| now >= t) {
             self.refresh_at = None;
@@ -450,9 +487,14 @@ mod tests {
         c.handle(&ok, now);
         assert_eq!(c.event(), Some(TurnEvent::Allocated(relay)));
 
-        // First packet to a peer: a ChannelBind and a Send indication.
+        // First packet to a peer: a CreatePermission, a ChannelBind and a Send indication.
         let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
         c.send_to(peer, b"hello", now);
+        let perm = c.poll().unwrap();
+        assert_eq!(
+            Message::parse(&perm).unwrap().method,
+            stun::CREATE_PERMISSION
+        );
         let bind = c.poll().unwrap();
         let send = Message::parse(c.out.front().unwrap()).unwrap();
         assert_eq!(send.method, stun::SEND);
@@ -473,7 +515,10 @@ mod tests {
 
         // Refreshed before the lifetime ends.
         c.timeout(now + Duration::from_secs(541));
-        let r = c.poll().unwrap();
+        let mut r = c.poll().unwrap();
+        while Message::parse(&r).unwrap().method != stun::REFRESH {
+            r = c.poll().unwrap(); // the permission's renewal comes first
+        }
         let rm = Message::parse(&r).unwrap();
         assert_eq!(rm.method, stun::REFRESH);
         assert!(rm.verify(&key));
@@ -493,6 +538,7 @@ mod tests {
         let mut c = TurnClient::allocated(relay, now);
         let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
         c.send_to(peer, b"x", now);
+        c.poll(); // the CreatePermission
         let sent = c.poll().unwrap();
         let bind = Message::parse(&sent).unwrap();
         let number = c.channels[&peer].number;
@@ -501,7 +547,8 @@ mod tests {
             .finish(None);
         c.handle(&err, now);
         c.out.clear();
-        // Every ICE retransmission before the backoff ends: only Send indications.
+        // Every ICE retransmission before the backoff ends: only Send indications (the
+        // permission, installed on its own, lets them through).
         for i in 0..20 {
             c.send_to(peer, b"x", now + Duration::from_millis(i * 100));
         }
@@ -529,11 +576,90 @@ mod tests {
         );
         assert_eq!(c.next_channel, number + 1);
         // A lost Bind (timeout) is handled the same way.
-        for _ in 0..TRIES {
+        for _ in 0..200 {
+            if c.channels[&peer].retry_at.is_some() {
+                break;
+            }
             c.timeout(c.next_timeout().unwrap());
         }
         assert!(c.channels[&peer].retry_at.is_some());
         assert_eq!(c.channels.len(), 1);
+    }
+
+    #[test]
+    fn a_permission_is_installed_for_every_peer_and_retried_quickly() {
+        let now = Instant::now();
+        let relay: SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        let mut c = TurnClient::allocated(relay, now);
+        let key = stun::long_term_key("u", "r", "p");
+        let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
+        c.send_to(peer, b"x", now);
+        let perm_raw = c.poll().unwrap();
+        let perm = Message::parse(&perm_raw).unwrap();
+        assert_eq!(perm.method, stun::CREATE_PERMISSION);
+        assert_eq!(perm.addr(stun::XOR_PEER_ADDRESS), Some(peer));
+        // The bind fails and the permission request too: it is retried after a second or two,
+        // not after the bind's backoff (the server drops Send indications without it).
+        let bind_raw = c.poll().unwrap();
+        let bind = Message::parse(&bind_raw).unwrap();
+        assert_eq!(bind.method, stun::CHANNEL_BIND);
+        c.out.clear();
+        let err = |m: u16, tid| {
+            Builder::new(m, Class::Error, tid)
+                .attr(stun::ERROR_CODE, &[0, 0, 5, 0])
+                .finish(None)
+        };
+        c.handle(&err(stun::CHANNEL_BIND, bind.tid), now);
+        c.handle(&err(stun::CREATE_PERMISSION, perm.tid), now);
+        c.timeout(now + Duration::from_secs(3));
+        let again_raw = c.poll().expect("permission retried");
+        let again = Message::parse(&again_raw).unwrap();
+        assert_eq!(again.method, stun::CREATE_PERMISSION);
+        // Success: renewed with the permission lifetime, no storm in between.
+        let ok = Builder::new(stun::CREATE_PERMISSION, Class::Success, again.tid)
+            .finish(Some(&key));
+        c.handle(&ok, now + Duration::from_secs(3));
+        c.timeout(now + Duration::from_secs(60));
+        assert!(c.poll().is_none());
+        c.timeout(now + Duration::from_secs(250));
+        let renew = c.poll().unwrap();
+        assert_eq!(
+            Message::parse(&renew).unwrap().method,
+            stun::CREATE_PERMISSION
+        );
+        // A second peer gets its own.
+        let other: SocketAddr = "203.0.113.10:7882".parse().unwrap();
+        c.out.clear();
+        c.send_to(other, b"x", now + Duration::from_secs(251));
+        let first = c.poll().unwrap();
+        assert_eq!(
+            Message::parse(&first).unwrap().addr(stun::XOR_PEER_ADDRESS),
+            Some(other)
+        );
+    }
+
+    #[test]
+    fn a_successful_bind_resets_the_backoff() {
+        let now = Instant::now();
+        let relay: SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        let mut c = TurnClient::allocated(relay, now);
+        let key = stun::long_term_key("u", "r", "p");
+        let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
+        c.send_to(peer, b"x", now);
+        c.bind_failed(peer, now);
+        assert_eq!(c.channels[&peer].fails, 1);
+        let later = now + BIND_BACKOFF + Duration::from_millis(1);
+        c.out.clear();
+        c.send_to(peer, b"x", later);
+        let bind = c
+            .out
+            .iter()
+            .map(|m| Message::parse(m).unwrap())
+            .find(|m| m.method == stun::CHANNEL_BIND)
+            .unwrap();
+        let ok = Builder::new(stun::CHANNEL_BIND, Class::Success, bind.tid).finish(Some(&key));
+        c.handle(&ok, later);
+        assert_eq!(c.channels[&peer].fails, 0);
     }
 
     #[test]
