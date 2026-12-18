@@ -245,12 +245,17 @@ async fn federated_voice(
     a.engine().start_camera(None).await.unwrap();
     b.engine().start_camera(None).await.unwrap();
     for (client, side, from, name) in [(&ac, &a, &b_conn, "bob"), (&bc, &b, &a_conn, "alice")] {
-        // The host's default layer first (q, 160 wide), then the full one.
+        // The host's default layer first: q. A camera of at most 640x360 sends only q (half the
+        // picture, 320 wide) and h (the picture itself, 640 wide; spec 4.5), so "f" gets h.
         let end = std::time::Instant::now() + Duration::from_secs(30);
-        while side.saw(from, "camera", 160).is_none() {
+        while side.saw(from, "camera", 320).is_none() {
             assert!(
                 std::time::Instant::now() < end,
-                "timed out: {name}'s camera arrives at q (160 wide); a {:?}; b {:?}",
+                "timed out: {name}'s camera arrives at q (320 wide); widths seen {:?}; a {:?}; b {:?}",
+                side.pictures_of("camera")
+                    .iter()
+                    .map(|p| p.0)
+                    .collect::<std::collections::BTreeSet<_>>(),
                 a.engine().stats(),
                 b.engine().stats()
             );
