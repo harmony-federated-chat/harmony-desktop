@@ -6,7 +6,7 @@
 //! TCP and TLS whose relayed candidates go to the `Rtc`. The `Rtc` says which local candidate
 //! a transmit leaves from; [`Net::transmit`] sends it that way.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,6 +86,7 @@ pub(crate) struct NetStats {
     pub(crate) sent_tcp: u64,
     pub(crate) sent_relayed: u64,
     pub(crate) relay_allocations: u64,
+    pub(crate) relay_losses: u64,
     pub(crate) srflx_candidates: u64,
 }
 
@@ -166,6 +167,8 @@ struct Server {
     role: Role,
     /// The TCP or TLS connection's outgoing messages.
     writer: Option<mpsc::Sender<Vec<u8>>>,
+    /// A TURN allocation's relayed candidate, to invalidate when the allocation ends.
+    candidate: Option<Candidate>,
 }
 
 /// How long the simulated link may queue before it drops.
@@ -195,9 +198,8 @@ pub(crate) struct Net {
     failed: Vec<FailedServer>,
     retry_at: Option<Instant>,
     retry_delay: Duration,
-    /// Relayed addresses of allocations that failed. str0m keeps their candidates (it cannot
-    /// invalidate one), so packets it still sends from them go out of a live allocation.
-    retired: HashSet<SocketAddr>,
+    /// Relayed candidates of allocations that ended: the engine invalidates them in ICE.
+    invalidated: Vec<Candidate>,
     candidates: Vec<Candidate>,
     tx: mpsc::Sender<NetIn>,
     tls: Option<Arc<rustls::ClientConfig>>,
@@ -256,7 +258,7 @@ impl Net {
             failed: Vec::new(),
             retry_at: None,
             retry_delay: RETRY_MIN,
-            retired: HashSet::new(),
+            invalidated: Vec::new(),
             candidates,
             tx,
             tls: None,
@@ -269,6 +271,16 @@ impl Net {
     /// Local candidates found since the last call, for the `Rtc`.
     pub(crate) fn take_candidates(&mut self) -> Vec<Candidate> {
         std::mem::take(&mut self.candidates)
+    }
+
+    /// The relayed candidates of allocations that ended since the last call.
+    pub(crate) fn take_invalidated(&mut self) -> Vec<Candidate> {
+        std::mem::take(&mut self.invalidated)
+    }
+
+    /// A server answered: the failure backoff starts over.
+    fn server_up(&mut self) {
+        self.retry_delay = RETRY_MIN;
     }
 
     /// The STUN and TURN servers to use. New TURN credentials (core refreshes them before they
@@ -360,6 +372,7 @@ impl Net {
                 addr: None,
                 role,
                 writer,
+                candidate: None,
             },
         );
         self.flush(id);
@@ -371,10 +384,10 @@ impl Net {
         let Some(s) = self.servers.remove(&id) else {
             return;
         };
-        if let Role::Turn(c) = &s.role
-            && let Some(relay) = c.relay()
-        {
-            self.retired.insert(relay);
+        if let Some(c) = s.candidate {
+            tracing::info!("TURN relay {} is gone", c.addr());
+            self.stats.relay_losses += 1;
+            self.invalidated.push(c);
         }
         let key = (s.url, s.cred);
         if !self.failed.contains(&key) {
@@ -475,20 +488,11 @@ impl Net {
             Role::Turn(c) => c.relay(),
             Role::Stun { .. } => None,
         };
-        let mut relay = self
+        let relay = self
             .servers
             .iter()
             .find(|(_, s)| live(s) == Some(source))
             .map(|(id, _)| *id);
-        if relay.is_none() && self.retired.contains(&source) {
-            // The candidate's allocation failed: its packets go out of the newest live one.
-            relay = self
-                .servers
-                .iter()
-                .filter(|(_, s)| live(s).is_some())
-                .map(|(id, _)| *id)
-                .max();
-        }
         if let Some(id) = relay
             && let Some(Server {
                 role: Role::Turn(client),
@@ -593,6 +597,7 @@ impl Net {
                 {
                     self.stats.srflx_candidates += 1;
                     self.candidates.push(c);
+                    self.server_up();
                 }
             }
             Role::Turn(client) => {
@@ -606,6 +611,7 @@ impl Net {
     fn turn_events(&mut self, id: usize, out: &mut Vec<Packet>, now: Instant) {
         let Some(Server {
             role: Role::Turn(client),
+            candidate,
             ..
         }) = self.servers.get_mut(&id)
         else {
@@ -619,7 +625,11 @@ impl Net {
                     self.stats.relay_allocations += 1;
                     // The relay's address towards peers is UDP whatever reaches the server.
                     match Candidate::relayed(addr, SocketAddr::new(self.ip, 0), "udp") {
-                        Ok(c) => self.candidates.push(c),
+                        Ok(c) => {
+                            *candidate = Some(c.clone());
+                            self.candidates.push(c);
+                            self.retry_delay = RETRY_MIN;
+                        }
                         Err(e) => tracing::warn!("relayed candidate: {e}"),
                     }
                 }
@@ -976,10 +986,11 @@ mod tests {
         }]
     }
 
-    /// A rotation: the first allocation is refused, its candidate stays in str0m, and what
-    /// str0m sends from it goes out of the new allocation.
+    /// A rotation: the first allocation is refused, its candidate is invalidated in ICE (so the
+    /// pairs stay symmetric) and nothing is sent from its address any more, neither through the
+    /// new allocation nor from the host socket.
     #[tokio::test]
-    async fn packets_of_a_failed_allocation_use_the_live_one() {
+    async fn a_failed_allocation_invalidates_its_candidate() {
         let now = Instant::now();
         let mut n = net();
         let (old, new): (SocketAddr, SocketAddr) = (
@@ -996,21 +1007,32 @@ mod tests {
                     addr: None,
                     role: Role::Turn(Box::new(TurnClient::allocated(relay, now))),
                     writer: None,
+                    candidate: Candidate::relayed(relay, "10.0.0.1:0".parse().unwrap(), "udp")
+                        .ok(),
                 },
             );
         }
+        assert!(n.take_invalidated().is_empty());
         n.server_failed(0, now);
+        let gone = n.take_invalidated();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].addr(), old);
+        assert!(n.take_invalidated().is_empty());
         let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
         n.route(Protocol::Udp, old, peer, b"media", now);
+        assert_eq!((n.stats.sent_relayed, n.stats.sent_udp), (0, 0));
+        // The live one still carries its own.
+        n.route(Protocol::Udp, new, peer, b"media", now);
         assert_eq!(n.stats.sent_relayed, 1);
-        let Role::Turn(c) = &mut n.servers.get_mut(&1).unwrap().role else {
-            unreachable!()
-        };
-        assert!(c.poll().is_some(), "the live allocation carried it");
-        // Without a live allocation it is dropped, not sent from the host socket.
-        n.server_failed(1, now);
-        n.route(Protocol::Udp, old, peer, b"media", now);
-        assert_eq!((n.stats.sent_relayed, n.stats.sent_udp), (1, 0));
+    }
+
+    /// The retry delay grows while a server keeps failing and starts over once one works.
+    #[tokio::test]
+    async fn the_retry_delay_resets_when_a_server_works_again() {
+        let mut n = net();
+        n.retry_delay = Duration::from_secs(32);
+        n.server_up();
+        assert_eq!(n.retry_delay, RETRY_MIN);
     }
 
     /// A failed server (no connection, a refused allocation) is started again after a delay,

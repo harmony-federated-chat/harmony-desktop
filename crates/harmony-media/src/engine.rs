@@ -1541,7 +1541,7 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
             () = inner.wake.notified() => continue,
         };
         let now = Instant::now();
-        let (packets, candidates) = {
+        let (packets, candidates, invalidated) = {
             let mut network = inner.net.lock().unwrap();
             let packets = if let Some(m) = input {
                 network.input(m, now)
@@ -1549,11 +1549,19 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
                 network.timeout(now);
                 Vec::new()
             };
-            (packets, network.take_candidates())
+            (
+                packets,
+                network.take_candidates(),
+                network.take_invalidated(),
+            )
         };
         let mut rtc = inner.rtc.lock().unwrap();
         for c in candidates {
             rtc.add_local_candidate(c);
+        }
+        // An allocation that ended: its candidate leaves ICE (both sides' pairs stay symmetric).
+        for c in &invalidated {
+            rtc.direct_api().invalidate_candidate(c);
         }
         if packets.is_empty() {
             let _ = rtc.handle_input(Input::Timeout(now));

@@ -223,14 +223,29 @@ impl AudioBackend for CpalAudio {
             let config = supported.config();
             let channels = usize::from(config.channels.max(1));
             let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate);
-            let mut ready: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
-            let mut frame = vec![0i16; FRAME_SAMPLES];
-            let mut out = Vec::new();
+            let device_rate = usize::try_from(config.sample_rate).unwrap_or(48_000).max(1);
+            let rate48 = usize::try_from(SAMPLE_RATE).unwrap_or(48_000);
+            // Everything the callback uses is allocated here, not in the callback (a longer
+            // period than 100 ms grows them once).
+            let mut ready: std::collections::VecDeque<f32> =
+                std::collections::VecDeque::with_capacity(device_rate / 5);
+            let mut frame: Vec<i16> = Vec::with_capacity(10 * FRAME_SAMPLES);
+            let mut f: Vec<f32> = Vec::with_capacity(10 * FRAME_SAMPLES);
+            let mut out: Vec<f32> = Vec::with_capacity(device_rate / 5);
             let mut fill = move |len: usize, put: &mut dyn FnMut(usize, f32)| {
                 let frames = len / channels;
-                while ready.len() < frames {
+                if ready.len() < frames {
+                    // One request for the whole period, whole frames of it: the source sizes
+                    // its lead from it (a long Bluetooth period needs more than a short one).
+                    let missing = frames - ready.len();
+                    let samples = (missing * rate48)
+                        .div_ceil(device_rate)
+                        .div_ceil(FRAME_SAMPLES)
+                        * FRAME_SAMPLES;
+                    frame.resize(samples, 0);
                     source(&mut frame);
-                    let f: Vec<f32> = frame.iter().map(|&s| f32::from(s) / 32768.0).collect();
+                    f.clear();
+                    f.extend(frame.iter().map(|&s| f32::from(s) / 32768.0));
                     out.clear();
                     resampler.push(&f, &mut out);
                     ready.extend(out.iter().copied());
