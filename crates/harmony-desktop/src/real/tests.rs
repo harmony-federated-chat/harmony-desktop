@@ -2870,6 +2870,29 @@ impl VoiceSide {
             .collect()
     }
 
+    /// How many pictures of all tracks arrived so far (a mark for `saw_since`).
+    pub(super) fn picture_count(&self) -> usize {
+        self.pictures.lock().unwrap().len()
+    }
+
+    /// A picture of `track` from `from` at exactly `width` that arrived after the first `since`
+    /// pictures (see `picture_count`).
+    pub(super) fn saw_since(
+        &self,
+        from: &str,
+        track: &str,
+        width: u32,
+        since: usize,
+    ) -> Option<(f64, f64)> {
+        self.pictures
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(since)
+            .find(|p| p.0 == from && p.1 == track && p.2 == width)
+            .map(|p| (p.4, p.5))
+    }
+
     pub(super) fn saw(&self, from: &str, track: &str, width: u32) -> Option<(f64, f64)> {
         self.pictures
             .lock()
