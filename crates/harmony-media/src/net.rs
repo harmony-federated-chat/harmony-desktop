@@ -1028,10 +1028,29 @@ mod tests {
     /// The retry delay grows while a server keeps failing and starts over once one works.
     #[tokio::test]
     async fn the_retry_delay_resets_when_a_server_works_again() {
+        let now = Instant::now();
         let mut n = net();
+        let relay: SocketAddr = "198.51.100.1:5000".parse().unwrap();
+        let mut client = TurnClient::allocated(relay, now);
+        client.push_event(TurnEvent::Allocated(relay));
+        n.servers.insert(
+            0,
+            Server {
+                url: parse_url("turn:127.0.0.1:9?transport=udp").unwrap(),
+                cred: Some(("u".into(), "p".into())),
+                addr: None,
+                role: Role::Turn(Box::new(client)),
+                writer: None,
+                candidate: None,
+            },
+        );
+        n.retry_delay = Duration::from_secs(32);
+        n.turn_events(0, &mut Vec::new(), now);
+        assert_eq!(n.retry_delay, RETRY_MIN, "an allocation resets it");
+        assert!(n.servers[&0].candidate.is_some());
         n.retry_delay = Duration::from_secs(32);
         n.server_up();
-        assert_eq!(n.retry_delay, RETRY_MIN);
+        assert_eq!(n.retry_delay, RETRY_MIN, "so does a STUN binding");
     }
 
     /// A failed server (no connection, a refused allocation) is started again after a delay,

@@ -50,6 +50,19 @@ struct Channel {
     fails: u32,
 }
 
+struct Permission {
+    /// When to ask again; `None`: the server refused (403), final for this peer.
+    renew: Option<Instant>,
+    /// When a packet last went to the peer: idle peers are not renewed.
+    used: Instant,
+    fails: u32,
+}
+
+/// A peer not sent to for this long loses its permission.
+const PERMISSION_IDLE: Duration = Duration::from_secs(300);
+/// The longest wait after failed CreatePermissions.
+const PERMISSION_RETRY_MAX: Duration = Duration::from_secs(60);
+
 /// Retransmissions over UDP: 500 ms, doubling, 6 tries (RFC 8489 §6.2.1, shortened).
 const RTO: Duration = Duration::from_millis(500);
 const TRIES: u32 = 6;
@@ -75,7 +88,7 @@ pub(crate) struct TurnClient {
     pending: HashMap<TransId, Pending>,
     channels: HashMap<SocketAddr, Channel>,
     /// Peers with a CreatePermission (independent of their channel bind): when to renew it.
-    permissions: HashMap<SocketAddr, Instant>,
+    permissions: HashMap<SocketAddr, Permission>,
     peers: HashMap<u16, SocketAddr>,
     next_channel: u16,
     out: VecDeque<Vec<u8>>,
@@ -111,6 +124,12 @@ impl TurnClient {
     /// The relayed address, once allocated.
     pub(crate) fn relay(&self) -> Option<SocketAddr> {
         self.relay
+    }
+
+    /// Makes the client report `e` (for tests of its owner).
+    #[cfg(test)]
+    pub(crate) fn push_event(&mut self, e: TurnEvent) {
+        self.events.push_back(e);
     }
 
     #[cfg(test)]
@@ -177,8 +196,15 @@ impl TurnClient {
         }
     }
 
-    fn permission_failed(&mut self, peer: SocketAddr, now: Instant) {
-        self.permissions.insert(peer, now + PERMISSION_RETRY);
+    /// 403 (the server's policy refuses the peer) is final; anything else is tried again after
+    /// 2 s, doubling up to a minute.
+    fn permission_failed(&mut self, peer: SocketAddr, code: u16, now: Instant) {
+        if let Some(p) = self.permissions.get_mut(&peer) {
+            p.fails += 1;
+            p.renew = (code != 403).then(|| {
+                now + (PERMISSION_RETRY * (1 << (p.fails - 1).min(5))).min(PERMISSION_RETRY_MAX)
+            });
+        }
     }
 
     /// A client with a finished allocation at `relay` (for tests of its owner).
@@ -213,9 +239,16 @@ impl TurnClient {
         if self.done || self.relay.is_none() {
             return;
         }
-        if let std::collections::hash_map::Entry::Vacant(v) = self.permissions.entry(peer) {
-            v.insert(now + PERMISSION_RENEW);
-            self.request(Req::Permission(peer), now);
+        match self.permissions.entry(peer) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(Permission {
+                    renew: Some(now + PERMISSION_RENEW),
+                    used: now,
+                    fails: 0,
+                });
+                self.request(Req::Permission(peer), now);
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().used = now,
         }
         if !self.channels.contains_key(&peer) {
             if self.next_channel > 0x7FFF {
@@ -313,7 +346,7 @@ impl TurnClient {
             match p.req {
                 Req::Allocate | Req::Refresh => self.fail(format!("{:?}: error {code}", p.req)),
                 Req::Bind(peer) => self.bind_failed(peer, now),
-                Req::Permission(peer) => self.permission_failed(peer, now),
+                Req::Permission(peer) => self.permission_failed(peer, code, now),
             }
             return;
         }
@@ -348,7 +381,10 @@ impl TurnClient {
                 }
             }
             Req::Permission(peer) => {
-                self.permissions.insert(peer, now + PERMISSION_RENEW);
+                if let Some(p) = self.permissions.get_mut(&peer) {
+                    p.renew = Some(now + PERMISSION_RENEW);
+                    p.fails = 0;
+                }
             }
         }
     }
@@ -368,7 +404,7 @@ impl TurnClient {
         let renew = self.channels.values().filter(|c| c.bound).map(|c| c.renew);
         retry
             .chain(renew)
-            .chain(self.permissions.values().copied())
+            .chain(self.permissions.values().filter_map(|p| p.renew))
             .chain(self.refresh_at)
             .min()
     }
@@ -404,19 +440,28 @@ impl TurnClient {
                     return;
                 }
                 Req::Bind(peer) => self.bind_failed(peer, now),
-                Req::Permission(peer) => self.permission_failed(peer, now),
+                Req::Permission(peer) => self.permission_failed(peer, 0, now),
             }
         }
         let stale: Vec<SocketAddr> = self
             .permissions
             .iter()
-            .filter(|(_, t)| now >= **t)
-            .map(|(p, _)| *p)
+            .filter(|(_, p)| p.renew.is_some_and(|t| now >= t))
+            .map(|(peer, _)| *peer)
             .collect();
         for peer in stale {
-            self.permissions.insert(peer, now + PERMISSION_RENEW);
+            if self.permissions[&peer].used + PERMISSION_IDLE < now {
+                self.permissions.remove(&peer);
+                continue;
+            }
+            if let Some(p) = self.permissions.get_mut(&peer) {
+                p.renew = Some(now + PERMISSION_RENEW);
+            }
             self.request(Req::Permission(peer), now);
         }
+        // Refused and idle peers go.
+        self.permissions
+            .retain(|_, p| p.renew.is_some() || p.used + PERMISSION_IDLE >= now);
         if self.refresh_at.is_some_and(|t| now >= t) {
             self.refresh_at = None;
             self.request(Req::Refresh, now);
@@ -636,6 +681,73 @@ mod tests {
             Message::parse(&first).unwrap().addr(stun::XOR_PEER_ADDRESS),
             Some(other)
         );
+    }
+
+    #[test]
+    fn a_refused_permission_is_final_other_failures_back_off_and_idle_peers_are_pruned() {
+        let now = Instant::now();
+        let relay: SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        let mut c = TurnClient::allocated(relay, now);
+        let (denied, flaky): (SocketAddr, SocketAddr) = (
+            "203.0.113.9:7882".parse().unwrap(),
+            "203.0.113.10:7882".parse().unwrap(),
+        );
+        c.send_to(denied, b"x", now);
+        c.send_to(flaky, b"x", now);
+        let mut asked = Vec::new();
+        while let Some(m) = c.poll() {
+            let m = Message::parse(&m).unwrap();
+            if m.method == stun::CREATE_PERMISSION {
+                asked.push((m.addr(stun::XOR_PEER_ADDRESS).unwrap(), m.tid));
+            }
+        }
+        let err = |tid, code: &[u8; 4]| {
+            Builder::new(stun::CREATE_PERMISSION, Class::Error, tid)
+                .attr(stun::ERROR_CODE, code)
+                .finish(None)
+        };
+        for (peer, tid) in asked {
+            let code = if peer == denied {
+                [0, 0, 4, 3]
+            } else {
+                [0, 0, 5, 0]
+            };
+            c.handle(&err(tid, &code), now);
+        }
+        // 403: never again. A 500: after 2 s, then 4 s, 8 s ... up to a minute.
+        let permission_requests = |c: &mut TurnClient| {
+            let mut peers = Vec::new();
+            while let Some(m) = c.poll() {
+                let m = Message::parse(&m).unwrap();
+                if m.method == stun::CREATE_PERMISSION {
+                    peers.push((m.addr(stun::XOR_PEER_ADDRESS).unwrap(), m.tid));
+                }
+            }
+            peers
+        };
+        c.timeout(now + Duration::from_secs(3));
+        let again = permission_requests(&mut c);
+        assert_eq!(again.iter().map(|p| p.0).collect::<Vec<_>>(), [flaky]);
+        c.handle(
+            &err(again[0].1, &[0, 0, 5, 0]),
+            now + Duration::from_secs(3),
+        );
+        c.timeout(now + Duration::from_secs(3 + 3));
+        assert!(permission_requests(&mut c).is_empty(), "second wait is 4 s");
+        c.timeout(now + Duration::from_secs(3 + 4));
+        assert_eq!(permission_requests(&mut c).len(), 1);
+        // Neither peer was sent to for over five minutes: they are not renewed any more.
+        let mut t = now + Duration::from_secs(3 + 4);
+        for _ in 0..40 {
+            t += Duration::from_secs(60);
+            c.timeout(t);
+            for (_, tid) in permission_requests(&mut c) {
+                let ok = Builder::new(stun::CREATE_PERMISSION, Class::Success, tid)
+                    .finish(Some(&stun::long_term_key("u", "r", "p")));
+                c.handle(&ok, t);
+            }
+        }
+        assert!(c.permissions.is_empty(), "{:?}", c.permissions.len());
     }
 
     #[test]

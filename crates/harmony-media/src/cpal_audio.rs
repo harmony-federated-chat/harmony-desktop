@@ -92,6 +92,54 @@ impl Resampler {
     }
 }
 
+/// The speakers' side of a stream: 48 kHz mono frames from the source, resampled to the
+/// device's rate and queued. Everything the callback uses is allocated here, not in the
+/// callback (a period over 100 ms grows them once).
+struct Playback {
+    resampler: Resampler,
+    device_rate: usize,
+    ready: std::collections::VecDeque<f32>,
+    frame: Vec<i16>,
+    f: Vec<f32>,
+    out: Vec<f32>,
+}
+
+impl Playback {
+    fn new(device_rate: u32) -> Self {
+        let rate = usize::try_from(device_rate).unwrap_or(48_000).max(1);
+        Self {
+            resampler: Resampler::new(SAMPLE_RATE, device_rate),
+            device_rate: rate,
+            ready: std::collections::VecDeque::with_capacity(rate / 5),
+            frame: Vec::with_capacity(10 * FRAME_SAMPLES),
+            f: Vec::with_capacity(10 * FRAME_SAMPLES),
+            out: Vec::with_capacity(rate / 5),
+        }
+    }
+
+    /// Makes sure `frames` device samples are queued. One request for the whole period, whole
+    /// frames of it: the source sizes its lead from it (a long Bluetooth period needs more
+    /// than a short one).
+    fn provide(&mut self, frames: usize, source: &(dyn Fn(&mut [i16]) + Send + Sync)) {
+        let rate48 = usize::try_from(SAMPLE_RATE).unwrap_or(48_000);
+        while self.ready.len() < frames {
+            let missing = frames - self.ready.len();
+            let samples = (missing * rate48)
+                .div_ceil(self.device_rate)
+                .div_ceil(FRAME_SAMPLES)
+                * FRAME_SAMPLES;
+            self.frame.resize(samples, 0);
+            source(&mut self.frame);
+            self.f.clear();
+            self.f
+                .extend(self.frame.iter().map(|&s| f32::from(s) / 32768.0));
+            self.out.clear();
+            self.resampler.push(&self.f, &mut self.out);
+            self.ready.extend(self.out.iter().copied());
+        }
+    }
+}
+
 /// Runs `build` on a thread of its own and keeps the stream alive until the returned
 /// [`Stream`] is dropped.
 fn on_thread(
@@ -222,36 +270,12 @@ impl AudioBackend for CpalAudio {
             let format = supported.sample_format();
             let config = supported.config();
             let channels = usize::from(config.channels.max(1));
-            let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate);
-            let device_rate = usize::try_from(config.sample_rate).unwrap_or(48_000).max(1);
-            let rate48 = usize::try_from(SAMPLE_RATE).unwrap_or(48_000);
-            // Everything the callback uses is allocated here, not in the callback (a longer
-            // period than 100 ms grows them once).
-            let mut ready: std::collections::VecDeque<f32> =
-                std::collections::VecDeque::with_capacity(device_rate / 5);
-            let mut frame: Vec<i16> = Vec::with_capacity(10 * FRAME_SAMPLES);
-            let mut f: Vec<f32> = Vec::with_capacity(10 * FRAME_SAMPLES);
-            let mut out: Vec<f32> = Vec::with_capacity(device_rate / 5);
+            let mut playback = Playback::new(config.sample_rate);
             let mut fill = move |len: usize, put: &mut dyn FnMut(usize, f32)| {
                 let frames = len / channels;
-                if ready.len() < frames {
-                    // One request for the whole period, whole frames of it: the source sizes
-                    // its lead from it (a long Bluetooth period needs more than a short one).
-                    let missing = frames - ready.len();
-                    let samples = (missing * rate48)
-                        .div_ceil(device_rate)
-                        .div_ceil(FRAME_SAMPLES)
-                        * FRAME_SAMPLES;
-                    frame.resize(samples, 0);
-                    source(&mut frame);
-                    f.clear();
-                    f.extend(frame.iter().map(|&s| f32::from(s) / 32768.0));
-                    out.clear();
-                    resampler.push(&f, &mut out);
-                    ready.extend(out.iter().copied());
-                }
+                playback.provide(frames, &*source);
                 for i in 0..frames {
-                    let s = ready.pop_front().unwrap_or(0.0);
+                    let s = playback.ready.pop_front().unwrap_or(0.0);
                     for c in 0..channels {
                         put(i * channels + c, s);
                     }
@@ -282,5 +306,30 @@ impl AudioBackend for CpalAudio {
             }
             .map_err(failed)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The resampler holds back its last input sample, so a request for exactly the missing
+    /// samples can come up one short: the callback must ask again, never play a 0.0.
+    #[test]
+    fn a_441_khz_period_is_always_filled_with_real_samples() {
+        let source = |buf: &mut [i16]| buf.fill(8000);
+        // Fresh state (the resampler's last sample is still the initial one) for every size.
+        for frames in 1..2000 {
+            let mut p = Playback::new(44_100);
+            p.provide(frames, &source);
+            assert!(p.ready.len() >= frames, "{frames}: {}", p.ready.len());
+        }
+        let mut p = Playback::new(44_100);
+        // And a 10 ms period at 44.1 kHz, which no whole frame of 48 kHz audio matches.
+        for _ in 0..50 {
+            p.provide(441, &source);
+            let got: Vec<f32> = p.ready.drain(..441).collect();
+            assert!(got.iter().all(|&s| s > 0.2), "{got:?}");
+        }
     }
 }

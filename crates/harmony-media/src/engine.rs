@@ -1206,8 +1206,8 @@ impl Inner {
         let device = this.devices.lock().unwrap().1.clone();
         this.config.audio.open_output(
             device.as_deref(),
-            // Rendered ahead by a worker (two buffers, 20 ms): the device's callback takes
-            // no lock.
+            // Rendered ahead by a worker, a device period plus one frame (10 ms) deep: the
+            // device's callback takes no lock and allocates nothing.
             render_ahead(
                 move |buf: &mut [i16]| {
                     let Some(inner) = weak.upgrade() else {
@@ -1559,7 +1559,9 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
         for c in candidates {
             rtc.add_local_candidate(c);
         }
-        // An allocation that ended: its candidate leaves ICE (both sides' pairs stay symmetric).
+        // An allocation that ended: its candidate leaves ICE. The SFU is ICE-lite, so this side
+        // is always the controlling one (the first offerer is, and so is the answerer of a lite
+        // peer's offer) and nominates a new pair itself.
         for c in &invalidated {
             rtc.direct_api().invalidate_candidate(c);
         }
