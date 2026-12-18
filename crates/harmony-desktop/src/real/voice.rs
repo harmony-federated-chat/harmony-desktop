@@ -5,9 +5,9 @@
 //! calls. The UI reads a [`VoiceSnapshot`] built from the client's room states and what the
 //! engine reported (connection, decoded pictures, the own microphone level).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use harmony_client::chat::{JoinOptions, LayerChoice, ModerationPatch};
 use harmony_media::{EngineConfig, EngineEvent, MediaEngine, MediaError, ScreenOptions};
@@ -117,7 +117,8 @@ struct Vs {
     meter: SpeakingMeter,
     own_speaking: bool,
     started: Instant,
-    last_emit: Option<Instant>,
+    /// The newest frame of each tile, waiting to be converted and drawn.
+    feed: TileFeed,
     volumes: HashMap<String, (f32, bool)>,
     /// Failed sender checks in a row per connection (three: "not verified").
     mismatch: MismatchCounter,
@@ -177,7 +178,7 @@ impl Default for VoiceHost {
                 meter: SpeakingMeter::new(0.02, 300),
                 own_speaking: false,
                 started: Instant::now(),
-                last_emit: None,
+                feed: TileFeed::default(),
                 volumes: HashMap::new(),
                 mismatch: MismatchCounter::new(3),
             })),
@@ -245,7 +246,7 @@ impl VoiceHost {
                 v.status = MediaStatus::default();
                 v.pics.clear();
                 v.sending = Sending::default();
-                v.sending = Sending::default();
+                v.feed = TileFeed::default();
                 v.camera = false;
                 v.screen = false;
                 v.mismatch = MismatchCounter::new(3);
@@ -494,6 +495,10 @@ impl VoiceHost {
         }
         if old.camera != c.camera && camera_on {
             failed = engine.switch_camera(pick(&c.camera)).await.err().or(failed);
+            // Turned off while the switch was opening the new camera: it must not come back on.
+            if !self.lock().camera {
+                engine.stop_camera();
+            }
         }
         self.lock().note = failed.as_ref().map(|e| media(e).0);
         if let Some(live) = live {
@@ -643,13 +648,108 @@ fn keep_live_tiles(
     gone_since.retain(|id, _| pics.contains_key(id));
 }
 
-/// Feeds the engine's sender check into the counter; true if "not verified" flipped.
-fn note_verification(c: &mut MismatchCounter, conn: &str, verified: bool) -> bool {
+/// Feeds the engine's sender check into the counter; true if the sender's "not verified" flipped.
+fn note_verification(c: &mut MismatchCounter, conn: &str, track: &str, verified: bool) -> bool {
+    let was = c.bad().iter().any(|b| b == conn);
     if verified {
-        c.ok(conn)
+        c.ok(conn, track);
     } else {
-        let was = c.bad().iter().any(|b| b == conn);
-        c.mismatch(conn) != was
+        c.mismatch(conn, track);
+    }
+    c.bad().iter().any(|b| b == conn) != was
+}
+
+/// How often a tile's picture is converted and drawn (about 15 a second).
+const TILE_EVERY: Duration = Duration::from_millis(66);
+
+/// What to do with a frame just stored in the [`TileFeed`].
+#[derive(Debug, PartialEq, Eq)]
+enum Offer {
+    /// The tile is due: convert it now.
+    Now,
+    /// Not yet due: convert the newest frame after this wait (the last picture of a still
+    /// screen is drawn too).
+    Later(Duration),
+    /// A conversion is already waiting for this tile: it takes the newest frame.
+    Held,
+}
+
+/// The newest decoded frame of each tile and when each tile was last drawn. Frames arrive at the
+/// decoder's rate; a tile converts at most one per [`TILE_EVERY`], and only the newest, so
+/// the conversion work is bounded and no frame queue builds up.
+#[derive(Default)]
+struct TileFeed {
+    pending: HashMap<String, (TileRef, Arc<harmony_media::VideoFrame>)>,
+    drawn: HashMap<String, Instant>,
+    /// Tiles with a conversion scheduled.
+    armed: HashSet<String>,
+}
+
+impl TileFeed {
+    fn offer(&mut self, tile: TileRef, frame: Arc<harmony_media::VideoFrame>, now: Instant) -> Offer {
+        let id = tile.id.clone();
+        self.pending.insert(id.clone(), (tile, frame));
+        let wait = self.drawn.get(&id).map_or(Duration::ZERO, |t| {
+            TILE_EVERY.saturating_sub(now.saturating_duration_since(*t))
+        });
+        if wait.is_zero() {
+            Offer::Now
+        } else if self.armed.insert(id) {
+            Offer::Later(wait)
+        } else {
+            Offer::Held
+        }
+    }
+
+    /// The newest frame of tile `id`, to convert now.
+    fn take(&mut self, id: &str, now: Instant) -> Option<(TileRef, Arc<harmony_media::VideoFrame>)> {
+        self.armed.remove(id);
+        let f = self.pending.remove(id)?;
+        self.drawn.insert(id.to_owned(), now);
+        Some(f)
+    }
+}
+
+/// Runs `f` off the caller's thread (the engine's event task must not convert pictures).
+fn off_thread(f: impl FnOnce() + Send + 'static) {
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        drop(h.spawn_blocking(f));
+    } else {
+        std::thread::spawn(f);
+    }
+}
+
+/// Converts the newest frame of tile `id` (outside the voice lock) and shows it.
+fn deliver(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: &str) {
+    let picked = s
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .feed
+        .take(id, Instant::now());
+    let Some((tile, frame)) = picked else {
+        return;
+    };
+    let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
+    let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
+    // A preview queued before the stop is dropped.
+    if tile.local && !v.sending.accepts(if tile.kind == TileKind::Screen { "screen" } else { "camera" }) {
+        return;
+    }
+    v.pics.insert(tile.id.clone(), (tile, pic));
+    drop(v);
+    live.notify_voice();
+}
+
+/// Schedules the conversion `offer` asks for.
+fn schedule(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: String, offer: Offer) {
+    let (s, live) = (s.clone(), live.clone());
+    match offer {
+        Offer::Now => off_thread(move || deliver(&s, &live, &id)),
+        Offer::Later(wait) => off_thread(move || {
+            std::thread::sleep(wait);
+            deliver(&s, &live, &id);
+        }),
+        Offer::Held => {}
     }
 }
 
@@ -677,26 +777,22 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             track,
             frame,
         } => {
-            // At most about 15 pictures a second reach the UI, however many arrive.
-            let due = v.last_emit.is_none_or(|t| t.elapsed().as_millis() >= 66);
             let kind = if track == "screen" {
                 TileKind::Screen
             } else {
                 TileKind::Camera
             };
             let id = format!("{connection_id}/{track}");
-            let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
             let tile = TileRef {
                 id: id.clone(),
                 kind,
                 connection_id,
                 local: false,
             };
-            v.pics.insert(id, (tile, pic));
-            if due {
-                v.last_emit = Some(Instant::now());
-            }
-            due
+            let offer = v.feed.offer(tile, frame, Instant::now());
+            drop(v);
+            schedule(s, live, id, offer);
+            return;
         }
         EngineEvent::Preview { track, frame } => {
             // The own camera or screen as it is sent: a local tile of the own connection.
@@ -706,7 +802,6 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             let Some(own) = live.client.voice_own() else {
                 return;
             };
-            let due = v.last_emit.is_none_or(|t| t.elapsed().as_millis() >= 66);
             let kind = if track == "screen" {
                 TileKind::Screen
             } else {
@@ -719,12 +814,10 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
                 connection_id: own.connection_id,
                 local: true,
             };
-            let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
-            v.pics.insert(id, (tile, pic));
-            if due {
-                v.last_emit = Some(Instant::now());
-            }
-            due
+            let offer = v.feed.offer(tile, frame, Instant::now());
+            drop(v);
+            schedule(s, live, id, offer);
+            return;
         }
         EngineEvent::Level {
             connection_id: None,
@@ -736,10 +829,38 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             v.own_speaking = on;
             flipped
         }
+        EngineEvent::NoAudioDevice { mic, speakers } => {
+            v.note = Some(
+                match (mic, speakers) {
+                    (true, true) => "No microphone or speakers found: you are in the call without sound.",
+                    (true, false) => "No microphone found: you are in the call muted and can only listen.",
+                    _ => "No speakers found: you are in the call but cannot hear anyone.",
+                }
+                .to_owned(),
+            );
+            let tell = mic && !v.self_mute;
+            if mic {
+                v.self_mute = true;
+            }
+            let deaf = v.self_deaf;
+            if let (true, Some(own)) = (tell, live.client.voice_own()) {
+                // The room shows the member as muted.
+                let client = live.client.clone();
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    drop(rt.spawn(async move {
+                        let _ = client
+                            .voice_set_self(&own.channel_id, Some(true), Some(deaf))
+                            .await;
+                    }));
+                }
+            }
+            true
+        }
         EngineEvent::Verification {
             connection_id,
+            track,
             verified,
-        } => note_verification(&mut v.mismatch, &connection_id, verified),
+        } => note_verification(&mut v.mismatch, &connection_id, &track, verified),
         _ => false,
     };
     drop(v);
@@ -839,13 +960,67 @@ mod tests {
     #[test]
     fn three_failed_sender_checks_in_a_row_make_a_sender_not_verified_until_a_good_frame() {
         let mut c = MismatchCounter::new(3);
-        assert!(!note_verification(&mut c, "c2", false));
-        assert!(!note_verification(&mut c, "c2", false));
-        assert!(note_verification(&mut c, "c2", false), "flips at the third");
-        assert!(!note_verification(&mut c, "c2", false), "no flip after");
+        assert!(!note_verification(&mut c, "c2", "camera", false));
+        assert!(!note_verification(&mut c, "c2", "camera", false));
+        assert!(
+            note_verification(&mut c, "c2", "camera", false),
+            "flips at the third"
+        );
+        assert!(!note_verification(&mut c, "c2", "camera", false), "no flip after");
         assert_eq!(c.bad(), ["c2"]);
-        assert!(note_verification(&mut c, "c2", true));
+        assert!(
+            !note_verification(&mut c, "c2", "audio", true),
+            "good audio does not clear bad video"
+        );
+        assert_eq!(c.bad(), ["c2"]);
+        assert!(note_verification(&mut c, "c2", "camera", true));
         assert!(c.bad().is_empty());
-        assert!(!note_verification(&mut c, "c2", true));
+        assert!(!note_verification(&mut c, "c2", "camera", true));
+    }
+
+    fn tile(id: &str) -> TileRef {
+        TileRef {
+            id: id.to_owned(),
+            kind: TileKind::Camera,
+            connection_id: "c2".to_owned(),
+            local: false,
+        }
+    }
+
+    fn frame(luma: u8) -> Arc<harmony_media::VideoFrame> {
+        Arc::new(harmony_media::VideoFrame::filled(2, 2, luma))
+    }
+
+    #[test]
+    fn a_tile_converts_at_most_every_66_ms_but_the_last_frame_always_follows() {
+        let mut feed = TileFeed::default();
+        let t0 = Instant::now();
+        assert_eq!(feed.offer(tile("c2/camera"), frame(1), t0), Offer::Now);
+        assert!(feed.take("c2/camera", t0).is_some());
+        let t1 = t0 + Duration::from_millis(10);
+        assert_eq!(
+            feed.offer(tile("c2/camera"), frame(2), t1),
+            Offer::Later(Duration::from_millis(56))
+        );
+        // Frames meanwhile only replace the stored one; no further conversion is asked for.
+        let t2 = t0 + Duration::from_millis(20);
+        assert_eq!(feed.offer(tile("c2/camera"), frame(3), t2), Offer::Held);
+        let (_, last) = feed.take("c2/camera", t0 + TILE_EVERY).unwrap();
+        assert_eq!(last.y[0], 3, "the newest frame, not the first held one");
+        assert!(feed.take("c2/camera", t0 + TILE_EVERY).is_none());
+    }
+
+    #[test]
+    fn each_tile_has_its_own_throttle() {
+        let mut feed = TileFeed::default();
+        let t0 = Instant::now();
+        assert_eq!(feed.offer(tile("a/camera"), frame(1), t0), Offer::Now);
+        feed.take("a/camera", t0);
+        let t1 = t0 + Duration::from_millis(5);
+        assert_eq!(feed.offer(tile("b/screen"), frame(1), t1), Offer::Now);
+        assert!(matches!(
+            feed.offer(tile("a/camera"), frame(2), t1),
+            Offer::Later(_)
+        ));
     }
 }

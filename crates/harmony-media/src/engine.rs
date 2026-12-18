@@ -465,6 +465,9 @@ impl Receiving {
 
 struct Inner {
     conn: String,
+    /// The zero of the video RTP clock: a camera or share that restarts keeps counting up (its
+    /// mid and SSRC stay), so receivers see no jump back in time.
+    epoch: Instant,
     config: EngineConfig,
     tracks: TrackLookup,
     events: mpsc::UnboundedSender<EngineEvent>,
@@ -569,6 +572,7 @@ impl MediaEngine {
         let (events, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             conn: connection_id.to_owned(),
+            epoch: Instant::now(),
             apm: Mutex::new(Apm::new(config.processing)),
             screen_apm: Mutex::new(None),
             devices: Mutex::new((config.input_device.clone(), config.output_device.clone())),
@@ -1532,7 +1536,7 @@ struct Layers {
 }
 
 impl Layers {
-    fn new(track: &'static str, fps: u32) -> Self {
+    fn new(track: &'static str, fps: u32, start: Instant) -> Self {
         let layers: Vec<(Option<&str>, u32)> = if track == "camera" {
             CAMERA_LAYERS
                 .iter()
@@ -1547,7 +1551,7 @@ impl Layers {
             encoders: layers.iter().map(|_| None).collect(),
             sent_on: layers.iter().map(|_| None).collect(),
             scales: layers,
-            start: Instant::now(),
+            start,
         }
     }
 
@@ -1633,7 +1637,10 @@ fn encode_loop(
     keyframe: &Mutex<Vec<Option<String>>>,
     stop: &AtomicBool,
 ) {
-    let mut layers = Layers::new(track, fps);
+    let Some(epoch) = weak.upgrade().map(|i| i.epoch) else {
+        return;
+    };
+    let mut layers = Layers::new(track, fps, epoch);
     let max_width = if track == "camera" {
         CAMERA_MAX.0
     } else {

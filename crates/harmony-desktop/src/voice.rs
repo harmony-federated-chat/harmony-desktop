@@ -352,12 +352,13 @@ impl SpeakingMeter {
     }
 }
 
-/// Counts consecutive failed source checks per sender (§6.5, the SFU swapped streams): after
-/// `limit` in a row the sender is "not verified" until a good frame arrives.
+/// Counts consecutive failed source checks per sender and track (§6.5, the SFU swapped
+/// streams): after `limit` in a row a track is "not verified" until a good frame of that same
+/// track arrives, so a sender's good audio does not hide swapped video.
 #[derive(Debug, Clone)]
 pub struct MismatchCounter {
     limit: u32,
-    runs: HashMap<String, u32>,
+    runs: HashMap<(String, String), u32>,
 }
 
 impl MismatchCounter {
@@ -368,26 +369,30 @@ impl MismatchCounter {
         }
     }
 
-    /// One failed frame; true once the sender is not verified.
-    pub fn mismatch(&mut self, who: &str) -> bool {
-        let n = self.runs.entry(who.to_owned()).or_default();
+    /// One failed frame of `who`'s `track`; true once that track is not verified.
+    pub fn mismatch(&mut self, who: &str, track: &str) -> bool {
+        let n = self.runs.entry((who.to_owned(), track.to_owned())).or_default();
         *n += 1;
         *n >= self.limit
     }
 
-    /// A good frame; true if the sender was not verified until now.
-    pub fn ok(&mut self, who: &str) -> bool {
-        self.runs.remove(who).is_some_and(|n| n >= self.limit)
+    /// A good frame of `who`'s `track`; true if that track was not verified until now.
+    pub fn ok(&mut self, who: &str, track: &str) -> bool {
+        self.runs
+            .remove(&(who.to_owned(), track.to_owned()))
+            .is_some_and(|n| n >= self.limit)
     }
 
+    /// The senders with a track that is not verified.
     pub fn bad(&self) -> Vec<String> {
         let mut v: Vec<String> = self
             .runs
             .iter()
             .filter(|(_, n)| **n >= self.limit)
-            .map(|(k, _)| k.clone())
+            .map(|((who, _), _)| who.clone())
             .collect();
         v.sort();
+        v.dedup();
         v
     }
 }
@@ -1150,13 +1155,26 @@ mod tests {
     #[test]
     fn mismatch_counter_marks_after_repeats_and_clears_on_a_good_frame() {
         let mut c = MismatchCounter::new(3);
-        assert!(!c.mismatch("c2"));
-        assert!(!c.mismatch("c2"));
-        assert!(c.mismatch("c2"));
+        assert!(!c.mismatch("c2", "camera"));
+        assert!(!c.mismatch("c2", "camera"));
+        assert!(c.mismatch("c2", "camera"));
         assert_eq!(c.bad(), ["c2"]);
-        assert!(c.ok("c2"));
+        assert!(c.ok("c2", "camera"));
         assert!(c.bad().is_empty());
-        assert!(!c.ok("c2"));
+        assert!(!c.ok("c2", "camera"));
+    }
+
+    #[test]
+    fn good_audio_does_not_clear_a_run_of_bad_video() {
+        let mut c = MismatchCounter::new(3);
+        for _ in 0..3 {
+            c.mismatch("c2", "camera");
+            // The sender's own audio arrives between the swapped video frames.
+            assert!(!c.ok("c2", "audio"));
+        }
+        assert_eq!(c.bad(), ["c2"]);
+        assert!(c.ok("c2", "camera"));
+        assert!(c.bad().is_empty());
     }
 
     #[test]
