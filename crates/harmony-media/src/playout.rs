@@ -243,6 +243,7 @@ mod tests {
     }
 
     /// Pushes 20 ms frames of one sender, frame `k` arriving `20 k + late(k)` ms after `t0`.
+    #[allow(clippy::cast_precision_loss)]
     fn feed(p: &Playout, t0: Instant, from: u64, to: u64, late: impl Fn(u64) -> u64) {
         for k in from..to {
             p.push_at(
@@ -302,7 +303,13 @@ mod tests {
         let p = Playout::default();
         let t0 = Instant::now();
         p.push_at("gone", "audio", &frame20(), t0, None);
-        p.push_at("here", "audio", &frame20(), t0 + Duration::from_secs(50), None);
+        p.push_at(
+            "here",
+            "audio",
+            &frame20(),
+            t0 + Duration::from_secs(50),
+            None,
+        );
         p.drop_idle(t0 + Duration::from_secs(70));
         assert_eq!(p.target_ms("gone", "audio"), 0);
         assert_eq!(p.target_ms("here", "audio"), 40);

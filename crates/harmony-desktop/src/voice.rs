@@ -371,7 +371,10 @@ impl MismatchCounter {
 
     /// One failed frame of `who`'s `track`; true once that track is not verified.
     pub fn mismatch(&mut self, who: &str, track: &str) -> bool {
-        let n = self.runs.entry((who.to_owned(), track.to_owned())).or_default();
+        let n = self
+            .runs
+            .entry((who.to_owned(), track.to_owned()))
+            .or_default();
         *n += 1;
         *n >= self.limit
     }

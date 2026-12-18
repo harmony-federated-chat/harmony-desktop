@@ -777,9 +777,12 @@ impl MediaEngine {
             None
         };
         let pipe = self
-            .start_video_pipe("screen", fps, options.max_height.min(SCREEN_MAX.1), move |sink| {
-                screen.open(options, sink)
-            })
+            .start_video_pipe(
+                "screen",
+                fps,
+                options.max_height.min(SCREEN_MAX.1),
+                move |sink| screen.open(options, sink),
+            )
             .await
             .inspect_err(|_| {
                 // A share that is still running keeps the echo cancellation it has.
@@ -1905,10 +1908,11 @@ impl PeerMedia for MediaEngine {
             let answer = rtc.sdp_api().accept_offer(offer).map_err(protocol)?;
             sig.tracks.retain(|t| rtc.media(t.mid).is_some());
             // Receive mids the host stopped: free their decoders and buffers.
-            inner.receiving.lock().unwrap().prune(|mid| {
-                rtc.media(mid)
-                    .is_some_and(|m| m.direction().is_receiving())
-            });
+            inner
+                .receiving
+                .lock()
+                .unwrap()
+                .prune(|mid| rtc.media(mid).is_some_and(|m| m.direction().is_receiving()));
             inner.playout.drop_idle(Instant::now());
             inner.negotiated.store(true, Ordering::SeqCst);
             Ok(answer.to_sdp_string())
@@ -2078,7 +2082,12 @@ mod tests {
     fn a_wide_screen_is_fitted_into_1920_by_1080() {
         let wide = VideoFrame::filled(3440, 1440, 100);
         let f = fit(&wide, SCREEN_MAX.0, SCREEN_MAX.1);
-        assert!(f.width <= 1920 && f.height <= 1080, "{}x{}", f.width, f.height);
+        assert!(
+            f.width <= 1920 && f.height <= 1080,
+            "{}x{}",
+            f.width,
+            f.height
+        );
         assert_eq!((f.width, f.height), (1920, 802));
         let small = VideoFrame::filled(1280, 720, 100);
         assert_eq!(fit(&small, 1920, 1080).width, 1280);
@@ -2093,8 +2102,15 @@ mod tests {
         r.audio_seq.insert(keep, 5);
         r.audio_seq.insert(gone, 7);
         let (tx, _rx) = std_mpsc::sync_channel(1);
-        r.video
-            .insert(gone, (tx, None, Arc::new(AtomicBool::new(false)), "c/camera".into()));
+        r.video.insert(
+            gone,
+            (
+                tx,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                "c/camera".into(),
+            ),
+        );
         r.prune(|m| m == keep);
         assert_eq!(r.audio_seq.keys().copied().collect::<Vec<_>>(), [keep]);
         assert!(r.video.is_empty());

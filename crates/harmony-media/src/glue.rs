@@ -103,7 +103,10 @@ mod tests {
         let first = g.next();
         assert!(g.is_current(first));
         let second = g.next();
-        assert!(!g.is_current(first), "the replaced engine's events are dropped");
+        assert!(
+            !g.is_current(first),
+            "the replaced engine's events are dropped"
+        );
         assert!(g.is_current(second));
     }
 }

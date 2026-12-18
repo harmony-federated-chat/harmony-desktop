@@ -772,7 +772,11 @@ async fn a_camera_stopped_and_started_before_the_answer_is_turned_back_on() {
     // Stop: the next offer turns the camera inactive; it starts again before that is answered.
     a.engine.stop_camera();
     let off = a.engine.create_offer(false).await.unwrap();
-    assert!(video_section(&off.sdp).contains("a=inactive"), "{}", off.sdp);
+    assert!(
+        video_section(&off.sdp).contains("a=inactive"),
+        "{}",
+        off.sdp
+    );
     a.engine.start_camera(None).await.unwrap();
     let answer = b.engine.accept_offer(off.sdp).await.unwrap();
     a.engine.accept_answer(answer).await.unwrap();
@@ -808,7 +812,11 @@ async fn switching_the_camera_needs_no_new_offer() {
     a.engine.stop_camera();
     assert_eq!(wanted(&mut a), 1);
     a.engine.stop_camera();
-    assert_eq!(wanted(&mut a), 0, "stopping what is not running changes nothing");
+    assert_eq!(
+        wanted(&mut a),
+        0,
+        "stopping what is not running changes nothing"
+    );
     a.engine.close();
 }
 

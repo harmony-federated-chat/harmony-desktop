@@ -686,7 +686,12 @@ struct TileFeed {
 }
 
 impl TileFeed {
-    fn offer(&mut self, tile: TileRef, frame: Arc<harmony_media::VideoFrame>, now: Instant) -> Offer {
+    fn offer(
+        &mut self,
+        tile: TileRef,
+        frame: Arc<harmony_media::VideoFrame>,
+        now: Instant,
+    ) -> Offer {
         let id = tile.id.clone();
         self.pending.insert(id.clone(), (tile, frame));
         let wait = self.drawn.get(&id).map_or(Duration::ZERO, |t| {
@@ -702,7 +707,11 @@ impl TileFeed {
     }
 
     /// The newest frame of tile `id`, to convert now.
-    fn take(&mut self, id: &str, now: Instant) -> Option<(TileRef, Arc<harmony_media::VideoFrame>)> {
+    fn take(
+        &mut self,
+        id: &str,
+        now: Instant,
+    ) -> Option<(TileRef, Arc<harmony_media::VideoFrame>)> {
         self.armed.remove(id);
         let f = self.pending.remove(id)?;
         self.drawn.insert(id.to_owned(), now);
@@ -732,7 +741,13 @@ fn deliver(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: &str) {
     let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
     let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
     // A preview queued before the stop is dropped.
-    if tile.local && !v.sending.accepts(if tile.kind == TileKind::Screen { "screen" } else { "camera" }) {
+    if tile.local
+        && !v.sending.accepts(if tile.kind == TileKind::Screen {
+            "screen"
+        } else {
+            "camera"
+        })
+    {
         return;
     }
     v.pics.insert(tile.id.clone(), (tile, pic));
@@ -741,13 +756,16 @@ fn deliver(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: &str) {
 }
 
 /// Schedules the conversion `offer` asks for.
-fn schedule(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: String, offer: Offer) {
+fn schedule(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: String, offer: &Offer) {
     let (s, live) = (s.clone(), live.clone());
     match offer {
         Offer::Now => off_thread(move || deliver(&s, &live, &id)),
-        Offer::Later(wait) => off_thread(move || {
-            std::thread::sleep(wait);
-            deliver(&s, &live, &id);
+        Offer::Later(wait) => off_thread({
+            let wait = *wait;
+            move || {
+                std::thread::sleep(wait);
+                deliver(&s, &live, &id);
+            }
         }),
         Offer::Held => {}
     }
@@ -791,7 +809,7 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             };
             let offer = v.feed.offer(tile, frame, Instant::now());
             drop(v);
-            schedule(s, live, id, offer);
+            schedule(s, live, id, &offer);
             return;
         }
         EngineEvent::Preview { track, frame } => {
@@ -816,7 +834,7 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
             };
             let offer = v.feed.offer(tile, frame, Instant::now());
             drop(v);
-            schedule(s, live, id, offer);
+            schedule(s, live, id, &offer);
             return;
         }
         EngineEvent::Level {
@@ -832,8 +850,12 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
         EngineEvent::NoAudioDevice { mic, speakers } => {
             v.note = Some(
                 match (mic, speakers) {
-                    (true, true) => "No microphone or speakers found: you are in the call without sound.",
-                    (true, false) => "No microphone found: you are in the call muted and can only listen.",
+                    (true, true) => {
+                        "No microphone or speakers found: you are in the call without sound."
+                    }
+                    (true, false) => {
+                        "No microphone found: you are in the call muted and can only listen."
+                    }
                     _ => "No speakers found: you are in the call but cannot hear anyone.",
                 }
                 .to_owned(),
@@ -966,7 +988,10 @@ mod tests {
             note_verification(&mut c, "c2", "camera", false),
             "flips at the third"
         );
-        assert!(!note_verification(&mut c, "c2", "camera", false), "no flip after");
+        assert!(
+            !note_verification(&mut c, "c2", "camera", false),
+            "no flip after"
+        );
         assert_eq!(c.bad(), ["c2"]);
         assert!(
             !note_verification(&mut c, "c2", "audio", true),
