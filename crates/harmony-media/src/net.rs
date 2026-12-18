@@ -1007,17 +1007,16 @@ mod tests {
                     addr: None,
                     role: Role::Turn(Box::new(TurnClient::allocated(relay, now))),
                     writer: None,
-                    candidate: Candidate::relayed(relay, "10.0.0.1:0".parse().unwrap(), "udp")
-                        .ok(),
+                    candidate: Candidate::relayed(relay, "10.0.0.1:0".parse().unwrap(), "udp").ok(),
                 },
             );
         }
-        assert!(n.take_invalidated().is_empty());
+        assert_eq!(n.take_invalidated().len(), 0);
         n.server_failed(0, now);
         let gone = n.take_invalidated();
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].addr(), old);
-        assert!(n.take_invalidated().is_empty());
+        assert_eq!(n.take_invalidated().len(), 0);
         let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
         n.route(Protocol::Udp, old, peer, b"media", now);
         assert_eq!((n.stats.sent_relayed, n.stats.sent_udp), (0, 0));

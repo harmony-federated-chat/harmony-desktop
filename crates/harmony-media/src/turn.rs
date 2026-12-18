@@ -213,8 +213,8 @@ impl TurnClient {
         if self.done || self.relay.is_none() {
             return;
         }
-        if !self.permissions.contains_key(&peer) {
-            self.permissions.insert(peer, now + PERMISSION_RENEW);
+        if let std::collections::hash_map::Entry::Vacant(v) = self.permissions.entry(peer) {
+            v.insert(now + PERMISSION_RENEW);
             self.request(Req::Permission(peer), now);
         }
         if !self.channels.contains_key(&peer) {
@@ -616,8 +616,8 @@ mod tests {
         let again = Message::parse(&again_raw).unwrap();
         assert_eq!(again.method, stun::CREATE_PERMISSION);
         // Success: renewed with the permission lifetime, no storm in between.
-        let ok = Builder::new(stun::CREATE_PERMISSION, Class::Success, again.tid)
-            .finish(Some(&key));
+        let ok =
+            Builder::new(stun::CREATE_PERMISSION, Class::Success, again.tid).finish(Some(&key));
         c.handle(&ok, now + Duration::from_secs(3));
         c.timeout(now + Duration::from_secs(60));
         assert!(c.poll().is_none());
