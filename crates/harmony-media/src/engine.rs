@@ -451,16 +451,36 @@ struct Receiving {
     /// frame was lost before reaching it (it then skips to the next keyframe).
     video: HashMap<Mid, VideoRx>,
     levels: HashMap<String, (Vec<i16>, u32)>,
+    /// Mids pruned as no longer receiving: a frame of one still in flight must not make a
+    /// decoder for it again.
+    stopped: HashSet<Mid>,
 }
 
 impl Receiving {
     /// Forgets the mids `alive` rejects: their decoders go and the decode threads end with their
     /// queues (the host never reuses a mid, so each stopped camera would leave one behind).
-    fn prune(&mut self, alive: impl Fn(Mid) -> bool) {
+    /// `live_sources` are the senders that still have a receive mid: the others' level meters go.
+    fn prune(&mut self, alive: impl Fn(Mid) -> bool, live_sources: &HashSet<String>) {
+        let seen: HashSet<Mid> = self
+            .audio
+            .keys()
+            .chain(self.audio_seq.keys())
+            .chain(self.video.keys())
+            .chain(self.known.keys())
+            .copied()
+            .collect();
+        self.stopped.extend(seen.into_iter().filter(|m| !alive(*m)));
+        self.stopped.retain(|m| !alive(*m));
         self.audio.retain(|m, _| alive(*m));
         self.audio_seq.retain(|m, _| alive(*m));
         self.video.retain(|m, _| alive(*m));
+        self.levels.retain(|s, _| live_sources.contains(s));
     }
+}
+
+/// Whether the connection still receives on `mid` (the host has not stopped it).
+fn receives(rtc: &Rtc, mid: Mid) -> bool {
+    rtc.media(mid).is_some_and(|m| m.direction().is_receiving())
 }
 
 struct Inner {
@@ -652,6 +672,12 @@ impl MediaEngine {
         *inner.mic.lock().unwrap() = mic;
         tokio::spawn(drive(Arc::downgrade(&inner), net_rx));
         Ok((Self { inner }, rx))
+    }
+
+    /// Whether the microphone is muted.
+    #[must_use]
+    pub fn is_muted(&self) -> bool {
+        self.inner.muted.load(Ordering::SeqCst)
     }
 
     /// Mutes the microphone (nothing is sent; the stream stays open).
@@ -1243,6 +1269,18 @@ impl Inner {
         };
         let now = now_ms();
         let mut rx = self.receiver.lock().unwrap();
+        {
+            // Keys arrived (and released held frames) while this frame waited for the lock:
+            // the older held frames go first, this one after them.
+            let mut queue = self.replay.lock().unwrap();
+            if !queue.is_empty() {
+                queue.push(data);
+                drop(queue);
+                drop(rx);
+                self.replay_held();
+                return;
+            }
+        }
         let clear = match rx.0.decrypt_frame(codec, &data.data, &source, now) {
             Ok(c) => c,
             Err(sframe::Error::FutureEpoch) => {
@@ -1308,6 +1346,9 @@ impl Inner {
 
     fn receive_audio(&self, data: &MediaData, track: &TrackInfo, packet: &[u8]) {
         let mut r = self.receiving.lock().unwrap();
+        if r.stopped.contains(&data.mid) {
+            return;
+        }
         if let Entry::Vacant(v) = r.audio.entry(data.mid) {
             let Ok(dec) = self.config.codecs.opus_decoder() else {
                 return;
@@ -1353,6 +1394,9 @@ impl Inner {
 
     fn receive_video(self: &Arc<Self>, data: &MediaData, track: &TrackInfo, frame: Vec<u8>) {
         let mut r = self.receiving.lock().unwrap();
+        if r.stopped.contains(&data.mid) {
+            return;
+        }
         // A mid that now belongs to another sender or track gets a decoder of its own: frames
         // are attributed to whoever the host names, never to the first owner.
         let owner = format!("{}/{}", track.source, track.track);
@@ -1907,12 +1951,23 @@ impl PeerMedia for MediaEngine {
             let mut rtc = inner.rtc.lock().unwrap();
             let answer = rtc.sdp_api().accept_offer(offer).map_err(protocol)?;
             sig.tracks.retain(|t| rtc.media(t.mid).is_some());
-            // Receive mids the host stopped: free their decoders and buffers.
+            // Receive mids the host stopped: free their decoders and buffers; senders that left
+            // lose their level meter and "not verified" mark.
+            let live: HashSet<String> = (inner.tracks)()
+                .into_iter()
+                .filter(|t| receives(&rtc, Mid::from(t.mid.as_str())))
+                .map(|t| t.source)
+                .collect();
             inner
                 .receiving
                 .lock()
                 .unwrap()
-                .prune(|mid| rtc.media(mid).is_some_and(|m| m.direction().is_receiving()));
+                .prune(|mid| receives(&rtc, mid), &live);
+            inner
+                .mismatching
+                .lock()
+                .unwrap()
+                .retain(|(source, _)| live.contains(source));
             inner.playout.drop_idle(Instant::now());
             inner.negotiated.store(true, Ordering::SeqCst);
             Ok(answer.to_sdp_string())
@@ -1998,11 +2053,20 @@ impl PeerMedia for MediaEngine {
         let inner = &self.inner;
         let now = now_ms();
         inner.sender.lock().unwrap().set_keys(&keys);
-        let (held, expired) = {
+        let expired = {
             let mut rx = inner.receiver.lock().unwrap();
             rx.0.set_keys(&keys, now);
             let held = rx.1.take(now);
-            (held, take_expired(&mut rx.3, now))
+            // Queued while the receiver is still locked: a newer live frame cannot be decrypted
+            // (the driver needs this lock) before the older held ones are in the queue.
+            if !held.is_empty() {
+                inner
+                    .replay
+                    .lock()
+                    .unwrap()
+                    .extend(held.into_iter().map(|h| h.data));
+            }
+            take_expired(&mut rx.3, now)
         };
         // Video frames that waited too long for these keys are gone: the video of their mids
         // skips to the next keyframe.
@@ -2011,14 +2075,7 @@ impl PeerMedia for MediaEngine {
         }
         // The driver decrypts these before anything newer, in order (not on this thread, which
         // would race the driver's live frames of the same mids).
-        if !held.is_empty() {
-            inner
-                .replay
-                .lock()
-                .unwrap()
-                .extend(held.into_iter().map(|h| h.data));
-            inner.wake.notify_one();
-        }
+        inner.wake.notify_one();
         if !inner.keys_ready.swap(true, Ordering::SeqCst) {
             inner.emit(EngineEvent::KeysReady);
         }
@@ -2111,9 +2168,63 @@ mod tests {
                 "c/camera".into(),
             ),
         );
-        r.prune(|m| m == keep);
+        r.prune(|m| m == keep, &HashSet::new());
         assert_eq!(r.audio_seq.keys().copied().collect::<Vec<_>>(), [keep]);
         assert!(r.video.is_empty());
+    }
+
+    fn rtc() -> Rtc {
+        Rtc::builder()
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .build(Instant::now())
+    }
+
+    #[test]
+    fn prune_follows_the_connections_own_receiving_state_and_stays_pruned() {
+        let (mut host, mut me) = (rtc(), rtc());
+        let mut api = host.sdp_api();
+        let mid = api.add_media(
+            MediaKind::Audio,
+            Direction::SendOnly,
+            Some("c2".into()),
+            Some("audio".into()),
+            None,
+        );
+        let (offer, pending) = api.apply().unwrap();
+        let answer = me.sdp_api().accept_offer(offer).unwrap();
+        host.sdp_api().accept_answer(pending, answer).unwrap();
+        assert!(receives(&me, mid), "a sending host is received");
+
+        let mut r = Receiving::default();
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        r.video.insert(
+            mid,
+            (
+                tx,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                "c2/camera".into(),
+            ),
+        );
+        r.levels.insert("c2".into(), (vec![1], 1));
+        r.levels.insert("c3".into(), (vec![1], 1));
+        let live: HashSet<String> = ["c2".to_owned()].into();
+        r.prune(|m| receives(&me, m), &live);
+        assert!(r.video.contains_key(&mid) && r.stopped.is_empty());
+        assert_eq!(r.levels.keys().collect::<Vec<_>>(), ["c2"], "c3 left");
+
+        // The host stops the mid: it goes, and stays gone for frames still in flight.
+        let mut api = host.sdp_api();
+        api.set_direction(mid, Direction::Inactive);
+        let (offer, pending) = api.apply().unwrap();
+        let answer = me.sdp_api().accept_offer(offer).unwrap();
+        host.sdp_api().accept_answer(pending, answer).unwrap();
+        assert!(!receives(&me, mid));
+        r.prune(|m| receives(&me, m), &HashSet::new());
+        assert!(r.video.is_empty() && r.levels.is_empty());
+        assert!(r.stopped.contains(&mid), "later frames must not rebuild it");
     }
 
     #[test]

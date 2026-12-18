@@ -63,6 +63,24 @@ impl Queue {
         (steps * FRAME_SAMPLES).max(START)
     }
 
+    /// Starts the timing over (after a pause or a jump of the sender's clock).
+    fn restart(&mut self) {
+        self.first = None;
+        self.first_rtp = None;
+        self.counted_ms = 0.0;
+        self.peak_ms = 0.0;
+    }
+
+    /// Arrival minus media time of a packet since this run began (ms).
+    fn transit(&mut self, now: Instant, rtp_ms: Option<f64>) -> f64 {
+        let first = *self.first.get_or_insert(now);
+        let media_ms = match rtp_ms {
+            Some(t) => t - *self.first_rtp.get_or_insert(t),
+            None => self.counted_ms,
+        };
+        now.saturating_duration_since(first).as_secs_f64() * 1000.0 - media_ms
+    }
+
     /// Notes the arrival of `n` samples at `now`; `rtp_ms` is the packet's RTP time (ms), or
     /// `None` to count the samples received.
     fn arrived(&mut self, now: Instant, n: usize, rtp_ms: Option<f64>) {
@@ -70,19 +88,17 @@ impl Queue {
             .last
             .is_some_and(|l| now.saturating_duration_since(l) >= PAUSE)
         {
-            self.first = None;
-            self.first_rtp = None;
-            self.counted_ms = 0.0;
-            self.peak_ms = 0.0;
+            self.restart();
         }
         self.last = Some(now);
-        let fresh = self.first.is_none();
-        let first = *self.first.get_or_insert(now);
-        let media_ms = match rtp_ms {
-            Some(t) => t - *self.first_rtp.get_or_insert(t),
-            None => self.counted_ms,
-        };
-        let transit = now.saturating_duration_since(first).as_secs_f64() * 1000.0 - media_ms;
+        let mut fresh = self.first.is_none();
+        let mut transit = self.transit(now, rtp_ms);
+        // The sender's RTP clock jumped (a restart): that is no lateness, time starts again.
+        if !fresh && (transit - self.base_ms).abs() >= PAUSE.as_secs_f64() * 1000.0 {
+            self.restart();
+            fresh = true;
+            transit = self.transit(now, rtp_ms);
+        }
         if fresh {
             self.base_ms = transit;
         }
@@ -284,6 +300,37 @@ mod tests {
         // Muted for 10 s: nothing arrives, then the voice goes on.
         feed(&p, t0, 550, 700, |_| 0);
         assert_eq!(p.target_ms("c", "audio"), 40);
+    }
+
+    #[test]
+    fn a_sender_pause_under_a_second_is_not_lateness_on_the_rtp_clock() {
+        let p = Playout::default();
+        let t0 = Instant::now();
+        feed(&p, t0, 0, 50, |_| 0);
+        // 500 ms of silence (less than the restart pause): the RTP clock moved with the wall
+        // clock, so the first packet after it is on time.
+        feed(&p, t0, 75, 200, |_| 0);
+        assert_eq!(p.target_ms("c", "audio"), 40);
+    }
+
+    #[test]
+    fn a_jump_of_the_senders_rtp_clock_is_not_lateness() {
+        for jump in [5_000.0, -5_000.0] {
+            let p = Playout::default();
+            let t0 = Instant::now();
+            #[allow(clippy::cast_precision_loss)]
+            for k in 0..150_u64 {
+                let rtp = 20.0 * k as f64 + if k >= 50 { jump } else { 0.0 } + 10_000.0;
+                p.push_at(
+                    "c",
+                    "audio",
+                    &frame20(),
+                    t0 + Duration::from_millis(20 * k),
+                    Some(rtp),
+                );
+            }
+            assert_eq!(p.target_ms("c", "audio"), 40, "jump {jump}");
+        }
     }
 
     #[test]

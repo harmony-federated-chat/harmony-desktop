@@ -6,6 +6,7 @@
 //! engine reported (connection, decoded pictures, the own microphone level).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -124,6 +125,54 @@ struct Vs {
     mismatch: MismatchCounter,
 }
 
+impl Vs {
+    fn new(chosen: ChosenDevices) -> Self {
+        Self {
+            engine: None,
+            channel: None,
+            status: MediaStatus::default(),
+            chosen,
+            self_mute: false,
+            self_deaf: false,
+            camera: false,
+            screen: false,
+            sending: Sending::default(),
+            note: None,
+            pics: HashMap::new(),
+            gone_since: HashMap::new(),
+            meter: SpeakingMeter::new(0.02, 300),
+            own_speaking: false,
+            started: Instant::now(),
+            feed: TileFeed::default(),
+            volumes: HashMap::new(),
+            mismatch: MismatchCounter::new(3),
+        }
+    }
+
+    /// Makes the engine as muted and deafened as the UI shows (the one place that applies it).
+    fn sync_engine(&self) {
+        if let Some(e) = &self.engine {
+            e.set_muted(self.self_mute || self.self_deaf);
+            e.set_deafened(self.self_deaf);
+        }
+    }
+
+    /// There is no microphone: the member is muted. True if the room must be told.
+    fn mute_for_no_mic(&mut self) -> bool {
+        let tell = !self.self_mute;
+        self.self_mute = true;
+        self.sync_engine();
+        tell
+    }
+
+    /// After core's automatic rejoin the host knows the join's original mute state: what to
+    /// announce again (mute, deaf) so the room shows what the UI shows.
+    fn rejoin_announcement(&self, host_mute: bool, host_deaf: bool) -> Option<(bool, bool)> {
+        let want = (self.self_mute || self.self_deaf, self.self_deaf);
+        (want != (host_mute, host_deaf)).then_some(want)
+    }
+}
+
 /// Which of the own tracks are being sent; a `Preview` of one that is not is stale.
 #[derive(Default)]
 struct Sending {
@@ -162,26 +211,9 @@ impl Default for VoiceHost {
     fn default() -> Self {
         Self {
             ringer: crate::ringer::Ringer::new(Arc::new(harmony_media::cpal_audio::CpalAudio)),
-            s: Arc::new(Mutex::new(Vs {
-                engine: None,
-                channel: None,
-                status: MediaStatus::default(),
-                chosen: super::super::prefs::load_voice_devices(),
-                self_mute: false,
-                self_deaf: false,
-                camera: false,
-                screen: false,
-                sending: Sending::default(),
-                note: None,
-                pics: HashMap::new(),
-                gone_since: HashMap::new(),
-                meter: SpeakingMeter::new(0.02, 300),
-                own_speaking: false,
-                started: Instant::now(),
-                feed: TileFeed::default(),
-                volumes: HashMap::new(),
-                mismatch: MismatchCounter::new(3),
-            })),
+            s: Arc::new(Mutex::new(Vs::new(
+                super::super::prefs::load_voice_devices(),
+            ))),
             maker: Mutex::new(Arc::new(system_config)),
         }
     }
@@ -236,13 +268,12 @@ impl VoiceHost {
             .clone();
         let config = maker(&chosen).map_err(|e| media(&e))?;
         let (s_engine, s_event, l) = (self.s.clone(), self.s.clone(), live.clone());
+        let c_engine = client.clone();
         let factory = harmony_media::glue::factory(
             client.clone(),
             config,
-            Arc::new(move |_, e| {
+            Arc::new(move |j, e| {
                 let mut v = s_engine.lock().unwrap_or_else(PoisonError::into_inner);
-                e.set_muted(v.self_mute || v.self_deaf);
-                e.set_deafened(v.self_deaf);
                 v.status = MediaStatus::default();
                 v.pics.clear();
                 v.sending = Sending::default();
@@ -255,6 +286,18 @@ impl VoiceHost {
                     e.set_screen_volume(conn, if *muted { 0.0 } else { *volume });
                 }
                 v.engine = Some(e);
+                v.sync_engine();
+                // Core's rejoin (a move, a lost connection) joins with the original options:
+                // a member who muted since, or has no microphone, is announced again.
+                if let Some((m, d)) = v.rejoin_announcement(j.state.self_mute, j.state.self_deaf) {
+                    let (client, channel) = (c_engine.clone(), j.state.channel_id.clone());
+                    drop(v);
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        drop(rt.spawn(async move {
+                            let _ = client.voice_set_self(&channel, Some(m), Some(d)).await;
+                        }));
+                    }
+                }
             }),
             Arc::new(move |ev| on_event(&s_event, &l, ev)),
         );
@@ -325,15 +368,11 @@ impl VoiceHost {
     }
 
     pub async fn set_self(&self, live: &Arc<Live>, mute: bool, deaf: bool) -> Result<()> {
-        let engine = {
+        {
             let mut v = self.lock();
             v.self_mute = mute;
             v.self_deaf = deaf;
-            v.engine.clone()
-        };
-        if let Some(e) = engine {
-            e.set_muted(mute || deaf);
-            e.set_deafened(deaf);
+            v.sync_engine();
         }
         if let Some(own) = live.client.voice_own() {
             live.client
@@ -674,15 +713,23 @@ enum Offer {
     Held,
 }
 
+/// The sequence number of the next frame taken for conversion (across engines, so a conversion
+/// of a replaced engine never looks newer than one of the current engine).
+static FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// The newest decoded frame of each tile and when each tile was last drawn. Frames arrive at the
-/// decoder's rate; a tile converts at most one per [`TILE_EVERY`], and only the newest, so
-/// the conversion work is bounded and no frame queue builds up.
+/// decoder's rate; a tile converts at most one per [`TILE_EVERY`], only the newest, and one
+/// conversion at a time, so the work is bounded and no frame queue builds up.
 #[derive(Default)]
 struct TileFeed {
     pending: HashMap<String, (TileRef, Arc<harmony_media::VideoFrame>)>,
     drawn: HashMap<String, Instant>,
-    /// Tiles with a conversion scheduled.
+    /// Tiles with a conversion scheduled (not yet started).
     armed: HashSet<String>,
+    /// Tiles with a conversion running: a frame arriving meanwhile waits for it.
+    busy: HashSet<String>,
+    /// The sequence number of the picture shown per tile.
+    shown: HashMap<String, u64>,
 }
 
 impl TileFeed {
@@ -694,28 +741,52 @@ impl TileFeed {
     ) -> Offer {
         let id = tile.id.clone();
         self.pending.insert(id.clone(), (tile, frame));
-        let wait = self.drawn.get(&id).map_or(Duration::ZERO, |t| {
+        self.due(&id, now)
+    }
+
+    /// What to do about the waiting frame of `id`.
+    fn due(&mut self, id: &str, now: Instant) -> Offer {
+        if self.busy.contains(id) || self.armed.contains(id) {
+            return Offer::Held;
+        }
+        let wait = self.drawn.get(id).map_or(Duration::ZERO, |t| {
             TILE_EVERY.saturating_sub(now.saturating_duration_since(*t))
         });
+        self.armed.insert(id.to_owned());
         if wait.is_zero() {
             Offer::Now
-        } else if self.armed.insert(id) {
-            Offer::Later(wait)
         } else {
-            Offer::Held
+            Offer::Later(wait)
         }
     }
 
-    /// The newest frame of tile `id`, to convert now.
+    /// The newest frame of tile `id`, to convert now (until [`finish`](Self::finish)).
     fn take(
         &mut self,
         id: &str,
         now: Instant,
-    ) -> Option<(TileRef, Arc<harmony_media::VideoFrame>)> {
+    ) -> Option<(TileRef, Arc<harmony_media::VideoFrame>, u64)> {
         self.armed.remove(id);
         let f = self.pending.remove(id)?;
+        self.busy.insert(id.to_owned());
         self.drawn.insert(id.to_owned(), now);
-        Some(f)
+        Some((f.0, f.1, FRAME_SEQ.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    /// The conversion of frame `seq` of `id` is over. Returns whether its picture may be shown
+    /// (none newer was) and what to do about a frame that arrived meanwhile.
+    fn finish(&mut self, id: &str, seq: u64, now: Instant) -> (bool, Offer) {
+        self.busy.remove(id);
+        let newest = self.shown.get(id).is_none_or(|s| *s < seq);
+        if newest {
+            self.shown.insert(id.to_owned(), seq);
+        }
+        let next = if self.pending.contains_key(id) {
+            self.due(id, now)
+        } else {
+            Offer::Held
+        };
+        (newest, next)
     }
 }
 
@@ -728,31 +799,36 @@ fn off_thread(f: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Converts the newest frame of tile `id` (outside the voice lock) and shows it.
+/// Converts the newest frame of tile `id` (outside the voice lock) and shows it; a frame that
+/// arrived meanwhile is converted next.
 fn deliver(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, id: &str) {
     let picked = s
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .feed
         .take(id, Instant::now());
-    let Some((tile, frame)) = picked else {
+    let Some((tile, frame, seq)) = picked else {
         return;
     };
     let pic = Picture::from_rgba(frame.width, frame.height, rgba(&frame));
     let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
+    let (newest, next) = v.feed.finish(id, seq, Instant::now());
     // A preview queued before the stop is dropped.
-    if tile.local
+    let stale = tile.local
         && !v.sending.accepts(if tile.kind == TileKind::Screen {
             "screen"
         } else {
             "camera"
-        })
-    {
-        return;
+        });
+    let shown = newest && !stale;
+    if shown {
+        v.pics.insert(tile.id.clone(), (tile, pic));
     }
-    v.pics.insert(tile.id.clone(), (tile, pic));
     drop(v);
-    live.notify_voice();
+    if shown {
+        live.notify_voice();
+    }
+    schedule(s, live, id.to_owned(), &next);
 }
 
 /// Schedules the conversion `offer` asks for.
@@ -860,10 +936,7 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
                 }
                 .to_owned(),
             );
-            let tell = mic && !v.self_mute;
-            if mic {
-                v.self_mute = true;
-            }
+            let tell = mic && v.mute_for_no_mic();
             let deaf = v.self_deaf;
             if let (true, Some(own)) = (tell, live.client.voice_own()) {
                 // The room shows the member as muted.
@@ -1022,6 +1095,7 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(feed.offer(tile("c2/camera"), frame(1), t0), Offer::Now);
         assert!(feed.take("c2/camera", t0).is_some());
+        feed.finish("c2/camera", 1, t0);
         let t1 = t0 + Duration::from_millis(10);
         assert_eq!(
             feed.offer(tile("c2/camera"), frame(2), t1),
@@ -1030,9 +1104,45 @@ mod tests {
         // Frames meanwhile only replace the stored one; no further conversion is asked for.
         let t2 = t0 + Duration::from_millis(20);
         assert_eq!(feed.offer(tile("c2/camera"), frame(3), t2), Offer::Held);
-        let (_, last) = feed.take("c2/camera", t0 + TILE_EVERY).unwrap();
+        let (_, last, _) = feed.take("c2/camera", t0 + TILE_EVERY).unwrap();
         assert_eq!(last.y[0], 3, "the newest frame, not the first held one");
         assert!(feed.take("c2/camera", t0 + TILE_EVERY).is_none());
+    }
+
+    #[test]
+    fn only_one_conversion_runs_per_tile_and_the_frame_that_came_meanwhile_follows() {
+        let mut feed = TileFeed::default();
+        let t0 = Instant::now();
+        assert_eq!(feed.offer(tile("c2/camera"), frame(1), t0), Offer::Now);
+        let (_, _, seq1) = feed.take("c2/camera", t0).unwrap();
+        // The conversion runs for a long time: later frames, even when due, wait for it.
+        let late = t0 + Duration::from_millis(500);
+        assert_eq!(feed.offer(tile("c2/camera"), frame(2), late), Offer::Held);
+        assert_eq!(feed.offer(tile("c2/camera"), frame(3), late), Offer::Held);
+        let (shown, next) = feed.finish("c2/camera", seq1, late);
+        assert!(shown);
+        assert_eq!(next, Offer::Now, "the newest frame is converted next");
+        let (_, f, _) = feed.take("c2/camera", late).unwrap();
+        assert_eq!(f.y[0], 3);
+    }
+
+    #[test]
+    fn an_older_conversion_never_overwrites_a_newer_picture() {
+        let mut feed = TileFeed::default();
+        let t0 = Instant::now();
+        feed.offer(tile("c2/camera"), frame(1), t0);
+        let (_, _, old) = feed.take("c2/camera", t0).unwrap();
+        // The tile was reset (a new engine) and a newer frame was converted first.
+        feed.busy.clear();
+        feed.armed.clear();
+        feed.offer(tile("c2/camera"), frame(2), t0);
+        let (_, _, new) = feed.take("c2/camera", t0).unwrap();
+        assert!(new > old);
+        assert!(feed.finish("c2/camera", new, t0).0);
+        assert!(
+            !feed.finish("c2/camera", old, t0).0,
+            "the older one is dropped"
+        );
     }
 
     #[test]
@@ -1041,11 +1151,62 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(feed.offer(tile("a/camera"), frame(1), t0), Offer::Now);
         feed.take("a/camera", t0);
+        feed.finish("a/camera", 1, t0);
         let t1 = t0 + Duration::from_millis(5);
         assert_eq!(feed.offer(tile("b/screen"), frame(1), t1), Offer::Now);
         assert!(matches!(
             feed.offer(tile("a/camera"), frame(2), t1),
             Offer::Later(_)
         ));
+    }
+
+    fn engine(audio: harmony_media::fake::FakeAudio) -> MediaEngine {
+        let video = Arc::new(harmony_media::fake::FakeVideo::new(640, 360, 30));
+        let mut config = harmony_media::EngineConfig::new(
+            Arc::new(audio),
+            video.clone(),
+            video,
+            harmony_media::codec::native().unwrap(),
+        );
+        config.bind = "127.0.0.1".parse().unwrap();
+        MediaEngine::start(config, "c1", Arc::new(Vec::new))
+            .unwrap()
+            .0
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_without_a_microphone_is_muted_in_the_engine_too() {
+        let mut v = Vs::new(ChosenDevices::default());
+        let e = engine(harmony_media::fake::FakeAudio::tone(0.0).without_input());
+        v.engine = Some(e.clone());
+        v.sync_engine();
+        assert!(!e.is_muted());
+        assert!(v.mute_for_no_mic(), "the room is told");
+        assert!(v.self_mute && e.is_muted(), "UI and engine agree");
+        assert!(!v.mute_for_no_mic(), "told once");
+        // Un-muting by hand, then deafening, keeps the engine in step.
+        v.self_mute = false;
+        v.sync_engine();
+        assert!(!e.is_muted());
+        v.self_deaf = true;
+        v.sync_engine();
+        assert!(e.is_muted());
+    }
+
+    #[test]
+    fn a_rejoin_announces_the_mute_the_host_does_not_know() {
+        let mut v = Vs::new(ChosenDevices::default());
+        assert_eq!(v.rejoin_announcement(false, false), None, "nothing to say");
+        v.self_mute = true;
+        assert_eq!(v.rejoin_announcement(false, false), Some((true, false)));
+        assert_eq!(v.rejoin_announcement(true, false), None, "host agrees");
+        v.self_deaf = true;
+        assert_eq!(v.rejoin_announcement(true, false), Some((true, true)));
+        v.self_mute = false;
+        assert_eq!(
+            v.rejoin_announcement(true, true),
+            None,
+            "deaf implies muted"
+        );
     }
 }

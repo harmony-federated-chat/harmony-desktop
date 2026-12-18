@@ -36,6 +36,33 @@ impl Generation {
     }
 }
 
+/// What the event task does with an engine event.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// The event is of a replaced engine: nothing.
+    Drop,
+    /// Core renegotiates.
+    Renegotiate,
+    /// Core catches up on keys.
+    CatchUp,
+    /// Core is told the state, then the application too.
+    State(harmony_client::chat::MediaState),
+    /// The application only.
+    App,
+}
+
+fn route(generation: &Generation, mine: u64, e: &EngineEvent) -> Route {
+    if !generation.is_current(mine) {
+        return Route::Drop;
+    }
+    match e {
+        EngineEvent::NegotiationNeeded => Route::Renegotiate,
+        EngineEvent::CatchUp => Route::CatchUp,
+        EngineEvent::State(s) => Route::State(*s),
+        _ => Route::App,
+    }
+}
+
 /// The media factory for `ChatClient::voice_join`: each join (and core's automatic rejoin after
 /// a move or a lost connection) starts a new engine with `config`, hands it to `on_engine`, and
 /// spawns the event task, which calls `on_event` with every event core does not consume
@@ -67,23 +94,20 @@ pub fn factory<S: ClientStorage>(
             on_engine(&join, engine.clone());
             tokio::spawn(async move {
                 while let Some(e) = events.recv().await {
-                    // A replaced engine's leftovers are dropped.
-                    if !generation.is_current(mine) {
-                        continue;
-                    }
-                    match &e {
-                        EngineEvent::NegotiationNeeded => {
+                    match route(&generation, mine, &e) {
+                        Route::Drop => continue,
+                        Route::Renegotiate => {
                             client.voice_negotiation_needed(&channel).await;
                             continue;
                         }
-                        EngineEvent::CatchUp => {
+                        Route::CatchUp => {
                             if let Err(err) = client.voice_media_catch_up(&channel).await {
                                 tracing::warn!("media key catch-up: {err}");
                             }
                             continue;
                         }
-                        EngineEvent::State(s) => client.voice_media_state(&channel, *s).await,
-                        _ => {}
+                        Route::State(s) => client.voice_media_state(&channel, s).await,
+                        Route::App => {}
                     }
                     on_event(e);
                 }
@@ -95,7 +119,9 @@ pub fn factory<S: ClientStorage>(
 
 #[cfg(test)]
 mod tests {
-    use super::Generation;
+    use super::{Generation, Route, route};
+    use crate::engine::EngineEvent;
+    use harmony_client::chat::MediaState;
 
     #[test]
     fn only_the_newest_engine_is_current() {
@@ -108,5 +134,30 @@ mod tests {
             "the replaced engine's events are dropped"
         );
         assert!(g.is_current(second));
+    }
+
+    #[test]
+    fn the_event_task_drops_every_event_of_a_replaced_engine() {
+        let g = Generation::default();
+        let old = g.next();
+        let events = || {
+            [
+                EngineEvent::NegotiationNeeded,
+                EngineEvent::CatchUp,
+                EngineEvent::State(MediaState::Closed),
+                EngineEvent::KeysReady,
+            ]
+        };
+        assert_eq!(route(&g, old, &events()[0]), Route::Renegotiate);
+        assert_eq!(
+            route(&g, old, &events()[2]),
+            Route::State(MediaState::Closed)
+        );
+        let new = g.next();
+        for e in events() {
+            assert_eq!(route(&g, old, &e), Route::Drop, "{e:?}");
+        }
+        assert_eq!(route(&g, new, &EngineEvent::KeysReady), Route::App);
+        assert_eq!(route(&g, new, &EngineEvent::CatchUp), Route::CatchUp);
     }
 }
