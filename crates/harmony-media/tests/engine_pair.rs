@@ -33,7 +33,16 @@ fn side(conn: &str, freq: f64) -> Side {
 }
 
 fn side_with(conn: &str, freq: f64, video: FakeVideo) -> Side {
-    let audio = Arc::new(FakeAudio::tone(freq));
+    side_full(conn, FakeAudio::tone(freq), video, |_| {})
+}
+
+fn side_full(
+    conn: &str,
+    audio: FakeAudio,
+    video: FakeVideo,
+    tweak: impl FnOnce(&mut EngineConfig),
+) -> Side {
+    let audio = Arc::new(audio);
     let video = Arc::new(video);
     let mut config = EngineConfig::new(
         audio.clone(),
@@ -43,6 +52,7 @@ fn side_with(conn: &str, freq: f64, video: FakeVideo) -> Side {
     );
     config.processing = AudioProcessing::off();
     config.bind = "127.0.0.1".parse().unwrap();
+    tweak(&mut config);
     let remote: Arc<Mutex<Vec<TrackInfo>>> = Arc::default();
     let r = remote.clone();
     let (engine, events) =
@@ -550,7 +560,8 @@ async fn a_sender_that_is_not_the_named_member_is_counted_and_reported_unverifie
     while let Ok(e) = b.events.try_recv() {
         unverified |= matches!(
             e,
-            EngineEvent::Verification { ref connection_id, verified: false } if connection_id == "ca"
+            EngineEvent::Verification { ref connection_id, ref track, verified: false }
+                if connection_id == "ca" && track == "audio"
         );
     }
     assert!(unverified, "a Verification event for the sender");
@@ -743,5 +754,102 @@ async fn the_own_camera_and_screen_are_previewed_even_before_anyone_listens() {
     // About 15 a second at most, not the camera's 30.
     let n = seen.len();
     assert!(n < 80, "{n} previews in the wait");
+    a.engine.close();
+}
+
+fn video_section(sdp: &str) -> &str {
+    let from = sdp.find("m=video").expect("a video section");
+    let rest = &sdp[from + 1..];
+    &sdp[from..from + 1 + rest.find("\nm=").unwrap_or(rest.len())]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_stopped_and_started_before_the_answer_is_turned_back_on() {
+    let a = side("ca", 0.0);
+    let b = side("cb", 0.0);
+    a.engine.start_camera(None).await.unwrap();
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    // Stop: the next offer turns the camera inactive; it starts again before that is answered.
+    a.engine.stop_camera();
+    let off = a.engine.create_offer(false).await.unwrap();
+    assert!(video_section(&off.sdp).contains("a=inactive"), "{}", off.sdp);
+    a.engine.start_camera(None).await.unwrap();
+    let answer = b.engine.accept_offer(off.sdp).await.unwrap();
+    a.engine.accept_answer(answer).await.unwrap();
+    // The camera is wanted but the negotiated direction is inactive: the next offer fixes it.
+    let again = a.engine.create_offer(false).await.unwrap();
+    assert!(
+        video_section(&again.sdp).contains("a=sendonly"),
+        "{}",
+        video_section(&again.sdp)
+    );
+    a.engine.close();
+    b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_the_camera_needs_no_new_offer() {
+    let mut a = side_with(
+        "ca",
+        0.0,
+        FakeVideo::new(640, 360, 30).with_cameras(&[("c1", "One"), ("c2", "Two")]),
+    );
+    let wanted = |a: &mut Side| {
+        let mut n = 0;
+        while let Ok(e) = a.events.try_recv() {
+            n += usize::from(matches!(e, EngineEvent::NegotiationNeeded));
+        }
+        n
+    };
+    a.engine.start_camera(Some("c1".into())).await.unwrap();
+    assert_eq!(wanted(&mut a), 1, "the first start adds a track");
+    a.engine.switch_camera(Some("c2".into())).await.unwrap();
+    assert_eq!(wanted(&mut a), 0, "a switch changes no track");
+    a.engine.stop_camera();
+    assert_eq!(wanted(&mut a), 1);
+    a.engine.stop_camera();
+    assert_eq!(wanted(&mut a), 0, "stopping what is not running changes nothing");
+    a.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_can_be_joined_without_a_microphone_or_speakers() {
+    let mut a = side_full(
+        "ca",
+        FakeAudio::tone(0.0).without_input().without_output(),
+        FakeVideo::new(640, 360, 30),
+        |_| {},
+    );
+    let mut told = None;
+    while let Ok(e) = a.events.try_recv() {
+        if let EngineEvent::NoAudioDevice { mic, speakers } = e {
+            told = Some((mic, speakers));
+        }
+    }
+    assert_eq!(told, Some((true, true)));
+    // It still negotiates and can listen (nothing to play on, nothing to send).
+    let b = side("cb", 440.0);
+    negotiate(&b, &a, "b@example.org", "sb").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    a.engine.close();
+    b.engine.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_device_that_is_gone_falls_back_to_the_default_one() {
+    let mut a = side_full(
+        "ca",
+        FakeAudio::tone(440.0),
+        FakeVideo::new(640, 360, 30),
+        |c| {
+            c.input_device = Some("unplugged".into());
+            c.output_device = Some("unplugged".into());
+        },
+    );
+    assert_eq!(a.audio.opened_input(), None, "the default microphone");
+    assert_eq!(a.audio.opened_output(), None, "the default speakers");
+    while let Ok(e) = a.events.try_recv() {
+        assert!(!matches!(e, EngineEvent::NoAudioDevice { .. }), "{e:?}");
+    }
     a.engine.close();
 }

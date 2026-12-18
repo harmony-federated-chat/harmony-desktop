@@ -93,7 +93,7 @@ impl EngineConfig {
             input_device: None,
             output_device: None,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            audio_bitrate: 32_000,
+            audio_bitrate: 64_000,
             ice: IceOptions::default(),
         }
     }
@@ -147,8 +147,19 @@ pub enum EngineEvent {
     Verification {
         /// The sender's connection.
         connection_id: String,
+        /// The track the frame was on (`audio`, `camera`, ...): good audio does not vouch for
+        /// the same sender's video.
+        track: String,
         /// False: a frame of this sender did not match the member named for it.
         verified: bool,
+    },
+    /// No usable microphone and/or speakers (none, no permission): the engine runs without
+    /// them, a call without a microphone is listen-only.
+    NoAudioDevice {
+        /// The microphone could not be opened (the default one neither).
+        mic: bool,
+        /// The speakers could not be opened (the default ones neither).
+        speakers: bool,
     },
     /// A picture of the own camera or screen share as it is being sent (at most about 15 a
     /// second, at most 360 high), for the preview tile.
@@ -233,6 +244,17 @@ pub struct EngineStats {
 /// Simulcast layers of the camera: rid and downscale factor, bit rate (harmony-voice §4.5).
 const CAMERA_LAYERS: [(&str, u32, u32); 3] =
     [("q", 4, 150_000), ("h", 2, 500_000), ("f", 1, 1_200_000)];
+/// How much simulcast layer `i` of the camera (q, h, f) is scaled down for a `width` x `height`
+/// picture, `None`: not sent. A camera of at most 640x360 sends `q` and `h` only (spec 4.5):
+/// `h` is the picture itself, `q` half of it.
+fn camera_factor(i: usize, width: u32, height: u32) -> Option<u32> {
+    if width <= 640 && height <= 360 {
+        [Some(2), Some(1), None][i]
+    } else {
+        Some(CAMERA_LAYERS[i].1)
+    }
+}
+
 /// The screen share's bit rate at `fps`.
 fn screen_rate(fps: u32) -> u32 {
     if fps > 30 { 4_000_000 } else { 2_500_000 }
@@ -342,6 +364,8 @@ impl Rates {
 
 /// The camera's largest layer.
 const CAMERA_MAX: (u32, u32) = (1280, 720);
+/// The screen share's largest layer (spec 4.3).
+const SCREEN_MAX: (u32, u32) = (1920, 1080);
 /// How long frames of a future epoch wait for their keys (§6.4).
 const FUTURE_HOLD_MS: u64 = 500;
 
@@ -369,6 +393,9 @@ struct Signalling {
     pending: Option<SdpPendingOffer>,
     /// Send tracks the pending offer adds or turns back on.
     pending_tracks: Vec<SendTrack>,
+    /// Send tracks the pending offer turns inactive: the answer moves exactly these (the wanted
+    /// set may have changed since the offer was made).
+    pending_stopped: Vec<SendTrack>,
     /// Negotiated send tracks.
     tracks: Vec<SendTrack>,
     /// Negotiated transceivers turned inactive (a stopped camera), reused when it restarts.
@@ -404,8 +431,14 @@ struct Held {
 /// since when video frames of each mid are held.
 type ReceiverState = (sframe::Receiver, FutureBuffer<Held>, u64, HashMap<Mid, u64>);
 
-/// A received video mid's decoder queue, the layer taken, and its lost-frame flag.
-type VideoRx = (std_mpsc::SyncSender<Vec<u8>>, Option<Rid>, Arc<AtomicBool>);
+/// A received video mid's decoder queue, the layer taken, its lost-frame flag, and the sender's
+/// `source/track` it was made for.
+type VideoRx = (
+    std_mpsc::SyncSender<Vec<u8>>,
+    Option<Rid>,
+    Arc<AtomicBool>,
+    String,
+);
 
 /// Receive-side state, touched by the driver only.
 #[derive(Default)]
@@ -418,6 +451,16 @@ struct Receiving {
     /// frame was lost before reaching it (it then skips to the next keyframe).
     video: HashMap<Mid, VideoRx>,
     levels: HashMap<String, (Vec<i16>, u32)>,
+}
+
+impl Receiving {
+    /// Forgets the mids `alive` rejects: their decoders go and the decode threads end with their
+    /// queues (the host never reuses a mid, so each stopped camera would leave one behind).
+    fn prune(&mut self, alive: impl Fn(Mid) -> bool) {
+        self.audio.retain(|m, _| alive(*m));
+        self.audio_seq.retain(|m, _| alive(*m));
+        self.video.retain(|m, _| alive(*m));
+    }
 }
 
 struct Inner {
@@ -451,8 +494,15 @@ struct Inner {
     devices: Mutex<(Option<String>, Option<String>)>,
     /// The RTP clock of the voice (samples sent), kept across microphone switches.
     mic_clock: AtomicU64,
-    /// Senders whose last frame did not match their named member.
-    mismatching: Mutex<HashSet<String>>,
+    /// The microphone stream allowed to send (a new one takes over when it is open), and the
+    /// last id given out.
+    mic_active: AtomicU64,
+    mic_ids: AtomicU64,
+    /// Frames that waited for keys and may be decrypted now, to be handled by the driver before
+    /// anything newer (in order).
+    replay: Mutex<Vec<MediaData>>,
+    /// (Sender, track) pairs whose last frame did not match their named member.
+    mismatching: Mutex<HashSet<(String, String)>>,
     keys_ready: AtomicBool,
     mic: Mutex<Option<Stream>>,
     speakers: Mutex<Option<Stream>>,
@@ -523,6 +573,9 @@ impl MediaEngine {
             screen_apm: Mutex::new(None),
             devices: Mutex::new((config.input_device.clone(), config.output_device.clone())),
             mic_clock: AtomicU64::new(0),
+            mic_active: AtomicU64::new(0),
+            mic_ids: AtomicU64::new(0),
+            replay: Mutex::default(),
             mismatching: Mutex::default(),
             keys_ready: AtomicBool::new(false),
             config,
@@ -568,10 +621,31 @@ impl MediaEngine {
             }),
         });
         inner.reallocate(None);
-        let speakers = Inner::open_speakers(&inner)?;
-        *inner.speakers.lock().unwrap() = Some(speakers);
-        let mic = Inner::open_mic(&inner)?;
-        *inner.mic.lock().unwrap() = Some(mic);
+        // No usable microphone or speakers is no reason not to join: a saved device that is gone
+        // falls back to the default one, and without any the call is listen-only (or silent).
+        let speakers = Inner::open_speakers(&inner)
+            .or_else(|e| {
+                let saved = inner.devices.lock().unwrap().1.take();
+                saved.map_or(Err(e), |_| Inner::open_speakers(&inner))
+            })
+            .ok();
+        let mic = Inner::open_mic(&inner)
+            .or_else(|e| {
+                let saved = inner.devices.lock().unwrap().0.take();
+                saved.map_or(Err(e), |_| Inner::open_mic(&inner))
+            })
+            .ok();
+        if speakers.is_none() || mic.is_none() {
+            inner.emit(EngineEvent::NoAudioDevice {
+                mic: mic.is_none(),
+                speakers: speakers.is_none(),
+            });
+        }
+        inner
+            .mic_active
+            .store(inner.mic_ids.load(Ordering::SeqCst), Ordering::SeqCst);
+        *inner.speakers.lock().unwrap() = speakers;
+        *inner.mic.lock().unwrap() = mic;
         tokio::spawn(drive(Arc::downgrade(&inner), net_rx));
         Ok((Self { inner }, rx))
     }
@@ -592,6 +666,9 @@ impl MediaEngine {
         let mic = Inner::open_mic(&self.inner);
         match mic {
             Ok(m) => {
+                // The new stream sends from now on; the old one is silent until it is dropped.
+                let id = self.inner.mic_ids.load(Ordering::SeqCst);
+                self.inner.mic_active.store(id, Ordering::SeqCst);
                 drop(self.inner.mic.lock().unwrap().replace(m));
                 Ok(())
             }
@@ -683,17 +760,27 @@ impl MediaEngine {
         let screen = self.inner.config.screen.clone();
         let fps = options.fps;
         // The system audio first: when the backend cannot capture it, nothing was started.
+        let previous_apm = self.inner.screen_apm.lock().unwrap().take();
         let audio = if options.audio {
-            Some(Inner::open_screen_audio(&self.inner, &*screen)?)
+            match Inner::open_screen_audio(&self.inner, &*screen) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    *self.inner.screen_apm.lock().unwrap() = previous_apm;
+                    return Err(e);
+                }
+            }
         } else {
             None
         };
         let pipe = self
-            .start_video_pipe("screen", fps, options.max_height, move |sink| {
+            .start_video_pipe("screen", fps, options.max_height.min(SCREEN_MAX.1), move |sink| {
                 screen.open(options, sink)
             })
             .await
-            .inspect_err(|_| *self.inner.screen_apm.lock().unwrap() = None)?;
+            .inspect_err(|_| {
+                // A share that is still running keeps the echo cancellation it has.
+                *self.inner.screen_apm.lock().unwrap() = previous_apm;
+            })?;
         {
             let mut rates = self.inner.rates.lock().unwrap();
             rates.screen_nominal = Some(screen_rate(fps));
@@ -788,6 +875,7 @@ impl MediaEngine {
             self.inner.restart_estimate();
         }
         let mut sig = self.inner.sig.lock().unwrap();
+        let before = sig.want.clone();
         if !sig.want.contains(&track) {
             sig.want.push(track);
         }
@@ -798,9 +886,14 @@ impl MediaEngine {
         } else if track == "screen" && !audio {
             sig.want.retain(|t| *t != "screen_audio");
         }
+        // A camera switch or share restart changes no track: no new offer (which would restart
+        // ICE and interrupt the call).
+        let changed = sig.want != before;
         drop(sig);
         self.inner.reallocate(None);
-        self.inner.emit(EngineEvent::NegotiationNeeded);
+        if changed {
+            self.inner.emit(EngineEvent::NegotiationNeeded);
+        }
     }
 
     fn stop_video(&self, track: &'static str) {
@@ -823,13 +916,15 @@ impl MediaEngine {
             }
         }
         self.inner.reallocate(None);
-        self.inner
-            .sig
-            .lock()
-            .unwrap()
-            .want
+        let mut sig = self.inner.sig.lock().unwrap();
+        let before = sig.want.len();
+        sig.want
             .retain(|t| *t != track && !(track == "screen" && *t == "screen_audio"));
-        self.inner.emit(EngineEvent::NegotiationNeeded);
+        let changed = sig.want.len() != before;
+        drop(sig);
+        if changed {
+            self.inner.emit(EngineEvent::NegotiationNeeded);
+        }
     }
 }
 
@@ -953,15 +1048,11 @@ impl Inner {
         let weak = Arc::downgrade(this);
         let enc: Box<dyn AudioEncoder> =
             this.config.codecs.opus_encoder(this.config.audio_bitrate)?;
-        // The encoder, 20 ms being filled, the RTP clock, the level meter.
+        // The encoder, 20 ms being filled, the level meter.
         let rate = this.config.audio_bitrate;
-        let state = Mutex::new((
-            enc,
-            Vec::<i16>::new(),
-            this.mic_clock.load(Ordering::SeqCst),
-            (Vec::<i16>::new(), 0u32),
-            rate,
-        ));
+        let state = Mutex::new((enc, Vec::<i16>::new(), (Vec::<i16>::new(), 0u32), rate));
+        // Only the newest stream sends once it is open, so a switch never has two on the mid.
+        let id = this.mic_ids.fetch_add(1, Ordering::SeqCst) + 1;
         let device = this.devices.lock().unwrap().0.clone();
         this.config.audio.open_input(
             device.as_deref(),
@@ -970,13 +1061,17 @@ impl Inner {
                 if inner.closed.load(Ordering::SeqCst) {
                     return;
                 }
+                let active = inner.mic_active.load(Ordering::SeqCst);
+                if active != id && active != 0 {
+                    return;
+                }
                 inner
                     .apm
                     .lock()
                     .unwrap()
                     .process_capture(&mut frame.samples);
                 let mut guard = state.lock().unwrap();
-                let (enc, acc, samples, meter, rate) = &mut *guard;
+                let (enc, acc, meter, rate) = &mut *guard;
                 let want = inner.rates.lock().unwrap().audio;
                 if want != *rate && enc.set_bitrate(want).is_ok() {
                     *rate = want;
@@ -991,7 +1086,12 @@ impl Inner {
                     *meter = (Vec::new(), 0);
                 }
                 if inner.muted.load(Ordering::SeqCst) {
+                    // Nothing is sent, but the RTP clock goes on with the capture, as in a
+                    // browser: receivers see a pause, not a later start of the same audio.
                     acc.clear();
+                    inner
+                        .mic_clock
+                        .fetch_add(frame.samples.len() as u64, Ordering::SeqCst);
                     return;
                 }
                 acc.extend_from_slice(&frame.samples);
@@ -999,9 +1099,10 @@ impl Inner {
                     return;
                 }
                 let pcm = std::mem::take(acc);
-                let time = MediaTime::new(*samples, Frequency::FORTY_EIGHT_KHZ);
-                *samples += pcm.len() as u64;
-                inner.mic_clock.store(*samples, Ordering::SeqCst);
+                let at = inner
+                    .mic_clock
+                    .fetch_add(pcm.len() as u64, Ordering::SeqCst);
+                let time = MediaTime::new(at, Frequency::FORTY_EIGHT_KHZ);
                 let Some(mid) = inner.send_mid("audio") else {
                     return;
                 };
@@ -1099,8 +1200,22 @@ impl Inner {
         r.known.get(&mid).cloned()
     }
 
-    /// A received frame: decrypt, then decode (audio here, video on the mid's thread).
+    /// A received frame, after the frames that waited for keys (they are older).
     fn receive(self: &Arc<Self>, data: MediaData) {
+        self.replay_held();
+        self.receive_one(data);
+    }
+
+    /// Handles the frames [`set_media_keys`](PeerMedia::set_media_keys) released.
+    fn replay_held(self: &Arc<Self>) {
+        let held = std::mem::take(&mut *self.replay.lock().unwrap());
+        for data in held {
+            self.receive_one(data);
+        }
+    }
+
+    /// A received frame: decrypt, then decode (audio here, video on the mid's thread).
+    fn receive_one(self: &Arc<Self>, data: MediaData) {
         // Firefox sends empty frames for a disabled (muted) microphone: nothing to decrypt.
         if data.data.is_empty() {
             return;
@@ -1153,9 +1268,10 @@ impl Inner {
                     self.mismatching
                         .lock()
                         .unwrap()
-                        .insert(track.source.clone());
+                        .insert((track.source.clone(), track.track.clone()));
                     self.emit(EngineEvent::Verification {
                         connection_id: track.source,
+                        track: track.track,
                         verified: false,
                     });
                 }
@@ -1164,9 +1280,15 @@ impl Inner {
         };
         drop(rx);
         self.stats.lock().unwrap().decrypted += 1;
-        if self.mismatching.lock().unwrap().remove(&track.source) {
+        if self
+            .mismatching
+            .lock()
+            .unwrap()
+            .remove(&(track.source.clone(), track.track.clone()))
+        {
             self.emit(EngineEvent::Verification {
                 connection_id: track.source.clone(),
+                track: track.track.clone(),
                 verified: true,
             });
         }
@@ -1224,6 +1346,12 @@ impl Inner {
 
     fn receive_video(self: &Arc<Self>, data: &MediaData, track: &TrackInfo, frame: Vec<u8>) {
         let mut r = self.receiving.lock().unwrap();
+        // A mid that now belongs to another sender or track gets a decoder of its own: frames
+        // are attributed to whoever the host names, never to the first owner.
+        let owner = format!("{}/{}", track.source, track.track);
+        if r.video.get(&data.mid).is_some_and(|e| e.3 != owner) {
+            r.video.remove(&data.mid);
+        }
         if let Entry::Vacant(v) = r.video.entry(data.mid) {
             let Ok(dec) = self.config.codecs.vp8_decoder() else {
                 return;
@@ -1235,9 +1363,9 @@ impl Inner {
             let g = gap.clone();
             std::thread::spawn(move || decode_loop(&weak, mid, &source, &name, dec, &rx, &g));
             // A host sends one layer per mid; a peer (tests) may send several: keep the first.
-            v.insert((tx, data.rid, gap));
+            v.insert((tx, data.rid, gap, owner));
         }
-        let (tx, rid, gap) = r.video.get(&data.mid).expect("inserted");
+        let (tx, rid, gap, _) = r.video.get(&data.mid).expect("inserted");
         if *rid != data.rid {
             return;
         }
@@ -1248,7 +1376,7 @@ impl Inner {
 
     /// A received video frame of `mid` was lost before the decoder (it failed to decrypt).
     fn video_gap(&self, mid: Mid) {
-        if let Some((_, _, gap)) = self.receiving.lock().unwrap().video.get(&mid) {
+        if let Some((_, _, gap, _)) = self.receiving.lock().unwrap().video.get(&mid) {
             gap.store(true, Ordering::SeqCst);
         }
     }
@@ -1305,6 +1433,7 @@ impl Inner {
                 }
             }
         };
+        self.replay_held();
         for e in events {
             match e {
                 Event::Connected => self.set_state(MediaState::Connected),
@@ -1441,6 +1570,15 @@ impl Layers {
                 self.encoders[i] = None;
                 continue;
             };
+            let factor = if self.track == "camera" {
+                let Some(f) = camera_factor(i, frame.width, frame.height) else {
+                    self.encoders[i] = None;
+                    continue;
+                };
+                f
+            } else {
+                factor
+            };
             let scaled = frame.downscale(factor);
             if scaled.width < 16 || scaled.height < 16 {
                 continue;
@@ -1496,6 +1634,11 @@ fn encode_loop(
     stop: &AtomicBool,
 ) {
     let mut layers = Layers::new(track, fps);
+    let max_width = if track == "camera" {
+        CAMERA_MAX.0
+    } else {
+        SCREEN_MAX.0
+    };
     let mut previewed: Option<Instant> = None;
     // The last picture (scaled to fit) and when it was last sent.
     let mut last: Option<(VideoFrame, Instant)> = None;
@@ -1508,10 +1651,10 @@ fn encode_loop(
                     previewed = Some(Instant::now());
                     inner.emit(EngineEvent::Preview {
                         track: track.to_owned(),
-                        frame: Arc::new(fit(&frame, PREVIEW_HEIGHT)),
+                        frame: Arc::new(fit(&frame, u32::MAX, PREVIEW_HEIGHT)),
                     });
                 }
-                fit(&frame, max_height)
+                fit(&frame, max_width, max_height)
             }
             // Nothing new: the last picture again when it is due or a keyframe is wanted.
             None => match last.take() {
@@ -1536,13 +1679,22 @@ fn encode_loop(
     }
 }
 
-/// Scales a frame down to at most `max_height` (and the camera's 1280 wide), keeping even sizes.
-fn fit(frame: &VideoFrame, max_height: u32) -> VideoFrame {
-    if frame.height <= max_height {
+/// Scales a frame down (keeping its proportions and even sizes) to fit `max_width` x
+/// `max_height`.
+fn fit(frame: &VideoFrame, max_width: u32, max_height: u32) -> VideoFrame {
+    if frame.height <= max_height && frame.width <= max_width {
         return frame.clone();
     }
-    let w = frame.width * max_height / frame.height;
-    frame.resize(w, max_height)
+    let (w, h) = (u64::from(frame.width), u64::from(frame.height));
+    let (mw, mh) = (u64::from(max_width), u64::from(max_height));
+    // The tighter of the two limits decides.
+    let (nw, nh) = if w * mh > h * mw {
+        (mw, (h * mw / w).max(2))
+    } else {
+        ((w * mh / h).max(2), mh)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    frame.resize((nw & !1) as u32, (nh & !1) as u32)
 }
 
 /// How often a receiver that waits for a keyframe asks again (the SFU forwards at most one
@@ -1661,6 +1813,7 @@ impl PeerMedia for MediaEngine {
         let mut api = rtc.sdp_api();
         sig.pending = None;
         sig.pending_tracks.clear();
+        sig.pending_stopped.clear();
         let want = sig.want.clone();
         let conn = inner.conn.clone();
         let mut added = Vec::new();
@@ -1724,6 +1877,7 @@ impl PeerMedia for MediaEngine {
             .collect();
         sig.pending = Some(pending);
         sig.pending_tracks = added;
+        sig.pending_stopped = stopped;
         drop(sig);
         inner.wake.notify_one();
         ready(Ok(LocalOffer {
@@ -1739,9 +1893,16 @@ impl PeerMedia for MediaEngine {
             let mut sig = inner.sig.lock().unwrap();
             sig.pending = None;
             sig.pending_tracks.clear();
+            sig.pending_stopped.clear();
             let mut rtc = inner.rtc.lock().unwrap();
             let answer = rtc.sdp_api().accept_offer(offer).map_err(protocol)?;
             sig.tracks.retain(|t| rtc.media(t.mid).is_some());
+            // Receive mids the host stopped: free their decoders and buffers.
+            inner.receiving.lock().unwrap().prune(|mid| {
+                rtc.media(mid)
+                    .is_some_and(|m| m.direction().is_receiving())
+            });
+            inner.playout.drop_idle(Instant::now());
             inner.negotiated.store(true, Ordering::SeqCst);
             Ok(answer.to_sdp_string())
         })();
@@ -1769,9 +1930,11 @@ impl PeerMedia for MediaEngine {
                 .map_err(protocol)?;
             let added = std::mem::take(&mut sig.pending_tracks);
             sig.inactive.retain(|t| !added.contains(t));
-            let want = sig.want.clone();
-            let (keep, stopped): (Vec<SendTrack>, Vec<SendTrack>) =
-                sig.tracks.iter().partition(|t| want.contains(&t.track));
+            // What the offer turned inactive, not what is wanted now: a camera that was stopped
+            // and started again before the answer must be turned back on by the next offer.
+            let stopped_now = std::mem::take(&mut sig.pending_stopped);
+            let (stopped, keep): (Vec<SendTrack>, Vec<SendTrack>) =
+                sig.tracks.iter().partition(|t| stopped_now.contains(t));
             sig.tracks = keep;
             sig.tracks.extend(added);
             sig.inactive.extend(stopped);
@@ -1787,6 +1950,7 @@ impl PeerMedia for MediaEngine {
         let mut sig = self.inner.sig.lock().unwrap();
         sig.pending = None;
         sig.pending_tracks.clear();
+        sig.pending_stopped.clear();
         ready(Ok(()))
     }
 
@@ -1834,8 +1998,15 @@ impl PeerMedia for MediaEngine {
         for mid in expired {
             inner.video_gap(mid);
         }
-        for h in held {
-            inner.receive(h.data);
+        // The driver decrypts these before anything newer, in order (not on this thread, which
+        // would race the driver's live frames of the same mids).
+        if !held.is_empty() {
+            inner
+                .replay
+                .lock()
+                .unwrap()
+                .extend(held.into_iter().map(|h| h.data));
+            inner.wake.notify_one();
         }
         if !inner.keys_ready.swap(true, Ordering::SeqCst) {
             inner.emit(EngineEvent::KeysReady);
@@ -1880,6 +2051,46 @@ mod tests {
         queue_video(&tx, &gap, true, vec![2]);
         assert_eq!(rx.try_recv().unwrap(), vec![2]);
         assert!(!gap.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_small_camera_sends_q_and_h_only() {
+        // 640x360: h is the picture, q half of it, no f.
+        assert_eq!(
+            [0, 1, 2].map(|i| camera_factor(i, 640, 360)),
+            [Some(2), Some(1), None]
+        );
+        // 1280x720: f full, h half, q a quarter.
+        assert_eq!(
+            [0, 1, 2].map(|i| camera_factor(i, 1280, 720)),
+            [Some(4), Some(2), Some(1)]
+        );
+    }
+
+    #[test]
+    fn a_wide_screen_is_fitted_into_1920_by_1080() {
+        let wide = VideoFrame::filled(3440, 1440, 100);
+        let f = fit(&wide, SCREEN_MAX.0, SCREEN_MAX.1);
+        assert!(f.width <= 1920 && f.height <= 1080, "{}x{}", f.width, f.height);
+        assert_eq!((f.width, f.height), (1920, 802));
+        let small = VideoFrame::filled(1280, 720, 100);
+        assert_eq!(fit(&small, 1920, 1080).width, 1280);
+        let tall = VideoFrame::filled(1080, 2400, 100);
+        assert_eq!(fit(&tall, 1920, 1080).height, 1080);
+    }
+
+    #[test]
+    fn a_stopped_mids_receive_state_is_freed() {
+        let mut r = Receiving::default();
+        let (keep, gone) = (Mid::from("1"), Mid::from("2"));
+        r.audio_seq.insert(keep, 5);
+        r.audio_seq.insert(gone, 7);
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        r.video
+            .insert(gone, (tx, None, Arc::new(AtomicBool::new(false)), "c/camera".into()));
+        r.prune(|m| m == keep);
+        assert_eq!(r.audio_seq.keys().copied().collect::<Vec<_>>(), [keep]);
+        assert!(r.video.is_empty());
     }
 
     #[test]

@@ -58,6 +58,9 @@ fn ticker(period: Duration, mut tick: impl FnMut(u64) + Send + 'static) -> Ticke
 #[derive(Default)]
 pub struct FakeAudio {
     freq: f64,
+    /// No microphone / no speakers at all (not even a default one).
+    no_input: bool,
+    no_output: bool,
     played: Arc<Mutex<Vec<i16>>>,
     /// The devices the streams were last opened with.
     input: Arc<Mutex<Option<String>>>,
@@ -73,6 +76,20 @@ impl FakeAudio {
             played: Arc::default(),
             ..Self::default()
         }
+    }
+
+    /// A machine without a microphone.
+    #[must_use]
+    pub fn without_input(mut self) -> Self {
+        self.no_input = true;
+        self
+    }
+
+    /// A machine without speakers.
+    #[must_use]
+    pub fn without_output(mut self) -> Self {
+        self.no_output = true;
+        self
     }
 
     /// The microphone the input was last opened with (`None`: the default).
@@ -129,6 +146,9 @@ impl AudioBackend for FakeAudio {
     }
 
     fn open_input(&self, device: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+        if self.no_input {
+            return Err(MediaError::NoDevice("no microphone".into()));
+        }
         if let Some(d) = device
             && !self.inputs().iter().any(|i| i.id == d)
         {
@@ -143,6 +163,9 @@ impl AudioBackend for FakeAudio {
     }
 
     fn open_output(&self, device: Option<&str>, source: AudioSource) -> Result<Stream, MediaError> {
+        if self.no_output {
+            return Err(MediaError::NoDevice("no speakers".into()));
+        }
         if let Some(d) = device
             && !self.outputs().iter().any(|i| i.id == d)
         {

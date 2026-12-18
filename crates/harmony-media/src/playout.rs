@@ -32,6 +32,8 @@ const DECAY_MS: f64 = 0.2;
 const DRIFT_MS: f64 = 0.02;
 /// What a buffer running dry adds to the target.
 const UNDERRUN_MS: f64 = 20.0;
+/// A buffer that received nothing for this long is dropped.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 /// No packet for this long: the sender paused, and the timing starts again with the next one.
 const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -128,6 +130,15 @@ impl Playout {
             let cut = q.buf.len() - (q.target() + KEEP);
             q.buf.drain(..cut);
         }
+    }
+
+    /// Forgets the buffers that received nothing for a minute (a sender that left or stopped
+    /// its screen audio; every new mid would otherwise leave one behind).
+    pub(crate) fn drop_idle(&self, now: Instant) {
+        self.queues.lock().unwrap().retain(|_, q| {
+            q.last
+                .is_none_or(|l| now.saturating_duration_since(l) < IDLE)
+        });
     }
 
     /// The delay the buffer of `source`'s `track` aims for now (ms).
@@ -284,6 +295,17 @@ mod tests {
             p.push_at("c", "audio", &frame20(), at(k), None);
         }
         assert_eq!(p.target_ms("c", "audio"), 40);
+    }
+
+    #[test]
+    fn a_buffer_nobody_feeds_any_more_is_dropped() {
+        let p = Playout::default();
+        let t0 = Instant::now();
+        p.push_at("gone", "audio", &frame20(), t0, None);
+        p.push_at("here", "audio", &frame20(), t0 + Duration::from_secs(50), None);
+        p.drop_idle(t0 + Duration::from_secs(70));
+        assert_eq!(p.target_ms("gone", "audio"), 0);
+        assert_eq!(p.target_ms("here", "audio"), 40);
     }
 
     #[test]
