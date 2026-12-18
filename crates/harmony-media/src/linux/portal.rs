@@ -42,6 +42,17 @@ async fn camera_remote() -> Result<OwnedFd, MediaError> {
         .ok_or_else(|| MediaError::NoDevice("no camera".into()))
 }
 
+/// How long the registry walk waits for the daemon.
+const WALK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a core error ends the connection: one on the core itself, or a broken pipe. The
+/// others name one object (`id`) and leave the rest working.
+#[must_use]
+pub fn is_fatal_core_error(id: u32, res: i32) -> bool {
+    const EPIPE: i32 = 32;
+    id == pw::core::PW_ID_CORE || res == -EPIPE
+}
+
 /// The video sources on a PipeWire remote: a registry walk until the daemon has answered every
 /// request (the portal's remote shows only the cameras the app may use). The id is the node id.
 fn video_sources(fd: OwnedFd) -> Result<Vec<Device>, MediaError> {
@@ -86,15 +97,29 @@ fn video_sources(fd: OwnedFd) -> Result<Vec<Device>, MediaError> {
                 ml.quit();
             }
         })
-        // A dead remote never answers the sync: end the walk instead of waiting for it.
-        .error(move |_, _, res, message| {
-            *e.borrow_mut() = Some(format!("{message} ({res})"));
-            ml_error.quit();
+        // A dead remote never answers the sync: end the walk instead of waiting for it. An error
+        // about one object (a node that went away) is not the end of the walk.
+        .error(move |id, _, res, message| {
+            if is_fatal_core_error(id, res) {
+                *e.borrow_mut() = Some(format!("{message} ({res})"));
+                ml_error.quit();
+            }
         })
         .register();
+    // A remote that neither answers nor errors ends the walk too.
+    let timed_out = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (t, ml_timer) = (timed_out.clone(), mainloop.clone());
+    let timer = mainloop.loop_().add_timer(move |_| {
+        t.set(true);
+        ml_timer.quit();
+    });
+    timer.update_timer(Some(WALK_TIMEOUT), None);
     mainloop.run();
     if let Some(e) = error.borrow().clone() {
         return Err(MediaError::Failed(e));
+    }
+    if timed_out.get() {
+        return Err(MediaError::Failed("PipeWire did not answer".into()));
     }
     let list = found.borrow().clone();
     Ok(list)
@@ -315,7 +340,8 @@ fn run(
                 to_i420_planes(video_format, &planes, w, h)
             }));
             if let Ok(Some(frame)) = converted {
-                sink(frame);
+                // Nor may the sink's.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(frame)));
             }
         })
         .register()?;
@@ -343,28 +369,37 @@ pub fn requested_fps(fps: u32) -> u32 {
 /// for), so the encoder's rate control sees the rate it was told.
 pub struct FrameLimiter {
     interval: std::time::Duration,
-    last: Option<std::time::Instant>,
+    /// When the next frame is due; one arriving up to half an interval early still counts, so a
+    /// source at the nominal rate keeps all its frames whatever its jitter.
+    next: Option<std::time::Instant>,
 }
 
 impl FrameLimiter {
     #[must_use]
     pub fn new(fps: u32) -> Self {
-        // A little under a full interval: a source at exactly `fps` jitters.
         Self {
-            interval: std::time::Duration::from_secs(1) * 9 / (10 * fps.max(1)),
-            last: None,
+            interval: std::time::Duration::from_secs(1) / fps.max(1),
+            next: None,
         }
     }
 
     /// Whether a frame arriving at `now` is kept.
     pub fn admit(&mut self, now: std::time::Instant) -> bool {
-        if self
-            .last
-            .is_some_and(|t| now.saturating_duration_since(t) < self.interval)
-        {
+        let Some(next) = self.next else {
+            self.next = Some(now + self.interval);
+            return true;
+        };
+        if now + self.interval / 2 < next {
             return false;
         }
-        self.last = Some(now);
+        // The schedule advances by whole intervals (no drift); after a stall it starts over
+        // instead of letting a burst through.
+        let following = next + self.interval;
+        self.next = Some(if now > following {
+            now + self.interval
+        } else {
+            following
+        });
         true
     }
 }
@@ -586,5 +621,17 @@ mod tests {
     fn the_format_pod_asks_for_the_requested_frame_rate() {
         assert_eq!(default_fps(60), 60);
         assert_eq!(default_fps(30), 30);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    #[test]
+    fn only_errors_of_the_core_or_a_broken_pipe_end_the_walk() {
+        assert!(is_fatal_core_error(pw::core::PW_ID_CORE, -5));
+        assert!(is_fatal_core_error(77, -32));
+        assert!(!is_fatal_core_error(77, -2));
     }
 }

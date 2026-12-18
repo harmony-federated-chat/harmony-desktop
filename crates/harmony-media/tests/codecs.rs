@@ -159,3 +159,26 @@ fn portal_asks_for_the_screen_frame_rate_and_limits_frames() {
     // 120 frames at 125 fps over ~0.96 s: about 30 kept.
     assert!((28..=33).contains(&kept), "{kept}");
 }
+
+/// A source at exactly the nominal rate jitters: none of its frames may be dropped.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_frame_limiter_keeps_a_jittery_source_at_the_nominal_rate() {
+    use harmony_media::linux::portal::FrameLimiter;
+    let mut l = FrameLimiter::new(30);
+    let t0 = std::time::Instant::now();
+    let jitter = [-7i64, 6, 0, -5, 7, -3, 4, -6, 2, 5];
+    let kept = (0..90_i64)
+        .filter(|&i| {
+            let ms = (i * 1000 / 30 + jitter[usize::try_from(i).unwrap() % 10]).max(0);
+            l.admit(t0 + std::time::Duration::from_millis(u64::try_from(ms).unwrap()))
+        })
+        .count();
+    assert_eq!(kept, 90);
+    // After a stall it carries on at the rate instead of bursting to catch up.
+    let late = t0 + std::time::Duration::from_secs(10);
+    let burst = (0..10)
+        .filter(|i| l.admit(late + std::time::Duration::from_millis(i * 5)))
+        .count();
+    assert!(burst <= 2, "{burst}");
+}
