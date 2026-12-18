@@ -430,6 +430,15 @@ impl ChosenDevices {
         }
     }
 
+    /// The choice of a kind of device.
+    pub fn of_mut(&mut self, kind: DeviceKind) -> &mut String {
+        match kind {
+            DeviceKind::Mic => &mut self.mic,
+            DeviceKind::Camera => &mut self.camera,
+            DeviceKind::Speaker => &mut self.speaker,
+        }
+    }
+
     /// The id to pass to the engine for a choice: `None` for the default.
     pub fn pick<'a>(&self, choice: &'a str) -> Option<&'a str> {
         Some(choice).filter(|c| !c.is_empty())
@@ -674,6 +683,11 @@ pub struct VoiceUi {
     pub records: HashMap<ChannelId, Vec<crate::calls::CallInfo>>,
     /// The DMs whose records were asked for and are still current.
     pub records_asked: std::collections::HashSet<ChannelId>,
+    /// The number of the newest records request of each DM, and the last number given out.
+    pub records_seq: HashMap<ChannelId, u64>,
+    pub records_next: u64,
+    /// A failed request of a DM: how many in a row failed, and when to try again.
+    pub records_retry: HashMap<ChannelId, (u32, std::time::Instant)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,10 +734,15 @@ pub enum VoiceMsg {
     /// Declines the ring in a DM.
     Decline(ChannelId),
     /// The ended calls of a DM arrived.
+    /// The request is numbered: only the answer to the newest one counts.
     Records(
         ChannelId,
+        u64,
         Result<Vec<crate::calls::CallInfo>, crate::backend::BackendError>,
     ),
+    /// The backend switched to a device (or kept the old one): the kind, the choice before it,
+    /// and how it went.
+    Chosen(DeviceKind, String, Result<(), crate::backend::BackendError>),
 }
 
 /// What the DM header's call control is: a button to start, one to join the call that is going
@@ -764,6 +783,9 @@ impl Default for VoiceUi {
             fullscreen: false,
             records: HashMap::new(),
             records_asked: std::collections::HashSet::new(),
+            records_seq: HashMap::new(),
+            records_next: 0,
+            records_retry: HashMap::new(),
         }
     }
 }

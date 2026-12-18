@@ -236,6 +236,42 @@ fn call_lines_sit_in_time_order_among_the_messages_and_break_author_groups() {
 }
 
 #[test]
+fn call_lines_outside_the_loaded_window_wait_for_their_page() {
+    let line = |id: &str, at| crate::calls::CallLine {
+        id: id.into(),
+        timestamp: at,
+        text: "Call, 5 minutes".into(),
+    };
+    let ms = vec![msg("1", "ada", T0), msg("2", "ada", T0 + 2 * MIN)];
+    let calls = vec![
+        line("old", T0 - DAY),
+        line("a", T0 + MIN),
+        line("new", T0 + 5 * MIN),
+    ];
+    let shown = |older, newer| -> Vec<usize> {
+        group_timeline_in(&ms, &calls, 0, older, newer)
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Call { index } => Some(index),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(shown(false, false), vec![0, 1, 2]);
+    assert_eq!(
+        shown(true, false),
+        vec![1, 2],
+        "older ones are above the page"
+    );
+    assert_eq!(
+        shown(false, true),
+        vec![0, 1],
+        "newer ones are below the window"
+    );
+    assert_eq!(shown(true, true), vec![1]);
+}
+
+#[test]
 fn new_header_after_long_gap_reply_and_day_change() {
     let mut reply = msg("3", "ada", T0 + 11 * MIN);
     reply.reply_to = Some(ReplyRef {

@@ -117,19 +117,39 @@ pub fn group_messages(messages: &[Message], offset_min: i32) -> Vec<Item> {
 
 /// Like [`group_messages`], with the lines of ended calls (oldest first) in time order among the
 /// messages. A message after a call line starts a new author group.
+#[cfg(test)]
 pub fn group_timeline(
     messages: &[Message],
     calls: &[crate::calls::CallLine],
     offset_min: i32,
 ) -> Vec<Item> {
+    group_timeline_in(messages, calls, offset_min, false, false)
+}
+
+/// [`group_timeline`] for a window of the history: with older (newer) messages not loaded, the
+/// call lines before the first (after the last) loaded message are left out; they come with the
+/// page that loads that part.
+pub fn group_timeline_in(
+    messages: &[Message],
+    calls: &[crate::calls::CallLine],
+    offset_min: i32,
+    has_older: bool,
+    has_newer: bool,
+) -> Vec<Item> {
+    let first = messages.first().filter(|_| has_older);
+    let last = messages.last().filter(|_| has_newer);
+    let from = first.map_or(0, |m| calls.partition_point(|c| c.timestamp < m.timestamp));
+    let to = last.map_or(calls.len(), |m| {
+        calls.partition_point(|c| c.timestamp <= m.timestamp)
+    });
     let mut items = Vec::with_capacity(messages.len() + calls.len() + 4);
     let mut prev: Option<(&Message, i64)> = None;
     let mut last_day: Option<i64> = None;
     let mut after_call = false;
-    let mut next_call = 0;
+    let mut next_call = from;
     let mut push_calls_before = |ts: i64, items: &mut Vec<Item>, last_day: &mut Option<i64>| {
         let mut any = false;
-        while next_call < calls.len() && calls[next_call].timestamp < ts {
+        while next_call < to && calls[next_call].timestamp < ts {
             let day = day_number(calls[next_call].timestamp, offset_min);
             if *last_day != Some(day) {
                 items.push(Item::Day(day));

@@ -86,6 +86,7 @@ pub fn call_info(v: &serde_json::Value) -> Option<CallInfo> {
         joined: users("joined"),
         declined: users("declined"),
         missed: users("missed"),
+        muted: v.get("muted").and_then(serde_json::Value::as_bool),
     })
 }
 
@@ -344,7 +345,12 @@ impl VoiceHost {
 
     /// Plays the ring sound while a loud ring is on screen.
     pub fn ring_sound(&self, on: bool) {
-        self.ringer.set(on);
+        // The chosen speakers, like the call (the system default when none was chosen).
+        let device = {
+            let v = self.lock();
+            v.chosen.pick(&v.chosen.speaker).map(str::to_owned)
+        };
+        self.ringer.set(on, device);
     }
 
     pub async fn leave(&self, live: &Arc<Live>) -> Result<()> {
@@ -526,19 +532,32 @@ impl VoiceHost {
         };
         let pick = |s: &str| c.pick(s).map(str::to_owned);
         let mut failed = None;
+        // What stays chosen: a device that did not open keeps its old choice, so choosing it
+        // again tries again.
+        let mut kept = c.clone();
         if old.mic != c.mic {
-            failed = engine.set_input_device(pick(&c.mic)).err().or(failed);
+            if let Err(e) = engine.set_input_device(pick(&c.mic)) {
+                kept.mic = old.mic.clone();
+                failed = Some(e);
+            }
         }
         if old.speaker != c.speaker {
-            failed = engine.set_output_device(pick(&c.speaker)).err().or(failed);
+            if let Err(e) = engine.set_output_device(pick(&c.speaker)) {
+                kept.speaker = old.speaker.clone();
+                failed = Some(e);
+            }
         }
         if old.camera != c.camera && camera_on {
-            failed = engine.switch_camera(pick(&c.camera)).await.err().or(failed);
+            if let Err(e) = engine.switch_camera(pick(&c.camera)).await {
+                kept.camera = old.camera.clone();
+                failed = Some(e);
+            }
             // Turned off while the switch was opening the new camera: it must not come back on.
             if !self.lock().camera {
                 engine.stop_camera();
             }
         }
+        self.lock().chosen = kept;
         self.lock().note = failed.as_ref().map(|e| media(e).0);
         if let Some(live) = live {
             live.notify_voice();

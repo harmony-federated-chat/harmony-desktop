@@ -231,6 +231,9 @@ impl App {
                 );
             }
             Msg::SignedOut => {
+                self.stop_rings();
+                self.voice.records.clear();
+                self.voice.records_asked.clear();
                 self.chat = None;
                 self.settings = None;
                 self.dialog = None;

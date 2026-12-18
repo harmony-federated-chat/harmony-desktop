@@ -6,8 +6,6 @@
 //! Windows (toast) and macOS can plug in behind the same trait. A notification is shown when a
 //! ring starts and withdrawn when it stops (`call.ring_stop`, `call.end`).
 
-#[cfg(all(unix, not(target_os = "macos")))]
-use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 use std::sync::{Mutex, PoisonError};
@@ -18,6 +16,8 @@ pub trait Notifier: Send + Sync {
     fn show(&self, id: &str, title: &str, body: &str);
     /// Withdraws the notification of call `id`, if it is still there.
     fn withdraw(&self, id: &str);
+    /// Withdraws every notification this process shows (the app quits).
+    fn withdraw_all(&self) {}
 }
 
 /// Notifications nowhere (tests, and platforms without a notifier yet).
@@ -154,81 +154,97 @@ impl Notifier for Recording {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-enum Cmd {
-    Show {
-        id: String,
-        title: String,
-        body: String,
-    },
-    Withdraw(String),
+/// The notifications this process has on screen, and the ones still being created. A withdrawal
+/// that comes while its `Notify` is still waiting for the bus is remembered, so the late answer
+/// closes the notification at once.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[derive(Debug, Default)]
+struct Shown {
+    ids: std::collections::HashMap<String, u32>,
+    pending: std::collections::HashSet<String>,
+    cancelled: std::collections::HashSet<String>,
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+impl Shown {
+    /// A `Notify` for `id` starts; returns the id of the notification it replaces (0: none).
+    fn begin(&mut self, id: &str) -> u32 {
+        self.pending.insert(id.to_owned());
+        self.cancelled.remove(id);
+        self.ids.get(id).copied().unwrap_or(0)
+    }
+
+    /// The `Notify` for `id` is answered (`None`: it failed). Returns a notification to close
+    /// now: the one withdrawn while it was being created.
+    fn finish(&mut self, id: &str, n: Option<u32>) -> Option<u32> {
+        self.pending.remove(id);
+        let n = n?;
+        if self.cancelled.remove(id) {
+            Some(n)
+        } else {
+            self.ids.insert(id.to_owned(), n);
+            None
+        }
+    }
+
+    /// `id` is withdrawn; returns the notification to close, if it is already there.
+    fn withdraw(&mut self, id: &str) -> Option<u32> {
+        if self.pending.contains(id) {
+            self.cancelled.insert(id.to_owned());
+        }
+        self.ids.remove(id)
+    }
+
+    /// Everything is withdrawn (the app quits).
+    fn take_all(&mut self) -> Vec<u32> {
+        self.cancelled.extend(self.pending.iter().cloned());
+        self.ids.drain().map(|(_, n)| n).collect()
+    }
 }
 
 /// The freedesktop notification service (`org.freedesktop.Notifications`): `Notify` returns an
-/// id, `CloseNotification` takes it back. The D-Bus calls run on one worker thread in order, so
-/// the UI never waits for the bus, a withdrawal never overtakes its notification, and a missing
-/// service is ignored.
+/// id, `CloseNotification` takes it back. Every D-Bus call runs on its own thread, so the UI
+/// never waits for the bus, a slow `Notify` (no daemon: the bus waits for activation) never holds
+/// a withdrawal up, and a missing service is ignored. [`Shown`] keeps the order right.
 #[cfg(all(unix, not(target_os = "macos")))]
+#[derive(Default)]
 pub struct Freedesktop {
-    tx: Mutex<std::sync::mpsc::Sender<Cmd>>,
+    shown: Arc<Mutex<Shown>>,
+    conn: Arc<Mutex<Option<zbus::blocking::Connection>>>,
 }
 
+/// The session bus, connected on first use; `None` without one.
 #[cfg(all(unix, not(target_os = "macos")))]
-impl Default for Freedesktop {
-    fn default() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
-        std::thread::spawn(move || worker(&rx));
-        Self { tx: Mutex::new(tx) }
+fn connection(
+    slot: &Mutex<Option<zbus::blocking::Connection>>,
+) -> Option<zbus::blocking::Connection> {
+    let mut c = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if c.is_none() {
+        *c = zbus::blocking::Connection::session().ok();
     }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Freedesktop {
-    fn send(&self, c: Cmd) {
-        let _ = self
-            .tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(c);
-    }
+    c.clone()
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 impl Notifier for Freedesktop {
     fn show(&self, id: &str, title: &str, body: &str) {
-        self.send(Cmd::Show {
-            id: id.into(),
-            title: title.into(),
-            body: body.into(),
-        });
-    }
-
-    fn withdraw(&self, id: &str) {
-        self.send(Cmd::Withdraw(id.into()));
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn worker(rx: &std::sync::mpsc::Receiver<Cmd>) {
-    use zbus::zvariant::Value;
-    let mut ids: HashMap<String, u32> = HashMap::new();
-    // Connects when the first notification comes; without a session bus there are none.
-    let mut conn: Option<zbus::blocking::Connection> = None;
-    while let Ok(cmd) = rx.recv() {
-        if conn.is_none() {
-            conn = zbus::blocking::Connection::session().ok();
-        }
-        let Some(c) = &conn else { continue };
-        match cmd {
-            Cmd::Show { id, title, body } => {
-                let hints = HashMap::from([
+        use zbus::zvariant::Value;
+        let (shown, conn) = (Arc::clone(&self.shown), Arc::clone(&self.conn));
+        let (id, title, body) = (id.to_owned(), title.to_owned(), body.to_owned());
+        let replaces = shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .begin(&id);
+        std::thread::spawn(move || {
+            let n = connection(&conn).and_then(|c| {
+                let hints = std::collections::HashMap::from([
                     ("urgency", Value::from(2_u8)),
                     ("category", Value::from("call.incoming")),
                 ]);
                 // Never expires by itself (timeout 0): the ring stop withdraws it.
                 let args = (
                     "Harmony",
-                    ids.get(&id).copied().unwrap_or(0),
+                    replaces,
                     "call-start",
                     title.as_str(),
                     body.as_str(),
@@ -236,16 +252,57 @@ fn worker(rx: &std::sync::mpsc::Receiver<Cmd>) {
                     hints,
                     0_i32,
                 );
-                if let Ok(reply) = call(c, "Notify", &args) {
-                    if let Ok(n) = reply.body().deserialize::<u32>() {
-                        ids.insert(id, n);
-                    }
-                }
+                let reply = call(&c, "Notify", &args).ok()?;
+                reply.body().deserialize::<u32>().ok()
+            });
+            let close = shown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish(&id, n);
+            if let (Some(n), Some(c)) = (close, connection(&conn)) {
+                let _ = call(&c, "CloseNotification", &(n,));
             }
-            Cmd::Withdraw(id) => {
-                if let Some(n) = ids.remove(&id) {
-                    let _ = call(c, "CloseNotification", &(n,));
+        });
+    }
+
+    fn withdraw(&self, id: &str) {
+        let n = self
+            .shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .withdraw(id);
+        if let Some(n) = n {
+            let conn = Arc::clone(&self.conn);
+            std::thread::spawn(move || {
+                if let Some(c) = connection(&conn) {
+                    let _ = call(&c, "CloseNotification", &(n,));
                 }
+            });
+        }
+    }
+
+    fn withdraw_all(&self) {
+        let all = self
+            .shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_all();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for n in &all {
+            let (conn, n, tx) = (Arc::clone(&self.conn), *n, tx.clone());
+            std::thread::spawn(move || {
+                if let Some(c) = connection(&conn) {
+                    let _ = call(&c, "CloseNotification", &(n,));
+                }
+                let _ = tx.send(());
+            });
+        }
+        // The process is about to end: wait a moment for the bus, not longer.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        for _ in &all {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if rx.recv_timeout(left).is_err() {
+                break;
             }
         }
     }
@@ -289,6 +346,47 @@ mod toast_tests {
         assert_ne!(
             toast_tag(&format!("{}a", "x".repeat(80))),
             toast_tag(&format!("{}b", "x".repeat(80)))
+        );
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::Shown;
+
+    #[test]
+    fn a_withdrawal_while_the_notify_is_waiting_closes_it_when_it_is_answered() {
+        let mut s = Shown::default();
+        assert_eq!(s.begin("c1"), 0);
+        assert_eq!(s.withdraw("c1"), None, "nothing to close yet");
+        assert_eq!(s.finish("c1", Some(7)), Some(7), "closed at once");
+        assert_eq!(s.withdraw("c1"), None);
+    }
+
+    #[test]
+    fn a_shown_notification_is_closed_once_and_a_replacement_keeps_its_id() {
+        let mut s = Shown::default();
+        s.begin("c1");
+        assert_eq!(s.finish("c1", Some(7)), None);
+        assert_eq!(s.begin("c1"), 7, "a re-ring replaces the notification");
+        assert_eq!(s.finish("c1", Some(7)), None);
+        assert_eq!(s.withdraw("c1"), Some(7));
+        assert_eq!(s.withdraw("c1"), None);
+    }
+
+    #[test]
+    fn a_failed_notify_leaves_nothing_to_close_and_take_all_empties_the_list() {
+        let mut s = Shown::default();
+        s.begin("c1");
+        assert_eq!(s.finish("c1", None), None);
+        s.begin("c2");
+        s.finish("c2", Some(3));
+        s.begin("c3");
+        assert_eq!(s.take_all(), vec![3]);
+        assert_eq!(
+            s.finish("c3", Some(4)),
+            Some(4),
+            "one still being made is closed too"
         );
     }
 }

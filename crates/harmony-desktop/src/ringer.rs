@@ -34,23 +34,47 @@ pub fn sample(n: u64) -> i16 {
 /// Plays the ring while started.
 pub struct Ringer {
     audio: Arc<dyn AudioBackend>,
-    on: Mutex<Option<Stream>>,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Counts starts and stops, so an open that finishes late knows whether it is still wanted.
+    generation: u64,
+    ringing: bool,
+    on: Option<Stream>,
 }
 
 impl Ringer {
     pub fn new(audio: Arc<dyn AudioBackend>) -> Self {
         Self {
             audio,
-            on: Mutex::new(None),
+            state: Arc::default(),
         }
     }
 
-    /// Starts or stops the sound; starting twice is one ring.
-    pub fn set(&self, ring: bool) {
-        let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Starts or stops the sound; starting twice is one ring. It plays on `device` (`None`: the
+    /// system default). The device opens on another thread, so a slow audio server never holds
+    /// the caller up; a stop that comes first drops the stream as soon as it is open.
+    pub fn set(&self, ring: bool, device: Option<String>) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !ring {
-            *on = None;
-        } else if on.is_none() {
+            st.generation += 1;
+            st.ringing = false;
+            let stopped = st.on.take();
+            drop(st);
+            drop(stopped);
+            return;
+        }
+        if st.ringing {
+            return;
+        }
+        st.ringing = true;
+        st.generation += 1;
+        let generation = st.generation;
+        drop(st);
+        let (audio, shared) = (Arc::clone(&self.audio), Arc::clone(&self.state));
+        std::thread::spawn(move || {
             let pos = Arc::new(AtomicU64::new(0));
             let source = Arc::new(move |buf: &mut [i16]| {
                 let at = pos.fetch_add(buf.len() as u64, Ordering::Relaxed);
@@ -58,8 +82,17 @@ impl Ringer {
                     *s = sample(at + i as u64);
                 }
             });
-            *on = self.audio.open_output(None, source).ok();
-        }
+            let stream = audio.open_output(device.as_deref(), source).ok();
+            let mut cur = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let stale = if cur.generation == generation {
+                cur.on = stream;
+                None
+            } else {
+                stream
+            };
+            drop(cur);
+            drop(stale);
+        });
     }
 }
 
@@ -76,5 +109,93 @@ mod tests {
         assert!(loud(0.05, 0.35) && loud(0.65, 0.95));
         assert!(!loud(0.45, 0.55) && !loud(1.1, 2.9));
         assert!(sample(0) == 0, "starts at zero, no click");
+    }
+
+    /// Opens outputs slowly and records the device it was asked for.
+    struct Slow {
+        delay: std::time::Duration,
+        opened: Mutex<Vec<Option<String>>>,
+        live: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl AudioBackend for Slow {
+        fn inputs(&self) -> Vec<harmony_media::Device> {
+            vec![]
+        }
+        fn outputs(&self) -> Vec<harmony_media::Device> {
+            vec![]
+        }
+        fn open_input(
+            &self,
+            _: Option<&str>,
+            _: harmony_media::AudioSink,
+        ) -> Result<Stream, harmony_media::MediaError> {
+            unreachable!()
+        }
+        fn open_output(
+            &self,
+            device: Option<&str>,
+            _: harmony_media::AudioSource,
+        ) -> Result<Stream, harmony_media::MediaError> {
+            std::thread::sleep(self.delay);
+            self.opened.lock().unwrap().push(device.map(str::to_owned));
+            self.live.fetch_add(1, Ordering::SeqCst);
+            struct Guard(Arc<std::sync::atomic::AtomicUsize>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            Ok(Stream::new(Guard(Arc::clone(&self.live))))
+        }
+    }
+
+    fn wait_for(f: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    #[test]
+    fn starting_does_not_wait_for_the_device_and_plays_on_the_chosen_one() {
+        let b = Arc::new(Slow {
+            delay: std::time::Duration::from_millis(300),
+            opened: Mutex::default(),
+            live: Arc::default(),
+        });
+        let r = Ringer::new(b.clone());
+        let t = std::time::Instant::now();
+        r.set(true, Some("spk".into()));
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(150),
+            "blocked"
+        );
+        wait_for(|| b.live.load(Ordering::SeqCst) == 1);
+        assert_eq!(*b.opened.lock().unwrap(), vec![Some("spk".to_owned())]);
+        r.set(false, None);
+        assert_eq!(b.live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_stop_during_the_open_drops_the_stream_when_it_arrives() {
+        let b = Arc::new(Slow {
+            delay: std::time::Duration::from_millis(200),
+            opened: Mutex::default(),
+            live: Arc::default(),
+        });
+        let r = Ringer::new(b.clone());
+        r.set(true, None);
+        r.set(false, None);
+        wait_for(|| !b.opened.lock().unwrap().is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            b.live.load(Ordering::SeqCst),
+            0,
+            "a stopped ring stays silent"
+        );
     }
 }

@@ -229,7 +229,8 @@ fn main() -> iced::Result {
     } else {
         callnotify::system()
     };
-    iced::application(
+    let quit_notifier = Arc::clone(&notifier);
+    let result = iced::application(
         move || {
             let (mut app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
             app.notifier = Arc::clone(&notifier);
@@ -262,7 +263,10 @@ fn main() -> iced::Result {
         ..window::Settings::default()
     })
     .antialiasing(true)
-    .run()
+    .run();
+    // A ring's notification does not outlive the app.
+    quit_notifier.withdraw_all();
+    result
 }
 
 /// The window's first size; `HARMONY_DESKTOP_WINDOW=<width>x<height>` is a test hook for screenshots.

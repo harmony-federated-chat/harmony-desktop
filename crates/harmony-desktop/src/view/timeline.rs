@@ -12,7 +12,7 @@ use iced::{Alignment, Color, Length, Padding};
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
 use crate::backend::{ChannelId, Delivery, Message};
 use crate::fonts::EMOJI;
-use crate::state::{Chat, Item, Nav, format_day, format_time, group_timeline};
+use crate::state::{Chat, Item, Nav, format_day, format_time};
 use crate::theme::{self};
 
 use super::*;
@@ -227,7 +227,13 @@ pub(crate) fn timeline_in<'a>(
     let today = crate::state::day_number(app.now, app.tz_offset_min);
     let readers = chat.readers_under(channel);
     let call_lines = crate::view_voice::call_lines_of(app, chat, channel);
-    for item in group_timeline(&tl.messages, &call_lines, app.tz_offset_min) {
+    for item in crate::state::group_timeline_in(
+        &tl.messages,
+        &call_lines,
+        app.tz_offset_min,
+        tl.has_more,
+        tl.has_newer,
+    ) {
         match item {
             Item::Call { index } => {
                 col = col.push(crate::view_voice::call_line(

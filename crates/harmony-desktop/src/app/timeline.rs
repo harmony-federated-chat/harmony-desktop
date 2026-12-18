@@ -204,6 +204,7 @@ impl App {
                 self.chat = None;
                 self.settings = None;
                 self.dialog = None;
+                self.stop_rings();
                 self.screen = Screen::Login(self.new_login(Some(why)));
             }
             Msg::Event(ev) => {
@@ -213,6 +214,8 @@ impl App {
                     // Back online: pictures that failed may load now, and other devices may
                     // have rearranged the rail meanwhile.
                     self.images.retry_failed();
+                    // Calls may have started and ended while the connection was away.
+                    self.voice.records_asked.clear();
                     extra = self
                         .call(
                             |b| Box::pin(async move { b.load_rail().await }),

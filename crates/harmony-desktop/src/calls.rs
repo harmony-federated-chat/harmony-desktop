@@ -20,6 +20,8 @@ pub struct CallInfo {
     pub joined: Vec<UserId>,
     pub declined: Vec<UserId>,
     pub missed: Vec<UserId>,
+    /// Only in `ready.calls`: the ring is muted for this account (§8.2).
+    pub muted: Option<bool>,
 }
 
 /// A ring this device shows: someone is calling the account.
@@ -97,15 +99,13 @@ pub fn reduce_incoming(list: &[Ring], e: &CallEvent, me: &UserId) -> Vec<Ring> {
             .iter()
             .filter(|c| ringing(c))
             .map(|c| {
-                list.iter()
-                    .find(|r| r.call_id == c.id)
-                    .cloned()
-                    .unwrap_or_else(|| Ring {
-                        call_id: c.id.clone(),
-                        channel: c.channel.clone(),
-                        from: c.started_by.clone(),
-                        muted: false,
-                    })
+                let known = list.iter().find(|r| r.call_id == c.id);
+                Ring {
+                    call_id: c.id.clone(),
+                    channel: c.channel.clone(),
+                    from: c.started_by.clone(),
+                    muted: c.muted.or(known.map(|r| r.muted)).unwrap_or(false),
+                }
             })
             .collect(),
         CallEvent::Missed { .. } => list.to_vec(),
@@ -295,6 +295,23 @@ mod tests {
         ]);
         let after = reduce_incoming(&list, &ready, &u("me"));
         assert_eq!(after, vec![ring("c1", true), ring("c3", false)]);
+    }
+
+    #[test]
+    fn ready_takes_the_mute_flag_of_the_host() {
+        let list = vec![ring("c1", false)];
+        let ready = CallEvent::Ready(vec![
+            CallInfo {
+                muted: Some(true),
+                ..call("c1", "ada", &["me"])
+            },
+            CallInfo {
+                muted: Some(true),
+                ..call("c3", "ada", &["me"])
+            },
+        ]);
+        let after = reduce_incoming(&list, &ready, &u("me"));
+        assert_eq!(after, vec![ring("c1", true), ring("c3", true)]);
     }
 
     #[test]

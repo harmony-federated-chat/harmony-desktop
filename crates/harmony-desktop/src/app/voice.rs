@@ -75,7 +75,17 @@ impl App {
         }
     }
 
-    /// Asks for the ended calls of the DM that is open, once until a call ends.
+    /// Stops everything a ring does outside the window: the sound and the notifications. Used
+    /// when the session ends.
+    pub(super) fn stop_rings(&mut self) {
+        for r in std::mem::take(&mut self.voice.snap.rings) {
+            self.notifier.withdraw(&r.call_id);
+        }
+        self.backend.ring_sound(false);
+    }
+
+    /// Asks for the ended calls of the DM that is open: once until a call ends or the connection
+    /// comes back, and again with a growing wait after a failure.
     pub(super) fn records_task(&mut self) -> Task<Msg> {
         let Some(dm) = self.chat.as_ref().and_then(|c| match &c.nav {
             crate::state::Nav::Dm(d) => Some(d.clone()),
@@ -83,13 +93,28 @@ impl App {
         }) else {
             return Task::none();
         };
-        if !self.backend.voice_available() || !self.voice.records_asked.insert(dm.clone()) {
+        if !self.backend.voice_available() {
             return Task::none();
         }
+        // After a failure the next try waits for its time (the tick calls this again).
+        if self
+            .voice
+            .records_retry
+            .get(&dm)
+            .is_some_and(|(_, at)| std::time::Instant::now() < *at)
+        {
+            return Task::none();
+        }
+        if !self.voice.records_asked.insert(dm.clone()) {
+            return Task::none();
+        }
+        self.voice.records_next += 1;
+        let seq = self.voice.records_next;
+        self.voice.records_seq.insert(dm.clone(), seq);
         let b = Arc::clone(&self.backend);
         Task::perform(
             async move { (dm.clone(), b.call_records(dm).await) },
-            |(d, r)| Msg::Voice(VoiceMsg::Records(d, r)),
+            move |(d, r)| Msg::Voice(VoiceMsg::Records(d, seq, r)),
         )
     }
 
@@ -194,13 +219,26 @@ impl App {
                     Msg::Voice(VoiceMsg::Done(r))
                 })
             }
-            VoiceMsg::Records(channel, r) => {
-                match r {
-                    Ok(list) => {
-                        self.voice.records.insert(channel, list);
-                    }
-                    // Not asked for again until a call ends.
-                    Err(_) => {}
+            VoiceMsg::Records(channel, seq, r) => {
+                // The answer to an older request must not replace a newer one's.
+                if self.voice.records_seq.get(&channel) != Some(&seq) {
+                    return Task::none();
+                }
+                if let Ok(list) = r {
+                    self.voice.records_retry.remove(&channel);
+                    self.voice.records.insert(channel, list);
+                } else {
+                    // Asked for again after 2, 4, ... at most 60 seconds.
+                    let failed = self.voice.records_retry.get(&channel).map_or(0, |r| r.0) + 1;
+                    let wait = 2_u64.saturating_pow(failed).min(60);
+                    self.voice.records_asked.remove(&channel);
+                    self.voice.records_retry.insert(
+                        channel,
+                        (
+                            failed,
+                            std::time::Instant::now() + std::time::Duration::from_secs(wait),
+                        ),
+                    );
                 }
                 Task::none()
             }
@@ -289,15 +327,24 @@ impl App {
                 Task::none()
             }
             VoiceMsg::Choose(kind, id) => {
-                let c = &mut self.voice.chosen;
-                match kind {
-                    crate::voice::DeviceKind::Mic => c.mic = id,
-                    crate::voice::DeviceKind::Camera => c.camera = id,
-                    crate::voice::DeviceKind::Speaker => c.speaker = id,
-                }
-                crate::prefs::save_voice_devices(&self.voice.chosen);
+                // Shown at once; kept (and saved) only when the switch worked.
+                let before = std::mem::replace(self.voice.chosen.of_mut(kind), id);
                 let chosen = self.voice.chosen.clone();
-                self.voice_task(move |b| b.voice_set_devices(chosen))
+                let b = Arc::clone(&self.backend);
+                Task::perform(async move { b.voice_set_devices(chosen).await }, move |r| {
+                    Msg::Voice(VoiceMsg::Chosen(kind, before, r))
+                })
+            }
+            VoiceMsg::Chosen(kind, before, r) => {
+                match r {
+                    Ok(()) => crate::prefs::save_voice_devices(&self.voice.chosen),
+                    Err(e) => {
+                        *self.voice.chosen.of_mut(kind) = before;
+                        self.toast_as(crate::theme::ToastKind::Error, e.0);
+                    }
+                }
+                self.voice_refresh();
+                Task::none()
             }
             VoiceMsg::ScreenVolume(conn, v) => {
                 let (_, muted) = self
@@ -779,12 +826,87 @@ mod tests {
             "a call ended: the records are asked for again"
         );
         let records = b.call_records(dm.clone()).await.unwrap();
-        let _ = app.update(Msg::Voice(VoiceMsg::Records(dm.clone(), Ok(records))));
+        let seq = app.voice.records_seq[&dm];
+        let _ = app.update(Msg::Voice(VoiceMsg::Records(dm.clone(), seq, Ok(records))));
         let lines = crate::view_voice::call_lines_of(&app, app.chat.as_ref().unwrap(), &dm);
         assert_eq!(
             lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
             ["Missed call from Ada"]
         );
+    }
+
+    #[tokio::test]
+    async fn signing_out_while_ringing_stops_the_sound_and_withdraws_the_notification() {
+        let (mut app, b, rec) = with_dms().await;
+        b.ring(DM, "u-ada", false);
+        event(&mut app);
+        assert!(b.ring_sound_on());
+        let _ = app.update(Msg::SignedOut);
+        assert!(!b.ring_sound_on(), "the ring sound stopped");
+        assert!(app.voice.snap.rings.is_empty());
+        assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
+    }
+
+    #[tokio::test]
+    async fn a_failed_records_fetch_is_asked_again_later_and_an_old_answer_is_ignored() {
+        use crate::backend::BackendError;
+        let (mut app, b, _) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        let _ = app.update(Msg::SelectDm(dm.clone()));
+        let seq1 = app.voice.records_seq[&dm];
+        let _ = app.update(Msg::Voice(VoiceMsg::Records(
+            dm.clone(),
+            seq1,
+            Err(BackendError("offline".into())),
+        )));
+        assert!(!app.voice.records_asked.contains(&dm), "to be asked again");
+        // Not at once.
+        let _ = app.records_task();
+        assert!(!app.voice.records_asked.contains(&dm), "waits first");
+        // When its time has come, it is asked for again (a new request number).
+        app.voice.records_retry.get_mut(&dm).unwrap().1 = std::time::Instant::now();
+        let _ = app.records_task();
+        let seq2 = app.voice.records_seq[&dm];
+        assert!(app.voice.records_asked.contains(&dm) && seq2 > seq1);
+        // The newer answer arrives first; the older one after it changes nothing.
+        let records = b.call_records(dm.clone()).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Records(dm.clone(), seq2, Ok(records))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Records(dm.clone(), seq1, Ok(vec![]))));
+        assert_eq!(
+            app.voice.records[&dm],
+            b.call_records(dm.clone()).await.unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn coming_back_online_asks_for_the_records_again() {
+        let (mut app, _, _) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        let _ = app.update(Msg::SelectDm(dm.clone()));
+        assert!(app.voice.records_asked.contains(&dm));
+        let _ = app.update(Msg::Event(crate::backend::Event::Resync));
+        assert!(app.voice.records_next >= 2, "asked again");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_did_not_open_is_not_kept_and_a_good_one_is_saved() {
+        use crate::backend::BackendError;
+        let (mut app, _) = signed_in().await;
+        let kind = crate::voice::DeviceKind::Mic;
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "m2".into())));
+        assert_eq!(app.voice.chosen.mic, "m2", "shown at once");
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(
+            kind,
+            String::new(),
+            Err(BackendError("no such device".into())),
+        )));
+        assert_eq!(
+            app.voice.chosen.mic, "",
+            "the old microphone is still in use"
+        );
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "m2".into())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(kind, String::new(), Ok(()))));
+        assert_eq!(app.voice.chosen.mic, "m2");
     }
 
     #[tokio::test]
