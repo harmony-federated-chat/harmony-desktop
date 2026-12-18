@@ -245,12 +245,17 @@ async fn federated_voice(
     a.engine().start_camera(None).await.unwrap();
     b.engine().start_camera(None).await.unwrap();
     for (client, side, from, name) in [(&ac, &a, &b_conn, "bob"), (&bc, &b, &a_conn, "alice")] {
-        // The host's default layer first (q, 160 wide), then the full one.
+        // The host's default layer first: q. A camera of at most 640x360 sends only q (half the
+        // picture, 320 wide) and h (the picture itself, 640 wide; spec 4.5), so "f" gets h.
         let end = std::time::Instant::now() + Duration::from_secs(30);
-        while side.saw_at_least(from, "camera", 160).is_none() {
+        while side.saw(from, "camera", 320).is_none() {
             assert!(
                 std::time::Instant::now() < end,
-                "timed out: {name}'s camera arrives; a {:?}; b {:?}",
+                "timed out: {name}'s camera arrives at q (320 wide); widths seen {:?}; a {:?}; b {:?}",
+                side.pictures_of("camera")
+                    .iter()
+                    .map(|p| p.0)
+                    .collect::<std::collections::BTreeSet<_>>(),
                 a.engine().stats(),
                 b.engine().stats()
             );
@@ -260,6 +265,11 @@ async fn federated_voice(
             "{name}'s camera arrives; a {:?}; b {:?}",
             a.engine().stats(),
             b.engine().stats()
+        );
+        // Until the subscribe the SFU forwards at most the default layer (voice 04-media).
+        assert!(
+            side.saw(from, "camera", 640).is_none(),
+            "{name}'s camera arrived at f before the subscribe"
         );
         let mid = loop {
             if let Some(t) = client
@@ -271,6 +281,7 @@ async fn federated_voice(
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        let since = side.picture_count();
         client.voice_subscribe(
             &room,
             &[LayerChoice {
@@ -279,7 +290,7 @@ async fn federated_voice(
             }],
         );
         until(&format!("{name}'s camera arrives at f"), || {
-            side.saw(from, "camera", 640).is_some()
+            side.saw_since(from, "camera", 640, since).is_some()
         })
         .await;
     }
