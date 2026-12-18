@@ -54,6 +54,13 @@ pub fn open(sink: AudioSink) -> Result<Stream, MediaError> {
     }
 }
 
+/// No RT_PROCESS: `process` then runs on this thread's loop, not on PipeWire's realtime data
+/// thread, so the sink (echo cancellation, Opus, SFrame, a contended mutex) cannot stall the
+/// graph and glitch the user's own playback.
+fn stream_flags() -> pw::stream::StreamFlags {
+    pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS
+}
+
 fn run(
     sink: &AudioSink,
     quit: pw::channel::Receiver<()>,
@@ -125,12 +132,20 @@ fn run(
     stream.connect(
         spa::utils::Direction::Input,
         None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
+        stream_flags(),
         &mut params,
     )?;
     let _ = ready.send(Ok(()));
     mainloop.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sink_does_not_run_on_pipewires_realtime_thread() {
+        assert!(!stream_flags().contains(pw::stream::StreamFlags::RT_PROCESS));
+    }
 }

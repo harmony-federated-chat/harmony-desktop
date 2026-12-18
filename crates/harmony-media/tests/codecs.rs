@@ -107,3 +107,55 @@ fn portal_frames_convert_to_i420() {
     assert_eq!((f.u[0], f.v[0]), (128, 128));
     assert!(to_i420(VideoFormat::BGRx, &data[..10], s, w, h).is_none());
 }
+
+/// I420 with an odd height: the chroma planes sit after the full-height Y plane.
+#[test]
+#[cfg(target_os = "linux")]
+fn portal_i420_odd_height_and_separate_planes() {
+    use harmony_media::linux::portal::{to_i420, to_i420_planes};
+    use pipewire::spa::param::video::VideoFormat;
+    // 4x3: Y 4x3 (stride 4), U and V 2x2 (stride 2), the Y plane filled with 10, U 20, V 30.
+    let mut data = vec![10u8; 12];
+    data.extend([20; 4]);
+    data.extend([30; 4]);
+    let f = to_i420(VideoFormat::I420, &data, 4, 4, 3).unwrap();
+    assert_eq!((f.width, f.height), (4, 2));
+    assert!(f.y.iter().all(|&v| v == 10));
+    assert!(f.u.iter().all(|&v| v == 20), "u {:?}", f.u);
+    assert!(f.v.iter().all(|&v| v == 30), "v {:?}", f.v);
+    // The same frame in three buffers (the strides differ from the contiguous layout).
+    let (y, u, v) = (vec![10u8; 3 * 8], vec![20u8; 2 * 4], vec![30u8; 2 * 4]);
+    let f = to_i420_planes(VideoFormat::I420, &[(&y, 8), (&u, 4), (&v, 4)], 4, 3).unwrap();
+    assert!(f.y.iter().all(|&v| v == 10) && f.u.iter().all(|&v| v == 20));
+    assert!(f.v.iter().all(|&v| v == 30));
+    // A buffer too short for its plane gives no frame.
+    assert!(to_i420_planes(VideoFormat::I420, &[(&y, 8), (&u[..1], 4), (&v, 4)], 4, 3).is_none());
+}
+
+/// A stride narrower than the picture would read outside a row (and abort in the C callback).
+#[test]
+#[cfg(target_os = "linux")]
+fn portal_frames_with_a_too_small_stride_are_refused() {
+    use harmony_media::linux::portal::to_i420;
+    use pipewire::spa::param::video::VideoFormat;
+    let data = vec![0u8; 4096];
+    for format in [VideoFormat::I420, VideoFormat::BGRx, VideoFormat::YUY2] {
+        assert!(to_i420(format, &data, 3, 16, 8).is_none(), "{format:?}");
+    }
+}
+
+/// `ScreenOptions::fps` reaches the format `PipeWire` is asked for; frames above it are dropped.
+#[test]
+#[cfg(target_os = "linux")]
+fn portal_asks_for_the_screen_frame_rate_and_limits_frames() {
+    use harmony_media::linux::portal::{FrameLimiter, requested_fps};
+    assert_eq!(requested_fps(60), 60);
+    assert_eq!(requested_fps(30), 30);
+    let mut l = FrameLimiter::new(30);
+    let t0 = std::time::Instant::now();
+    let kept = (0..120)
+        .filter(|i| l.admit(t0 + std::time::Duration::from_millis(i * 8)))
+        .count();
+    // 120 frames at 125 fps over ~0.96 s: about 30 kept.
+    assert!((28..=33).contains(&kept), "{kept}");
+}

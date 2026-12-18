@@ -40,6 +40,7 @@ mod native_apm;
 mod native_codecs;
 mod net;
 mod playout;
+mod realtime;
 mod stun;
 mod turn;
 #[cfg(windows)]

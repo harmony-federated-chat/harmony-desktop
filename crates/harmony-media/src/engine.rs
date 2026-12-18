@@ -44,6 +44,7 @@ use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
 use crate::net::{IceOptions, Impairment, Net, NetIn};
 use crate::playout::{Playout, decode_after_loss, level};
+use crate::realtime::{offload_capture, render_ahead};
 
 /// Gives the host's current mid → sender map (core's `voice_tracks(channel)`, fed by
 /// `rtc.tracks`); the engine asks when it meets a mid it does not know.
@@ -1089,7 +1090,8 @@ impl Inner {
         let device = this.devices.lock().unwrap().0.clone();
         this.config.audio.open_input(
             device.as_deref(),
-            Arc::new(move |mut frame| {
+            // The backend's callback only hands the frame over; this runs on a worker.
+            offload_capture(move |mut frame| {
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.closed.load(Ordering::SeqCst) {
                     return;
@@ -1204,20 +1206,25 @@ impl Inner {
         let device = this.devices.lock().unwrap().1.clone();
         this.config.audio.open_output(
             device.as_deref(),
-            Arc::new(move |buf: &mut [i16]| {
-                let Some(inner) = weak.upgrade() else {
-                    buf.fill(0);
-                    return;
-                };
-                inner.playout.pull(buf);
-                if inner.deafened.load(Ordering::SeqCst) {
-                    buf.fill(0);
-                }
-                inner.apm.lock().unwrap().process_render(buf);
-                if let Some(apm) = inner.screen_apm.lock().unwrap().as_mut() {
-                    apm.process_render(buf);
-                }
-            }),
+            // Rendered ahead by a worker (two buffers, 20 ms): the device's callback takes
+            // no lock.
+            render_ahead(
+                move |buf: &mut [i16]| {
+                    let Some(inner) = weak.upgrade() else {
+                        buf.fill(0);
+                        return;
+                    };
+                    inner.playout.pull(buf);
+                    if inner.deafened.load(Ordering::SeqCst) {
+                        buf.fill(0);
+                    }
+                    inner.apm.lock().unwrap().process_render(buf);
+                    if let Some(apm) = inner.screen_apm.lock().unwrap().as_mut() {
+                        apm.process_render(buf);
+                    }
+                },
+                2,
+            ),
         )
     }
 

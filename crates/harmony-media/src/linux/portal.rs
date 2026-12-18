@@ -76,6 +76,9 @@ fn video_sources(fd: OwnedFd) -> Result<Vec<Device>, MediaError> {
     // `done` answers the sync once all the globals before it were announced.
     let pending = core.sync(0).map_err(failed)?;
     let ml = mainloop.clone();
+    let ml_error = mainloop.clone();
+    let error = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let e = error.clone();
     let _core = core
         .add_listener_local()
         .done(move |id, seq| {
@@ -83,8 +86,16 @@ fn video_sources(fd: OwnedFd) -> Result<Vec<Device>, MediaError> {
                 ml.quit();
             }
         })
+        // A dead remote never answers the sync: end the walk instead of waiting for it.
+        .error(move |_, _, res, message| {
+            *e.borrow_mut() = Some(format!("{message} ({res})"));
+            ml_error.quit();
+        })
         .register();
     mainloop.run();
+    if let Some(e) = error.borrow().clone() {
+        return Err(MediaError::Failed(e));
+    }
     let list = found.borrow().clone();
     Ok(list)
 }
@@ -114,10 +125,10 @@ impl CameraBackend for PortalCamera {
                     let wanted: u32 = id
                         .parse()
                         .map_err(|_| MediaError::NoDevice(format!("no camera {id}")))?;
-                    let copy = fd
-                        .try_clone()
-                        .map_err(|e| MediaError::Failed(e.to_string()))?;
-                    let sources = tokio::task::spawn_blocking(move || video_sources(copy))
+                    // The walk gets a remote (a socket and PipeWire client) of its own: a dup of
+                    // `fd` would be the same client session, which the capture then reuses.
+                    let probe = camera_remote().await?;
+                    let sources = tokio::task::spawn_blocking(move || video_sources(probe))
                         .await
                         .map_err(|e| MediaError::Failed(e.to_string()))??;
                     if !sources.iter().any(|d| d.id == id) {
@@ -126,7 +137,7 @@ impl CameraBackend for PortalCamera {
                     Some(wanted)
                 }
             };
-            capture(fd, node, "Camera", sink)
+            capture(fd, node, "Camera", 30, sink)
         })
     }
 }
@@ -169,7 +180,7 @@ impl ScreenBackend for PortalScreen {
                 .open_pipe_wire_remote(&session)
                 .await
                 .map_err(denied)?;
-            let stream = capture(fd, Some(node), "Screen", sink)?;
+            let stream = capture(fd, Some(node), "Screen", options.fps, sink)?;
             // The portal session ends with the share.
             Ok(Stream::new((stream, SessionGuard(Some(session)))))
         })
@@ -218,12 +229,13 @@ fn capture(
     fd: OwnedFd,
     node: Option<u32>,
     role: &'static str,
+    fps: u32,
     sink: VideoSink,
 ) -> Result<Stream, MediaError> {
     let (quit_tx, quit_rx) = pw::channel::channel::<()>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), MediaError>>();
     let thread = std::thread::spawn(move || {
-        let r = run(fd, node, role, &sink, quit_rx, &ready_tx);
+        let r = run(fd, node, role, fps, &sink, quit_rx, &ready_tx);
         if let Err(e) = r {
             let _ = ready_tx.send(Err(MediaError::Failed(e.to_string())));
         }
@@ -243,6 +255,7 @@ fn run(
     fd: OwnedFd,
     node: Option<u32>,
     role: &str,
+    fps: u32,
     sink: &VideoSink,
     quit: pw::channel::Receiver<()>,
     ready: &std::sync::mpsc::Sender<Result<(), MediaError>>,
@@ -263,6 +276,7 @@ fn run(
         },
     )?;
     let sink = sink.clone();
+    let mut limiter = FrameLimiter::new(fps);
     let _listener = stream
         .add_local_listener_with_user_data(spa::param::video::VideoInfoRaw::default())
         .param_changed(|_, format, id, param| {
@@ -282,25 +296,30 @@ fn run(
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
-            let datas = buffer.datas_mut();
-            let Some(data) = datas.first_mut() else {
+            if !limiter.admit(std::time::Instant::now()) {
                 return;
-            };
-            let (size, offset, stride) = {
-                let c = data.chunk();
-                (c.size() as usize, c.offset() as usize, c.stride())
-            };
+            }
             let (w, h) = (format.size().width, format.size().height);
-            let Some(bytes) = data.data() else { return };
-            let Some(bytes) = bytes.get(offset..offset + size) else {
-                return;
-            };
-            if let Some(frame) = to_i420(format.format(), bytes, stride, w, h) {
+            let video_format = format.format();
+            // A panic must not unwind out of this C callback (it would abort the process).
+            let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut planes = Vec::new();
+                for data in buffer.datas_mut() {
+                    let (size, offset, stride) = {
+                        let c = data.chunk();
+                        (c.size() as usize, c.offset() as usize, c.stride())
+                    };
+                    let bytes = data.data()?.get(offset..offset.checked_add(size)?)?;
+                    planes.push((bytes, stride));
+                }
+                to_i420_planes(video_format, &planes, w, h)
+            }));
+            if let Ok(Some(frame)) = converted {
                 sink(frame);
             }
         })
         .register()?;
-    let values = format_pod();
+    let values = format_pod(fps);
     let mut params = [spa::pod::Pod::from_bytes(&values).expect("a valid pod")];
     stream.connect(
         spa::utils::Direction::Input,
@@ -313,8 +332,45 @@ fn run(
     Ok(())
 }
 
+/// The frame rate asked for as the default (the compositor fixates it): 30 or 60, 30 for
+/// anything else.
+#[must_use]
+pub fn requested_fps(fps: u32) -> u32 {
+    if fps == 60 { 60 } else { 30 }
+}
+
+/// Drops frames that arrive faster than the frame rate (a source may deliver more than asked
+/// for), so the encoder's rate control sees the rate it was told.
+pub struct FrameLimiter {
+    interval: std::time::Duration,
+    last: Option<std::time::Instant>,
+}
+
+impl FrameLimiter {
+    #[must_use]
+    pub fn new(fps: u32) -> Self {
+        // A little under a full interval: a source at exactly `fps` jitters.
+        Self {
+            interval: std::time::Duration::from_secs(1) * 9 / (10 * fps.max(1)),
+            last: None,
+        }
+    }
+
+    /// Whether a frame arriving at `now` is kept.
+    pub fn admit(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < self.interval)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 /// The formats asked for: raw RGB-ish or YUV frames of any size.
-fn format_pod() -> Vec<u8> {
+fn format_pod(fps: u32) -> Vec<u8> {
     use spa::param::format::{FormatProperties, MediaSubtype, MediaType};
     let obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
@@ -357,7 +413,10 @@ fn format_pod() -> Vec<u8> {
             Choice,
             Range,
             Fraction,
-            spa::utils::Fraction { num: 30, denom: 1 },
+            spa::utils::Fraction {
+                num: requested_fps(fps),
+                denom: 1
+            },
             spa::utils::Fraction { num: 0, denom: 1 },
             spa::utils::Fraction { num: 60, denom: 1 }
         ),
@@ -371,13 +430,27 @@ fn format_pod() -> Vec<u8> {
     .into_inner()
 }
 
-/// Converts one PipeWire frame to I420 (BT.601, studio range), cropping odd sizes to even.
+/// Converts one PipeWire frame in one buffer to I420 (BT.601, studio range), cropping odd sizes
+/// to even.
 #[must_use]
-#[allow(clippy::many_single_char_names)]
 pub fn to_i420(
     format: VideoFormat,
     data: &[u8],
     stride: i32,
+    w: u32,
+    h: u32,
+) -> Option<VideoFrame> {
+    to_i420_planes(format, &[(data, stride)], w, h)
+}
+
+/// Converts one PipeWire frame, given as its buffers (`spa_data`s) with their strides, to I420.
+/// Planar I420 comes either in one buffer (Y, U, V one after another, chroma stride half the
+/// luma stride) or in three. `w` and `h` are the picture's size, not the cropped one.
+#[must_use]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+pub fn to_i420_planes(
+    format: VideoFormat,
+    planes: &[(&[u8], i32)],
     w: u32,
     h: u32,
 ) -> Option<VideoFrame> {
@@ -386,21 +459,43 @@ pub fn to_i420(
         return None;
     }
     let mut out = VideoFrame::filled(ew, eh, 0);
+    let (src_w, src_h) = (w as usize, h as usize);
     let (w, h) = (ew as usize, eh as usize);
-    let stride = usize::try_from(stride).ok().filter(|&s| s > 0);
+    let stride_of = |s: i32, default: usize| match usize::try_from(s) {
+        Ok(s) if s > 0 => s,
+        _ => default,
+    };
+    let (&(data, stride), rest) = planes.split_first()?;
     if format == VideoFormat::I420 {
-        let s = stride.unwrap_or(w);
-        let (cs, ch) = (s / 2, h / 2);
-        let need = s * h + 2 * cs * ch;
-        if data.len() < need {
+        let ys = stride_of(stride, src_w);
+        // Rows of the three planes: (bytes, stride).
+        let (y, u, v);
+        if let [(ub, us), (vb, vs), ..] = rest {
+            let cs = src_w.div_ceil(2);
+            (y, u, v) = (
+                (data, ys),
+                (*ub, stride_of(*us, cs)),
+                (*vb, stride_of(*vs, cs)),
+            );
+        } else {
+            let cs = ys.div_ceil(2);
+            let (yb, chroma) = data.split_at_checked(ys.checked_mul(src_h)?)?;
+            let plane = cs.checked_mul(src_h.div_ceil(2))?;
+            let (ub, vb) = chroma.split_at_checked(plane)?;
+            (y, u, v) = ((yb, ys), (ub, cs), (vb, cs));
+        }
+        let ok = |(b, s): (&[u8], usize), cols: usize, rows: usize| {
+            s >= cols && b.len() >= s * (rows - 1) + cols
+        };
+        if !ok(y, w, h) || !ok(u, w / 2, h / 2) || !ok(v, w / 2, h / 2) {
             return None;
         }
         for r in 0..h {
-            out.y[r * w..][..w].copy_from_slice(&data[r * s..][..w]);
+            out.y[r * w..][..w].copy_from_slice(&y.0[r * y.1..][..w]);
         }
-        for r in 0..ch {
-            out.u[r * w / 2..][..w / 2].copy_from_slice(&data[s * h + r * cs..][..w / 2]);
-            out.v[r * w / 2..][..w / 2].copy_from_slice(&data[s * h + cs * ch + r * cs..][..w / 2]);
+        for r in 0..h / 2 {
+            out.u[r * w / 2..][..w / 2].copy_from_slice(&u.0[r * u.1..][..w / 2]);
+            out.v[r * w / 2..][..w / 2].copy_from_slice(&v.0[r * v.1..][..w / 2]);
         }
         return Some(out);
     }
@@ -411,8 +506,8 @@ pub fn to_i420(
         VideoFormat::YUY2 => (0, 0, 0, 2),
         _ => return None,
     };
-    let s = stride.unwrap_or(w * px);
-    if data.len() < s * (h - 1) + w * px {
+    let s = stride_of(stride, w * px);
+    if s < w * px || data.len() < s * (h - 1) + w * px {
         return None;
     }
     if format == VideoFormat::YUY2 {
@@ -459,4 +554,37 @@ pub fn to_i420(
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spa::pod::{ChoiceValue, Value, deserialize::PodDeserializer};
+    use spa::utils::ChoiceEnum;
+
+    /// The default of the VideoFramerate choice in the format pod.
+    fn default_fps(fps: u32) -> u32 {
+        let bytes = format_pod(fps);
+        let (_, Value::Object(obj)) = PodDeserializer::deserialize_any_from(&bytes).unwrap() else {
+            panic!("an object");
+        };
+        let p = obj
+            .properties
+            .iter()
+            .find(|p| p.key == spa::param::format::FormatProperties::VideoFramerate.as_raw())
+            .unwrap();
+        let Value::Choice(ChoiceValue::Fraction(c)) = &p.value else {
+            panic!("a fraction choice");
+        };
+        let ChoiceEnum::Range { default, .. } = &c.1 else {
+            panic!("a range");
+        };
+        default.num
+    }
+
+    #[test]
+    fn the_format_pod_asks_for_the_requested_frame_rate() {
+        assert_eq!(default_fps(60), 60);
+        assert_eq!(default_fps(30), 30);
+    }
 }

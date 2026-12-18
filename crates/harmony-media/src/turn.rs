@@ -43,6 +43,10 @@ struct Channel {
     bound: bool,
     /// When to bind again (bindings last 10 minutes, permissions 5).
     renew: Instant,
+    /// A bind failed: the next one waits for this (the same number is reused, never a new
+    /// one: RFC 8656 §12.2 refuses a second number for a peer).
+    retry_at: Option<Instant>,
+    fails: u32,
 }
 
 /// Retransmissions over UDP: 500 ms, doubling, 6 tries (RFC 8489 §6.2.1, shortened).
@@ -51,6 +55,8 @@ const TRIES: u32 = 6;
 /// Over TCP and TLS a request without an answer for this long has failed.
 const RELIABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const PERMISSION_RENEW: Duration = Duration::from_secs(240);
+/// After a failed ChannelBind the peer waits 5 s, doubling per failure up to a minute.
+const BIND_BACKOFF: Duration = Duration::from_secs(5);
 
 pub(crate) struct TurnClient {
     username: String,
@@ -152,6 +158,29 @@ impl TurnClient {
         }
     }
 
+    /// Keeps the channel (its number stays the peer's) and tries again after a backoff, on the
+    /// next packet to the peer.
+    fn bind_failed(&mut self, peer: SocketAddr, now: Instant) {
+        if let Some(c) = self.channels.get_mut(&peer) {
+            c.bound = false;
+            c.fails += 1;
+            c.retry_at = Some(now + BIND_BACKOFF * (1 << (c.fails - 1).min(4)));
+        }
+    }
+
+    /// A client with a finished allocation at `relay` (for tests of its owner).
+    #[cfg(test)]
+    pub(crate) fn allocated(relay: SocketAddr, now: Instant) -> Self {
+        let mut c = Self::new("u", "p", false, now);
+        c.poll();
+        c.key = Some(stun::long_term_key("u", "r", "p"));
+        c.realm = "r".into();
+        c.pending.clear();
+        c.relay = Some(relay);
+        c.events.clear();
+        c
+    }
+
     fn send(&mut self, tid: TransId, req: Req, msg: Vec<u8>, now: Instant) {
         self.out.push_back(msg.clone());
         self.pending.insert(
@@ -184,8 +213,16 @@ impl TurnClient {
                     number,
                     bound: false,
                     renew: now + PERMISSION_RENEW,
+                    retry_at: None,
+                    fails: 0,
                 },
             );
+            self.request(Req::Bind(peer), now);
+        } else if self.channels[&peer].retry_at.is_some_and(|t| now >= t) {
+            // Backed off long enough: bind again on the same number.
+            if let Some(c) = self.channels.get_mut(&peer) {
+                c.retry_at = None;
+            }
             self.request(Req::Bind(peer), now);
         }
         let ch = &self.channels[&peer];
@@ -258,12 +295,7 @@ impl TurnClient {
             }
             match p.req {
                 Req::Allocate | Req::Refresh => self.fail(format!("{:?}: error {code}", p.req)),
-                Req::Bind(peer) => {
-                    // Try again on the next packet to this peer.
-                    if let Some(c) = self.channels.remove(&peer) {
-                        self.peers.remove(&c.number);
-                    }
-                }
+                Req::Bind(peer) => self.bind_failed(peer, now),
             }
             return;
         }
@@ -345,11 +377,7 @@ impl TurnClient {
                     self.fail(format!("{req:?}: no answer from the TURN server"));
                     return;
                 }
-                Req::Bind(peer) => {
-                    if let Some(c) = self.channels.remove(&peer) {
-                        self.peers.remove(&c.number);
-                    }
-                }
+                Req::Bind(peer) => self.bind_failed(peer, now),
             }
         }
         if self.refresh_at.is_some_and(|t| now >= t) {
@@ -456,6 +484,56 @@ mod tests {
         c.handle(&err, now);
         assert!(matches!(c.event(), Some(TurnEvent::Failed(_))));
         assert!(c.is_done());
+    }
+
+    #[test]
+    fn a_refused_bind_keeps_its_channel_number_and_backs_off() {
+        let now = Instant::now();
+        let relay: SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        let mut c = TurnClient::allocated(relay, now);
+        let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
+        c.send_to(peer, b"x", now);
+        let sent = c.poll().unwrap();
+        let bind = Message::parse(&sent).unwrap();
+        let number = c.channels[&peer].number;
+        let err = Builder::new(stun::CHANNEL_BIND, Class::Error, bind.tid)
+            .attr(stun::ERROR_CODE, &[0, 0, 4, 3])
+            .finish(None);
+        c.handle(&err, now);
+        c.out.clear();
+        // Every ICE retransmission before the backoff ends: only Send indications.
+        for i in 0..20 {
+            c.send_to(peer, b"x", now + Duration::from_millis(i * 100));
+        }
+        assert!(
+            c.out
+                .iter()
+                .all(|m| Message::parse(m).unwrap().method == stun::SEND)
+        );
+        assert_eq!(c.next_channel, number + 1, "no number burnt");
+        // After it: one new Bind, on the same number.
+        let later = now + BIND_BACKOFF + Duration::from_millis(1);
+        c.out.clear();
+        c.send_to(peer, b"x", later);
+        c.send_to(peer, b"x", later);
+        let binds: Vec<_> = c
+            .out
+            .iter()
+            .map(|m| Message::parse(m).unwrap())
+            .filter(|m| m.method == stun::CHANNEL_BIND)
+            .collect();
+        assert_eq!(binds.len(), 1);
+        assert_eq!(
+            &binds[0].get(stun::CHANNEL_NUMBER).unwrap()[..2],
+            &number.to_be_bytes()
+        );
+        assert_eq!(c.next_channel, number + 1);
+        // A lost Bind (timeout) is handled the same way.
+        for _ in 0..TRIES {
+            c.timeout(c.next_timeout().unwrap());
+        }
+        assert!(c.channels[&peer].retry_at.is_some());
+        assert_eq!(c.channels.len(), 1);
     }
 
     #[test]

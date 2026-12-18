@@ -6,7 +6,7 @@
 //! TCP and TLS whose relayed candidates go to the `Rtc`. The `Rtc` says which local candidate
 //! a transmit leaves from; [`Net::transmit`] sends it that way.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -155,8 +155,13 @@ enum Role {
     Turn(Box<TurnClient>),
 }
 
+/// A server's URL and TURN credentials.
+type FailedServer = (Url, Option<(String, String)>);
+
 struct Server {
     url: Url,
+    /// TURN credentials (user, password).
+    cred: Option<(String, String)>,
     addr: Option<SocketAddr>,
     role: Role,
     /// The TCP or TLS connection's outgoing messages.
@@ -185,6 +190,14 @@ pub(crate) struct Net {
     servers: HashMap<usize, Server>,
     next_id: usize,
     current: Vec<IceServer>,
+    /// Servers that failed (url, credentials), tried again at `retry_at` while `current` still
+    /// lists them.
+    failed: Vec<FailedServer>,
+    retry_at: Option<Instant>,
+    retry_delay: Duration,
+    /// Relayed addresses of allocations that failed. str0m keeps their candidates (it cannot
+    /// invalidate one), so packets it still sends from them go out of a live allocation.
+    retired: HashSet<SocketAddr>,
     candidates: Vec<Candidate>,
     tx: mpsc::Sender<NetIn>,
     tls: Option<Arc<rustls::ClientConfig>>,
@@ -240,6 +253,10 @@ impl Net {
             servers: HashMap::new(),
             next_id: 0,
             current: Vec::new(),
+            failed: Vec::new(),
+            retry_at: None,
+            retry_delay: RETRY_MIN,
+            retired: HashSet::new(),
             candidates,
             tx,
             tls: None,
@@ -260,65 +277,123 @@ impl Net {
         if servers == self.current {
             return;
         }
-        for s in &servers {
+        self.current = servers;
+        self.failed.clear();
+        self.retry_at = None;
+        self.retry_delay = RETRY_MIN;
+        self.start_servers(None, now);
+    }
+
+    /// Starts the servers of `current` (only `only`, if given) that are not running.
+    fn start_servers(&mut self, only: Option<&[FailedServer]>, now: Instant) {
+        let current = self.current.clone();
+        for s in &current {
             for url in s.urls.iter().filter_map(|u| parse_url(u)) {
-                let udp = url.transport == Transport::Udp;
-                if udp && self.udp.is_none() {
+                let cred = match (&s.username, &s.credential) {
+                    (Some(u), Some(p)) if url.turn => Some((u.clone(), p.clone())),
+                    _ => None,
+                };
+                if only.is_some_and(|o| !o.contains(&(url.clone(), cred.clone()))) {
                     continue;
                 }
-                let role = if url.turn {
-                    let (Some(user), Some(pass)) = (&s.username, &s.credential) else {
-                        continue;
-                    };
-                    Role::Turn(Box::new(TurnClient::new(user, pass, !udp, now)))
-                } else {
-                    // Server-reflexive candidates are for direct paths, which relay-only
-                    // forbids; STUN over TCP gives nothing ICE-TCP's active side can use.
-                    let known = self.servers.values().any(|v| v.url == url);
-                    if self.options.relay_only || !udp || known {
-                        continue;
-                    }
-                    Role::Stun {
-                        tid: crate::stun::trans_id(),
-                        sent: None,
-                        tries: 0,
-                    }
-                };
-                let id = self.next_id;
-                self.next_id += 1;
-                let writer = if url.turn {
-                    let tls = if url.transport == Transport::Tls {
-                        match self.tls_config() {
-                            Ok(c) => Some(c),
-                            Err(e) => {
-                                tracing::warn!("TLS for TURN: {e}");
-                                continue;
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let (writer, frames) = mpsc::channel(1024);
-                    tokio::spawn(connect(id, url.clone(), tls, frames, self.tx.clone()));
-                    Some(writer)
-                } else {
-                    // STUN goes over the engine's socket: its mapping is the candidate's.
-                    tokio::spawn(resolve(id, url.clone(), self.tx.clone()));
-                    None
-                };
-                self.servers.insert(
-                    id,
-                    Server {
-                        url,
-                        addr: None,
-                        role,
-                        writer,
-                    },
-                );
-                self.flush(id);
+                self.start(url, cred, now);
             }
         }
-        self.current = servers;
+    }
+
+    fn start(&mut self, url: Url, cred: Option<(String, String)>, now: Instant) {
+        let udp = url.transport == Transport::Udp;
+        if udp && self.udp.is_none() {
+            return;
+        }
+        if self
+            .servers
+            .values()
+            .any(|v| v.url == url && v.cred == cred)
+        {
+            return;
+        }
+        let role = if url.turn {
+            let Some((user, pass)) = &cred else {
+                return;
+            };
+            Role::Turn(Box::new(TurnClient::new(user, pass, !udp, now)))
+        } else {
+            // Server-reflexive candidates are for direct paths, which relay-only
+            // forbids; STUN over TCP gives nothing ICE-TCP's active side can use.
+            if self.options.relay_only || !udp {
+                return;
+            }
+            Role::Stun {
+                tid: crate::stun::trans_id(),
+                sent: None,
+                tries: 0,
+            }
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let writer = if url.turn {
+            let tls = if url.transport == Transport::Tls {
+                match self.tls_config() {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        tracing::warn!("TLS for TURN: {e}");
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let (writer, frames) = mpsc::channel(1024);
+            tokio::spawn(connect(id, url.clone(), tls, frames, self.tx.clone()));
+            Some(writer)
+        } else {
+            // STUN goes over the engine's socket: its mapping is the candidate's.
+            tokio::spawn(resolve(id, url.clone(), self.tx.clone()));
+            None
+        };
+        self.servers.insert(
+            id,
+            Server {
+                url,
+                cred,
+                addr: None,
+                role,
+                writer,
+            },
+        );
+        self.flush(id);
+    }
+
+    /// Drops a server that failed (an allocation that ended, no answer, no connection); it is
+    /// tried again after a growing delay while the credentials in `current` still list it.
+    fn server_failed(&mut self, id: usize, now: Instant) {
+        let Some(s) = self.servers.remove(&id) else {
+            return;
+        };
+        if let Role::Turn(c) = &s.role
+            && let Some(relay) = c.relay()
+        {
+            self.retired.insert(relay);
+        }
+        let key = (s.url, s.cred);
+        if !self.failed.contains(&key) {
+            self.failed.push(key);
+        }
+        if self.retry_at.is_none() {
+            self.retry_at = Some(now + self.retry_delay);
+        }
+    }
+
+    /// Starts the failed servers again once their delay is over.
+    fn retry_servers(&mut self, now: Instant) {
+        if self.retry_at.is_none_or(|t| now < t) {
+            return;
+        }
+        self.retry_at = None;
+        self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+        let failed = std::mem::take(&mut self.failed);
+        self.start_servers(Some(&failed), now);
     }
 
     fn tls_config(&mut self) -> Result<Arc<rustls::ClientConfig>, String> {
@@ -396,14 +471,30 @@ impl Net {
         data: &[u8],
         now: Instant,
     ) {
-        let relay = self
+        let live = |s: &Server| match &s.role {
+            Role::Turn(c) => c.relay(),
+            Role::Stun { .. } => None,
+        };
+        let mut relay = self
             .servers
-            .iter_mut()
-            .find_map(|(id, s)| match &mut s.role {
-                Role::Turn(c) if c.relay() == Some(source) => Some((*id, c)),
-                _ => None,
-            });
-        if let Some((id, client)) = relay {
+            .iter()
+            .find(|(_, s)| live(s) == Some(source))
+            .map(|(id, _)| *id);
+        if relay.is_none() && self.retired.contains(&source) {
+            // The candidate's allocation failed: its packets go out of the newest live one.
+            relay = self
+                .servers
+                .iter()
+                .filter(|(_, s)| live(s).is_some())
+                .map(|(id, _)| *id)
+                .max();
+        }
+        if let Some(id) = relay
+            && let Some(Server {
+                role: Role::Turn(client),
+                ..
+            }) = self.servers.get_mut(&id)
+        {
             client.send_to(destination, data, now);
             self.stats.sent_relayed += 1;
             self.flush(id);
@@ -473,9 +564,10 @@ impl Net {
                     self.timeout(now);
                 }
                 Err(e) => {
-                    if let Some(s) = self.servers.remove(&id) {
+                    if let Some(s) = self.servers.get(&id) {
                         tracing::warn!("{}:{}: {e}", s.url.host, s.url.port);
                     }
+                    self.server_failed(id, now);
                 }
             },
         }
@@ -506,12 +598,12 @@ impl Net {
             Role::Turn(client) => {
                 client.handle(data, now);
                 self.flush(id);
-                self.turn_events(id, out);
+                self.turn_events(id, out, now);
             }
         }
     }
 
-    fn turn_events(&mut self, id: usize, out: &mut Vec<Packet>) {
+    fn turn_events(&mut self, id: usize, out: &mut Vec<Packet>, now: Instant) {
         let Some(Server {
             role: Role::Turn(client),
             ..
@@ -548,7 +640,7 @@ impl Net {
             }
         }
         if done {
-            self.servers.remove(&id);
+            self.server_failed(id, now);
         }
     }
 
@@ -576,11 +668,12 @@ impl Net {
             .shaper
             .as_ref()
             .and_then(|s| s.queue.front().map(|q| q.0));
-        servers.chain(shaped).min()
+        servers.chain(shaped).chain(self.retry_at).min()
     }
 
     /// Retransmissions, refreshes, the simulated link's queue.
     pub(crate) fn timeout(&mut self, now: Instant) {
+        self.retry_servers(now);
         let ids: Vec<usize> = self.servers.keys().copied().collect();
         let mut out = Vec::new();
         for id in ids {
@@ -597,7 +690,7 @@ impl Net {
                     }
                     if *tries >= 3 {
                         tracing::debug!("no STUN answer from {addr}");
-                        self.servers.remove(&id);
+                        self.server_failed(id, now);
                         continue;
                     }
                     let m = crate::stun::Builder::new(
@@ -615,7 +708,7 @@ impl Net {
                 Role::Turn(client) => {
                     client.timeout(now);
                     self.flush(id);
-                    self.turn_events(id, &mut out);
+                    self.turn_events(id, &mut out, now);
                 }
             }
         }
@@ -628,6 +721,10 @@ impl Net {
         }
     }
 }
+
+/// Failed STUN and TURN servers are tried again after 2 s, then 4 s ... up to a minute.
+const RETRY_MIN: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// STUN binding retransmissions: 500 ms, doubling, 3 tries.
 const STUN_RTO: Duration = Duration::from_millis(500);
@@ -863,5 +960,83 @@ mod tests {
         let u = parse_url("stun:127.0.0.1").unwrap();
         assert_eq!((u.turn, u.port, u.transport), (false, 3478, Transport::Udp));
         assert!(parse_url("http://x").is_none());
+    }
+
+    fn net() -> Net {
+        Net::new(IceOptions::default(), "127.0.0.1".parse().unwrap())
+            .unwrap()
+            .0
+    }
+
+    fn turn_creds(user: &str) -> Vec<IceServer> {
+        vec![IceServer {
+            urls: vec!["turn:127.0.0.1:9?transport=udp".into()],
+            username: Some(user.into()),
+            credential: Some("p".into()),
+        }]
+    }
+
+    /// A rotation: the first allocation is refused, its candidate stays in str0m, and what
+    /// str0m sends from it goes out of the new allocation.
+    #[tokio::test]
+    async fn packets_of_a_failed_allocation_use_the_live_one() {
+        let now = Instant::now();
+        let mut n = net();
+        let (old, new): (SocketAddr, SocketAddr) = (
+            "198.51.100.1:5000".parse().unwrap(),
+            "198.51.100.1:5001".parse().unwrap(),
+        );
+        let url = parse_url("turn:127.0.0.1:9?transport=udp").unwrap();
+        for (id, relay) in [(0, old), (1, new)] {
+            n.servers.insert(
+                id,
+                Server {
+                    url: url.clone(),
+                    cred: Some((format!("u{id}"), "p".into())),
+                    addr: None,
+                    role: Role::Turn(Box::new(TurnClient::allocated(relay, now))),
+                    writer: None,
+                },
+            );
+        }
+        n.server_failed(0, now);
+        let peer: SocketAddr = "203.0.113.9:7882".parse().unwrap();
+        n.route(Protocol::Udp, old, peer, b"media", now);
+        assert_eq!(n.stats.sent_relayed, 1);
+        let Role::Turn(c) = &mut n.servers.get_mut(&1).unwrap().role else {
+            unreachable!()
+        };
+        assert!(c.poll().is_some(), "the live allocation carried it");
+        // Without a live allocation it is dropped, not sent from the host socket.
+        n.server_failed(1, now);
+        n.route(Protocol::Udp, old, peer, b"media", now);
+        assert_eq!((n.stats.sent_relayed, n.stats.sent_udp), (1, 0));
+    }
+
+    /// A failed server (no connection, a refused allocation) is started again after a delay,
+    /// with the same credentials, and not at all once they are gone.
+    #[tokio::test]
+    async fn failed_servers_are_retried_while_their_credentials_stand() {
+        let now = Instant::now();
+        let mut n = net();
+        n.set_servers(turn_creds("a"), now);
+        assert_eq!(n.servers.len(), 1);
+        let id = *n.servers.keys().next().unwrap();
+        n.input(NetIn::Resolved(id, Err("reset".into())), now);
+        assert!(n.servers.is_empty());
+        n.timeout(now + Duration::from_secs(1));
+        assert!(n.servers.is_empty(), "not before the delay");
+        assert_eq!(n.next_timeout(), Some(now + RETRY_MIN));
+        n.timeout(now + RETRY_MIN);
+        assert_eq!(n.servers.len(), 1, "started again");
+        // The same list again does not duplicate a running one.
+        n.set_servers(turn_creds("a"), now);
+        assert_eq!(n.servers.len(), 1);
+        // It fails again, then new credentials replace the list: no retry of the old ones.
+        let id = *n.servers.keys().next().unwrap();
+        n.input(NetIn::Resolved(id, Err("reset".into())), now);
+        n.set_servers(turn_creds("b"), now);
+        assert_eq!(n.servers.len(), 1);
+        assert!(n.retry_at.is_none());
     }
 }
