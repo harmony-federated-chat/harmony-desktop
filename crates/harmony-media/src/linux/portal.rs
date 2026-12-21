@@ -9,6 +9,8 @@
 //! memory (no DMA-BUF), in one of the raw formats asked for, and are converted to I420.
 
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ashpd::desktop::PersistMode;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
@@ -18,7 +20,7 @@ use pw::spa::param::video::VideoFormat;
 
 use crate::backend::{
     AudioSink, BoxFuture, CameraBackend, Device, MediaError, ScreenBackend, ScreenOptions,
-    ScreenSource, Stream, VideoSink,
+    EndSignal, ScreenSource, Stream, VideoSink,
 };
 use crate::frame::VideoFrame;
 
@@ -51,6 +53,42 @@ const WALK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 pub fn is_fatal_core_error(id: u32, res: i32) -> bool {
     const EPIPE: i32 = 32;
     id == pw::core::PW_ID_CORE || res == -EPIPE
+}
+
+/// Whether a stream's state change is the capture ending by itself, and why: the stream failed,
+/// or fell back to unconnected after it had been connected (the node went away: the window was
+/// closed, the camera unplugged, "Stop sharing" in the desktop's indicator). `stopping` is our
+/// own stop, which is no end. The first `Unconnected` (before the connect) is no end either.
+#[must_use]
+pub fn stream_end(
+    old: &pw::stream::StreamState,
+    new: &pw::stream::StreamState,
+    stopping: bool,
+    what: &str,
+) -> Option<String> {
+    use pw::stream::StreamState as S;
+    if stopping {
+        return None;
+    }
+    match new {
+        S::Error(why) => Some(format!("{what} failed: {why}")),
+        S::Unconnected if !matches!(old, S::Unconnected) => Some(format!("{what} ended.")),
+        _ => None,
+    }
+}
+
+/// Tells the engine a capture ended by itself (the first reason stays). Nothing for our own
+/// stop. True if this call set it.
+pub fn report_end(ended: &EndSignal, stopping: &AtomicBool, reason: String) -> bool {
+    if stopping.load(Ordering::SeqCst) {
+        return false;
+    }
+    let mut slot = ended.lock().unwrap();
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(reason);
+    true
 }
 
 /// The video sources on a PipeWire remote: a registry walk until the daemon has answered every
@@ -162,7 +200,10 @@ impl CameraBackend for PortalCamera {
                     Some(wanted)
                 }
             };
-            capture(fd, node, "Camera", 30, sink)
+            let ended = EndSignal::default();
+            let stopping = Arc::new(AtomicBool::new(false));
+            let capture = capture(fd, node, "Camera", 30, sink, &ended, &stopping)?;
+            Ok(Stream::with_end(capture, ended))
         })
     }
 }
@@ -205,9 +246,38 @@ impl ScreenBackend for PortalScreen {
                 .open_pipe_wire_remote(&session)
                 .await
                 .map_err(denied)?;
-            let stream = capture(fd, Some(node), "Screen", options.fps, sink)?;
+            let ended = EndSignal::default();
+            let stopping = Arc::new(AtomicBool::new(false));
+            let stream = capture(
+                fd,
+                Some(node),
+                "Screen",
+                options.fps,
+                sink,
+                &ended,
+                &stopping,
+            )?;
+            // The system can end the session by itself (the desktop's own "Stop sharing").
+            let watcher = match session.receive_closed().await {
+                Ok(closed) => {
+                    let (e, s) = (ended.clone(), stopping.clone());
+                    Some(tokio::spawn(async move {
+                        use ashpd::zbus::export::futures_core::Stream as _;
+                        let mut closed = Box::pin(closed);
+                        let item =
+                            std::future::poll_fn(|cx| closed.as_mut().poll_next(cx)).await;
+                        if item.is_some() {
+                            report_end(&e, &s, "The screen share was ended by the system.".into());
+                        }
+                    }))
+                }
+                Err(_) => None,
+            };
             // The portal session ends with the share.
-            Ok(Stream::new((stream, SessionGuard(Some(session)))))
+            Ok(Stream::with_end(
+                (stream, SessionGuard(Some(session), stopping, watcher)),
+                ended,
+            ))
         })
     }
 
@@ -217,10 +287,19 @@ impl ScreenBackend for PortalScreen {
 }
 
 /// Closes the ScreenCast session when the share stops.
-struct SessionGuard(Option<ashpd::desktop::Session<'static, Screencast<'static>>>);
+struct SessionGuard(
+    Option<ashpd::desktop::Session<'static, Screencast<'static>>>,
+    Arc<AtomicBool>,
+    Option<tokio::task::JoinHandle<()>>,
+);
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
+        // Our own close is no end.
+        self.1.store(true, Ordering::SeqCst);
+        if let Some(w) = self.2.take() {
+            w.abort();
+        }
         if let Some(s) = self.0.take()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -235,10 +314,13 @@ impl Drop for SessionGuard {
 struct Capture {
     quit: Option<pw::channel::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Set before the stop: the stream's state changes from here on are our own doing.
+    stopping: Arc<AtomicBool>,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
         if let Some(q) = self.quit.take() {
             let _ = q.send(());
         }
@@ -256,20 +338,24 @@ fn capture(
     role: &'static str,
     fps: u32,
     sink: VideoSink,
-) -> Result<Stream, MediaError> {
+    ended: &EndSignal,
+    stopping: &Arc<AtomicBool>,
+) -> Result<Capture, MediaError> {
     let (quit_tx, quit_rx) = pw::channel::channel::<()>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), MediaError>>();
+    let end = (ended.clone(), stopping.clone());
     let thread = std::thread::spawn(move || {
-        let r = run(fd, node, role, fps, &sink, quit_rx, &ready_tx);
+        let r = run(fd, node, role, fps, &sink, quit_rx, &ready_tx, &end);
         if let Err(e) = r {
             let _ = ready_tx.send(Err(MediaError::Failed(e.to_string())));
         }
     });
     match ready_rx.recv() {
-        Ok(Ok(())) => Ok(Stream::new(Capture {
+        Ok(Ok(())) => Ok(Capture {
             quit: Some(quit_tx),
             thread: Some(thread),
-        })),
+            stopping: stopping.clone(),
+        }),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(MediaError::Failed("capture thread died".into())),
     }
@@ -284,6 +370,7 @@ fn run(
     sink: &VideoSink,
     quit: pw::channel::Receiver<()>,
     ready: &std::sync::mpsc::Sender<Result<(), MediaError>>,
+    end: &(EndSignal, Arc<AtomicBool>),
 ) -> Result<(), pw::Error> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -291,6 +378,17 @@ fn run(
     let core = context.connect_fd_rc(fd, None)?;
     let ml = mainloop.clone();
     let _quit = quit.attach(mainloop.loop_(), move |()| ml.quit());
+    let what = if role == "Camera" { "The camera" } else { "The screen share" };
+    // A dead remote ends the capture: no frame will come any more.
+    let (ended, stopping) = end.clone();
+    let _core = core
+        .add_listener_local()
+        .error(move |id, _, res, message| {
+            if is_fatal_core_error(id, res) {
+                report_end(&ended, &stopping, format!("{what} lost PipeWire: {message}"));
+            }
+        })
+        .register();
     let stream = pw::stream::StreamBox::new(
         &core,
         "harmony-capture",
@@ -304,6 +402,14 @@ fn run(
     let mut limiter = FrameLimiter::new(fps);
     let _listener = stream
         .add_local_listener_with_user_data(spa::param::video::VideoInfoRaw::default())
+        .state_changed({
+            let (ended, stopping) = end.clone();
+            move |_, _, old, new| {
+                if let Some(why) = stream_end(&old, &new, stopping.load(Ordering::SeqCst), what) {
+                    report_end(&ended, &stopping, why);
+                }
+            }
+        })
         .param_changed(|_, format, id, param| {
             let Some(param) = param else { return };
             if id != spa::param::ParamType::Format.as_raw() {
@@ -626,6 +732,7 @@ mod tests {
 
 #[cfg(test)]
 mod walk_tests {
+    use pw::stream::StreamState as S;
     use super::*;
 
     #[test]
@@ -633,5 +740,41 @@ mod walk_tests {
         assert!(is_fatal_core_error(pw::core::PW_ID_CORE, -5));
         assert!(is_fatal_core_error(77, -32));
         assert!(!is_fatal_core_error(77, -2));
+    }
+
+    #[test]
+    fn a_stream_that_fails_or_unconnects_after_it_was_connected_has_ended() {
+        let end = |old, new, stopping| stream_end(&old, &new, stopping, "The camera");
+        assert!(end(S::Streaming, S::Error("gone".into()), false).unwrap().contains("gone"));
+        assert!(end(S::Streaming, S::Unconnected, false).is_some());
+        assert!(end(S::Paused, S::Unconnected, false).is_some());
+        // The way up, and a stream that just pauses or resumes, are no end.
+        assert_eq!(end(S::Unconnected, S::Connecting, false), None);
+        assert_eq!(end(S::Connecting, S::Paused, false), None);
+        assert_eq!(end(S::Paused, S::Streaming, false), None);
+        assert_eq!(end(S::Streaming, S::Paused, false), None);
+        // Unconnected to unconnected (before the connect) is none either.
+        assert_eq!(end(S::Unconnected, S::Unconnected, false), None);
+    }
+
+    #[test]
+    fn our_own_stop_is_no_end() {
+        assert_eq!(
+            stream_end(&S::Streaming, &S::Unconnected, true, "The camera"),
+            None
+        );
+        let ended = EndSignal::default();
+        let stopping = AtomicBool::new(true);
+        assert!(!report_end(&ended, &stopping, "x".into()));
+        assert_eq!(*ended.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn the_first_reason_stays() {
+        let ended = EndSignal::default();
+        let stopping = AtomicBool::new(false);
+        assert!(report_end(&ended, &stopping, "first".into()));
+        assert!(!report_end(&ended, &stopping, "second".into()));
+        assert_eq!(ended.lock().unwrap().as_deref(), Some("first"));
     }
 }
