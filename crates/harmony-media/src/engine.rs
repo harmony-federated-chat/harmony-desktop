@@ -714,7 +714,17 @@ impl MediaEngine {
                 // The new stream sends from now on; the old one is silent until it is dropped.
                 let id = self.inner.mic_ids.load(Ordering::SeqCst);
                 self.inner.mic_active.store(id, Ordering::SeqCst);
-                drop(self.inner.mic.lock().unwrap().replace(m));
+                // `close` sets `closed` before it takes the stream out: under this lock a
+                // stream that finished opening after the close is dropped, not kept.
+                let mut slot = self.inner.mic.lock().unwrap();
+                if self.inner.closed.load(Ordering::SeqCst) {
+                    drop(slot);
+                    drop(m);
+                    return Err(closed_error());
+                }
+                let previous = slot.replace(m);
+                drop(slot);
+                drop(previous);
                 Ok(())
             }
             Err(e) => {
@@ -734,7 +744,15 @@ impl MediaEngine {
         let old = std::mem::replace(&mut self.inner.devices.lock().unwrap().1, device);
         match Inner::open_speakers(&self.inner) {
             Ok(s) => {
-                drop(self.inner.speakers.lock().unwrap().replace(s));
+                let mut slot = self.inner.speakers.lock().unwrap();
+                if self.inner.closed.load(Ordering::SeqCst) {
+                    drop(slot);
+                    drop(s);
+                    return Err(closed_error());
+                }
+                let previous = slot.replace(s);
+                drop(slot);
+                drop(previous);
                 Ok(())
             }
             Err(e) => {
@@ -802,6 +820,7 @@ impl MediaEngine {
     ///
     /// The user cancelled, or capture failed.
     pub async fn start_screen(&self, options: ScreenOptions) -> Result<(), MediaError> {
+        self.ensure_open()?;
         let screen = self.inner.config.screen.clone();
         let fps = options.fps;
         // The system audio first. When the backend cannot capture it, the share starts without
@@ -838,9 +857,16 @@ impl MediaEngine {
             rates.screen_nominal = Some(screen_rate(fps));
             rates.screen_audio_on = audio.is_some();
         }
-        *self.inner.screen_audio.lock().unwrap() = audio;
-        self.install("screen", pipe);
-        Ok(())
+        {
+            let mut slot = self.inner.screen_audio.lock().unwrap();
+            if self.inner.closed.load(Ordering::SeqCst) {
+                drop(slot);
+                drop((audio, pipe));
+                return Err(closed_error());
+            }
+            *slot = audio;
+        }
+        self.install("screen", pipe)
     }
 
     /// Stops the screen share.
@@ -879,8 +905,7 @@ impl MediaEngine {
         F: FnOnce(VideoSink) -> crate::backend::BoxFuture<'static, Result<Stream, MediaError>>,
     {
         let pipe = self.start_video_pipe(track, 30, CAMERA_MAX.1, open).await?;
-        self.install(track, pipe);
-        Ok(())
+        self.install(track, pipe)
     }
 
     async fn start_video_pipe<F>(
@@ -893,6 +918,7 @@ impl MediaEngine {
     where
         F: FnOnce(VideoSink) -> crate::backend::BoxFuture<'static, Result<Stream, MediaError>>,
     {
+        self.ensure_open()?;
         let (tx, rx) = std_mpsc::sync_channel::<VideoFrame>(2);
         let capture = open(Arc::new(move |f| {
             let _ = tx.try_send(f);
@@ -914,9 +940,25 @@ impl MediaEngine {
         })
     }
 
-    fn install(&self, track: &'static str, pipe: VideoPipe) {
+    /// An error once the engine is closed: nothing may be opened on it any more.
+    fn ensure_open(&self) -> Result<(), MediaError> {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            Err(closed_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn install(&self, track: &'static str, pipe: VideoPipe) -> Result<(), MediaError> {
         let (old, first) = {
             let mut video = self.inner.video.lock().unwrap();
+            // Checked under the lock `close` drains: a pipe that finished opening after the
+            // close is dropped here (outside the lock; dropping joins its thread).
+            if self.inner.closed.load(Ordering::SeqCst) {
+                drop(video);
+                drop(pipe);
+                return Err(closed_error());
+            }
             let old = video.insert(track, pipe);
             (old, video.len() == 1)
         };
@@ -947,6 +989,7 @@ impl MediaEngine {
         if changed {
             self.inner.emit(EngineEvent::NegotiationNeeded);
         }
+        Ok(())
     }
 
     fn stop_video(&self, track: &'static str) {
@@ -1737,6 +1780,9 @@ fn encode_loop(
     while !stop.load(Ordering::SeqCst) {
         let captured = rx.recv_timeout(Duration::from_millis(50)).ok();
         let Some(inner) = weak.upgrade() else { return };
+        if inner.closed.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(reason) = ended.and_then(|e| e.lock().unwrap().clone()) {
             inner.emit(EngineEvent::CaptureEnded {
                 track: track.to_owned(),
@@ -1898,6 +1944,10 @@ fn dbov(pcm: &[i16]) -> i8 {
     #[allow(clippy::cast_possible_truncation)]
     let db = (20.0 * rms.log10()).clamp(-127.0, 0.0) as i8;
     db
+}
+
+fn closed_error() -> MediaError {
+    MediaError::Failed("the call has ended".to_owned())
 }
 
 fn ready<T: Send + 'static>(v: T) -> CoreFuture<'static, T> {
