@@ -1666,8 +1666,6 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
-            // The call is over: give the relay ports back instead of letting them time out.
-            inner.net.lock().unwrap().release_relays();
             return;
         }
         if let Some(servers) = inner.ice_servers.lock().unwrap().take() {
@@ -2273,6 +2271,11 @@ impl PeerMedia for MediaEngine {
 
     fn close(&self) {
         let inner = &self.inner;
+        // Give the relay ports back instead of letting them time out. Queued to the sockets here
+        // and before the flag below, not by the driver: it holds the engine weakly and may be
+        // gone when the last handle is dropped right after this, and it stops listening to the
+        // sockets once the flag is set. Nothing is waited for.
+        inner.net.lock().unwrap().release_relays();
         inner.closed.store(true, Ordering::SeqCst);
         // Take the streams out before dropping them: their threads may want these locks.
         let mic = inner.mic.lock().unwrap().take();

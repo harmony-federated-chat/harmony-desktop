@@ -863,16 +863,32 @@ async fn turn_udp(
         .map_err(|e| e.to_string())?;
     socket.connect(addr).await.map_err(|e| e.to_string())?;
     let _ = tx.send(NetIn::Resolved(id, Ok(addr))).await;
+    udp_loop(id, &socket, &mut frames, tx).await
+}
+
+/// Moves messages between the engine and a connected TURN socket. What the engine queued is
+/// always sent first and, when the engine is gone, still sent before this ends: the release of
+/// an allocation (V1t4b CD6) is queued right before the engine stops listening.
+async fn udp_loop(
+    id: usize,
+    socket: &UdpSocket,
+    frames: &mut mpsc::Receiver<Vec<u8>>,
+    tx: &mpsc::Sender<NetIn>,
+) -> Result<std::convert::Infallible, String> {
     let mut buf = vec![0u8; 2048];
     loop {
         tokio::select! {
+            biased;
             f = frames.recv() => {
                 let f = f.ok_or("closed")?;
-                let _ = socket.send(&f).await;
+                let r = socket.send(&f).await;
             }
             r = socket.recv(&mut buf) => {
                 // ICMP errors (port unreachable) surface here; the client retransmits.
                 if let Ok(n) = r && tx.send(NetIn::Server(id, buf[..n].to_vec())).await.is_err() {
+                    while let Ok(f) = frames.try_recv() {
+                        let _ = socket.send(&f).await;
+                    }
                     return Err("closed".into());
                 }
             }
@@ -920,6 +936,8 @@ async fn turn_stream<S: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     tokio::select! {
+        // The writer first: what the engine queued (a release) goes out before the end.
+        biased;
         r = writer => r,
         r = reader => r,
         () = tx.closed() => "closed".to_owned(),
@@ -1098,7 +1116,7 @@ mod tests {
 
     /// A TURN server on loopback that allocates (long-term credentials, user `u`, password `p`)
     /// and records the lifetime of every Refresh without ever answering it.
-    fn fake_turn() -> (
+    fn fake_turn(noisy: bool) -> (
         SocketAddr,
         Arc<std::sync::Mutex<Vec<u32>>>,
         Arc<std::sync::atomic::AtomicBool>,
@@ -1106,7 +1124,7 @@ mod tests {
         use crate::stun::{self, Builder, Class, Message};
         let socket = StdUdpSocket::bind("127.0.0.1:0").unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_millis(50)))
+            .set_read_timeout(Some(Duration::from_millis(if noisy { 1 } else { 50 })))
             .unwrap();
         let addr = socket.local_addr().unwrap();
         let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1114,7 +1132,12 @@ mod tests {
         let (seen, halt) = (refreshes.clone(), stop.clone());
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
+            let mut client = None;
             while !halt.load(std::sync::atomic::Ordering::SeqCst) {
+                // A relayed call: packets arrive all the time (ChannelData of a channel nobody bound: ignored).
+                if let (true, Some(to)) = (noisy, client) {
+                    let _ = socket.send_to(&[0x40, 0x00, 0x00, 0x04, 1, 2, 3, 4], to);
+                }
                 let Ok((n, from)) = socket.recv_from(&mut buf) else {
                     continue;
                 };
@@ -1141,6 +1164,7 @@ mod tests {
                         )
                         .u32(stun::LIFETIME, 600)
                         .finish(Some(&key));
+                    client = Some(from);
                     let _ = socket.send_to(&reply, from);
                 }
             }
@@ -1148,14 +1172,38 @@ mod tests {
         (addr, refreshes, stop)
     }
 
-    /// M12: ending the call gives the allocation back (Refresh with lifetime 0, RFC 8656), and
-    /// never waits for the server's answer (this one never answers).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn closing_the_engine_releases_the_turn_allocation_without_waiting() {
+    /// The socket loop sends what was queued, also when the engine has stopped listening and
+    /// packets keep arriving (the select picks between ready branches at random).
+    #[tokio::test]
+    async fn the_socket_loop_sends_the_queued_release_when_the_engine_is_gone() {
+        for n in 0..40 {
+            let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            client.connect(server.local_addr().unwrap()).await.unwrap();
+            server.connect(client.local_addr().unwrap()).await.unwrap();
+            server.send(&[0xff; 32]).await.unwrap();
+            // Let the reactor see the packet, so both branches are ready.
+            client.readable().await.unwrap();
+            let (ftx, mut frames) = mpsc::channel(8);
+            ftx.send(b"refresh".to_vec()).await.unwrap();
+            let (tx, rx) = mpsc::channel(1);
+            drop(rx);
+            let end = udp_loop(1, &client, &mut frames, &tx).await;
+            assert!(end.is_err());
+            let mut buf = [0u8; 64];
+            let got = tokio::time::timeout(Duration::from_secs(1), server.recv(&mut buf))
+                .await
+                .unwrap_or_else(|_| panic!("round {n}: the release was lost"))
+                .unwrap();
+            assert_eq!(&buf[..got], b"refresh");
+        }
+    }
+
+    /// An engine with a TURN allocation on `addr`, waited for.
+    async fn engine_with_allocation(addr: SocketAddr) -> crate::engine::MediaEngine {
+        use harmony_client::chat::PeerMedia;
         use crate::engine::{EngineConfig, MediaEngine};
         use crate::fake::{FakeAudio, FakeVideo};
-        use harmony_client::chat::PeerMedia;
-        let (addr, refreshes, stop) = fake_turn();
         let video = Arc::new(FakeVideo::new(320, 180, 30));
         let mut config = EngineConfig::new(
             Arc::new(FakeAudio::tone(440.0)),
@@ -1175,6 +1223,24 @@ mod tests {
             assert!(Instant::now() < end, "no allocation");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        engine
+    }
+
+    async fn the_refresh_arrives(refreshes: &std::sync::Mutex<Vec<u32>>) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while refreshes.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "no Refresh was sent on close");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// M12: ending the call gives the allocation back (Refresh with lifetime 0, RFC 8656), and
+    /// never waits for the server's answer (this one never answers).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_engine_releases_the_turn_allocation_without_waiting() {
+        use harmony_client::chat::PeerMedia;
+        let (addr, refreshes, stop) = fake_turn(false);
+        let engine = engine_with_allocation(addr).await;
         assert!(refreshes.lock().unwrap().is_empty());
         let started = Instant::now();
         PeerMedia::close(&engine);
@@ -1182,11 +1248,26 @@ mod tests {
             started.elapsed() < Duration::from_millis(500),
             "close waited"
         );
-        while refreshes.lock().unwrap().is_empty() {
-            assert!(Instant::now() < end, "no Refresh was sent on close");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        the_refresh_arrives(&refreshes).await;
         assert_eq!(*refreshes.lock().unwrap(), vec![0]);
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// V1t4b (CD6): the desktop drops the engine right after `close()`, and on a relayed call
+    /// packets keep coming: the Refresh must still go out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_release_goes_out_when_the_engine_is_dropped_at_once_and_packets_keep_coming() {
+        use harmony_client::chat::PeerMedia;
+        for _ in 0..5 {
+            let (addr, refreshes, stop) = fake_turn(true);
+            let engine = engine_with_allocation(addr).await;
+            // Let the relay traffic run for a moment, as in a call.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            PeerMedia::close(&engine);
+            drop(engine);
+            the_refresh_arrives(&refreshes).await;
+            assert_eq!(*refreshes.lock().unwrap(), vec![0]);
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
