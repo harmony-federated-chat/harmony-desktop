@@ -36,6 +36,8 @@ The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in th
 `make desktop-smoke` and `make desktop-fed-smoke` (`scripts/`) are end-to-end runs: they bring up the compose stack
 (or the two federated stacks of `scripts/fed.sh`) from the sibling harmony checkout (`CORE_DIR`, default `../harmony`),
 build its server image with the web client from `WEB_DIR` (default `../harmony-web`), and let the app chat through it.
+The screen sharing run (`FED_SMOKE_MIXED_WEB=screen make desktop-fed-smoke`) is short by default; before a release
+add `FED_SMOKE_MIXED_FULL=1` for the full length.
 
 ## Install (beta packages)
 

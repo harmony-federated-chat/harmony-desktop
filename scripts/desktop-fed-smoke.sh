@@ -149,9 +149,14 @@ ok "alice is enrolled on A and bob on B"
 # FED_SMOKE_MIXED_WEB=screen: bob shares his screen and its sound instead (e2e-fed/mixed-screen.spec.ts),
 # watched in FED_SMOKE_MIXED_BROWSER (firefox or chromium, default firefox) for MIXED_ROUNDS shares
 # of MIXED_SECONDS each; the measurements are in web.log and copied to FED_SMOKE_MIXED_OUT if set.
+# By default 2 shares of 15 s, so that sharing again after stopping is checked too, and 15 s of the
+# web user's screen at bob. Before a release, run it with FED_SMOKE_MIXED_FULL=1: 5 shares of 30 s,
+# and 30 s the other way. MIXED_ROUNDS and MIXED_SECONDS override either.
 if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
     if [ "$FED_SMOKE_MIXED_WEB" = screen ]; then
         spec=e2e-fed/mixed-screen.spec.ts project=${FED_SMOKE_MIXED_BROWSER:-firefox}
+        if [ -n "${FED_SMOKE_MIXED_FULL:-}" ]; then rounds=5 seconds=30; else rounds=2 seconds=15; fi
+        rounds=${MIXED_ROUNDS:-$rounds} seconds=${MIXED_SECONDS:-$seconds}
         desktop_test=bob_on_b_shares_his_screen_with_a_web_user_of_a
     else
         spec=e2e-fed/mixed.spec.ts project=chromium desktop_test=bob_on_b_is_in_a_voice_channel_with_a_web_user_of_a
@@ -168,12 +173,12 @@ if [ -n "${FED_SMOKE_MIXED_WEB:-}" ]; then
     $PODMAN run --rm --network host --ipc host --security-opt label=disable -v "$web":/app -v "$workdir/mixed":/mixed -w /app \
         -e FED_PORT="$PORT" -e FED_USERS="{\"axel\":{\"id\":\"$id\",\"stack\":\"a\"}}" \
         -e FED_POCKET_A="http://localhost:$PA" -e FED_POCKET_B="http://localhost:$PB" -e FED_KEY_A="$(key_of a)" -e FED_KEY_B="$(key_of b)" \
-        -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 -e MIXED_ROUNDS="${MIXED_ROUNDS:-5}" -e MIXED_SECONDS="${MIXED_SECONDS:-30}" \
+        -e FED_TURN_PORT=0 -e MIXED_DIR=/mixed -e CI=1 -e MIXED_ROUNDS="${rounds:-}" -e MIXED_SECONDS="${seconds:-}" \
         "mcr.microsoft.com/playwright:v$pw-noble" \
         npx playwright test -c playwright.fed.config.ts --project="$project" "$spec" > "$workdir/web.log" 2>&1 &
     web_pid=$!
     status=0
-    in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed -e HARMONY_MIXED_SECONDS="${MIXED_SECONDS:-30}" \
+    in_dev -e HARMONY_STACK_ROOT=/data/harmony-desktop -e HARMONY_FED_SERVER_B=https://b.localhost:$PORT -e HARMONY_MIXED_DIR=/mixed -e HARMONY_MIXED_SECONDS="${seconds:-}" \
         -v "$workdir/mixed":/mixed "$IMAGE" \
         cargo test -p harmony-desktop "$desktop_test" -- --ignored --nocapture || status=$?
     wait "$web_pid" || status=$?
