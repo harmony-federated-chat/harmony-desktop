@@ -95,7 +95,7 @@ desktop-install: desktop
 test-db-only:
 	@set -e; \
 	net=harmony-testdb-$$$$; pg=$$net-pg; \
-	trap '$(PODMAN) rm -f $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
+	trap '$(PODMAN) rm -f -v $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
 	$(PODMAN) network create $$net >/dev/null; \
 	$(PODMAN) run -d --name $$pg --network $$net -e POSTGRES_PASSWORD=test \
 		docker.io/library/postgres:17 -c max_connections=400 >/dev/null; \

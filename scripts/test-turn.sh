@@ -31,7 +31,7 @@ SECRET=$(openssl rand -hex 16)
 certs=$(mktemp -d)
 
 cleanup() {
-    $PODMAN rm -f "$NAME" "$NAME-pg" >/dev/null 2>&1 || true
+    $PODMAN rm -f -v "$NAME" "$NAME-pg" >/dev/null 2>&1 || true
     $PODMAN network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$certs"
 }
