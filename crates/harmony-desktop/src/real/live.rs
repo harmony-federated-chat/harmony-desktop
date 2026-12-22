@@ -988,6 +988,17 @@ impl Live {
                     Err(_) => vec![],
                 }
             }
+            // Nothing is sent in the group meanwhile; the library goes on by itself.
+            E::DeviceRefused { fid, .. } if fid == me => vec![Event::Notice(
+                "A sign-in on your account that you did not approve is in an encrypted chat. \
+                 Nothing is sent there until you approve it or it is removed. Check your devices \
+                 in the settings."
+                    .into(),
+            )],
+            E::DeviceRefused { fid, .. } => vec![Event::Notice(format!(
+                "{fid} has a device in an encrypted chat that they did not approve. Nothing is \
+                 sent there until they approve it or it is removed."
+            ))],
             E::DevicesReset { fid } => vec![Event::Notice(format!(
                 "{fid} started fresh on a new device. If that is unexpected, ask them another way."
             ))],

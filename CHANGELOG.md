@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- When a server lets a device into an encrypted chat that its user did not approve, nothing is sent there, and a notice says why. It goes on by itself once the device is approved or removed.
+
 ### Fixed
 
 - Administration: a login link is no longer shown under the name of whoever is selected when it arrives, and no second request is taken while one waits for the confirmation in the browser. A save that finishes no longer selects the saved user again.
