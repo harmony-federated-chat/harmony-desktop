@@ -2705,7 +2705,9 @@ impl Backend for RealBackend {
     fn events(&self) -> BoxStream<'static, Event> {
         // A session that ends ends its call too (the app shows the login screen, which has no
         // call controls): the engine is closed and the devices released.
-        let live = lock(&self.live).clone();
+        // Weak: `Live` holds the sender of this stream, so a strong reference here would keep the
+        // stream, and the old session's client, alive for ever after a sign-out.
+        let live = lock(&self.live).as_ref().map(Arc::downgrade);
         let ender = self.voice.session_ender();
         match lock(&self.events).take() {
             Some(rx) => stream::unfold(rx, move |mut rx| {
@@ -2713,6 +2715,7 @@ impl Backend for RealBackend {
                 async move {
                     let e = rx.recv().await?;
                     if matches!(e, Event::SessionEnded(_)) {
+                        let live = live.and_then(|l| l.upgrade());
                         drop(tokio::spawn(async move { ender.run(live).await }));
                     }
                     Some((e, rx))

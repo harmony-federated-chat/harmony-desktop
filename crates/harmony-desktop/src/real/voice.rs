@@ -106,6 +106,9 @@ struct Vs {
     /// Counts the engines this call state has had (also one cleared): a camera or share that
     /// finishes on an older one must not set the flags of the current call.
     epoch: u64,
+    /// The newest join under way (its number, its room): core has no call state before the
+    /// first join is installed, so Leave takes the room to cancel from here.
+    joining: Option<(u64, String)>,
     channel: Option<String>,
     status: MediaStatus,
     chosen: ChosenDevices,
@@ -134,6 +137,7 @@ impl Vs {
         Self {
             engine: None,
             epoch: 0,
+            joining: None,
             channel: None,
             status: MediaStatus::default(),
             chosen,
@@ -158,6 +162,7 @@ impl Vs {
     /// closes (after releasing the lock: closing joins threads, and its last event comes here).
     fn end_call(&mut self) -> Option<MediaEngine> {
         self.epoch += 1;
+        self.joining = None;
         self.channel = None;
         self.status = MediaStatus::default();
         self.pics.clear();
@@ -291,16 +296,60 @@ async fn end_call_with(
     s: &Mutex<Vs>,
     wait: Duration,
 ) -> std::result::Result<(), String> {
-    let left = match host.call_channel() {
-        Some(ch) => match tokio::time::timeout(wait, host.leave(&ch)).await {
+    // The call's room, and the room of a join still under way (core cancels it and gives the
+    // connection back). Taking the join marks it as left for its own check afterwards.
+    let joining = s
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .joining
+        .take()
+        .map(|(_, c)| c);
+    let mut rooms: Vec<String> = host.call_channel().into_iter().collect();
+    rooms.extend(joining.filter(|j| !rooms.contains(j)));
+    let mut left = Ok(());
+    for ch in rooms {
+        let r = match tokio::time::timeout(wait, host.leave(&ch)).await {
             Ok(r) => r,
             Err(_) => Err("the host did not answer".to_owned()),
-        },
-        None => Ok(()),
-    };
+        };
+        left = left.and(r);
+    }
     let engine = s.lock().unwrap_or_else(PoisonError::into_inner).end_call();
     close_engine(engine).await;
     left
+}
+
+/// A join attempt of `mine` for `channel` ended with `tried`. A join that succeeded after a
+/// Leave (or after a join of another room) is left again; one that a newer join of the same
+/// room replaced is that join's business. Returns whether the call is kept.
+async fn settle_join(
+    host: &dyn CallHost,
+    s: &Mutex<Vs>,
+    mine: u64,
+    channel: &str,
+    tried: std::result::Result<(), String>,
+    wait: Duration,
+) -> std::result::Result<bool, String> {
+    let (own, replaced_by_same_room) = {
+        let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
+        match &v.joining {
+            Some((n, _)) if *n == mine => {
+                v.joining = None;
+                (true, false)
+            }
+            Some((_, c)) => (false, c == channel),
+            None => (false, false),
+        }
+    };
+    match tried {
+        Ok(()) if own || replaced_by_same_room => Ok(true),
+        Ok(()) => {
+            let _ = tokio::time::timeout(wait, host.leave(channel)).await;
+            Ok(false)
+        }
+        Err(e) if e.contains(LEFT_WHILE_JOINING) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Ends the call of a session that ended.
@@ -458,6 +507,7 @@ impl VoiceHost {
     pub async fn join(&self, live: &Arc<Live>, channel: &ChannelId) -> Result<()> {
         let client = live.client.clone();
         let mine = self.join_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.lock().joining = Some((mine, channel.0.clone()));
         if let Some(ch) = client.call_channel() {
             let _ = client.voice_leave(&ch).await;
         }
@@ -521,10 +571,13 @@ impl VoiceHost {
                 .map_err(|e| format!("{e:?}"))
         })
         .await;
-        match tried {
-            Ok(()) => {}
-            // The user left (or joined elsewhere) meanwhile: not an error to show.
-            Err(e) if e.contains(LEFT_WHILE_JOINING) => return Ok(()),
+        // A join that a leave or a newer join overtook is not an error to show.
+        match settle_join(&client, &self.s, mine, &channel.0, tried, LEAVE_WAIT).await {
+            Ok(true) => {}
+            Ok(false) => {
+                live.notify_voice();
+                return Ok(());
+            }
             Err(e) => return Err(BackendError(e)),
         }
         self.lock().channel = Some(channel.0.clone());
@@ -1737,5 +1790,80 @@ mod tests {
         assert_eq!(tries.load(Ordering::SeqCst), 3);
         let r = join_retries(&seq, 1, &[1; 5], || async { Err("denied".to_owned()) }).await;
         assert_eq!(r, Err("denied".to_owned()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leave_during_the_first_join_cancels_that_join() {
+        // Core has no call state yet (`call_channel` is None) but a join is under way.
+        let s = Mutex::new(Vs::new(ChosenDevices::default()));
+        s.lock().unwrap().joining = Some((1, "room".into()));
+        let h = host(None, Answer::Ok);
+        assert_eq!(end_call_with(&h, &s, Duration::from_secs(5)).await, Ok(()));
+        assert_eq!(*h.left.lock().unwrap(), ["room"]);
+        assert!(s.lock().unwrap().joining.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_join_that_succeeds_after_the_leave_is_left_again() {
+        let s = Mutex::new(Vs::new(ChosenDevices::default()));
+        s.lock().unwrap().joining = Some((1, "room".into()));
+        let h = host(None, Answer::Ok);
+        // Leave comes while the attempt is held ...
+        let _ = end_call_with(&h, &s, Duration::from_secs(5)).await;
+        h.left.lock().unwrap().clear();
+        // ... and the attempt then succeeds: the call is not kept, its room is left.
+        let kept = settle_join(&h, &s, 1, "room", Ok(()), Duration::from_secs(5)).await;
+        assert_eq!(kept, Ok(false));
+        assert_eq!(*h.left.lock().unwrap(), ["room"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_join_that_nobody_overtook_is_kept() {
+        let s = Mutex::new(Vs::new(ChosenDevices::default()));
+        s.lock().unwrap().joining = Some((1, "room".into()));
+        let h = host(None, Answer::Ok);
+        let kept = settle_join(&h, &s, 1, "room", Ok(()), Duration::from_secs(5)).await;
+        assert_eq!(kept, Ok(true));
+        assert!(h.left.lock().unwrap().is_empty());
+        assert!(s.lock().unwrap().joining.is_none());
+        // Core's own "left while joining" is no error and no call.
+        let e = Err(LEFT_WHILE_JOINING.to_owned());
+        assert_eq!(
+            settle_join(&h, &s, 1, "room", e, Duration::from_secs(5)).await,
+            Ok(false)
+        );
+        assert!(
+            settle_join(
+                &h,
+                &s,
+                1,
+                "room",
+                Err("denied".into()),
+                Duration::from_secs(5)
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_join_does_not_end_a_newer_join_of_the_same_room() {
+        let s = Mutex::new(Vs::new(ChosenDevices::default()));
+        let h = host(None, Answer::Ok);
+        // Join 2 of the same room replaced join 1: join 1's success leaves nothing.
+        s.lock().unwrap().joining = Some((2, "room".into()));
+        let kept = settle_join(&h, &s, 1, "room", Ok(()), Duration::from_secs(5)).await;
+        assert_eq!(kept, Ok(true));
+        assert!(h.left.lock().unwrap().is_empty());
+        assert_eq!(
+            s.lock().unwrap().joining,
+            Some((2, "room".into())),
+            "join 2 is still its own"
+        );
+        // A newer join of another room: the older one's room is left.
+        s.lock().unwrap().joining = Some((2, "other".into()));
+        let kept = settle_join(&h, &s, 1, "room", Ok(()), Duration::from_secs(5)).await;
+        assert_eq!(kept, Ok(false));
+        assert_eq!(*h.left.lock().unwrap(), ["room"]);
     }
 }

@@ -75,8 +75,6 @@ impl App {
         }
     }
 
-    /// Stops everything a ring does outside the window: the sound and the notifications. Used
-    /// when the session ends.
     /// The session is over (sign-out, an ended session): the call view, its full screen and what
     /// the last snapshot showed go with it, so the login screen starts clean.
     pub(super) fn end_call_ui(&mut self) -> Task<Msg> {
@@ -86,6 +84,8 @@ impl App {
         self.set_fullscreen(false)
     }
 
+    /// Stops everything a ring does outside the window: the sound and the notifications. Used
+    /// when the session ends.
     pub(super) fn stop_rings(&mut self) {
         for r in std::mem::take(&mut self.voice.snap.rings) {
             self.notifier.withdraw(&r.call_id);
