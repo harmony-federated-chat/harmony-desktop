@@ -3173,6 +3173,92 @@ async fn the_backend_joins_a_voice_channel_with_fake_devices() {
     .await;
 }
 
+/// Alice alone in a voice room of her own community, through the backend with fake devices.
+async fn alice_in_a_call() -> Option<(World, Desktop, VoiceSide)> {
+    use crate::backend::Backend;
+    use harmony_client::chat::NewChannel;
+    let mut world = World::with_voice().await?;
+    let (mut alice, _) = world.desktop("alice").await;
+    alice.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let room = alice
+        .backend
+        .chat_client()
+        .unwrap()
+        .create_channel(
+            &club.id.0,
+            &NewChannel {
+                kind: "voice".into(),
+                name: "lounge".into(),
+                topic: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let (side, config) = VoiceSide::new(440.0);
+    alice
+        .backend
+        .set_voice_config(Arc::new(move |_| Ok(config.clone())));
+    alice
+        .backend
+        .voice_join(crate::backend::ChannelId::new(&room))
+        .await
+        .unwrap();
+    until("alice has an engine", || {
+        alice.backend.voice.engine().is_some()
+    })
+    .await;
+    Some((world, alice, side))
+}
+
+/// Signing out during a call closes the engine (microphone, camera and screen with it) and the
+/// session's event stream ends, so the old client is not kept alive.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_during_a_call_closes_the_engine_and_ends_the_event_stream() {
+    use crate::backend::Backend;
+    use harmony_client::chat::{MediaState, PeerMedia};
+    let Some((_world, mut alice, _side)) = alice_in_a_call().await else {
+        return;
+    };
+    let engine = alice.backend.voice.engine().unwrap();
+    let weak = Arc::downgrade(&alice.backend.live().unwrap());
+    let mut events = alice.events.take().unwrap();
+    alice.backend.logout().await.unwrap();
+    assert_eq!(
+        engine.state(),
+        MediaState::Closed,
+        "the devices are released"
+    );
+    assert!(alice.backend.voice.engine().is_none());
+    assert!(alice.backend.voice_snapshot().channel.is_none());
+    let ended = tokio::time::timeout(WAIT, async { while events.next().await.is_some() {} }).await;
+    assert!(ended.is_ok(), "the event stream ends after sign-out");
+    until("the old session is dropped", || weak.upgrade().is_none()).await;
+}
+
+/// A session that ends during a call ends the call (what `events()` starts on `SessionEnded`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_session_during_a_call_closes_the_engine() {
+    use harmony_client::chat::{MediaState, PeerMedia};
+    let Some((_world, alice, _side)) = alice_in_a_call().await else {
+        return;
+    };
+    let engine = alice.backend.voice.engine().unwrap();
+    let live = alice.backend.live().unwrap();
+    assert!(live.client.voice_call().is_some());
+    alice
+        .backend
+        .voice
+        .session_ender()
+        .run(Some(live.clone()))
+        .await;
+    assert_eq!(engine.state(), MediaState::Closed);
+    assert!(alice.backend.voice.engine().is_none());
+    assert!(live.client.voice_call().is_none(), "core left the call");
+}
+
 /// Alice and bob join a voice room with these ICE options: each hears the other, bob's camera
 /// arrives at alice in two layers; they leave. Gives both sides (their engines keep the stats).
 async fn sfu_call(

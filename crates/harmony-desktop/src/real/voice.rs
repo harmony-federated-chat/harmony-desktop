@@ -521,7 +521,7 @@ impl VoiceHost {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let config = maker(&chosen).map_err(|e| media(&e))?;
-        let (s_engine, s_event, l) = (self.s.clone(), self.s.clone(), live.clone());
+        let (s_engine, s_event, l) = (self.s.clone(), self.s.clone(), Arc::downgrade(live));
         let c_engine = client.clone();
         let factory = harmony_media::glue::factory(
             client.clone(),
@@ -554,7 +554,12 @@ impl VoiceHost {
                     }
                 }
             }),
-            Arc::new(move |ev| on_event(&s_event, &l, ev)),
+            // Weak: core keeps this closure with the call, and the `Live` holds the client.
+            Arc::new(move |ev| {
+                if let Some(l) = l.upgrade() {
+                    on_event(&s_event, &l, ev);
+                }
+            }),
         );
         let opts = JoinOptions {
             self_mute: mute || deaf,
@@ -637,6 +642,12 @@ impl VoiceHost {
         if let Some(e) = engine {
             PeerMedia::close(&e);
         }
+    }
+
+    /// The engine of the call (tests).
+    #[cfg(test)]
+    pub fn engine(&self) -> Option<MediaEngine> {
+        self.lock().engine.clone()
     }
 
     /// A handle that ends the call when the session ends (it outlives `&self`).

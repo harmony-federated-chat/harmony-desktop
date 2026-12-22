@@ -1295,23 +1295,31 @@ impl Live {
     }
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn pump(live: Arc<Live>, mut events: ChatEvents) {
-    let restore = {
+    // Ends with the pump, also when the pump is aborted (a sign-out): the task holds the `Live`.
+    let restore = AbortOnDrop(tokio::spawn({
         let live = Arc::clone(&live);
-        tokio::spawn(async move {
+        async move {
             // Wait for the account's state before reaching for other servers.
             while !lock(&live.cache).ready {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             live.restore_foreign().await;
-        })
-    };
+        }
+    }));
     while let Some(event) = events.next_event().await {
         for out in live.translate(event).await {
             live.emit(out);
         }
     }
-    restore.abort();
     if let Some(tx) = lock(&live.first).take() {
         let _ = tx.send(Err(
             "The connection closed before the server answered.".to_owned()

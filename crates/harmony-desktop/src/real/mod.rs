@@ -374,11 +374,13 @@ impl RealBackend {
             eprintln!("harmony-desktop: warning: proving the new-device link failed: {err}");
         }
         {
-            let live = Arc::clone(&live);
+            // Weak: a sign-out in the meantime must not be kept waiting for this.
+            let live = Arc::downgrade(&live);
             let profile = self.profile.clone();
             tokio::spawn(async move {
                 // Later than the sign-in, so the first screen is not crowded.
                 tokio::time::sleep(Duration::from_secs(20)).await;
+                let Some(live) = live.upgrade() else { return };
                 let backend = RealBackend::new(profile, "http://localhost");
                 backend.maybe_nudge(&live).await;
             });
