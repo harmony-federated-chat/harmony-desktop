@@ -82,6 +82,9 @@ fn fail<T>(text: impl Into<String>) -> Result<T> {
 /// The user-facing text of an SDK error.
 fn describe(err: &ChatError) -> BackendError {
     BackendError(match err {
+        ChatError::SessionExpired => {
+            "Your sign-in on this device has expired. Sign in again to continue.".to_owned()
+        }
         ChatError::Api {
             code: ChatErrorCode::MissingPermission,
             ..
@@ -337,6 +340,8 @@ impl RealBackend {
             creds.cert,
         ));
         let tokens: Arc<dyn TokenSource> = renewing.clone();
+        // Before the start, which may renew the certificate by itself.
+        let renewals = renewing.subscribe();
         let (client, events) = sdk(ChatClient::start(config, tokens, store, resolver).await)?;
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
@@ -351,6 +356,7 @@ impl RealBackend {
             first_tx,
             self.profile.clone(),
             renewing,
+            renewals,
         );
         let ready = tokio::time::timeout(Duration::from_secs(30), first_rx).await;
         match ready {

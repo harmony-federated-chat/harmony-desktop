@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harmony_client::certs::HttpCertResolver;
-use harmony_client::chat::{self as sdk, ChatEvents, RenewEvent, RenewingTokenSource};
+use harmony_client::chat::{self as sdk, ChatEvents, Renewals, RenewingTokenSource, SessionEvent};
 use iced::futures::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -95,6 +95,7 @@ impl Live {
         first: oneshot::Sender<std::result::Result<(), String>>,
         profile: Profile,
         renewing: Arc<RenewingTokenSource>,
+        renewals: Renewals,
     ) -> Arc<Self> {
         let server_host = reqwest::Url::parse(&saved.server)
             .ok()
@@ -126,11 +127,14 @@ impl Live {
             rail_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         });
         let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
-        let for_renewal = Arc::clone(&live);
-        tasks.push(tokio::spawn(Arc::clone(&live.renewing).run(move |event| {
-            let live = Arc::clone(&for_renewal);
-            Box::pin(async move { live.on_renewal(event).await })
-        })));
+        // Weak: the client holds this for as long as it lives, and `Live` holds the client.
+        let for_session = Arc::downgrade(&live);
+        live.client
+            .keep_session(Arc::clone(&live.renewing), renewals, move |event| {
+                if let Some(live) = for_session.upgrade() {
+                    live.on_session(event);
+                }
+            });
         if let Some(resolver) = resolver {
             // A certificate that arrived may unlock messages that were waiting for it.
             let (client, updated) = (live.client.clone(), resolver.updated());
@@ -155,38 +159,30 @@ impl Live {
         live
     }
 
-    /// What the certificate renewal reports: a new certificate goes to the encryption engine and
-    /// the profile; a session the server dropped ends the app's session with a plain message.
-    async fn on_renewal(&self, event: RenewEvent) {
-        match event {
-            RenewEvent::Renewed(cert) => {
-                let cert = *cert;
-                if let Err(e) = self.client.refresh_identity(&*self.renewing).await {
-                    eprintln!("harmony-desktop: the renewed certificate was not applied: {e}");
-                }
-                match self.profile.load() {
-                    Ok(Some(mut saved)) => {
+    /// What the client says of the session: a renewed certificate (already given to the
+    /// encryption engine) goes into the profile; a session that is over ends the app's session
+    /// with a plain message.
+    fn on_session(&self, event: SessionEvent) {
+        let over = match event {
+            SessionEvent::CertRenewed(cert) => {
+                let saved = self.profile.load().and_then(|saved| match saved {
+                    Some(mut saved) => {
                         saved.cert_pem = cert.to_pem();
-                        if let Err(e) = self.profile.save(&saved) {
-                            eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
-                        }
+                        self.profile.save(&saved)
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
-                    }
+                    None => Ok(()),
+                });
+                if let Err(e) = saved {
+                    eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
                 }
+                return;
             }
-            RenewEvent::Failed(why) => {
-                eprintln!("harmony-desktop: renewing the session failed, will retry: {why}");
-            }
-            RenewEvent::SessionEnded(_) => {
-                self.emit(Event::SessionEnded(
-                    "Your session is no longer valid on the server. Sign in again to continue."
-                        .to_owned(),
-                ));
-            }
-        }
+            SessionEvent::Expired => "Your certificate expired and could not be renewed.",
+            SessionEvent::Refused => "Your session is no longer valid on the server.",
+        };
+        self.emit(Event::SessionEnded(format!(
+            "{over} Sign in again to continue."
+        )));
     }
 
     pub fn shutdown(&self) {
