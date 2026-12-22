@@ -735,6 +735,33 @@ impl DmChannel {
     }
 }
 
+/// What a restore of the key backup found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restored {
+    /// The keys that came back.
+    pub keys: usize,
+    /// The parts of the backup that could not be opened.
+    pub skipped: usize,
+}
+
+impl Restored {
+    /// What the user is told (the web app says the same).
+    pub fn text(self) -> String {
+        let Self { keys, skipped } = self;
+        let done = format!(
+            "Restored {keys} {}.",
+            if keys == 1 { "key" } else { "keys" }
+        );
+        match skipped {
+            0 => done,
+            n => format!(
+                "{done} {n} {} of the backup could not be opened, so some older messages may stay unreadable.",
+                if n == 1 { "part" } else { "parts" }
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
     /// The host's id of the stored file; empty for a file that is not sent yet.
@@ -1617,7 +1644,7 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Opens the key backup with the recovery code and restores its keys on this device, so
     /// messages it could not read before decrypt. Returns how many keys were restored.
-    fn restore_from_recovery_code(&self, _code: String) -> Fut<'_, usize> {
+    fn restore_from_recovery_code(&self, _code: String) -> Fut<'_, Restored> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Deletes the key backup. A sensitive action: the user confirms in the browser.

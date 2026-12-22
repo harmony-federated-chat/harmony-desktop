@@ -49,8 +49,8 @@ use crate::backend::{
     AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
     ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event,
     Fut, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Result, RoleId, RolePatch,
-    RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest,
+    OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Restored, Result, RoleId,
+    RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest,
     SignupLinkInfo, User, UserId,
 };
 use invite::{InviteTarget, parse_invite};
@@ -1491,19 +1491,21 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             let code = sdk(live.client.vault_create_recovery_code().await)?;
-            // Put this device's keys into the backup right away.
-            let _ = live.client.vault_upload().await;
             Ok(code)
         })
     }
 
-    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, usize> {
+    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, Restored> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(live
+            let done = sdk(live
                 .client
                 .vault_restore_with_recovery_code(code.trim())
-                .await)
+                .await)?;
+            Ok(Restored {
+                keys: done.keys,
+                skipped: done.skipped,
+            })
         })
     }
 

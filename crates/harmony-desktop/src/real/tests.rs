@@ -1338,7 +1338,7 @@ async fn a_new_device_restores_the_key_backup_with_the_recovery_code() {
         .restore_from_recovery_code(format!(" {code} "))
         .await
         .unwrap();
-    assert!(restored >= 1, "{restored} keys restored");
+    assert!(restored.keys >= 1, "{restored:?}");
 }
 
 fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {

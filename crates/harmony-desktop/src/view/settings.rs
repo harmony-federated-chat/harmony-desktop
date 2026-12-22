@@ -429,15 +429,8 @@ pub(super) fn restore_section<'a>(
     ]
     .spacing(10);
     match &r.result {
-        Some(Ok(n)) => {
-            col = col.push(
-                text(format!(
-                    "Restored {n} {}.",
-                    if *n == 1 { "key" } else { "keys" }
-                ))
-                .size(13)
-                .color(theme::t().success),
-            );
+        Some(Ok(done)) => {
+            col = col.push(text(done.text()).size(13).color(theme::t().success));
         }
         Some(Err(e)) => col = col.push(text(e.clone()).size(13).color(theme::t().danger)),
         None => {}

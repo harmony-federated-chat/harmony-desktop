@@ -16,7 +16,7 @@ use iced::futures::stream::{self, BoxStream};
 
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
-    CreationCheck, KeyCreated, SignInCode, SignInRequest, SignupLinkInfo,
+    CreationCheck, KeyCreated, Restored, SignInCode, SignInRequest, SignupLinkInfo,
 };
 use crate::backend::{
     AroundPage, ChannelKind, ModPerms, RailEntry, ThreadEdit, ThreadId, ThreadInfo,
@@ -1276,7 +1276,7 @@ impl Backend for MockBackend {
         })
     }
 
-    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, usize> {
+    fn restore_from_recovery_code(&self, code: String) -> Fut<'_, Restored> {
         Box::pin(async move {
             self.latency().await;
             if !self.lock().backup {
@@ -1285,7 +1285,10 @@ impl Backend for MockBackend {
             if code.trim().len() < 20 {
                 return Err(BackendError("that recovery code is not right".into()));
             }
-            Ok(MOCK_RESTORED_KEYS)
+            Ok(Restored {
+                keys: MOCK_RESTORED_KEYS,
+                skipped: 0,
+            })
         })
     }
 

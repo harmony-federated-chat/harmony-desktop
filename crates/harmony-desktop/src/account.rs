@@ -13,7 +13,7 @@ use iced::{Task, widget::image::Handle};
 use crate::app::{App, Dialog, Msg};
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError,
-    CreationCheck, SignupLinkInfo,
+    CreationCheck, Restored, SignupLinkInfo,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -101,7 +101,7 @@ pub struct RestoreState {
     pub code: String,
     pub busy: bool,
     /// What the last try said: how many keys came back, or why it failed.
-    pub result: Option<Result<usize, String>>,
+    pub result: Option<Result<Restored, String>>,
 }
 
 /// What the create dialog says about who hosts the community and what that means. `host` is
@@ -224,7 +224,7 @@ pub enum AccountMsg {
     /// Settings, Security: the recovery code box.
     RestoreInput(String),
     Restore,
-    Restored(Res<usize>),
+    Restored(Res<Restored>),
     /// Administration: make the user a server administrator, or remove that.
     SetAdmin(String, bool),
     /// You removed your own server administrator status: the panel closes.
@@ -1112,9 +1112,13 @@ mod hosting_notice_tests {
         let mut app = app();
         let _ = app.update_account(AccountMsg::RestoreInput("ABCDE-FGHIJ".into()));
         let _ = app.update_account(AccountMsg::Restore);
-        let _ = app.update_account(AccountMsg::Restored(Ok(12)));
+        let done = Restored {
+            keys: 12,
+            skipped: 0,
+        };
+        let _ = app.update_account(AccountMsg::Restored(Ok(done)));
         assert!(!app.account.restore.busy);
-        assert_eq!(app.account.restore.result, Some(Ok(12)));
+        assert_eq!(app.account.restore.result, Some(Ok(done)));
         assert!(app.account.restore.code.is_empty(), "the code is not kept");
     }
 
@@ -1134,6 +1138,20 @@ mod hosting_notice_tests {
         assert_eq!(app.account.restore.code, "ABCDE-FGHIJ");
     }
 
+    #[test]
+    fn a_restore_names_what_could_not_be_opened() {
+        let text = |keys, skipped| Restored { keys, skipped }.text();
+        assert_eq!(text(1, 0), "Restored 1 key.");
+        assert_eq!(
+            text(4, 1),
+            "Restored 4 keys. 1 part of the backup could not be opened, so some older messages may stay unreadable."
+        );
+        assert_eq!(
+            text(0, 3),
+            "Restored 0 keys. 3 parts of the backup could not be opened, so some older messages may stay unreadable."
+        );
+    }
+
     #[tokio::test]
     async fn the_mock_restores_with_a_good_code_only_when_a_backup_exists() {
         let b = MockBackend::new();
@@ -1144,6 +1162,6 @@ mod hosting_notice_tests {
         );
         let _ = b.create_recovery_code().await.unwrap();
         assert!(b.restore_from_recovery_code("short".into()).await.is_err());
-        assert!(b.restore_from_recovery_code(code).await.unwrap() > 0);
+        assert!(b.restore_from_recovery_code(code).await.unwrap().keys > 0);
     }
 }
