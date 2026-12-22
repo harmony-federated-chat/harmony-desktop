@@ -58,6 +58,9 @@ pub fn new_folder_id() -> FolderId {
 pub struct Rail {
     entries: Vec<RailEntry>,
     open: Option<FolderId>,
+    /// The last arrangement taken over, with the communities not known here: those are not
+    /// shown, but keep their place and are saved with the rest.
+    kept: Vec<RailEntry>,
 }
 
 impl Rail {
@@ -65,9 +68,54 @@ impl Rail {
         &self.entries
     }
 
-    /// The arrangement to hand to the backend.
+    /// The arrangement to hand to the backend: what is shown, with what is hidden put back.
     pub fn layout(&self) -> Vec<RailEntry> {
-        self.entries.clone()
+        let shown: Vec<&CommunityId> = self
+            .entries
+            .iter()
+            .flat_map(|e| match e {
+                RailEntry::Community(c) => std::slice::from_ref(c),
+                RailEntry::Folder(f) => &f.communities,
+            })
+            .collect();
+        let mut out = self.entries.clone();
+        for (at, entry) in self.kept.iter().enumerate() {
+            match entry {
+                RailEntry::Community(c) => {
+                    if !shown.contains(&c) {
+                        out.insert(at.min(out.len()), entry.clone());
+                    }
+                }
+                RailEntry::Folder(f) => {
+                    let hidden: Vec<(usize, &CommunityId)> = f
+                        .communities
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| !shown.contains(c))
+                        .collect();
+                    if hidden.is_empty() {
+                        continue;
+                    }
+                    let visible = out.iter_mut().find_map(|e| match e {
+                        RailEntry::Folder(x) if x.id == f.id => Some(x),
+                        _ => None,
+                    });
+                    if let Some(folder) = visible {
+                        for (i, c) in hidden {
+                            let i = i.min(folder.communities.len());
+                            folder.communities.insert(i, c.clone());
+                        }
+                    } else {
+                        let folder = Folder {
+                            communities: hidden.into_iter().map(|(_, c)| c.clone()).collect(),
+                            ..f.clone()
+                        };
+                        out.insert(at.min(out.len()), RailEntry::Folder(folder));
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn folder(&self, id: &FolderId) -> Option<&Folder> {
@@ -96,14 +144,18 @@ impl Rail {
     }
 
     /// Takes the arrangement the backend remembers and fits it to the communities the user is
-    /// in: unknown ones go, missing ones are added at the end, empty folders vanish.
+    /// in: unknown ones are hidden, missing ones are added at the end, empty folders vanish.
     pub fn set_layout(&mut self, layout: Vec<RailEntry>, communities: &[CommunityId]) {
-        self.entries = layout;
-        self.sync(communities);
+        self.fit(layout, communities);
     }
 
     /// Fits the arrangement to the communities the user is in.
     pub fn sync(&mut self, communities: &[CommunityId]) {
+        self.fit(self.layout(), communities);
+    }
+
+    fn fit(&mut self, full: Vec<RailEntry>, communities: &[CommunityId]) {
+        self.kept.clone_from(&full);
         let mut seen: Vec<CommunityId> = vec![];
         let keep = |c: &CommunityId, seen: &mut Vec<CommunityId>| {
             let ok = communities.contains(c) && !seen.contains(c);
@@ -113,7 +165,7 @@ impl Rail {
             ok
         };
         let mut out: Vec<RailEntry> = vec![];
-        for e in std::mem::take(&mut self.entries) {
+        for e in full {
             match e {
                 RailEntry::Community(c) => {
                     if keep(&c, &mut seen) {
@@ -172,16 +224,14 @@ impl Rail {
 
     /// Takes a community out of wherever it is. Folders that become empty are removed.
     fn detach(&mut self, c: &CommunityId) {
-        for e in &mut self.entries {
-            if let RailEntry::Folder(f) = e {
-                f.communities.retain(|x| x != c);
-            }
-        }
-        self.entries.retain(|e| match e {
-            RailEntry::Community(x) => x != c,
-            RailEntry::Folder(f) => !f.communities.is_empty(),
-        });
+        take_out(&mut self.entries, c);
         self.forget_closed();
+    }
+
+    /// The user is no longer in `c`: it leaves the arrangement for good.
+    pub fn forget(&mut self, c: &CommunityId) {
+        take_out(&mut self.kept, c);
+        self.detach(c);
     }
 
     /// Makes a folder of `first` and `second` where `first` is. Returns its id.
@@ -336,6 +386,18 @@ impl Rail {
         for (i, c) in f.communities.into_iter().enumerate() {
             self.entries.insert(at + i, RailEntry::Community(c));
         }
+        // Those hidden in it are freed too.
+        self.kept = std::mem::take(&mut self.kept)
+            .into_iter()
+            .flat_map(|e| match e {
+                RailEntry::Folder(f) if &f.id == id => f
+                    .communities
+                    .into_iter()
+                    .map(RailEntry::Community)
+                    .collect(),
+                e => vec![e],
+            })
+            .collect();
         self.forget_closed();
         true
     }
@@ -446,6 +508,19 @@ impl Rail {
             }
         }
     }
+}
+
+/// Removes `c` from an arrangement, and folders that become empty by it.
+fn take_out(entries: &mut Vec<RailEntry>, c: &CommunityId) {
+    for e in entries.iter_mut() {
+        if let RailEntry::Folder(f) = e {
+            f.communities.retain(|x| x != c);
+        }
+    }
+    entries.retain(|e| match e {
+        RailEntry::Community(x) => x != c,
+        RailEntry::Folder(f) => !f.communities.is_empty(),
+    });
 }
 
 #[cfg(test)]

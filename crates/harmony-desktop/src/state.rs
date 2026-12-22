@@ -865,6 +865,7 @@ impl Chat {
     fn drop_community(&mut self, id: &CommunityId, home: bool) -> Vec<Effect> {
         let was_open = self.current_community() == Some(id);
         self.communities.retain(|c| &c.id != id);
+        self.rail.forget(id);
         self.sync_rail();
         self.last_channel.remove(id);
         if let Some(d) = self.details.remove(id) {
@@ -2264,10 +2265,20 @@ impl Chat {
             .partition(|c| self.unavailable(&c.id).is_some());
         let open = self.current_community().cloned();
         let gone: Vec<CommunityId> = gone.into_iter().map(|c| c.id).collect();
+        let new: Vec<CommunityId> = list
+            .iter()
+            .map(|c| c.id.clone())
+            .filter(|id| !self.communities.iter().any(|c| &c.id == id))
+            .collect();
         let mut list = list;
         list.extend(kept);
         self.set_communities(list);
-        let mut fx = vec![];
+        // One that appeared with the list (joined elsewhere) is not loaded yet.
+        let mut fx: Vec<Effect> = new
+            .into_iter()
+            .filter(|id| self.detail(id).is_none() && self.unavailable(id).is_none())
+            .map(Effect::LoadCommunity)
+            .collect();
         let mut closed = false;
         for id in gone {
             closed |= open.as_ref() == Some(&id);
@@ -2305,7 +2316,12 @@ impl Chat {
             .filter(|c| self.belongs_to(c, host))
             .cloned()
             .collect();
-        self.resync_where(|c| wanted.contains(c), host.is_none())
+        let mut fx = self.resync_where(|c| wanted.contains(c), host.is_none());
+        // Communities of other servers may have been joined meanwhile.
+        if host.is_none() {
+            fx.push(Effect::ListCommunities);
+        }
+        fx
     }
 
     /// The same for every server: after keys were restored, say.

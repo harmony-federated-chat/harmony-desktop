@@ -1240,7 +1240,8 @@ fn a_resync_of_one_server_lists_only_what_belongs_to_it() {
             catch_up("c1"),
             catch_up("d1"),
             Effect::LoadThreads("c1".into()),
-            Effect::LoadNotifications
+            Effect::LoadNotifications,
+            Effect::ListCommunities
         ]
     );
 }
@@ -3264,6 +3265,83 @@ fn a_channel_that_was_empty_has_older_messages_after_a_long_break() {
     });
     t.merge_recent(page(&[("80", T0)]));
     assert!(t.has_more);
+}
+
+fn folder_named(id: &str, ids: &[&str]) -> RailEntry {
+    RailEntry::Folder(Folder {
+        id: FolderId::new(id),
+        name: None,
+        color: None,
+        communities: ids.iter().map(|i| CommunityId::new(*i)).collect(),
+    })
+}
+
+fn community(id: &str) -> Community {
+    Community {
+        id: CommunityId::new(id),
+        name: id.to_owned(),
+        icon: None,
+        banner: None,
+        description: String::new(),
+        host: String::new(),
+    }
+}
+
+#[test]
+fn a_folder_waits_for_a_community_not_known_yet() {
+    let mut c = chat();
+    c.set_rail_layout(vec![folder(&["g9"]), folder_named("f2", &["g1", "g8", "g2"])]);
+    // Unknown ones are not shown but saved unchanged.
+    assert_eq!(c.rail.entries(), [folder_named("f2", &["g1", "g2"])]);
+    assert_eq!(
+        c.rail.layout(),
+        [folder(&["g9"]), folder_named("f2", &["g1", "g8", "g2"])]
+    );
+    c.add_community(community("g9"));
+    assert_eq!(
+        c.rail.entries(),
+        [folder(&["g9"]), folder_named("f2", &["g1", "g2"])]
+    );
+    c.add_community(community("g8"));
+    assert_eq!(
+        c.rail.entries(),
+        [folder(&["g9"]), folder_named("f2", &["g1", "g8", "g2"])]
+    );
+}
+
+#[test]
+fn a_community_left_is_not_kept_in_the_arrangement() {
+    let mut c = chat();
+    c.set_rail_layout(vec![folder_named("f2", &["g1", "g8", "g2"])]);
+    c.remove_community(&"g2".into());
+    // One never seen here is dropped too when leaving it is reported.
+    c.remove_community(&"g8".into());
+    assert_eq!(c.rail.layout(), [folder_named("f2", &["g1"])]);
+}
+
+#[test]
+fn dissolving_a_folder_frees_what_is_hidden_in_it() {
+    let mut c = chat();
+    c.set_rail_layout(vec![folder_named("f2", &["g1", "g8"])]);
+    assert!(c.rail.dissolve(&FolderId::new("f2")));
+    let layout = c.rail.layout();
+    assert!(
+        !layout.iter().any(|e| matches!(e, RailEntry::Folder(_))),
+        "{layout:?}"
+    );
+    c.add_community(community("g8"));
+    assert_eq!(c.rail.entries().len(), 3);
+}
+
+#[test]
+fn a_reconnect_lists_the_communities_again_and_loads_new_ones() {
+    let mut c = chat();
+    assert!(c.resync(None).contains(&Effect::ListCommunities));
+    assert!(!c.resync(Some("other.org")).contains(&Effect::ListCommunities));
+    let mut list = c.communities.clone();
+    list.push(community("g9"));
+    let (_, fx) = c.take_communities(list);
+    assert_eq!(fx, [Effect::LoadCommunity("g9".into())]);
 }
 
 #[test]
