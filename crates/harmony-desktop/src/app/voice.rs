@@ -77,6 +77,15 @@ impl App {
 
     /// Stops everything a ring does outside the window: the sound and the notifications. Used
     /// when the session ends.
+    /// The session is over (sign-out, an ended session): the call view, its full screen and what
+    /// the last snapshot showed go with it, so the login screen starts clean.
+    pub(super) fn end_call_ui(&mut self) -> Task<Msg> {
+        self.stop_rings();
+        self.voice.view = false;
+        self.voice.snap = crate::voice::VoiceSnapshot::default();
+        self.set_fullscreen(false)
+    }
+
     pub(super) fn stop_rings(&mut self) {
         for r in std::mem::take(&mut self.voice.snap.rings) {
             self.notifier.withdraw(&r.call_id);
@@ -845,6 +854,23 @@ mod tests {
         assert!(!b.ring_sound_on(), "the ring sound stopped");
         assert!(app.voice.snap.rings.is_empty());
         assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
+    }
+
+    #[tokio::test]
+    async fn signing_out_or_an_ended_session_closes_the_call_view_and_its_full_screen() {
+        for end in [
+            Msg::SignedOut,
+            Msg::Event(crate::backend::Event::SessionEnded("bye".into())),
+        ] {
+            let (mut app, _b, _) = with_dms().await;
+            app.voice.view = true;
+            app.voice.fullscreen = true;
+            app.voice.snap.channel = Some(ChannelId::new("vc"));
+            let _ = app.update(end);
+            assert!(!app.voice.view, "no call view on the login screen");
+            assert!(!app.voice.fullscreen, "the window is not left full screen");
+            assert_eq!(app.voice.snap.channel, None);
+        }
     }
 
     #[tokio::test]

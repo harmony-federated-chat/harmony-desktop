@@ -231,13 +231,14 @@ impl App {
                 );
             }
             Msg::SignedOut => {
-                self.stop_rings();
+                let back = self.end_call_ui();
                 self.voice.records.clear();
                 self.voice.records_asked.clear();
                 self.chat = None;
                 self.settings = None;
                 self.dialog = None;
                 self.screen = Screen::Login(self.new_login(None));
+                return back;
             }
 
             _ => {}

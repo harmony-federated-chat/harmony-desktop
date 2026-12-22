@@ -19,8 +19,8 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 
 use crate::backend::{
-    AudioSink, BoxFuture, CameraBackend, Device, MediaError, ScreenBackend, ScreenOptions,
-    EndSignal, ScreenSource, Stream, VideoSink,
+    AudioSink, BoxFuture, CameraBackend, Device, EndSignal, MediaError, ScreenBackend,
+    ScreenOptions, ScreenSource, Stream, VideoSink,
 };
 use crate::frame::VideoFrame;
 
@@ -264,8 +264,7 @@ impl ScreenBackend for PortalScreen {
                     Some(tokio::spawn(async move {
                         use ashpd::zbus::export::futures_core::Stream as _;
                         let mut closed = Box::pin(closed);
-                        let item =
-                            std::future::poll_fn(|cx| closed.as_mut().poll_next(cx)).await;
+                        let item = std::future::poll_fn(|cx| closed.as_mut().poll_next(cx)).await;
                         if item.is_some() {
                             report_end(&e, &s, "The screen share was ended by the system.".into());
                         }
@@ -378,14 +377,22 @@ fn run(
     let core = context.connect_fd_rc(fd, None)?;
     let ml = mainloop.clone();
     let _quit = quit.attach(mainloop.loop_(), move |()| ml.quit());
-    let what = if role == "Camera" { "The camera" } else { "The screen share" };
+    let what = if role == "Camera" {
+        "The camera"
+    } else {
+        "The screen share"
+    };
     // A dead remote ends the capture: no frame will come any more.
     let (ended, stopping) = end.clone();
     let _core = core
         .add_listener_local()
         .error(move |id, _, res, message| {
             if is_fatal_core_error(id, res) {
-                report_end(&ended, &stopping, format!("{what} lost PipeWire: {message}"));
+                report_end(
+                    &ended,
+                    &stopping,
+                    format!("{what} lost PipeWire: {message}"),
+                );
             }
         })
         .register();
@@ -732,8 +739,8 @@ mod tests {
 
 #[cfg(test)]
 mod walk_tests {
-    use pw::stream::StreamState as S;
     use super::*;
+    use pw::stream::StreamState as S;
 
     #[test]
     fn only_errors_of_the_core_or_a_broken_pipe_end_the_walk() {
@@ -745,7 +752,11 @@ mod walk_tests {
     #[test]
     fn a_stream_that_fails_or_unconnects_after_it_was_connected_has_ended() {
         let end = |old, new, stopping| stream_end(&old, &new, stopping, "The camera");
-        assert!(end(S::Streaming, S::Error("gone".into()), false).unwrap().contains("gone"));
+        assert!(
+            end(S::Streaming, S::Error("gone".into()), false)
+                .unwrap()
+                .contains("gone")
+        );
         assert!(end(S::Streaming, S::Unconnected, false).is_some());
         assert!(end(S::Paused, S::Unconnected, false).is_some());
         // The way up, and a stream that just pauses or resumes, are no end.

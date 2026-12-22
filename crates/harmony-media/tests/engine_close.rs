@@ -6,8 +6,8 @@
 //! device is released and no capture goes on without a call.
 #![cfg(any(target_os = "linux", windows))]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use harmony_client::chat::PeerMedia;
@@ -172,7 +172,11 @@ async fn a_camera_that_finishes_opening_after_close_is_dropped() {
     r.camera.armed.store(false, Ordering::SeqCst);
     let res = start.await.unwrap();
     assert!(res.is_err(), "a closed engine takes no camera: {res:?}");
-    assert_eq!(r.camera.live.load(Ordering::SeqCst), 0, "the camera is released");
+    assert_eq!(
+        r.camera.live.load(Ordering::SeqCst),
+        0,
+        "the camera is released"
+    );
     // Nothing is opened at all once closed.
     assert!(r.engine.start_camera(None).await.is_err());
     assert_eq!(r.camera.entered.load(Ordering::SeqCst), 1, "not even tried");
@@ -191,7 +195,11 @@ async fn a_screen_share_that_finishes_opening_after_close_is_dropped() {
     close(&r.engine).await;
     r.screen.armed.store(false, Ordering::SeqCst);
     assert!(start.await.unwrap().is_err());
-    assert_eq!(r.screen.live.load(Ordering::SeqCst), 0, "the capture is released");
+    assert_eq!(
+        r.screen.live.load(Ordering::SeqCst),
+        0,
+        "the capture is released"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -233,7 +241,11 @@ async fn a_microphone_switch_that_finishes_after_close_is_dropped() {
     close(&r.engine).await;
     r.audio.armed.store(false, Ordering::SeqCst);
     assert!(switch.await.unwrap().is_err());
-    assert_eq!(r.audio.live.load(Ordering::SeqCst), 0, "no device stays open");
+    assert_eq!(
+        r.audio.live.load(Ordering::SeqCst),
+        0,
+        "no device stays open"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -249,5 +261,9 @@ async fn a_speaker_switch_that_finishes_after_close_is_dropped() {
     close(&r.engine).await;
     r.audio.armed.store(false, Ordering::SeqCst);
     assert!(switch.await.unwrap().is_err());
-    assert_eq!(r.audio.live.load(Ordering::SeqCst), 0, "no device stays open");
+    assert_eq!(
+        r.audio.live.load(Ordering::SeqCst),
+        0,
+        "no device stays open"
+    );
 }

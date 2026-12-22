@@ -394,6 +394,7 @@ impl RealBackend {
     #[cfg(test)]
     pub fn logout_keep_profile(&self) {
         if let Some(live) = lock(&self.live).take() {
+            self.voice.end_locally();
             live.shutdown();
         }
     }
@@ -607,6 +608,9 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = lock(&self.live).take();
             if let Some(live) = live {
+                // The call first (the session is still valid), with a short wait: the
+                // microphone, camera and screen are released whatever the host does.
+                self.voice.end_for_sign_out(&live).await;
                 if let Ok(client) = Self::sessions_client(&live) {
                     let _ = client.logout().await;
                 }
@@ -2699,10 +2703,22 @@ impl Backend for RealBackend {
     }
 
     fn events(&self) -> BoxStream<'static, Event> {
+        // A session that ends ends its call too (the app shows the login screen, which has no
+        // call controls): the engine is closed and the devices released.
+        let live = lock(&self.live).clone();
+        let ender = self.voice.session_ender();
         match lock(&self.events).take() {
-            Some(rx) => {
-                stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) }).boxed()
-            }
+            Some(rx) => stream::unfold(rx, move |mut rx| {
+                let (ender, live) = (ender.clone(), live.clone());
+                async move {
+                    let e = rx.recv().await?;
+                    if matches!(e, Event::SessionEnded(_)) {
+                        drop(tokio::spawn(async move { ender.run(live).await }));
+                    }
+                    Some((e, rx))
+                }
+            })
+            .boxed(),
             None => stream::pending().boxed(),
         }
     }

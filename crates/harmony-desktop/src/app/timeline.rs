@@ -204,8 +204,9 @@ impl App {
                 self.chat = None;
                 self.settings = None;
                 self.dialog = None;
-                self.stop_rings();
+                let back = self.end_call_ui();
                 self.screen = Screen::Login(self.new_login(Some(why)));
+                return back;
             }
             Msg::Event(ev) => {
                 let now = now_ms();
