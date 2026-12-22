@@ -32,7 +32,8 @@ impl ScreenBackend for Picker {
         options: ScreenOptions,
         sink: VideoSink,
     ) -> BoxFuture<'static, Result<Stream, MediaError>> {
-        let (hold, cancel, pickers) = (self.hold.clone(), self.cancel.clone(), self.pickers.clone());
+        let (hold, cancel, pickers) =
+            (self.hold.clone(), self.cancel.clone(), self.pickers.clone());
         let opened = ScreenBackend::open(&self.inner, options, sink);
         Box::pin(async move {
             pickers.fetch_add(1, Ordering::SeqCst);
@@ -142,7 +143,10 @@ async fn cancelling_a_second_picker_leaves_the_running_share_as_it_was() {
     let before = r.engine.screen_audio_clock();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let during = r.engine.screen_audio_clock() - before;
-    assert!(during <= 16_000, "two captures send: {during} samples in 300 ms");
+    assert!(
+        during <= 16_000,
+        "two captures send: {during} samples in 300 ms"
+    );
     r.hold.store(false, Ordering::SeqCst);
     assert!(second.await.unwrap().is_err(), "cancelled");
 
@@ -165,7 +169,9 @@ fn camera_engine(width: u32, height: u32) -> MediaEngine {
     );
     config.processing = AudioProcessing::off();
     config.bind = "127.0.0.1".parse().unwrap();
-    MediaEngine::start(config, "c1", Arc::new(Vec::new)).unwrap().0
+    MediaEngine::start(config, "c1", Arc::new(Vec::new))
+        .unwrap()
+        .0
 }
 
 /// M7: the camera's layers are counted from its picture (spec 4.5: a camera of at most 640x360

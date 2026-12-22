@@ -1098,10 +1098,16 @@ mod tests {
 
     /// A TURN server on loopback that allocates (long-term credentials, user `u`, password `p`)
     /// and records the lifetime of every Refresh without ever answering it.
-    fn fake_turn() -> (SocketAddr, Arc<std::sync::Mutex<Vec<u32>>>, Arc<std::sync::atomic::AtomicBool>) {
+    fn fake_turn() -> (
+        SocketAddr,
+        Arc<std::sync::Mutex<Vec<u32>>>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
         use crate::stun::{self, Builder, Class, Message};
         let socket = StdUdpSocket::bind("127.0.0.1:0").unwrap();
-        socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
         let addr = socket.local_addr().unwrap();
         let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1116,7 +1122,9 @@ mod tests {
                     continue;
                 };
                 if m.method == stun::REFRESH {
-                    seen.lock().unwrap().push(m.u32(stun::LIFETIME).unwrap_or(u32::MAX));
+                    seen.lock()
+                        .unwrap()
+                        .push(m.u32(stun::LIFETIME).unwrap_or(u32::MAX));
                 } else if m.method == stun::ALLOCATE && m.get(stun::USERNAME).is_none() {
                     let reply = Builder::new(stun::ALLOCATE, Class::Error, m.tid)
                         .attr(stun::ERROR_CODE, &[0, 0, 4, 1])
@@ -1127,7 +1135,10 @@ mod tests {
                 } else if m.method == stun::ALLOCATE {
                     let key = stun::long_term_key("u", "r", "p");
                     let reply = Builder::new(stun::ALLOCATE, Class::Success, m.tid)
-                        .addr(stun::XOR_RELAYED_ADDRESS, "127.0.0.1:40000".parse().unwrap())
+                        .addr(
+                            stun::XOR_RELAYED_ADDRESS,
+                            "127.0.0.1:40000".parse().unwrap(),
+                        )
                         .u32(stun::LIFETIME, 600)
                         .finish(Some(&key));
                     let _ = socket.send_to(&reply, from);
@@ -1167,7 +1178,10 @@ mod tests {
         assert!(refreshes.lock().unwrap().is_empty());
         let started = Instant::now();
         PeerMedia::close(&engine);
-        assert!(started.elapsed() < Duration::from_millis(500), "close waited");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "close waited"
+        );
         while refreshes.lock().unwrap().is_empty() {
             assert!(Instant::now() < end, "no Refresh was sent on close");
             tokio::time::sleep(Duration::from_millis(10)).await;

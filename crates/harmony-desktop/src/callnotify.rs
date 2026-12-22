@@ -436,7 +436,11 @@ mod shown_tests {
         s.finish("c1", a, Some(7));
         let (b, _) = s.begin("c1");
         let (c, _) = s.begin("c1");
-        assert_eq!(s.finish("c1", b, Some(7)), None, "the newer show still wants it");
+        assert_eq!(
+            s.finish("c1", b, Some(7)),
+            None,
+            "the newer show still wants it"
+        );
         assert_eq!(s.finish("c1", c, Some(7)), None);
         assert_eq!(s.withdraw("c1"), Some(7));
     }

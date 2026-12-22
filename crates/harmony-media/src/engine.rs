@@ -41,11 +41,11 @@ use crate::backend::{
     VideoSink,
 };
 use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
-use crate::throttle::{FrameCell, FrameLimiter};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
 use crate::net::{IceOptions, Impairment, Net, NetIn};
 use crate::playout::{Playout, decode_after_loss, level};
 use crate::realtime::{offload_capture, render_ahead};
+use crate::throttle::{FrameCell, FrameLimiter};
 
 /// Gives the host's current mid → sender map (core's `voice_tracks(channel)`, fed by
 /// `rtc.tracks`); the engine asks when it meets a mid it does not know.
@@ -1216,68 +1216,70 @@ impl Inner {
         // Only the newest stream sends once it is open, so a switch never has two on the mid.
         let id = this.mic_ids.fetch_add(1, Ordering::SeqCst) + 1;
         let device = this.devices.lock().unwrap().0.clone();
-        this.config.audio.open_input(
-            device.as_deref(),
-            // The backend's callback only hands the frame over; this runs on a worker.
-            offload_capture(move |mut frame| {
-                let Some(inner) = weak.upgrade() else { return };
-                if inner.closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                let active = inner.mic_active.load(Ordering::SeqCst);
-                if active != id && active != 0 {
-                    return;
-                }
-                inner
-                    .apm
-                    .lock()
-                    .unwrap()
-                    .process_capture(&mut frame.samples);
-                let mut guard = state.lock().unwrap();
-                let (enc, acc, meter, rate) = &mut *guard;
-                let want = inner.rates.lock().unwrap().audio;
-                if want != *rate && enc.set_bitrate(want).is_ok() {
-                    *rate = want;
-                }
-                meter.0.extend_from_slice(&frame.samples);
-                meter.1 += 1;
-                if meter.1 == 10 {
-                    inner.emit(EngineEvent::Level {
-                        connection_id: None,
-                        level: level(&meter.0),
-                    });
-                    *meter = (Vec::new(), 0);
-                }
-                if inner.muted.load(Ordering::SeqCst) {
-                    // Nothing is sent, but the RTP clock goes on with the capture, as in a
-                    // browser: receivers see a pause, not a later start of the same audio.
-                    acc.clear();
+        this.config
+            .audio
+            .open_input(
+                device.as_deref(),
+                // The backend's callback only hands the frame over; this runs on a worker.
+                offload_capture(move |mut frame| {
+                    let Some(inner) = weak.upgrade() else { return };
+                    if inner.closed.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let active = inner.mic_active.load(Ordering::SeqCst);
+                    if active != id && active != 0 {
+                        return;
+                    }
                     inner
+                        .apm
+                        .lock()
+                        .unwrap()
+                        .process_capture(&mut frame.samples);
+                    let mut guard = state.lock().unwrap();
+                    let (enc, acc, meter, rate) = &mut *guard;
+                    let want = inner.rates.lock().unwrap().audio;
+                    if want != *rate && enc.set_bitrate(want).is_ok() {
+                        *rate = want;
+                    }
+                    meter.0.extend_from_slice(&frame.samples);
+                    meter.1 += 1;
+                    if meter.1 == 10 {
+                        inner.emit(EngineEvent::Level {
+                            connection_id: None,
+                            level: level(&meter.0),
+                        });
+                        *meter = (Vec::new(), 0);
+                    }
+                    if inner.muted.load(Ordering::SeqCst) {
+                        // Nothing is sent, but the RTP clock goes on with the capture, as in a
+                        // browser: receivers see a pause, not a later start of the same audio.
+                        acc.clear();
+                        inner
+                            .mic_clock
+                            .fetch_add(frame.samples.len() as u64, Ordering::SeqCst);
+                        return;
+                    }
+                    acc.extend_from_slice(&frame.samples);
+                    if acc.len() < FRAME_SAMPLES * 2 {
+                        return;
+                    }
+                    let pcm = std::mem::take(acc);
+                    let at = inner
                         .mic_clock
-                        .fetch_add(frame.samples.len() as u64, Ordering::SeqCst);
-                    return;
-                }
-                acc.extend_from_slice(&frame.samples);
-                if acc.len() < FRAME_SAMPLES * 2 {
-                    return;
-                }
-                let pcm = std::mem::take(acc);
-                let at = inner
-                    .mic_clock
-                    .fetch_add(pcm.len() as u64, Ordering::SeqCst);
-                let time = MediaTime::new(at, Frequency::FORTY_EIGHT_KHZ);
-                let Some(mid) = inner.send_mid("audio") else {
-                    return;
-                };
-                let Ok(packet) = enc.encode(&pcm) else { return };
-                drop(guard);
-                let dbov = dbov(&pcm);
-                if inner.send_frame(mid, None, Codec::Opus, time, &packet, Some(dbov)) {
-                    inner.stats.lock().unwrap().audio_sent += 1;
-                }
-            }),
-        )
-        .map(|stream| (stream, id))
+                        .fetch_add(pcm.len() as u64, Ordering::SeqCst);
+                    let time = MediaTime::new(at, Frequency::FORTY_EIGHT_KHZ);
+                    let Some(mid) = inner.send_mid("audio") else {
+                        return;
+                    };
+                    let Ok(packet) = enc.encode(&pcm) else { return };
+                    drop(guard);
+                    let dbov = dbov(&pcm);
+                    if inner.send_frame(mid, None, Codec::Opus, time, &packet, Some(dbov)) {
+                        inner.stats.lock().unwrap().audio_sent += 1;
+                    }
+                }),
+            )
+            .map(|stream| (stream, id))
     }
 
     /// Captures the system audio of a screen share and sends it as the `screen_audio` track
@@ -2339,7 +2341,10 @@ mod tests {
         assert_eq!(small.desired(64_000), (64_000 + 650_000) * 115 / 100);
         let mut large = camera_rates(camera_layer_count(1280, 720));
         large.allocate(64_000);
-        assert_eq!(large.camera, [Some(150_000), Some(500_000), Some(1_200_000)]);
+        assert_eq!(
+            large.camera,
+            [Some(150_000), Some(500_000), Some(1_200_000)]
+        );
         assert_eq!(large.desired(64_000), (64_000 + 1_850_000) * 115 / 100);
     }
 

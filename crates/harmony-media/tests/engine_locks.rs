@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use harmony_client::chat::{KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
-use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::backend::AudioBackend;
+use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::{
     AudioProcessing, AudioSink, AudioSource, Device, EngineConfig, MediaEngine, MediaError, Stream,
 };
@@ -33,7 +33,13 @@ fn side(
     blocking: &Arc<AtomicBool>,
     entered: &Arc<AtomicUsize>,
 ) -> Side {
-    side_with_audio(conn, Arc::new(FakeAudio::tone(freq)), session, blocking, entered)
+    side_with_audio(
+        conn,
+        Arc::new(FakeAudio::tone(freq)),
+        session,
+        blocking,
+        entered,
+    )
 }
 
 fn side_with_audio(
@@ -283,7 +289,10 @@ async fn a_microphone_switch_that_fails_after_a_slow_one_leaves_the_slow_one_sen
     hold.store(true, Ordering::SeqCst);
     let e = a.engine.clone();
     let usb = std::thread::spawn(move || e.set_input_device(Some("usb".into())));
-    eventually("usb is being opened", || slow_entered.load(Ordering::SeqCst)).await;
+    eventually("usb is being opened", || {
+        slow_entered.load(Ordering::SeqCst)
+    })
+    .await;
     let e = a.engine.clone();
     let nope = std::thread::spawn(move || e.set_input_device(Some("nope".into())));
     tokio::time::sleep(Duration::from_millis(200)).await;

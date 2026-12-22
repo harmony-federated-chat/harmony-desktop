@@ -299,9 +299,15 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(throttle.verdict(t0), Verdict::Now);
         // Two frames 10 ms after the first, then nothing.
-        assert_eq!(throttle.verdict(t0 + Duration::from_millis(10)), Verdict::Later);
+        assert_eq!(
+            throttle.verdict(t0 + Duration::from_millis(10)),
+            Verdict::Later
+        );
         throttle.keep(2);
-        assert_eq!(throttle.verdict(t0 + Duration::from_millis(12)), Verdict::Later);
+        assert_eq!(
+            throttle.verdict(t0 + Duration::from_millis(12)),
+            Verdict::Later
+        );
         throttle.keep(3);
         let end = Instant::now() + Duration::from_secs(2);
         while got.lock().unwrap().is_empty() {
@@ -323,10 +329,16 @@ mod tests {
         let throttle = Throttle::new(30, move |raw: u32| g.lock().unwrap().push(raw));
         let t0 = Instant::now();
         assert_eq!(throttle.verdict(t0), Verdict::Now);
-        assert_eq!(throttle.verdict(t0 + Duration::from_millis(5)), Verdict::Later);
+        assert_eq!(
+            throttle.verdict(t0 + Duration::from_millis(5)),
+            Verdict::Later
+        );
         throttle.keep(2);
         // The next one is on schedule (and newer): the kept one is stale.
-        assert_eq!(throttle.verdict(t0 + Duration::from_millis(33)), Verdict::Now);
+        assert_eq!(
+            throttle.verdict(t0 + Duration::from_millis(33)),
+            Verdict::Now
+        );
         std::thread::sleep(Duration::from_millis(100));
         assert!(got.lock().unwrap().is_empty(), "{:?}", got.lock().unwrap());
     }
