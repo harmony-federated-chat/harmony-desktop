@@ -1103,11 +1103,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             // Not a login link: that takes a passkey, which a user without any cannot give.
             let server = self.live()?.saved.server.clone();
-            let http = harmony_client::tls::http_client().map_err(BackendError)?;
-            let origin = idp_origin(&http, &server)
-                .await
-                .map_err(|_| BackendError("Cannot reach your server.".to_owned()))?;
-            open_in_browser(&passkeys_page(&origin));
+            open_in_browser(&passkeys_page(&server));
             Ok(())
         })
     }
