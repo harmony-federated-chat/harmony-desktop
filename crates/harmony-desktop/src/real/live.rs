@@ -1305,7 +1305,7 @@ impl Drop for AbortOnDrop {
 
 async fn pump(live: Arc<Live>, mut events: ChatEvents) {
     // Ends with the pump, also when the pump is aborted (a sign-out): the task holds the `Live`.
-    let restore = AbortOnDrop(tokio::spawn({
+    let _restore = AbortOnDrop(tokio::spawn({
         let live = Arc::clone(&live);
         async move {
             // Wait for the account's state before reaching for other servers.
