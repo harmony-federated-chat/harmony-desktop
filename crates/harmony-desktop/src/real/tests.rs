@@ -3357,13 +3357,14 @@ async fn sfu_call(
         "{st:?}"
     );
 
-    // Bob's camera: three simulcast layers; alice gets the host's default (q, 160x90) ...
+    // Bob's camera is 640x360, so it has two layers: h is the picture and q half of it. Alice
+    // gets the host's default (q) ...
     b.engine().start_camera(None).await.unwrap();
     until("alice sees bob's camera at q", || {
-        a.saw(&b_conn, "camera", 160).is_some()
+        a.saw(&b_conn, "camera", 320).is_some()
     })
     .await;
-    // ... and the full layer once she asks for it.
+    // ... and the whole picture once she asks for the best layer, though it has no f.
     let mid = ac
         .voice_tracks(&room)
         .into_iter()
