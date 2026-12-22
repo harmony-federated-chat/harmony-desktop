@@ -2454,12 +2454,20 @@ async fn threads_and_forum_posts_work_through_the_backend() {
         .await
         .unwrap();
     assert_eq!(reply.thread, Some(thread.id.clone()));
-    let page = bob
-        .backend
-        .thread_messages(channel.clone(), thread.id.clone(), None)
-        .await
-        .unwrap();
-    assert_eq!(page.messages.len(), 1);
+    // Bob has just joined: his device gets the keys a moment later.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let page = loop {
+        let page = bob
+            .backend
+            .thread_messages(channel.clone(), thread.id.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        if page.messages[0].content == "Thursday?" || std::time::Instant::now() > deadline {
+            break page;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(page.messages[0].content, "Thursday?");
     // The channel's own history has only the origin message.
     let main = bob
