@@ -309,6 +309,11 @@ pub fn refused_text(
             "{fid} can read encrypted chats of a community, but the server says they are not a \
              member. Nothing is sent there until they are removed."
         )
+    } else if reason == harmony_e2ee::HoldReason::Unchecked {
+        format!(
+            "Cannot check {fid}'s device, their server does not answer. Nothing is sent there \
+             until it does."
+        )
     } else if mine {
         "A sign-in on your account that you did not approve is in an encrypted chat. Nothing is \
          sent there until you approve it or it is removed. Check your devices in the settings."
@@ -1294,7 +1299,7 @@ mod tests {
 
     #[test]
     fn a_held_group_says_why_and_that_the_call_is_silent() {
-        use harmony_e2ee::HoldReason::{NotInDm, NotMember, Unapproved};
+        use harmony_e2ee::HoldReason::{NotInDm, NotMember, Unapproved, Unchecked};
         let say = |mine, reason, call| refused_text("eve@x.org", mine, reason, call);
         assert!(say(false, Unapproved, false).starts_with("eve@x.org has a device"));
         assert!(say(true, Unapproved, false).contains("on your account"));
@@ -1302,6 +1307,11 @@ mod tests {
         assert!(!say(false, NotInDm, false).contains("call"));
         assert!(say(false, NotInDm, true).contains("Your call sends no sound or picture"));
         assert!(say(false, NotMember, false).contains("they are not a member"));
+        let unchecked = "Cannot check eve@x.org's device, their server does not answer. Nothing \
+                         is sent there until it does.";
+        assert_eq!(say(false, Unchecked, false), unchecked);
+        let silent = " Your call sends no sound or picture until then.";
+        assert_eq!(say(false, Unchecked, true), format!("{unchecked}{silent}"));
     }
 
     #[test]
