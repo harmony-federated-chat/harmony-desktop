@@ -666,6 +666,22 @@ impl Net {
         }
     }
 
+    /// The call ended: gives every TURN allocation back, best effort (the messages are queued
+    /// to the sockets; no answer is waited for).
+    pub(crate) fn release_relays(&mut self) {
+        let ids: Vec<usize> = self.servers.keys().copied().collect();
+        for id in ids {
+            if let Some(Server {
+                role: Role::Turn(client),
+                ..
+            }) = self.servers.get_mut(&id)
+            {
+                client.release();
+            }
+            self.flush(id);
+        }
+    }
+
     /// When [`timeout`](Self::timeout) wants to run next.
     pub(crate) fn next_timeout(&self) -> Option<Instant> {
         let servers = self.servers.values().filter_map(|s| match &s.role {
@@ -1078,5 +1094,85 @@ mod tests {
         n.set_servers(turn_creds("b"), now);
         assert_eq!(n.servers.len(), 1);
         assert!(n.retry_at.is_none());
+    }
+
+    /// A TURN server on loopback that allocates (long-term credentials, user `u`, password `p`)
+    /// and records the lifetime of every Refresh without ever answering it.
+    fn fake_turn() -> (SocketAddr, Arc<std::sync::Mutex<Vec<u32>>>, Arc<std::sync::atomic::AtomicBool>) {
+        use crate::stun::{self, Builder, Class, Message};
+        let socket = StdUdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let refreshes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, halt) = (refreshes.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while !halt.load(std::sync::atomic::Ordering::SeqCst) {
+                let Ok((n, from)) = socket.recv_from(&mut buf) else {
+                    continue;
+                };
+                let Some(m) = Message::parse(&buf[..n]) else {
+                    continue;
+                };
+                if m.method == stun::REFRESH {
+                    seen.lock().unwrap().push(m.u32(stun::LIFETIME).unwrap_or(u32::MAX));
+                } else if m.method == stun::ALLOCATE && m.get(stun::USERNAME).is_none() {
+                    let reply = Builder::new(stun::ALLOCATE, Class::Error, m.tid)
+                        .attr(stun::ERROR_CODE, &[0, 0, 4, 1])
+                        .attr(stun::REALM, b"r")
+                        .attr(stun::NONCE, b"n")
+                        .finish(None);
+                    let _ = socket.send_to(&reply, from);
+                } else if m.method == stun::ALLOCATE {
+                    let key = stun::long_term_key("u", "r", "p");
+                    let reply = Builder::new(stun::ALLOCATE, Class::Success, m.tid)
+                        .addr(stun::XOR_RELAYED_ADDRESS, "127.0.0.1:40000".parse().unwrap())
+                        .u32(stun::LIFETIME, 600)
+                        .finish(Some(&key));
+                    let _ = socket.send_to(&reply, from);
+                }
+            }
+        });
+        (addr, refreshes, stop)
+    }
+
+    /// M12: ending the call gives the allocation back (Refresh with lifetime 0, RFC 8656), and
+    /// never waits for the server's answer (this one never answers).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_engine_releases_the_turn_allocation_without_waiting() {
+        use crate::engine::{EngineConfig, MediaEngine};
+        use crate::fake::{FakeAudio, FakeVideo};
+        use harmony_client::chat::PeerMedia;
+        let (addr, refreshes, stop) = fake_turn();
+        let video = Arc::new(FakeVideo::new(320, 180, 30));
+        let mut config = EngineConfig::new(
+            Arc::new(FakeAudio::tone(440.0)),
+            video.clone(),
+            video,
+            crate::codec::native().unwrap(),
+        );
+        config.bind = "127.0.0.1".parse().unwrap();
+        let (engine, _events) = MediaEngine::start(config, "c1", Arc::new(Vec::new)).unwrap();
+        engine.set_ice_servers(vec![IceServer {
+            urls: vec![format!("turn:127.0.0.1:{}?transport=udp", addr.port())],
+            username: Some("u".into()),
+            credential: Some("p".into()),
+        }]);
+        let end = Instant::now() + Duration::from_secs(10);
+        while engine.stats().relay_allocations == 0 {
+            assert!(Instant::now() < end, "no allocation");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(refreshes.lock().unwrap().is_empty());
+        let started = Instant::now();
+        PeerMedia::close(&engine);
+        assert!(started.elapsed() < Duration::from_millis(500), "close waited");
+        while refreshes.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "no Refresh was sent on close");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*refreshes.lock().unwrap(), vec![0]);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }

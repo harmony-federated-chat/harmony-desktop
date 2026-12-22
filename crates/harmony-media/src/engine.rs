@@ -1663,6 +1663,8 @@ async fn drive(weak: Weak<Inner>, mut net_rx: mpsc::Receiver<NetIn>) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
+            // The call is over: give the relay ports back instead of letting them time out.
+            inner.net.lock().unwrap().release_relays();
             return;
         }
         if let Some(servers) = inner.ice_servers.lock().unwrap().take() {

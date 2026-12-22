@@ -146,6 +146,26 @@ impl TurnClient {
         self.events.pop_front()
     }
 
+    /// Gives the allocation back: a Refresh with lifetime 0 (RFC 8656 §7.3), waiting in
+    /// [`poll`](Self::poll). The answer is not waited for. Over TCP and TLS the allocation ends
+    /// with the connection, so nothing is sent there. The client is done afterwards.
+    pub(crate) fn release(&mut self) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        self.pending.clear();
+        if let (Some(key), Some(_), false) = (self.key, self.relay, self.reliable) {
+            let msg = Builder::new(stun::REFRESH, Class::Request, stun::trans_id())
+                .u32(stun::LIFETIME, 0)
+                .attr(stun::USERNAME, self.username.as_bytes())
+                .attr(stun::REALM, self.realm.as_bytes())
+                .attr(stun::NONCE, self.nonce.as_bytes())
+                .finish(Some(&key));
+            self.out.push_back(msg);
+        }
+    }
+
     fn fail(&mut self, why: String) {
         if !self.done {
             self.done = true;
