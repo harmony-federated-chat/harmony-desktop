@@ -152,7 +152,8 @@ async fn bob_on_b_joins_alices_community_on_a() {
         "bob reuses the DM instead of making a second one"
     );
 
-    // Bob's app is closed and started again: the community is found again on its own.
+    // Bob's app is closed and started again: the community is found again on its own. It is in
+    // the list at once, as a stand-in until its server has answered, so wait for its content.
     bob.logout_keep_profile();
     let (bob, _) = desktop(&root, "bob", &server_b).await;
     let mut back = false;
@@ -163,6 +164,7 @@ async fn bob_on_b_joins_alices_community_on_a() {
             .unwrap()
             .iter()
             .any(|c| c.id == club.id)
+            && bob.community_detail(club.id.clone()).await.is_ok()
         {
             back = true;
             break;
