@@ -418,13 +418,98 @@ async fn end_call_with(
 }
 
 /// A join starts: it takes the next number (the newest join is the only one allowed to set the
-/// engine, the state or the pictures) and becomes the join under way. Returns its number and the
-/// room of the older join it replaced, which must be cancelled on the host.
-fn begin_join(s: &Mutex<Vs>, seq: &AtomicU64, channel: &str) -> (u64, Option<String>) {
+/// engine, the state or the pictures) and becomes the join under way. The call until now ends
+/// here, as with Leave: from now on its engine's events are ignored, also the one that would
+/// clear it. Returns the join's number, the room of the older join it replaced, which must be
+/// cancelled on the host, and the old call's engine, to be closed.
+fn begin_join(
+    s: &Mutex<Vs>,
+    seq: &AtomicU64,
+    channel: &str,
+) -> (u64, Option<String>, Option<MediaEngine>) {
     let mut v = s.lock().unwrap_or_else(PoisonError::into_inner);
     let mine = seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let older = v.joining.replace((mine, channel.to_owned()));
-    (mine, older.map(|(_, c)| c))
+    let older = v.joining.take();
+    let engine = v.end_call();
+    v.joining = Some((mine, channel.to_owned()));
+    (mine, older.map(|(_, c)| c), engine)
+}
+
+fn lock_vs(s: &Mutex<Vs>) -> std::sync::MutexGuard<'_, Vs> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Switches the running call to the devices of the newest choice, one switch at a time.
+async fn aim_devices(s: &Mutex<Vs>, switching: &tokio::sync::Mutex<()>) {
+    let _turn = switching.lock().await;
+    loop {
+        let (engine, mut have, want, camera_on, epoch, wish) = {
+            let mut v = lock_vs(s);
+            if v.engine.is_none() {
+                // No call: nothing can fail, the next call is made with the choice.
+                v.in_use = v.chosen.clone();
+                break;
+            }
+            (
+                v.engine.clone(),
+                v.in_use.clone(),
+                v.chosen.clone(),
+                v.camera,
+                v.epoch,
+                v.choice_seq,
+            )
+        };
+        let Some(engine) = engine else { break };
+        let pick = |s: &str| want.pick(s).map(str::to_owned);
+        let mut failed = None;
+        // What stays chosen: a device that did not open keeps its old choice, so choosing it
+        // again tries again.
+        if have.mic != want.mic {
+            match engine.set_input_device(pick(&want.mic)) {
+                Ok(()) => have.mic = want.mic.clone(),
+                Err(e) => failed = Some(e),
+            }
+        }
+        if have.speaker != want.speaker {
+            match engine.set_output_device(pick(&want.speaker)) {
+                Ok(()) => have.speaker = want.speaker.clone(),
+                Err(e) => failed = Some(e),
+            }
+        }
+        if have.camera != want.camera {
+            if camera_on {
+                match engine.switch_camera(pick(&want.camera)).await {
+                    Ok(()) => have.camera = want.camera.clone(),
+                    Err(e) => failed = Some(e),
+                }
+                // Turned off while the switch was opening the new camera: it must not come
+                // back on.
+                if !lock_vs(s).camera {
+                    engine.stop_camera();
+                }
+            } else {
+                have.camera = want.camera.clone();
+            }
+        }
+        // The call may have ended meanwhile (the setters then fail because the engine is
+        // closed): there is nothing to record or to say about a call that is gone.
+        let mut v = lock_vs(s);
+        if v.epoch != epoch {
+            // The choice still stands: for the engine that came instead, or the next call.
+            continue;
+        }
+        v.in_use = have.clone();
+        v.note = failed.as_ref().map(|e| media(e).0);
+        if let Some(e) = &failed {
+            v.switch_error = Some(media(e).0);
+        }
+        if v.choice_seq == wish {
+            // The newest wish is as far as it got: what failed is back to what runs.
+            v.chosen = have;
+            break;
+        }
+        // A newer choice came while this switched: go on to it.
+    }
 }
 
 /// The engine of join `mine` is made. It becomes the call's only if the join is still the newest;
@@ -581,7 +666,7 @@ pub struct VoiceHost {
     /// Bumped by every join and leave: a join that is not the newest stops retrying.
     join_seq: Arc<AtomicU64>,
     /// Held while a device switch runs (one at a time, each aiming for the newest choice).
-    switching: tokio::sync::Mutex<()>,
+    switching: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn media(e: &MediaError) -> BackendError {
@@ -597,7 +682,7 @@ impl Default for VoiceHost {
             ))),
             maker: Mutex::new(Arc::new(system_config)),
             join_seq: Arc::new(AtomicU64::new(0)),
-            switching: tokio::sync::Mutex::new(()),
+            switching: Arc::default(),
         }
     }
 }
@@ -639,9 +724,10 @@ impl VoiceHost {
         let client = live.client.clone();
         // Only the newest join (the highest number) may set the engine, the state or the
         // pictures; it cancels an older join under way, also one on another host.
-        let (mine, older) = begin_join(&self.s, &self.join_seq, &channel.0);
+        let (mine, older, engine) = begin_join(&self.s, &self.join_seq, &channel.0);
         let mut rooms: Vec<String> = client.call_channel().into_iter().collect();
         rooms.extend(older.filter(|o| !rooms.contains(o)));
+        close_engine(engine).await;
         let _ = leave_rooms(&client, &rooms, LEAVE_WAIT).await;
         if self.join_seq.load(Ordering::SeqCst) != mine {
             // Overtaken (a Leave or a newer join came while the old call was left): theirs.
@@ -668,7 +754,7 @@ impl VoiceHost {
         };
         let (s_engine, s_event, l) = (self.s.clone(), self.s.clone(), Arc::downgrade(live));
         let (seq_engine, seq_event) = (self.join_seq.clone(), self.join_seq.clone());
-        let c_engine = client.clone();
+        let (c_engine, switching) = (client.clone(), self.switching.clone());
         let factory = harmony_media::glue::factory(
             client.clone(),
             config,
@@ -680,6 +766,14 @@ impl VoiceHost {
                     return;
                 }
                 let v = s_engine.lock().unwrap_or_else(PoisonError::into_inner);
+                // An engine made again (a move, a lost connection) has the devices chosen when
+                // the call was joined: go on with the ones chosen since.
+                if v.in_use != v.chosen
+                    && let Ok(rt) = tokio::runtime::Handle::try_current()
+                {
+                    let (s, switching) = (s_engine.clone(), switching.clone());
+                    drop(rt.spawn(async move { aim_devices(&s, &switching).await }));
+                }
                 // Core's rejoin (a move, a lost connection) joins with the original options:
                 // a member who muted since, or has no microphone, is announced again.
                 if let Some((m, d)) = v.rejoin_announcement(j.state.self_mute, j.state.self_deaf) {
@@ -994,74 +1088,7 @@ impl VoiceHost {
             v.chosen = c;
             v.switch_error = None;
         }
-        let _turn = self.switching.lock().await;
-        loop {
-            let (engine, mut have, want, camera_on, epoch, wish) = {
-                let mut v = self.lock();
-                if v.engine.is_none() {
-                    // No call: nothing can fail, the next call is made with the choice.
-                    v.in_use = v.chosen.clone();
-                    break;
-                }
-                (
-                    v.engine.clone(),
-                    v.in_use.clone(),
-                    v.chosen.clone(),
-                    v.camera,
-                    v.epoch,
-                    v.choice_seq,
-                )
-            };
-            let Some(engine) = engine else { break };
-            let pick = |s: &str| want.pick(s).map(str::to_owned);
-            let mut failed = None;
-            // What stays chosen: a device that did not open keeps its old choice, so choosing it
-            // again tries again.
-            if have.mic != want.mic {
-                match engine.set_input_device(pick(&want.mic)) {
-                    Ok(()) => have.mic = want.mic.clone(),
-                    Err(e) => failed = Some(e),
-                }
-            }
-            if have.speaker != want.speaker {
-                match engine.set_output_device(pick(&want.speaker)) {
-                    Ok(()) => have.speaker = want.speaker.clone(),
-                    Err(e) => failed = Some(e),
-                }
-            }
-            if have.camera != want.camera {
-                if camera_on {
-                    match engine.switch_camera(pick(&want.camera)).await {
-                        Ok(()) => have.camera = want.camera.clone(),
-                        Err(e) => failed = Some(e),
-                    }
-                    // Turned off while the switch was opening the new camera: it must not come
-                    // back on.
-                    if !self.lock().camera {
-                        engine.stop_camera();
-                    }
-                } else {
-                    have.camera = want.camera.clone();
-                }
-            }
-            // The call may have ended meanwhile (the setters then fail because the engine is
-            // closed): there is nothing to record or to say about a call that is gone.
-            let mut v = self.lock();
-            if v.epoch != epoch {
-                break;
-            }
-            v.in_use = have.clone();
-            v.note = failed.as_ref().map(|e| media(e).0);
-            if let Some(e) = &failed {
-                v.switch_error = Some(media(e).0);
-            }
-            if v.choice_seq == wish {
-                // The newest wish is as far as it got: what failed is back to what runs.
-                v.chosen = have;
-                break;
-            }
-            // A newer choice came while this switched: go on to it.
-        }
+        aim_devices(&self.s, &self.switching).await;
         if let Some(live) = live {
             live.notify_voice();
         }
@@ -1730,7 +1757,7 @@ mod tests {
         engine_with(Arc::new(audio))
     }
 
-    fn engine_with(audio: Arc<harmony_media::fake::FakeAudio>) -> MediaEngine {
+    fn engine_with(audio: Arc<dyn harmony_media::AudioBackend>) -> MediaEngine {
         let video = Arc::new(harmony_media::fake::FakeVideo::new(640, 360, 30));
         let mut config = harmony_media::EngineConfig::new(
             audio,
@@ -2166,7 +2193,7 @@ mod tests {
         );
         released(&s, &e);
         // The user joins another room while the host has not answered the Leave.
-        let (mine, older) = begin_join(&s, &seq, "b");
+        let (mine, older, _) = begin_join(&s, &seq, "b");
         assert_eq!(older, None);
         let e2 = engine(harmony_media::fake::FakeAudio::tone(0.0));
         assert!(engine_arrives(&s, &seq, mine, e2.clone(), ChosenDevices::default()).is_none());
@@ -2189,8 +2216,8 @@ mod tests {
     async fn an_older_joins_engine_arriving_last_is_closed_and_leaves_the_newer_call_alone() {
         let s = Mutex::new(Vs::new(ChosenDevices::default()));
         let seq = AtomicU64::new(0);
-        let (one, _) = begin_join(&s, &seq, "slow-host-room");
-        let (two, older) = begin_join(&s, &seq, "my-room");
+        let (one, _, _) = begin_join(&s, &seq, "slow-host-room");
+        let (two, older, _) = begin_join(&s, &seq, "my-room");
         assert_eq!(
             older.as_deref(),
             Some("slow-host-room"),
@@ -2211,6 +2238,7 @@ mod tests {
             v.screen = true;
             v.sending.set("camera", true);
         }
+        let epoch = lock_vs(&s).epoch;
         // The older join's engine comes last: refused, and nothing of the call changes.
         let refused = engine_arrives(&s, &seq, one, e1.clone(), ChosenDevices::default());
         assert!(refused.is_some(), "handed back to be closed");
@@ -2220,7 +2248,7 @@ mod tests {
             "the picture state stays"
         );
         assert_eq!(v.in_use, mine, "the devices of the newer call stay");
-        assert_eq!(v.epoch, 1);
+        assert_eq!(v.epoch, epoch);
         assert!(v.engine.is_some());
         drop(v);
         PeerMedia::close(&e1);
@@ -2233,7 +2261,7 @@ mod tests {
     async fn the_engine_of_a_join_that_a_leave_overtook_is_refused() {
         let s = Mutex::new(Vs::new(ChosenDevices::default()));
         let seq = AtomicU64::new(0);
-        let (mine, _) = begin_join(&s, &seq, "room");
+        let (mine, _, _) = begin_join(&s, &seq, "room");
         let h = host(None, Answer::Ok);
         let _ = end_call_with(&h, &s, &seq, Duration::from_secs(5)).await;
         let e = engine(harmony_media::fake::FakeAudio::tone(0.0));
@@ -2339,5 +2367,89 @@ mod tests {
         if let Some(e) = host.lock().engine.take() {
             PeerMedia::close(&e);
         }
+    }
+
+    /// A join ends the old call here at once: its engine's `Closed` is ignored from then on, so
+    /// nothing else would clear it when the new join fails.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_join_hands_back_the_old_calls_engine_and_clears_its_state() {
+        let (s, e) = in_call();
+        lock_vs(&s).camera = true;
+        let (mine, older, engine) = begin_join(&s, &AtomicU64::new(0), "b");
+        assert!(engine.is_some(), "to be closed");
+        assert_eq!(older, None);
+        let v = lock_vs(&s);
+        assert!(v.engine.is_none() && !v.camera && v.channel.is_none());
+        assert_eq!(v.joining, Some((mine, "b".into())));
+        drop(v);
+        PeerMedia::close(&e);
+    }
+
+    /// The factory makes an engine again with the devices of the join; a choice made since wins.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_engine_made_again_gets_the_devices_chosen_since() {
+        let audio = Arc::new(harmony_media::fake::FakeAudio::tone(0.0));
+        let host = VoiceHost::default();
+        let choice = ChosenDevices {
+            mic: "usb".into(),
+            ..ChosenDevices::default()
+        };
+        let e = engine_with(audio.clone());
+        {
+            let mut v = host.lock();
+            v.chosen = choice.clone();
+            v.install_engine(e.clone(), ChosenDevices::default());
+        }
+        aim_devices(&host.s, &host.switching).await;
+        assert_eq!(audio.opened_input().as_deref(), Some("usb"));
+        assert_eq!(host.lock().in_use, choice);
+        PeerMedia::close(&e);
+    }
+
+    /// A microphone that takes so long to open that the call ends meanwhile.
+    struct EndsTheCall(harmony_media::fake::FakeAudio, Arc<Mutex<Vs>>);
+
+    impl harmony_media::AudioBackend for EndsTheCall {
+        fn inputs(&self) -> Vec<harmony_media::Device> {
+            self.0.inputs()
+        }
+        fn outputs(&self) -> Vec<harmony_media::Device> {
+            self.0.outputs()
+        }
+        fn open_input(
+            &self,
+            device: Option<&str>,
+            sink: harmony_media::AudioSink,
+        ) -> std::result::Result<harmony_media::Stream, MediaError> {
+            if device.is_some() {
+                drop(lock_vs(&self.1).end_call());
+            }
+            self.0.open_input(device, sink)
+        }
+        fn open_output(
+            &self,
+            device: Option<&str>,
+            source: harmony_media::AudioSource,
+        ) -> std::result::Result<harmony_media::Stream, MediaError> {
+            self.0.open_output(device, source)
+        }
+    }
+
+    /// The call ends while a switch is opening the device: the choice is kept for the next call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_choice_made_as_the_call_ends_is_kept() {
+        let host = VoiceHost::default();
+        let audio = harmony_media::fake::FakeAudio::tone(0.0);
+        let e = engine_with(Arc::new(EndsTheCall(audio, host.s.clone())));
+        host.lock().engine = Some(e.clone());
+        let choice = ChosenDevices {
+            mic: "usb".into(),
+            ..ChosenDevices::default()
+        };
+        let r = host.set_devices(None, choice.clone(), 1).await.unwrap();
+        assert!(host.lock().engine.is_none(), "the call ended meanwhile");
+        assert_eq!(r.in_use, choice);
+        assert_eq!(host.lock().chosen, choice);
+        PeerMedia::close(&e);
     }
 }
