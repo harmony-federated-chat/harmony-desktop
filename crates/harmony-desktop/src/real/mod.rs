@@ -121,10 +121,40 @@ fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
     r.map_err(|e| describe(&e))
 }
 
+#[derive(Clone)]
 struct Upload {
     name: String,
     mime: String,
     bytes: Vec<u8>,
+}
+
+/// The files picked for messages. One stays until its message is sent, so that a retry has it.
+#[derive(Default)]
+struct Uploads(Vec<Upload>);
+
+impl Uploads {
+    fn add(&mut self, upload: Upload) {
+        self.0.push(upload);
+    }
+
+    /// The newest file that is `a`: of two alike it is the one picked last.
+    fn find(&self, a: &Attachment) -> Option<usize> {
+        self.0
+            .iter()
+            .rposition(|u| u.name == a.name && u.bytes.len() as u64 == a.size)
+    }
+
+    fn get(&self, a: &Attachment) -> Option<Upload> {
+        self.find(a).map(|i| self.0[i].clone())
+    }
+
+    fn sent(&mut self, list: &[Attachment]) {
+        for a in list {
+            if let Some(i) = self.find(a) {
+                self.0.remove(i);
+            }
+        }
+    }
 }
 
 /// The backend of a real session. One per process and profile.
@@ -135,7 +165,7 @@ pub struct RealBackend {
     resolver: Option<Arc<dyn CertResolver + Send + Sync>>,
     live: Mutex<Option<Arc<Live>>>,
     events: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
-    uploads: Mutex<Vec<Upload>>,
+    uploads: Mutex<Uploads>,
     /// The sign-in with another device that waits for its approval, and which attempt it is.
     device: Mutex<Option<automation::DeviceAttempt>>,
     device_epoch: std::sync::atomic::AtomicU64,
@@ -271,7 +301,7 @@ impl RealBackend {
             resolver: None,
             live: Mutex::new(None),
             events: Mutex::new(None),
-            uploads: Mutex::new(Vec::new()),
+            uploads: Mutex::new(Uploads::default()),
             device: Mutex::new(None),
             device_epoch: std::sync::atomic::AtomicU64::new(0),
             link_secret: Mutex::new(None),
@@ -483,7 +513,7 @@ impl RealBackend {
     ) -> Result<Vec<harmony_e2ee::attachment::AttachmentRef>> {
         let mut out = Vec::new();
         for a in list {
-            let Some(up) = self.take_upload(a) else {
+            let Some(up) = lock(&self.uploads).get(a) else {
                 return fail(format!(
                     "{} is no longer available; attach it again.",
                     a.name
@@ -495,14 +525,6 @@ impl RealBackend {
                 .await)?);
         }
         Ok(out)
-    }
-
-    fn take_upload(&self, a: &Attachment) -> Option<Upload> {
-        let mut uploads = lock(&self.uploads);
-        let pos = uploads
-            .iter()
-            .position(|u| u.name == a.name && u.bytes.len() as u64 == a.size)?;
-        Some(uploads.remove(pos))
     }
 
     async fn browser_login(&self, server: &str) -> Result<SavedSession> {
@@ -1907,6 +1929,7 @@ impl Backend for RealBackend {
             let draft = map::draft(msg.clone(), attachments);
             live.check_outgoing(&msg.channel.0, &draft.text).await?;
             let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
+            lock(&self.uploads).sent(&msg.attachments);
             Ok(live.ui_message(&sent).await)
         })
     }
@@ -2138,7 +2161,7 @@ impl Backend for RealBackend {
                 size: bytes.len() as u64,
                 mime: mime_of(&name).to_owned(),
             };
-            lock(&self.uploads).push(Upload {
+            lock(&self.uploads).add(Upload {
                 mime: attachment.mime.clone(),
                 name,
                 bytes,
@@ -2416,12 +2439,14 @@ impl Backend for RealBackend {
             let attachments = self
                 .upload_pending(&live, &channel.0, &msg.attachments)
                 .await?;
+            let picked = msg.attachments.clone();
             let draft = map::draft(msg, attachments);
             live.check_outgoing(&channel.0, &draft.text).await?;
             let sent = sdk(live
                 .client
                 .send_thread_message(&channel.0, &thread.0, &draft)
                 .await)?;
+            lock(&self.uploads).sent(&picked);
             Ok(live.ui_message(&sent).await)
         })
     }
@@ -2774,6 +2799,64 @@ impl RealBackend {
         let mut b = Self::new(profile, "http://localhost");
         b.resolver = Some(resolver);
         b
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+
+    fn file(name: &str, byte: u8) -> Upload {
+        Upload {
+            name: name.to_owned(),
+            mime: "text/plain".to_owned(),
+            bytes: vec![byte],
+        }
+    }
+
+    fn picked(name: &str) -> Attachment {
+        Attachment {
+            id: String::new(),
+            name: name.to_owned(),
+            size: 1,
+            mime: "text/plain".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_picked_file_is_kept_until_its_message_is_sent() {
+        let mut uploads = Uploads::default();
+        uploads.add(file("a.txt", 1));
+        assert_eq!(
+            uploads.get(&picked("a.txt")).map(|u| u.bytes),
+            Some(vec![1])
+        );
+        // A retry finds it again.
+        assert!(uploads.get(&picked("a.txt")).is_some());
+        uploads.sent(&[picked("a.txt")]);
+        assert!(uploads.get(&picked("a.txt")).is_none());
+    }
+
+    #[test]
+    fn of_two_files_alike_the_newest_is_taken() {
+        let mut uploads = Uploads::default();
+        uploads.add(file("a.txt", 1));
+        uploads.add(file("a.txt", 2));
+        assert_eq!(
+            uploads.get(&picked("a.txt")).map(|u| u.bytes),
+            Some(vec![2])
+        );
+        uploads.sent(&[picked("a.txt")]);
+        assert_eq!(
+            uploads.get(&picked("a.txt")).map(|u| u.bytes),
+            Some(vec![1])
+        );
+    }
+
+    #[test]
+    fn a_lapsed_certificate_asks_to_sign_in_again() {
+        let text = describe(&ChatError::SessionExpired).0;
+        assert!(text.contains("Sign in again"), "{text}");
     }
 }
 
