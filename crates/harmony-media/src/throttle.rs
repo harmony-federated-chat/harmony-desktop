@@ -40,7 +40,8 @@ impl FrameLimiter {
     /// The earliest time a frame is admitted (`None`: any time).
     #[must_use]
     pub fn due_at(&self) -> Option<Instant> {
-        self.next.map(|n| n - self.interval / 2)
+        self.next
+            .map(|n| n.checked_sub(self.interval / 2).unwrap_or(n))
     }
 
     /// Whether a frame arriving at `now` is admitted (and, if so, the schedule moves on).
@@ -191,6 +192,7 @@ impl<R: Send + 'static> Throttle<R> {
 
     /// A frame arrived at `now`: deliver it at once, or keep it for later. A frame delivered now
     /// is newer than any kept one, which is dropped.
+    #[must_use]
     pub fn verdict(&self, now: Instant) -> Verdict {
         let mut st = lock(&self.shared.state);
         if st.limiter.admit(now) {

@@ -363,6 +363,7 @@ fn capture(
 
 /// The capture thread: main loop, stream, format negotiation, frames.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn run(
     fd: OwnedFd,
     node: Option<u32>,
