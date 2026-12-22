@@ -76,13 +76,21 @@ impl Ringer {
         let (audio, shared) = (Arc::clone(&self.audio), Arc::clone(&self.state));
         std::thread::spawn(move || {
             let pos = Arc::new(AtomicU64::new(0));
-            let source = Arc::new(move |buf: &mut [i16]| {
+            let source: harmony_media::AudioSource = Arc::new(move |buf: &mut [i16]| {
                 let at = pos.fetch_add(buf.len() as u64, Ordering::Relaxed);
                 for (i, s) in buf.iter_mut().enumerate() {
                     *s = sample(at + i as u64);
                 }
             });
-            let stream = audio.open_output(device.as_deref(), source).ok();
+            // A saved speaker that is unplugged or off: the default one rings instead, or a
+            // call would go unheard.
+            let stream = match device.as_deref() {
+                Some(d) => audio
+                    .open_output(Some(d), Arc::clone(&source))
+                    .or_else(|_| audio.open_output(None, source)),
+                None => audio.open_output(None, source),
+            }
+            .ok();
             let mut cur = shared.lock().unwrap_or_else(PoisonError::into_inner);
             let stale = if cur.generation == generation {
                 cur.on = stream;
@@ -116,6 +124,8 @@ mod tests {
         delay: std::time::Duration,
         opened: Mutex<Vec<Option<String>>>,
         live: Arc<std::sync::atomic::AtomicUsize>,
+        /// Refuses any named device (it is gone), like a real backend.
+        refuse_named: bool,
     }
 
     impl AudioBackend for Slow {
@@ -138,6 +148,9 @@ mod tests {
             _: harmony_media::AudioSource,
         ) -> Result<Stream, harmony_media::MediaError> {
             std::thread::sleep(self.delay);
+            if self.refuse_named && device.is_some() {
+                return Err(harmony_media::MediaError::NoDevice("gone".into()));
+            }
             self.opened.lock().unwrap().push(device.map(str::to_owned));
             self.live.fetch_add(1, Ordering::SeqCst);
             struct Guard(Arc<std::sync::atomic::AtomicUsize>);
@@ -166,6 +179,7 @@ mod tests {
             delay: std::time::Duration::from_millis(300),
             opened: Mutex::default(),
             live: Arc::default(),
+            refuse_named: false,
         });
         let r = Ringer::new(b.clone());
         let t = std::time::Instant::now();
@@ -186,6 +200,7 @@ mod tests {
             delay: std::time::Duration::from_millis(200),
             opened: Mutex::default(),
             live: Arc::default(),
+            refuse_named: false,
         });
         let r = Ringer::new(b.clone());
         r.set(true, None);
@@ -197,5 +212,21 @@ mod tests {
             0,
             "a stopped ring stays silent"
         );
+    }
+
+    #[test]
+    fn a_saved_speaker_that_is_gone_rings_on_the_default_one() {
+        let b = Arc::new(Slow {
+            delay: std::time::Duration::from_millis(10),
+            opened: Mutex::default(),
+            live: Arc::default(),
+            refuse_named: true,
+        });
+        let r = Ringer::new(b.clone());
+        r.set(true, Some("unplugged".into()));
+        wait_for(|| b.live.load(Ordering::SeqCst) == 1);
+        assert_eq!(*b.opened.lock().unwrap(), vec![None]);
+        r.set(false, None);
+        assert_eq!(b.live.load(Ordering::SeqCst), 0);
     }
 }

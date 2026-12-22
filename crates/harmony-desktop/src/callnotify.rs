@@ -164,50 +164,53 @@ impl Notifier for Recording {
     }
 }
 
-/// The notifications this process has on screen, and the ones still being created. A withdrawal
-/// that comes while its `Notify` is still waiting for the bus is remembered, so the late answer
-/// closes the notification at once.
+/// The notifications this process has on screen, and which of the shows still being created are
+/// wanted. Every show has its own number; a late answer to one that a newer show or a
+/// withdrawal has overtaken is closed at once, so a call that rings, stops and rings again while
+/// the bus is slow ends with exactly one notification.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 #[derive(Debug, Default)]
 struct Shown {
     ids: std::collections::HashMap<String, u32>,
-    pending: std::collections::HashSet<String>,
-    cancelled: std::collections::HashSet<String>,
+    /// The number of the show of each call that is still wanted (none after a withdrawal).
+    wanted: std::collections::HashMap<String, u64>,
+    shows: u64,
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 impl Shown {
-    /// A `Notify` for `id` starts; returns the id of the notification it replaces (0: none).
-    fn begin(&mut self, id: &str) -> u32 {
-        self.pending.insert(id.to_owned());
-        self.cancelled.remove(id);
-        self.ids.get(id).copied().unwrap_or(0)
+    /// A `Notify` for `id` starts: its number, and the id of the notification it replaces (0:
+    /// none).
+    fn begin(&mut self, id: &str) -> (u64, u32) {
+        self.shows += 1;
+        self.wanted.insert(id.to_owned(), self.shows);
+        (self.shows, self.ids.get(id).copied().unwrap_or(0))
     }
 
-    /// The `Notify` for `id` is answered (`None`: it failed). Returns a notification to close
-    /// now: the one withdrawn while it was being created.
-    fn finish(&mut self, id: &str, n: Option<u32>) -> Option<u32> {
-        self.pending.remove(id);
+    /// The `Notify` number `show` for `id` is answered (`None`: it failed). Returns a
+    /// notification to close now: one that a newer show or a withdrawal came after.
+    fn finish(&mut self, id: &str, show: u64, n: Option<u32>) -> Option<u32> {
         let n = n?;
-        if self.cancelled.remove(id) {
-            Some(n)
-        } else {
+        if self.wanted.get(id) == Some(&show) {
             self.ids.insert(id.to_owned(), n);
             None
+        } else if self.ids.get(id) == Some(&n) {
+            // A newer show replaced this very notification: it stays.
+            None
+        } else {
+            Some(n)
         }
     }
 
     /// `id` is withdrawn; returns the notification to close, if it is already there.
     fn withdraw(&mut self, id: &str) -> Option<u32> {
-        if self.pending.contains(id) {
-            self.cancelled.insert(id.to_owned());
-        }
+        self.wanted.remove(id);
         self.ids.remove(id)
     }
 
     /// Everything is withdrawn (the app quits).
     fn take_all(&mut self) -> Vec<u32> {
-        self.cancelled.extend(self.pending.iter().cloned());
+        self.wanted.clear();
         self.ids.drain().map(|(_, n)| n).collect()
     }
 }
@@ -241,7 +244,7 @@ impl Notifier for Freedesktop {
         use zbus::zvariant::Value;
         let (shown, conn) = (Arc::clone(&self.shown), Arc::clone(&self.conn));
         let (id, title, body) = (id.to_owned(), title.to_owned(), body.to_owned());
-        let replaces = shown
+        let (show, replaces) = shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .begin(&id);
@@ -268,7 +271,7 @@ impl Notifier for Freedesktop {
             let close = shown
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .finish(&id, n);
+                .finish(&id, show, n);
             if let (Some(n), Some(c)) = (close, connection(&conn)) {
                 let _ = call(&c, "CloseNotification", &(n,));
             }
@@ -367,19 +370,21 @@ mod shown_tests {
     #[test]
     fn a_withdrawal_while_the_notify_is_waiting_closes_it_when_it_is_answered() {
         let mut s = Shown::default();
-        assert_eq!(s.begin("c1"), 0);
+        let (a, replaces) = s.begin("c1");
+        assert_eq!(replaces, 0);
         assert_eq!(s.withdraw("c1"), None, "nothing to close yet");
-        assert_eq!(s.finish("c1", Some(7)), Some(7), "closed at once");
+        assert_eq!(s.finish("c1", a, Some(7)), Some(7), "closed at once");
         assert_eq!(s.withdraw("c1"), None);
     }
 
     #[test]
     fn a_shown_notification_is_closed_once_and_a_replacement_keeps_its_id() {
         let mut s = Shown::default();
-        s.begin("c1");
-        assert_eq!(s.finish("c1", Some(7)), None);
-        assert_eq!(s.begin("c1"), 7, "a re-ring replaces the notification");
-        assert_eq!(s.finish("c1", Some(7)), None);
+        let (a, _) = s.begin("c1");
+        assert_eq!(s.finish("c1", a, Some(7)), None);
+        let (b, replaces) = s.begin("c1");
+        assert_eq!(replaces, 7, "a re-ring replaces the notification");
+        assert_eq!(s.finish("c1", b, Some(7)), None);
         assert_eq!(s.withdraw("c1"), Some(7));
         assert_eq!(s.withdraw("c1"), None);
     }
@@ -387,16 +392,52 @@ mod shown_tests {
     #[test]
     fn a_failed_notify_leaves_nothing_to_close_and_take_all_empties_the_list() {
         let mut s = Shown::default();
-        s.begin("c1");
-        assert_eq!(s.finish("c1", None), None);
-        s.begin("c2");
-        s.finish("c2", Some(3));
-        s.begin("c3");
+        let (a, _) = s.begin("c1");
+        assert_eq!(s.finish("c1", a, None), None);
+        let (b, _) = s.begin("c2");
+        s.finish("c2", b, Some(3));
+        let (c, _) = s.begin("c3");
         assert_eq!(s.take_all(), vec![3]);
         assert_eq!(
-            s.finish("c3", Some(4)),
+            s.finish("c3", c, Some(4)),
             Some(4),
             "one still being made is closed too"
         );
+    }
+
+    /// Plays the answers in `order` (indexes into the shows) and returns what stays open.
+    fn open_after(order: [usize; 2]) -> Vec<u32> {
+        let mut s = Shown::default();
+        let (first, _) = s.begin("c1");
+        s.withdraw("c1");
+        let (second, _) = s.begin("c1");
+        let shows = [(first, 11), (second, 12)];
+        let mut open = Vec::new();
+        for i in order {
+            let (show, n) = shows[i];
+            open.push(n);
+            if let Some(close) = s.finish("c1", show, Some(n)) {
+                open.retain(|x| *x != close);
+            }
+        }
+        open
+    }
+
+    #[test]
+    fn show_withdraw_show_with_slow_answers_leaves_exactly_one_notification() {
+        assert_eq!(open_after([0, 1]), vec![12]);
+        assert_eq!(open_after([1, 0]), vec![12]);
+    }
+
+    #[test]
+    fn two_shows_that_replace_the_same_notification_keep_it() {
+        let mut s = Shown::default();
+        let (a, _) = s.begin("c1");
+        s.finish("c1", a, Some(7));
+        let (b, _) = s.begin("c1");
+        let (c, _) = s.begin("c1");
+        assert_eq!(s.finish("c1", b, Some(7)), None, "the newer show still wants it");
+        assert_eq!(s.finish("c1", c, Some(7)), None);
+        assert_eq!(s.withdraw("c1"), Some(7));
     }
 }
