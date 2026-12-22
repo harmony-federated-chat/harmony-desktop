@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{IInspectable, Interface, factory};
 
 use super::AssertSend;
+use crate::throttle::{Throttle, Verdict};
 
 use crate::backend::{
     AudioSink, BoxFuture, EndSignal, MediaError, ScreenBackend, ScreenOptions, ScreenSource,
@@ -123,8 +124,17 @@ struct State {
     gpu: Gpu,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     pool_size: (i32, i32),
-    last: Instant,
-    min_gap: Duration,
+    /// Frames that come faster than the share's rate: the newest is kept raw and converted when
+    /// due, so the last change before the screen stands still is not lost.
+    throttle: Throttle<RawFrame>,
+}
+
+/// A frame as the GPU copy gave it.
+struct RawFrame {
+    data: Vec<u8>,
+    stride: usize,
+    width: u32,
+    height: u32,
 }
 
 impl State {
@@ -168,10 +178,7 @@ fn on_frame(
         )
         .map_err(failed)?;
     }
-    if state.last.elapsed() < state.min_gap {
-        return Ok(());
-    }
-    state.last = Instant::now();
+    let verdict = state.throttle.verdict(Instant::now());
     let surface = frame.Surface().map_err(failed)?;
     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(failed)?;
     // SAFETY: the surface is a Direct3D 11 texture; it is copied to a staging texture that is
@@ -195,6 +202,17 @@ fn on_frame(
         let stride = mapped.RowPitch as usize;
         let len = stride * desc.Height as usize;
         let data = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
+        if verdict == Verdict::Later {
+            let raw = RawFrame {
+                data: data.to_vec(),
+                stride,
+                width: w,
+                height: h,
+            };
+            state.gpu.context.Unmap(&staging, 0);
+            state.throttle.keep(raw);
+            return Ok(());
+        }
         let converted = bgra_to_i420(data, stride, w, h);
         state.gpu.context.Unmap(&staging, 0);
         if let Some(f) = converted {
@@ -251,10 +269,14 @@ fn start(
         gpu,
         staging: None,
         pool_size: (size.Width, size.Height),
-        last: Instant::now()
-            .checked_sub(Duration::from_secs(1))
-            .unwrap_or_else(Instant::now),
-        min_gap: Duration::from_millis(u64::from(900 / options.fps.max(1))),
+        throttle: {
+            let sink = sink.clone();
+            Throttle::new(options.fps, move |raw: RawFrame| {
+                if let Some(f) = bgra_to_i420(&raw.data, raw.stride, raw.width, raw.height) {
+                    sink(f);
+                }
+            })
+        },
     })));
     let (st, stop) = (state.clone(), stopped.clone());
     let token = pool

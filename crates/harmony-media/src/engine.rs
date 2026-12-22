@@ -41,6 +41,7 @@ use crate::backend::{
     VideoSink,
 };
 use crate::codec::{AudioDecoder, AudioEncoder, Codecs, VideoEncoder};
+use crate::throttle::{FrameCell, FrameLimiter};
 use crate::frame::{FRAME_SAMPLES, VideoFrame};
 use crate::net::{IceOptions, Impairment, Net, NetIn};
 use crate::playout::{Playout, decode_after_loss, level};
@@ -971,18 +972,18 @@ impl MediaEngine {
         F: FnOnce(VideoSink) -> crate::backend::BoxFuture<'static, Result<Stream, MediaError>>,
     {
         self.ensure_open()?;
-        let (tx, rx) = std_mpsc::sync_channel::<VideoFrame>(2);
-        let capture = open(Arc::new(move |f| {
-            let _ = tx.try_send(f);
-        }))
-        .await?;
+        // The capture only stores its newest frame; the encoder thread paces (V1t3b, M5): a frame
+        // that came too soon is not lost, the newest goes out when the next one is due.
+        let cell = Arc::new(FrameCell::default());
+        let put = cell.clone();
+        let capture = open(Arc::new(move |f| put.put(f))).await?;
         let ended = capture.end_signal();
         let keyframe = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let weak = Arc::downgrade(&self.inner);
         let (k, s) = (keyframe.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
-            encode_loop(&weak, track, fps, max_height, &rx, &k, &s, ended.as_ref());
+            encode_loop(&weak, track, fps, max_height, &cell, &k, &s, ended.as_ref());
         });
         Ok(VideoPipe {
             _capture: capture,
@@ -1842,7 +1843,7 @@ fn encode_loop(
     track: &'static str,
     fps: u32,
     max_height: u32,
-    rx: &std_mpsc::Receiver<VideoFrame>,
+    cell: &FrameCell,
     keyframe: &Mutex<Vec<Option<String>>>,
     stop: &AtomicBool,
     ended: Option<&crate::backend::EndSignal>,
@@ -1859,8 +1860,9 @@ fn encode_loop(
     let mut previewed: Option<Instant> = None;
     // The last picture (scaled to fit) and when it was last sent.
     let mut last: Option<(VideoFrame, Instant)> = None;
+    let mut pace = FrameLimiter::new(fps);
     while !stop.load(Ordering::SeqCst) {
-        let captured = rx.recv_timeout(Duration::from_millis(50)).ok();
+        let captured = cell.take(&mut pace, Duration::from_millis(50));
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
             return;

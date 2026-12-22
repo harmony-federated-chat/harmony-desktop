@@ -1,0 +1,333 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Frame pacing that never loses the last change. A screen capture delivers frames only when
+//! the picture changes, so a limiter that drops a frame that came too soon can drop the very
+//! last one, and the others then see the picture one step before its final state until
+//! something changes again (V1t3b, M5).
+//!
+//! - [`FrameLimiter`]: the schedule (the rate asked for; a little jitter is tolerated).
+//! - [`FrameCell`]: a one-slot "newest frame" between a capture and the encoder thread. A new
+//!   frame replaces one that still waits; the reader takes the newest when the next one is due,
+//!   at most one frame interval after it came.
+//! - [`Throttle`]: for a capture whose conversion is costly. A frame that arrives too soon is
+//!   kept as it is (the capture copies the raw bytes, which is cheap) and converted and
+//!   delivered by a thread when it is due, unless a newer one came first.
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::frame::VideoFrame;
+
+/// The frame rate asked for as a schedule: frames that arrive faster are not admitted, so the
+/// encoder's rate control sees the rate it was told.
+pub struct FrameLimiter {
+    interval: Duration,
+    /// When the next frame is due; one arriving up to half an interval early still counts, so a
+    /// source at the nominal rate keeps all its frames whatever its jitter.
+    next: Option<Instant>,
+}
+
+impl FrameLimiter {
+    #[must_use]
+    pub fn new(fps: u32) -> Self {
+        Self {
+            interval: Duration::from_secs(1) / fps.max(1),
+            next: None,
+        }
+    }
+
+    /// The earliest time a frame is admitted (`None`: any time).
+    #[must_use]
+    pub fn due_at(&self) -> Option<Instant> {
+        self.next.map(|n| n - self.interval / 2)
+    }
+
+    /// Whether a frame arriving at `now` is admitted (and, if so, the schedule moves on).
+    pub fn admit(&mut self, now: Instant) -> bool {
+        let Some(next) = self.next else {
+            self.next = Some(now + self.interval);
+            return true;
+        };
+        if now + self.interval / 2 < next {
+            return false;
+        }
+        // The schedule advances by whole intervals (no drift); after a stall it starts over
+        // instead of letting a burst through.
+        let following = next + self.interval;
+        self.next = Some(if now > following {
+            now + self.interval
+        } else {
+            following
+        });
+        true
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The newest frame of a capture, for the encoder thread. The capture's callback only stores
+/// into it (cheap, never blocks); pacing is the reader's.
+#[derive(Default)]
+pub struct FrameCell {
+    slot: Mutex<Option<VideoFrame>>,
+    changed: Condvar,
+}
+
+impl FrameCell {
+    /// Stores `frame`, replacing one nobody took yet.
+    pub fn put(&self, frame: VideoFrame) {
+        *lock(&self.slot) = Some(frame);
+        self.changed.notify_one();
+    }
+
+    /// The newest frame once `limiter` admits one, waiting at most `timeout` (`None`: no frame
+    /// came, or it is not due yet).
+    pub fn take(&self, limiter: &mut FrameLimiter, timeout: Duration) -> Option<VideoFrame> {
+        let end = Instant::now() + timeout;
+        let mut slot = lock(&self.slot);
+        loop {
+            let now = Instant::now();
+            if slot.is_some() {
+                let due = limiter.due_at().unwrap_or(now);
+                if now >= due {
+                    limiter.admit(now);
+                    return slot.take();
+                }
+                if due >= end {
+                    return None;
+                }
+                slot = self
+                    .changed
+                    .wait_timeout(slot, due - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            } else {
+                if now >= end {
+                    return None;
+                }
+                slot = self
+                    .changed
+                    .wait_timeout(slot, end - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+    }
+}
+
+struct Waiting<R> {
+    limiter: FrameLimiter,
+    kept: Option<R>,
+    stop: bool,
+}
+
+struct Shared<R> {
+    state: Mutex<Waiting<R>>,
+    changed: Condvar,
+}
+
+/// What a capture does with a frame (see [`Throttle::verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Convert it and deliver it now.
+    Now,
+    /// Too soon: [`keep`](Throttle::keep) its raw bytes; the throttle delivers it when due.
+    Later,
+}
+
+/// Holds back frames that come faster than the rate without losing the newest one.
+pub struct Throttle<R: Send + 'static> {
+    shared: Arc<Shared<R>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl<R: Send + 'static> Throttle<R> {
+    /// `deliver` converts and hands over a frame kept earlier; it runs on the throttle's thread.
+    pub fn new(fps: u32, deliver: impl Fn(R) + Send + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(Waiting {
+                limiter: FrameLimiter::new(fps),
+                kept: None,
+                stop: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let s = shared.clone();
+        let thread = std::thread::spawn(move || {
+            let mut st = lock(&s.state);
+            loop {
+                if st.stop {
+                    return;
+                }
+                let now = Instant::now();
+                if st.kept.is_none() {
+                    st = s.changed.wait(st).unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                }
+                let due = st.limiter.due_at().unwrap_or(now);
+                if now < due {
+                    st = s
+                        .changed
+                        .wait_timeout(st, due - now)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                    continue;
+                }
+                st.limiter.admit(now);
+                let Some(raw) = st.kept.take() else { continue };
+                drop(st);
+                deliver(raw);
+                st = lock(&s.state);
+            }
+        });
+        Self {
+            shared,
+            thread: Some(thread),
+        }
+    }
+
+    /// A frame arrived at `now`: deliver it at once, or keep it for later. A frame delivered now
+    /// is newer than any kept one, which is dropped.
+    pub fn verdict(&self, now: Instant) -> Verdict {
+        let mut st = lock(&self.shared.state);
+        if st.limiter.admit(now) {
+            st.kept = None;
+            Verdict::Now
+        } else {
+            Verdict::Later
+        }
+    }
+
+    /// Keeps the raw bytes of a frame the verdict said `Later` to, replacing an older one.
+    pub fn keep(&self, raw: R) {
+        lock(&self.shared.state).kept = Some(raw);
+        self.shared.changed.notify_one();
+    }
+}
+
+impl<R: Send + 'static> Drop for Throttle<R> {
+    fn drop(&mut self) {
+        lock(&self.shared.state).stop = true;
+        self.shared.changed.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(id: u32) -> VideoFrame {
+        VideoFrame::filled(16 + 2 * id, 16, 100)
+    }
+    fn id(f: &VideoFrame) -> u32 {
+        (f.width - 16) / 2
+    }
+
+    #[test]
+    fn two_frames_ten_milliseconds_apart_then_nothing_both_go_out() {
+        let cell = Arc::new(FrameCell::default());
+        let c = cell.clone();
+        let feeder = std::thread::spawn(move || {
+            c.put(picture(1));
+            std::thread::sleep(Duration::from_millis(10));
+            c.put(picture(2));
+        });
+        let mut limiter = FrameLimiter::new(30);
+        let start = Instant::now();
+        let mut got = Vec::new();
+        while start.elapsed() < Duration::from_millis(300) {
+            if let Some(f) = cell.take(&mut limiter, Duration::from_millis(50)) {
+                got.push((id(&f), start.elapsed()));
+            }
+        }
+        feeder.join().unwrap();
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [1, 2]);
+        // The second waited for its turn: at most one frame interval after it came.
+        assert!(got[1].1 <= Duration::from_millis(10 + 40), "{:?}", got[1].1);
+    }
+
+    #[test]
+    fn a_burst_faster_than_the_encoder_sends_the_newest_at_the_asked_rate() {
+        let cell = Arc::new(FrameCell::default());
+        let c = cell.clone();
+        // 300 frames in 600 ms: 500 fps for a source asked for 30.
+        let feeder = std::thread::spawn(move || {
+            for i in 1..=300 {
+                c.put(picture(i));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let mut limiter = FrameLimiter::new(30);
+        let start = Instant::now();
+        let mut got = Vec::new();
+        while start.elapsed() < Duration::from_millis(900) {
+            if let Some(f) = cell.take(&mut limiter, Duration::from_millis(50)) {
+                got.push(id(&f));
+            }
+        }
+        feeder.join().unwrap();
+        assert_eq!(got.last(), Some(&300), "the newest went out last: {got:?}");
+        assert!(
+            got.len() <= 22 && got.len() >= 12,
+            "{} frames in 0.9 s for 30 fps",
+            got.len()
+        );
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "in order");
+    }
+
+    #[test]
+    fn taking_from_an_empty_cell_ends_with_the_timeout() {
+        let cell = FrameCell::default();
+        let mut limiter = FrameLimiter::new(30);
+        let t = Instant::now();
+        assert!(cell.take(&mut limiter, Duration::from_millis(50)).is_none());
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(45) && waited < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_throttle_delivers_the_newest_frame_that_came_too_soon() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let throttle = Throttle::new(30, move |raw: u32| g.lock().unwrap().push(raw));
+        let t0 = Instant::now();
+        assert_eq!(throttle.verdict(t0), Verdict::Now);
+        // Two frames 10 ms after the first, then nothing.
+        assert_eq!(throttle.verdict(t0 + Duration::from_millis(10)), Verdict::Later);
+        throttle.keep(2);
+        assert_eq!(throttle.verdict(t0 + Duration::from_millis(12)), Verdict::Later);
+        throttle.keep(3);
+        let end = Instant::now() + Duration::from_secs(2);
+        while got.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "the kept frame was never delivered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*got.lock().unwrap(), vec![3], "the newest, once");
+        // Stopping is prompt, also with nothing kept.
+        let t = Instant::now();
+        drop(throttle);
+        assert!(t.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_frame_delivered_now_replaces_one_kept_before() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let throttle = Throttle::new(30, move |raw: u32| g.lock().unwrap().push(raw));
+        let t0 = Instant::now();
+        assert_eq!(throttle.verdict(t0), Verdict::Now);
+        assert_eq!(throttle.verdict(t0 + Duration::from_millis(5)), Verdict::Later);
+        throttle.keep(2);
+        // The next one is on schedule (and newer): the kept one is stale.
+        assert_eq!(throttle.verdict(t0 + Duration::from_millis(33)), Verdict::Now);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(got.lock().unwrap().is_empty(), "{:?}", got.lock().unwrap());
+    }
+}

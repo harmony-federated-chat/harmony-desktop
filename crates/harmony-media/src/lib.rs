@@ -42,6 +42,7 @@ mod net;
 mod playout;
 mod realtime;
 mod stun;
+pub mod throttle;
 mod turn;
 #[cfg(windows)]
 pub mod windows;

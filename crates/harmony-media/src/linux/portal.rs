@@ -23,6 +23,7 @@ use crate::backend::{
     ScreenOptions, ScreenSource, Stream, VideoSink,
 };
 use crate::frame::VideoFrame;
+use crate::throttle::{Throttle, Verdict};
 
 /// The Camera portal.
 #[derive(Default)]
@@ -406,8 +407,23 @@ fn run(
             *pw::keys::MEDIA_ROLE => role,
         },
     )?;
+    // A frame that comes faster than the rate is kept as raw bytes (a memcpy) and converted when
+    // due, so the last change before the picture stands still is never lost.
+    let throttle = {
+        let sink = sink.clone();
+        Throttle::new(fps, move |raw: RawFrame| {
+            let planes: Vec<(&[u8], i32)> =
+                raw.planes.iter().map(|(b, s)| (b.as_slice(), *s)).collect();
+            // A panic must not unwind out of the thread unannounced either.
+            let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                to_i420_planes(raw.format, &planes, raw.width, raw.height)
+            }));
+            if let Ok(Some(frame)) = converted {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(frame)));
+            }
+        })
+    };
     let sink = sink.clone();
-    let mut limiter = FrameLimiter::new(fps);
     let _listener = stream
         .add_local_listener_with_user_data(spa::param::video::VideoInfoRaw::default())
         .state_changed({
@@ -435,11 +451,9 @@ fn run(
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
-            if !limiter.admit(std::time::Instant::now()) {
-                return;
-            }
             let (w, h) = (format.size().width, format.size().height);
             let video_format = format.format();
+            let now_or_later = throttle.verdict(std::time::Instant::now());
             // A panic must not unwind out of this C callback (it would abort the process).
             let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut planes = Vec::new();
@@ -450,6 +464,15 @@ fn run(
                     };
                     let bytes = data.data()?.get(offset..offset.checked_add(size)?)?;
                     planes.push((bytes, stride));
+                }
+                if now_or_later == Verdict::Later {
+                    throttle.keep(RawFrame {
+                        format: video_format,
+                        width: w,
+                        height: h,
+                        planes: planes.iter().map(|(b, s)| (b.to_vec(), *s)).collect(),
+                    });
+                    return None;
                 }
                 to_i420_planes(video_format, &planes, w, h)
             }));
@@ -479,43 +502,14 @@ pub fn requested_fps(fps: u32) -> u32 {
     if fps == 60 { 60 } else { 30 }
 }
 
-/// Drops frames that arrive faster than the frame rate (a source may deliver more than asked
-/// for), so the encoder's rate control sees the rate it was told.
-pub struct FrameLimiter {
-    interval: std::time::Duration,
-    /// When the next frame is due; one arriving up to half an interval early still counts, so a
-    /// source at the nominal rate keeps all its frames whatever its jitter.
-    next: Option<std::time::Instant>,
-}
+pub use crate::throttle::FrameLimiter;
 
-impl FrameLimiter {
-    #[must_use]
-    pub fn new(fps: u32) -> Self {
-        Self {
-            interval: std::time::Duration::from_secs(1) / fps.max(1),
-            next: None,
-        }
-    }
-
-    /// Whether a frame arriving at `now` is kept.
-    pub fn admit(&mut self, now: std::time::Instant) -> bool {
-        let Some(next) = self.next else {
-            self.next = Some(now + self.interval);
-            return true;
-        };
-        if now + self.interval / 2 < next {
-            return false;
-        }
-        // The schedule advances by whole intervals (no drift); after a stall it starts over
-        // instead of letting a burst through.
-        let following = next + self.interval;
-        self.next = Some(if now > following {
-            now + self.interval
-        } else {
-            following
-        });
-        true
-    }
+/// A frame kept as it came from the stream until it is due.
+struct RawFrame {
+    format: VideoFormat,
+    width: u32,
+    height: u32,
+    planes: Vec<(Vec<u8>, i32)>,
 }
 
 /// The formats asked for: raw RGB-ish or YUV frames of any size.
