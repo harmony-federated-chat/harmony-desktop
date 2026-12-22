@@ -25,7 +25,7 @@ pub(crate) fn message_files<'a>(
     let mut items = iced::widget::Column::new().spacing(6);
     let mut chips = iced::widget::Row::new().spacing(6);
     for a in list {
-        if crate::files::is_image(&a.mime) && !a.id.is_empty() {
+        if crate::files::is_image(&a.mime) && a.is_stored() {
             items = items.push(image_attachment(app, a));
         } else {
             chips = chips.push(file_chip(app, a, accent));
@@ -105,7 +105,7 @@ pub(super) fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> E
     .spacing(8)
     .align_y(Alignment::Center);
     let state = app.files.save(&a.id);
-    if !a.id.is_empty() {
+    if a.is_stored() {
         let save = |label: &'static str| {
             button(text(label).size(12))
                 .padding([2, 8])

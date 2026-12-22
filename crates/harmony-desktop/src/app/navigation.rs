@@ -27,7 +27,9 @@ impl App {
         self.reply_to = None;
         self.editing = None;
         self.hovered = None;
-        self.attachments.clear();
+        for dropped in std::mem::take(&mut self.attachments) {
+            self.backend.forget_upload(&dropped);
+        }
         self.composer = text_editor::Content::new();
         self.mention = None;
         Task::batch([

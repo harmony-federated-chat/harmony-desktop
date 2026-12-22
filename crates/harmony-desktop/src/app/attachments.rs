@@ -358,7 +358,8 @@ impl App {
             }
             Msg::RemoveAttachment(i) => {
                 if i < self.attachments.len() {
-                    self.attachments.remove(i);
+                    let removed = self.attachments.remove(i);
+                    self.backend.forget_upload(&removed);
                 }
             }
             _ => {}

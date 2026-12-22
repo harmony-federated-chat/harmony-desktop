@@ -91,7 +91,7 @@ impl Files {
             if busy >= MAX_PREVIEWS_AT_ONCE {
                 break;
             }
-            if a.id.is_empty()
+            if !a.is_stored()
                 || !is_image(&a.mime)
                 || a.size > MAX_PREVIEW_BYTES
                 || self.previews.contains_key(&a.id)

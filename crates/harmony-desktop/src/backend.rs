@@ -766,11 +766,22 @@ impl Restored {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
-    /// The host's id of the stored file; empty for a file that is not sent yet.
+    /// The host's id of the stored file. Until the file is sent: empty, or the backend's id
+    /// for the picked file, which starts with [`PICKED`].
     pub id: String,
     pub name: String,
     pub size: u64,
     pub mime: String,
+}
+
+/// Starts the id of a picked file that is not sent yet.
+pub const PICKED: &str = "picked:";
+
+impl Attachment {
+    /// Whether the host has the file, so that it can be downloaded.
+    pub fn is_stored(&self) -> bool {
+        !self.id.is_empty() && !self.id.starts_with(PICKED)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2009,6 +2020,8 @@ pub trait Backend: Send + Sync + 'static {
         added: bool,
     ) -> Fut<'_, ()>;
     fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
+    /// Drops a file made by [`Backend::upload_attachment`] that will not be sent.
+    fn forget_upload(&self, _attachment: &Attachment) {}
     /// Downloads and decrypts the file of a message's attachment.
     fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>>;
     /// Who reacted to a message with `emoji`.

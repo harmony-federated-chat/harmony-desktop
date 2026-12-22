@@ -312,7 +312,8 @@ impl App {
                 if let Some(x) = self.extras.get_mut(id)
                     && i < x.ui.attachments.len()
                 {
-                    x.ui.attachments.remove(i);
+                    let removed = x.ui.attachments.remove(i);
+                    self.backend.forget_upload(&removed);
                 }
             }
             ExtraMsg::Scrolled(id, vp) => {

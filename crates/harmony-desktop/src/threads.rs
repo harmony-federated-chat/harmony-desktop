@@ -567,7 +567,8 @@ impl App {
             }
             T::RemoveFile(i) => {
                 if i < self.thread_ui.attachments.len() {
-                    self.thread_ui.attachments.remove(i);
+                    let removed = self.thread_ui.attachments.remove(i);
+                    self.backend.forget_upload(&removed);
                 }
             }
             T::Sent(result) => match result {

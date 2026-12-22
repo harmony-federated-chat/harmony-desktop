@@ -123,37 +123,52 @@ fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
 
 #[derive(Clone)]
 struct Upload {
+    /// What its attachment carries until it is sent (see [`Attachment::is_stored`]).
+    id: String,
     name: String,
     mime: String,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
 }
 
 /// The files picked for messages. One stays until its message is sent, so that a retry has it.
 #[derive(Default)]
-struct Uploads(Vec<Upload>);
+struct Uploads {
+    files: Vec<Upload>,
+    /// How many were picked, for the next id.
+    picked: u64,
+}
 
 impl Uploads {
-    fn add(&mut self, upload: Upload) {
-        self.0.push(upload);
-    }
-
-    /// The newest file that is `a`: of two alike it is the one picked last.
-    fn find(&self, a: &Attachment) -> Option<usize> {
-        self.0
-            .iter()
-            .rposition(|u| u.name == a.name && u.bytes.len() as u64 == a.size)
+    /// Keeps a picked file; the attachment names it.
+    fn add(&mut self, mut upload: Upload) -> Attachment {
+        self.picked += 1;
+        upload.id = format!("{}{}", crate::backend::PICKED, self.picked);
+        let attachment = Attachment {
+            id: upload.id.clone(),
+            name: upload.name.clone(),
+            size: upload.bytes.len() as u64,
+            mime: upload.mime.clone(),
+        };
+        self.files.push(upload);
+        attachment
     }
 
     fn get(&self, a: &Attachment) -> Option<Upload> {
-        self.find(a).map(|i| self.0[i].clone())
+        self.files.iter().find(|u| u.id == a.id).cloned()
+    }
+
+    fn forget(&mut self, a: &Attachment) {
+        self.files.retain(|u| u.id != a.id);
     }
 
     fn sent(&mut self, list: &[Attachment]) {
         for a in list {
-            if let Some(i) = self.find(a) {
-                self.0.remove(i);
-            }
+            self.forget(a);
         }
+    }
+
+    fn clear(&mut self) {
+        self.files.clear();
     }
 }
 
@@ -620,6 +635,7 @@ impl Backend for RealBackend {
 
     fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
         Box::pin(async move {
+            lock(&self.uploads).clear();
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
@@ -636,6 +652,8 @@ impl Backend for RealBackend {
 
     fn logout(&self) -> Fut<'_, ()> {
         Box::pin(async move {
+            // Nothing picked here may end up in another account.
+            lock(&self.uploads).clear();
             let live = lock(&self.live).take();
             if let Some(live) = live {
                 // The call first (the session is still valid), with a short wait: the
@@ -2161,19 +2179,17 @@ impl Backend for RealBackend {
             let bytes = tokio::fs::read(&path)
                 .await
                 .map_err(|e| BackendError(format!("{name}: {e}")))?;
-            let attachment = Attachment {
+            Ok(lock(&self.uploads).add(Upload {
                 id: String::new(),
-                name: name.clone(),
-                size: bytes.len() as u64,
                 mime: mime_of(&name).to_owned(),
-            };
-            lock(&self.uploads).add(Upload {
-                mime: attachment.mime.clone(),
                 name,
-                bytes,
-            });
-            Ok(attachment)
+                bytes: Arc::new(bytes),
+            }))
         })
+    }
+
+    fn forget_upload(&self, attachment: &Attachment) {
+        lock(&self.uploads).forget(attachment);
     }
 
     fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>> {
@@ -2814,49 +2830,53 @@ mod fault_tests {
 
     fn file(name: &str, byte: u8) -> Upload {
         Upload {
-            name: name.to_owned(),
-            mime: "text/plain".to_owned(),
-            bytes: vec![byte],
-        }
-    }
-
-    fn picked(name: &str) -> Attachment {
-        Attachment {
             id: String::new(),
             name: name.to_owned(),
-            size: 1,
             mime: "text/plain".to_owned(),
+            bytes: Arc::new(vec![byte]),
         }
     }
 
     #[test]
     fn a_picked_file_is_kept_until_its_message_is_sent() {
         let mut uploads = Uploads::default();
-        uploads.add(file("a.txt", 1));
-        assert_eq!(
-            uploads.get(&picked("a.txt")).map(|u| u.bytes),
-            Some(vec![1])
-        );
+        let a = uploads.add(file("a.txt", 1));
+        assert_eq!(uploads.get(&a).map(|u| u.bytes.to_vec()), Some(vec![1]));
         // A retry finds it again.
-        assert!(uploads.get(&picked("a.txt")).is_some());
-        uploads.sent(&[picked("a.txt")]);
-        assert!(uploads.get(&picked("a.txt")).is_none());
+        assert!(uploads.get(&a).is_some());
+        uploads.sent(std::slice::from_ref(&a));
+        assert!(uploads.get(&a).is_none());
     }
 
     #[test]
-    fn of_two_files_alike_the_newest_is_taken() {
+    fn of_two_files_alike_each_attachment_gets_its_own() {
         let mut uploads = Uploads::default();
-        uploads.add(file("a.txt", 1));
-        uploads.add(file("a.txt", 2));
-        assert_eq!(
-            uploads.get(&picked("a.txt")).map(|u| u.bytes),
-            Some(vec![2])
-        );
-        uploads.sent(&[picked("a.txt")]);
-        assert_eq!(
-            uploads.get(&picked("a.txt")).map(|u| u.bytes),
-            Some(vec![1])
-        );
+        let first = uploads.add(file("a.txt", 1));
+        let second = uploads.add(file("a.txt", 2));
+        assert_eq!(uploads.get(&first).map(|u| u.bytes.to_vec()), Some(vec![1]));
+        assert_eq!(uploads.get(&second).map(|u| u.bytes.to_vec()), Some(vec![2]));
+        uploads.sent(std::slice::from_ref(&first));
+        assert!(uploads.get(&first).is_none());
+        assert_eq!(uploads.get(&second).map(|u| u.bytes.to_vec()), Some(vec![2]));
+    }
+
+    #[tokio::test]
+    async fn a_removed_file_is_not_kept_and_so_cannot_be_sent() {
+        use crate::app::{App, Msg};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.txt");
+        std::fs::write(&path, "secret").unwrap();
+        let backend = Arc::new(RealBackend::new(Profile::new(dir.path(), "default"), "http://localhost"));
+        let picker = Arc::new(crate::picker::FixedPicker::default());
+        let (mut app, _) = App::boot(backend.clone(), picker);
+        let first = backend.upload_attachment(path.clone()).await.unwrap();
+        let _ = app.update(Msg::Uploaded(Ok(first.clone())));
+        let _ = app.update(Msg::RemoveAttachment(0));
+        std::fs::write(&path, "public").unwrap();
+        let second = backend.upload_attachment(path).await.unwrap();
+        assert!(lock(&backend.uploads).get(&first).is_none());
+        let sent = lock(&backend.uploads).get(&second).map(|u| u.bytes);
+        assert_eq!(sent.as_deref().map(Vec::as_slice), Some(&b"public"[..]));
     }
 
     #[test]
