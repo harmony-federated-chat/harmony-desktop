@@ -470,12 +470,13 @@ struct Held {
 /// since when video frames of each mid are held.
 type ReceiverState = (sframe::Receiver, FutureBuffer<Held>, u64, HashMap<Mid, u64>);
 
-/// A received video mid's decoder queue, the layer taken, its lost-frame flag, and the sender's
-/// `source/track` it was made for.
+/// A received video mid's decoder queue, the layer taken, whether a frame was lost since the last
+/// one queued (the next one carries it to the decoder), and the sender's `source/track` it was
+/// made for.
 type VideoRx = (
     std_mpsc::SyncSender<(Vec<u8>, bool)>,
     Option<Rid>,
-    Arc<AtomicBool>,
+    bool,
     String,
 );
 
@@ -1562,25 +1563,23 @@ impl Inner {
             let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(30);
             let weak = Arc::downgrade(self);
             let (mid, source, name) = (data.mid, track.source.clone(), track.track.clone());
-            let gap = Arc::new(AtomicBool::new(false));
-            let g = gap.clone();
-            std::thread::spawn(move || decode_loop(&weak, mid, &source, &name, dec, &rx, &g));
+            std::thread::spawn(move || decode_loop(&weak, mid, &source, &name, dec, &rx));
             // A host sends one layer per mid; a peer (tests) may send several: keep the first.
-            v.insert((tx, data.rid, gap, owner));
+            v.insert((tx, data.rid, false, owner));
         }
-        let (tx, rid, gap, _) = r.video.get(&data.mid).expect("inserted");
+        let (tx, rid, lost, _) = r.video.get_mut(&data.mid).expect("inserted");
         if *rid != data.rid {
             return;
         }
         // A frame lost before this one (or one the decoder cannot keep up with): the frames
         // after it refer to it, so the decoder skips to the next keyframe.
-        queue_video(tx, gap, data.contiguous, frame);
+        queue_video(tx, lost, data.contiguous, frame);
     }
 
     /// A received video frame of `mid` was lost before the decoder (it failed to decrypt).
     fn video_gap(&self, mid: Mid) {
-        if let Some((_, _, gap, _)) = self.receiving.lock().unwrap().video.get(&mid) {
-            gap.store(true, Ordering::SeqCst);
+        if let Some((_, _, lost, _)) = self.receiving.lock().unwrap().video.get_mut(&mid) {
+            *lost = true;
         }
     }
 
@@ -1950,7 +1949,6 @@ fn decode_loop(
     track: &str,
     mut dec: Box<dyn crate::codec::VideoDecoder>,
     rx: &std_mpsc::Receiver<(Vec<u8>, bool)>,
-    gap: &AtomicBool,
 ) {
     let mut waiting = true;
     let mut asked: Option<Instant> = None;
@@ -1959,7 +1957,7 @@ fn decode_loop(
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        if gap.swap(false, Ordering::SeqCst) | lost {
+        if lost {
             waiting = true;
         }
         if waiting && is_vp8_keyframe(&data) {
@@ -1997,18 +1995,20 @@ fn decode_loop(
 /// it are missing: it may be the keyframe that answers a request after a loss (a browser's
 /// keyframe can look non-contiguous), and the decoder skips the deltas after a gap by itself.
 ///
-/// A loss before the frame travels with it (set before the decoder can see the frame, so it
-/// never decodes the frame after a loss or marks a later, good one). The shared flag is for
-/// losses that have no frame to carry them: one dropped here, or a held frame that expired.
+/// A loss before the frame travels with it (`lost`, a flag of the mid: set by a frame that failed
+/// to decrypt or expired held, by one dropped here because the decoder is behind, or by the
+/// network), so the decoder never decodes the frame after a loss and never marks a later, good
+/// one. It is cleared only once a frame has taken it into the queue: the decoder may be many
+/// frames behind, and a keyframe still waiting in the queue must not wipe the mark.
 fn queue_video(
     tx: &std_mpsc::SyncSender<(Vec<u8>, bool)>,
-    gap: &AtomicBool,
+    lost: &mut bool,
     contiguous: bool,
     frame: Vec<u8>,
 ) {
-    if tx.try_send((frame, !contiguous)).is_err() {
-        gap.store(true, Ordering::SeqCst);
-    }
+    let mark = *lost || !contiguous;
+    // A frame that did not fit is lost itself, with whatever it carried.
+    *lost = tx.try_send((frame, mark)).is_err();
 }
 
 /// Notes that a video frame of `mid` is held for keys (only the first time counts: the oldest
@@ -2304,19 +2304,33 @@ mod tests {
     #[test]
     fn the_loss_mark_travels_with_the_frame_it_precedes() {
         let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(4);
-        let gap = AtomicBool::new(false);
-        queue_video(&tx, &gap, false, vec![1]);
-        // Not a flag the decoder may read before or after the frame: the frame carries it.
-        assert!(!gap.load(Ordering::SeqCst));
+        let mut lost = false;
+        queue_video(&tx, &mut lost, false, vec![1]);
+        assert!(!lost);
         assert_eq!(rx.try_recv().unwrap(), (vec![1], true));
-        queue_video(&tx, &gap, true, vec![2]);
+        queue_video(&tx, &mut lost, true, vec![2]);
         assert_eq!(rx.try_recv().unwrap(), (vec![2], false));
-        // A frame dropped because the decoder is behind is a loss for the next one.
-        let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(1);
-        queue_video(&tx, &gap, true, vec![3]);
-        queue_video(&tx, &gap, true, vec![4]);
-        assert!(gap.load(Ordering::SeqCst));
-        assert_eq!(rx.try_recv().unwrap(), (vec![3], false));
+    }
+
+    #[test]
+    fn a_loss_behind_a_full_queue_marks_the_next_frame_not_an_older_one() {
+        // CD7: the decoder is behind; a keyframe waits in the queue, then frames are lost (one
+        // does not fit, one failed to decrypt). The delta after them carries the mark; the
+        // keyframe and the frames before the loss do not.
+        let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(2);
+        let mut lost = false;
+        queue_video(&tx, &mut lost, true, vec![1]); // the keyframe
+        queue_video(&tx, &mut lost, true, vec![2]);
+        queue_video(&tx, &mut lost, true, vec![3]); // does not fit
+        assert!(lost, "the dropped frame is a loss for the next one");
+        lost = true; // a frame that failed to decrypt (`video_gap`)
+        assert_eq!(rx.try_recv().unwrap(), (vec![1], false));
+        assert_eq!(rx.try_recv().unwrap(), (vec![2], false));
+        queue_video(&tx, &mut lost, true, vec![4]); // the delta
+        assert!(!lost);
+        assert_eq!(rx.try_recv().unwrap(), (vec![4], true));
+        queue_video(&tx, &mut lost, true, vec![5]);
+        assert_eq!(rx.try_recv().unwrap(), (vec![5], false), "only once");
     }
 
     fn camera_rates(layers: usize) -> Rates {
@@ -2391,12 +2405,7 @@ mod tests {
         let (tx, _rx) = std_mpsc::sync_channel(1);
         r.video.insert(
             gone,
-            (
-                tx,
-                None,
-                Arc::new(AtomicBool::new(false)),
-                "c/camera".into(),
-            ),
+            (tx, None, false, "c/camera".into()),
         );
         r.prune(|m| m == keep, &HashSet::new());
         assert_eq!(r.audio_seq.keys().copied().collect::<Vec<_>>(), [keep]);
@@ -2431,12 +2440,7 @@ mod tests {
         let (tx, _rx) = std_mpsc::sync_channel(1);
         r.video.insert(
             mid,
-            (
-                tx,
-                None,
-                Arc::new(AtomicBool::new(false)),
-                "c2/camera".into(),
-            ),
+            (tx, None, false, "c2/camera".into()),
         );
         r.levels.insert("c2".into(), (vec![1], 1));
         r.levels.insert("c3".into(), (vec![1], 1));

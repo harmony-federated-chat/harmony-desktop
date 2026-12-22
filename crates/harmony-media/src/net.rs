@@ -881,7 +881,7 @@ async fn udp_loop(
             biased;
             f = frames.recv() => {
                 let f = f.ok_or("closed")?;
-                let r = socket.send(&f).await;
+                let _ = socket.send(&f).await;
             }
             r = socket.recv(&mut buf) => {
                 // ICMP errors (port unreachable) surface here; the client retransmits.
