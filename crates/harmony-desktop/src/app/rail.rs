@@ -135,20 +135,32 @@ impl App {
             Msg::RailLoaded(Err(_)) => self.load_failed(Part::Rail, None),
             Msg::RailLoaded(Ok(layout)) => {
                 self.retries.ok(&Part::Rail);
-                self.rail_fresh = true;
-                if let Some(chat) = &mut self.chat {
-                    if !self.rail_saving {
-                        chat.set_rail_layout(layout);
-                    }
+                // One that may predate the save under way is not taken over, so what is
+                // shown is not fresh by it.
+                if self.rail_saving {
+                    self.rail_outdated = true;
+                } else if let Some(chat) = &mut self.chat {
+                    self.rail_fresh = true;
+                    chat.set_rail_layout(layout);
                 }
             }
             Msg::RailSaved(result) => {
                 self.rail_saving = false;
                 if let Err(e) = result {
                     self.toast(format!("Could not save the folders: {e}"));
+                    // What another device did is newer than what failed to be saved.
+                    if self.rail_outdated {
+                        self.rail_fresh = false;
+                    }
                 }
                 if std::mem::take(&mut self.rail_dirty) {
                     return self.save_rail();
+                }
+                if std::mem::take(&mut self.rail_outdated) {
+                    return self.call(
+                        |b| Box::pin(async move { b.load_rail().await }),
+                        Msg::RailLoaded,
+                    );
                 }
             }
             _ => {}

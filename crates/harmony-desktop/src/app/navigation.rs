@@ -43,6 +43,7 @@ impl App {
     pub(super) fn start_main(&mut self, me: User) -> Task<Msg> {
         self.chat = Some(Chat::new(me));
         self.retries = crate::refresh::Retries::default();
+        self.pins_loaded = false;
         self.screen = Screen::Main;
         self.approval = crate::approval::ApprovalUi::default();
         let approval = self.load_approval();
@@ -102,6 +103,14 @@ impl App {
             return Task::none();
         };
         chat.channel_menu = None;
+        // Saving writes the whole list of the community: what was not loaded would be lost.
+        if !self.pins_loaded {
+            self.toast("Your pinned channels are not loaded yet, so this change was not saved. Try again in a moment.");
+            return self.call(
+                |b| Box::pin(async move { b.load_pinned_channels().await }),
+                Msg::PinnedChannelsLoaded,
+            );
+        }
         let Some(pins) = edit(chat, g) else {
             return Task::none();
         };
@@ -183,6 +192,10 @@ impl App {
                     chat.set_rail_layout(rail);
                 }
                 let unlisted = init.unlisted;
+                self.pins_loaded = init.pins.is_some();
+                if init.pins.is_none() {
+                    self.retries.failed(Part::Pins, crate::backend::now_ms());
+                }
                 chat.set_pinned_channels(init.pins.unwrap_or_default());
                 let shot = self.profile_shot.is_some().then(|| {
                     Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
@@ -739,6 +752,7 @@ impl App {
             Msg::PinnedChannelsLoaded(Err(_)) => self.load_failed(Part::Pins, None),
             Msg::PinnedChannelsLoaded(Ok(pins)) => {
                 self.retries.ok(&Part::Pins);
+                self.pins_loaded = true;
                 if let Some(chat) = &mut self.chat {
                     chat.set_pinned_channels(pins);
                 }

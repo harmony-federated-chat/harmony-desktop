@@ -221,6 +221,9 @@ impl App {
                 if matches!(ev, Event::RailChanged(_)) {
                     self.rail_fresh = true;
                 }
+                if matches!(ev, Event::PinnedChannelsChanged(_)) {
+                    self.pins_loaded = true;
+                }
                 if matches!(ev, Event::Resync(None)) {
                     // Until it is loaded again, the arrangement shown may be out of date.
                     self.rail_fresh = false;

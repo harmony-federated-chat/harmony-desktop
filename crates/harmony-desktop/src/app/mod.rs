@@ -712,6 +712,8 @@ pub struct App {
     /// The arrangement shown is the server's as loaded since the last break: only then is
     /// it saved over the server's.
     rail_fresh: bool,
+    /// An arrangement came while a save was under way: load it again after that.
+    rail_outdated: bool,
     /// The pins have been loaded; they are saved as whole lists, so never before.
     pins_loaded: bool,
     pub(crate) retries: crate::refresh::Retries,
@@ -817,6 +819,7 @@ impl App {
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,
+            rail_outdated: false,
             pins_loaded: true,
             retries: crate::refresh::Retries::default(),
             voice: crate::voice::VoiceUi {
