@@ -224,6 +224,9 @@ impl App {
                 if matches!(ev, Event::Resync(_)) {
                     extra = self.retry_loads(crate::backend::Millis::MAX);
                 }
+                if matches!(ev, Event::ReadersChanged | Event::Resync(_)) {
+                    extra = Task::batch([extra, self.refresh_readers()]);
+                }
                 if matches!(ev, Event::RailChanged(_)) {
                     self.rail_fresh = true;
                 }

@@ -38,8 +38,8 @@ pub(crate) use composer::{composer_box, composer_pad, mention_list, thread_edito
 use composer::*;
 use dialog::*;
 use login::*;
-pub(crate) use navigation::lock_mark;
 use navigation::*;
+pub(crate) use navigation::{lock_button, lock_mark};
 use rail::*;
 use settings::*;
 use timeline::*;
@@ -89,6 +89,9 @@ pub fn view(app: &App) -> El<'_> {
             .and_then(|d| crate::view_voice::menu_overlay(app, d))
     {
         layers.push(menu);
+    }
+    if let (Some(open), Some(chat)) = (&app.readers.open, &app.chat) {
+        layers.push(crate::view_readers::list(app, chat, open));
     }
     if let Some(preview) = crate::view_voice::preview_overlay(app) {
         layers.push(preview);

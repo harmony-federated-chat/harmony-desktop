@@ -3,6 +3,7 @@
 
 //! The sidebar: direct messages, channels and the user panel.
 
+use crate::backend::ChannelId;
 use iced::widget::{
     Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
 };
@@ -427,13 +428,41 @@ fn drop_line<'a>(accent: Color) -> El<'a> {
 }
 
 pub(crate) fn lock_mark<'a>() -> El<'a> {
-    let color = theme::t().text_faint;
+    lock_icon(12.0, theme::t().text_faint)
+}
+
+fn lock_icon<'a>(size: f32, color: Color) -> El<'a> {
     iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
         "../../assets/icons/lock.svg"
     )))
-    .width(12)
-    .height(12)
+    .width(size)
+    .height(size)
     .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+    .into()
+}
+
+/// The lock in the header of a private channel: opens who can read it. `voice`: in the call
+/// view.
+pub(crate) fn lock_button<'a>(app: &App, channel: &ChannelId, voice: bool) -> El<'a> {
+    let open = app
+        .readers
+        .open
+        .as_ref()
+        .is_some_and(|o| &o.channel == channel);
+    iced::widget::tooltip(
+        button(lock_icon(15.0, theme::t().text_muted))
+            .padding([5, 7])
+            .on_press(Msg::Readers(crate::app::ReadersMsg::Toggle(
+                channel.clone(),
+                voice,
+            )))
+            .style(theme::flat(open, 6.0)),
+        container(text("Who can read this channel").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(4)
     .into()
 }
 

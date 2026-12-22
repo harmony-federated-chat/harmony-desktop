@@ -1292,6 +1292,8 @@ impl Default for ReceiptSettings {
 #[allow(dead_code, reason = "emitted by the real backend, handled by the UI")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Who can read some channel may have changed ([`Backend::channel_readers`]).
+    ReadersChanged,
     MessageNew(Message),
     MessageEdited {
         channel: ChannelId,
@@ -1994,6 +1996,11 @@ pub trait Backend: Send + Sync + 'static {
         Vec::new()
     }
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail>;
+    /// Who can read the channel: the people in its encryption group now, this account included.
+    /// `None` if that is not known.
+    fn channel_readers(&self, _channel: ChannelId) -> Fut<'_, Option<Vec<UserId>>> {
+        Box::pin(async { Ok(None) })
+    }
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>>;
     /// Opens the DM with `users`. With one person who is not in a DM with the user yet, this is
     /// a draft ([`DmStatus::Draft`]): nothing is created until the first message.

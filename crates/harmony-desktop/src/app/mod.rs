@@ -44,6 +44,8 @@ mod navigation;
 mod notif;
 mod profile;
 mod rail;
+mod readers;
+pub use readers::ReadersMsg;
 mod settings;
 mod status;
 mod timeline;
@@ -138,6 +140,7 @@ pub enum Msg {
     ToggleMembers,
     /// A lane header: collapse, expand, close, or the breadcrumb.
     Lane(LaneMsg),
+    Readers(ReadersMsg),
     /// An extra chat lane beside the main chat.
     Extra(crate::extras::ExtraMsg),
     /// Ctrl+click, middle-click or "Open beside" on a channel or DM: an extra lane for it.
@@ -680,6 +683,8 @@ pub struct App {
     pub lane_memory: crate::lanes::Memory,
     /// The extra chat lanes (their conversations and composers).
     pub extras: crate::extras::Extras,
+    /// The list behind the lock of a private channel.
+    pub readers: crate::readers::Readers,
     /// Saved extra lanes not yet brought back (their channels are still loading).
     pub pending_extras: Vec<crate::lanes::SavedExtra>,
     /// Ctrl is held.
@@ -796,6 +801,7 @@ impl App {
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),
             extras: crate::extras::Extras::default(),
+            readers: crate::readers::Readers::default(),
             pending_extras: crate::prefs::load_lanes().extras,
             ctrl: false,
             shift: false,
@@ -956,6 +962,7 @@ impl App {
         let task = self.update_msg(msg);
         let relayer = self.sync_voice();
         self.sync_lanes();
+        self.sync_readers();
         let extras = self.sync_extras();
         let records = self.records_task();
         Task::batch([task, relayer, extras, records, self.fetch_images()])
@@ -1120,6 +1127,7 @@ impl App {
             Msg::UserMenu(m) => self.update_user_menu(m),
             Msg::Thread(m) => self.update_thread(m),
             Msg::Lane(m) => self.update_lanes(&m),
+            Msg::Readers(m) => self.update_readers(m),
             Msg::Extra(m) => self.update_extra(m),
             Msg::OpenBeside(nav) => self.open_beside(nav),
             Msg::Modifiers { ctrl, shift } => {
@@ -1166,6 +1174,8 @@ impl App {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
+                } else if self.readers.open.is_some() {
+                    self.readers.close();
                 } else if std::mem::take(&mut self.lane_menu)
                     || self
                         .chat

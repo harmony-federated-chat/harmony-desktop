@@ -596,6 +596,12 @@ impl Live {
         }
     }
 
+    /// Who has a device in the channel's encryption group, if that is known.
+    pub async fn channel_readers(&self, channel: &str) -> Option<Vec<UserId>> {
+        let readers = self.client.channel_readers(channel).await?;
+        Some(readers.into_iter().map(UserId::new).collect())
+    }
+
     pub async fn community_detail(&self, id: &str) -> Result<CommunityDetail> {
         let view = call(self.client.get_community(id).await)?;
         // Not the server's list alone: also whoever can read the encrypted chats without being
@@ -1362,8 +1368,16 @@ async fn pump(live: Arc<Live>, mut events: ChatEvents) {
             sdk::Event::HostAvailable { host } => Some(host.clone()),
             _ => None,
         };
+        // Who is in a channel's encryption group may be somebody else now.
+        let readers = matches!(
+            event,
+            sdk::Event::KeysUpdated | sdk::Event::GroupLeft { .. } | sdk::Event::ChannelUpdated(_)
+        );
         for out in live.translate(event).await {
             live.emit(out);
+        }
+        if readers {
+            live.emit(Event::ReadersChanged);
         }
         if let Some(host) = back {
             let live = Arc::clone(&live);

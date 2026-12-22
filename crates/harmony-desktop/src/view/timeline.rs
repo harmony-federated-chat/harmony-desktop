@@ -69,6 +69,11 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         None => text(title).size(18).font(SERIF).into(),
     };
     let mut head = row![title_el].spacing(12).align_y(Alignment::Center);
+    if let Nav::Channel(_, c) = &chat.nav
+        && chat.channel(c).is_some_and(|ch| ch.private)
+    {
+        head = head.push(crate::view::lock_button(app, c, false));
+    }
     if !topic.is_empty() {
         head = head.push(text("|").color(theme::t().text_faint));
         head = head.push(text(topic).size(13).color(theme::t().text_muted));

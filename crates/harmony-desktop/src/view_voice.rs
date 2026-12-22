@@ -406,17 +406,25 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
     let ui = &app.voice;
     let p = panel(&ui.snap);
     let t = theme::t();
-    let header = row![
-        text(format!("\u{266a} {}", p.title))
-            .size(18)
-            .font(SERIF)
-            .width(Length::Fill),
-        text(p.status.clone()).size(12).color(t.text_faint),
-        fullscreen_button(ui),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .padding([12, 16]);
+    // A private room of the community shown has the lock here too.
+    let private = app.chat.as_ref().and_then(|chat| {
+        let crate::state::Nav::Channel(g, _) = &chat.nav else {
+            return None;
+        };
+        let room = ui.snap.channel.as_ref()?;
+        let detail = chat.detail(g)?;
+        detail.voice.iter().find(|c| &c.id == room && c.private)
+    });
+    let header = row![text(format!("\u{266a} {}", p.title)).size(18).font(SERIF),]
+        .push(private.map(|c| crate::view::lock_button(app, &c.id, true)))
+        .push(space::horizontal())
+        .extend([
+            text(p.status.clone()).size(12).color(t.text_faint).into(),
+            fullscreen_button(ui),
+        ])
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .padding([12, 16]);
     container(column![header, rule::horizontal(1), call_body(app, accent)].height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)

@@ -1807,6 +1807,10 @@ impl Backend for RealBackend {
         Box::pin(async move { self.live()?.community_detail(&id.0).await })
     }
 
+    fn channel_readers(&self, channel: ChannelId) -> Fut<'_, Option<Vec<UserId>>> {
+        Box::pin(async move { Ok(self.live()?.channel_readers(&channel.0).await) })
+    }
+
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>> {
         Box::pin(async move { self.live()?.dms().await })
     }

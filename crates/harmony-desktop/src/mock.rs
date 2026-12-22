@@ -1492,6 +1492,30 @@ impl Backend for MockBackend {
             .collect()
     }
 
+    /// Of a private channel, the mock's readers are the first few members, and you.
+    fn channel_readers(&self, channel: ChannelId) -> Fut<'_, Option<Vec<UserId>>> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            Ok(s.communities.iter().find_map(|d| {
+                let ch = d
+                    .categories
+                    .iter()
+                    .flat_map(|c| &c.channels)
+                    .chain(&d.voice)
+                    .find(|c| c.id == channel)?;
+                Some(
+                    d.members
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, m)| !ch.private || *i < 3 || m.user == s.me.id)
+                        .map(|(_, m)| m.user.clone())
+                        .collect(),
+                )
+            }))
+        })
+    }
+
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail> {
         Box::pin(async move {
             self.latency().await;
@@ -3830,6 +3854,28 @@ fn demo_reports(now: Millis) -> Vec<crate::backend::ReportItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_readers_of_a_private_channel_are_not_the_whole_community() {
+        let b = MockBackend::new();
+        let me = b.start_login(None).await.unwrap().id;
+        let g = b.list_communities().await.unwrap()[0].id.clone();
+        let detail = b.community_detail(g.clone()).await.unwrap();
+        let ch = detail.categories[0].channels[0].id.clone();
+        let all = b.channel_readers(ch.clone()).await.unwrap().unwrap();
+        assert_eq!(all.len(), detail.members.len());
+        let mut private = vec![];
+        crate::chanperms::set_private(&mut private, &g.0, true);
+        let patch = crate::chanperms::Patch {
+            overwrites: Some(private),
+            inherit: Some(false),
+        };
+        b.set_channel_perms(ch.0.clone(), patch).await.unwrap();
+        let few = b.channel_readers(ch).await.unwrap().unwrap();
+        assert!(few.contains(&me) && few.len() < all.len(), "{few:?}");
+        let none = b.channel_readers(ChannelId::new("nothing")).await;
+        assert_eq!(none.unwrap(), None);
+    }
 
     #[tokio::test]
     async fn the_security_info_lists_the_accounts_services() {

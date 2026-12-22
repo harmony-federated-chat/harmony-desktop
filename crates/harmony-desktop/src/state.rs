@@ -2205,6 +2205,7 @@ impl Chat {
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
+            | Event::ReadersChanged
             | Event::SessionEnded(_)
             | Event::NewSignIn(_)
             | Event::SignInApproved(_)
