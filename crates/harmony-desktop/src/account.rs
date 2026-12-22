@@ -48,6 +48,8 @@ pub struct AdminState {
     pub search: String,
     pub users: Option<Vec<AdminUser>>,
     pub selected: Option<AdminUserDetail>,
+    /// The user clicked last, which `selected` follows once it has loaded.
+    pub picked: Option<String>,
     /// The fields of the user being edited: display name, email.
     pub edit: (String, String),
     /// The fields of the new user: username, email, display name.
@@ -60,7 +62,17 @@ pub struct AdminState {
     pub armed: Option<String>,
     pub link: Option<ShownLink>,
     pub notice: Option<String>,
+    /// A request is under way, perhaps waiting for the confirmation in the browser: no other
+    /// is taken meanwhile.
     pub busy: bool,
+}
+
+impl AdminState {
+    /// Whether the user `id` is the one on the screen, and no other is being loaded.
+    fn shows(&self, id: &str) -> bool {
+        self.selected.as_ref().is_some_and(|d| d.user.id == id)
+            && self.picked.as_deref().is_none_or(|p| p == id)
+    }
 }
 
 /// The "Move my account" dialogs (`Dialog::MoveAccount`): the address typed, the tick.
@@ -199,7 +211,10 @@ pub enum AccountMsg {
     DeleteUser(String),
     UserGone(Res<()>),
     UserLink(String),
-    UserLinkMade(Res<AccessLink>),
+    /// The user's ID and name as they were when the link was asked for.
+    UserLinkMade(String, String, Res<AccessLink>),
+    /// The answer of an administration request: the next one may be sent.
+    AdminDone(Box<AccountMsg>),
     RemoveUserPasskey(String, String),
     RevokeSessions(String, Option<String>),
     /// A change of the selected user is done: reload them.
@@ -280,7 +295,34 @@ impl App {
 
     pub(crate) fn update_account(&mut self, msg: AccountMsg) -> Task<Msg> {
         use AccountMsg as M;
+        // One administration request at a time, see `admin_call`.
+        if self.account.admin.busy
+            && matches!(
+                msg,
+                M::CreateUser
+                    | M::SaveUser
+                    | M::SetDisabled(..)
+                    | M::SetAdmin(..)
+                    | M::DeleteUser(_)
+                    | M::UserLink(_)
+                    | M::RemoveUserPasskey(..)
+                    | M::RevokeSessions(..)
+                    | M::MakeSignupLink
+                    | M::DeleteSignupLink(_)
+                    | M::ToggleSignups
+                    | M::ToggleLoginCodes
+                    | M::CycleLocal
+                    | M::CycleForeign
+                    | M::SaveForeignAllow
+            )
+        {
+            return Task::none();
+        }
         match msg {
+            M::AdminDone(answer) => {
+                self.account.admin.busy = false;
+                return self.update_account(*answer);
+            }
             M::InfoLoaded(Ok(info)) => {
                 if self.account.profile == (String::new(), String::new()) || !self.account.busy {
                     self.account.profile = (info.name.clone(), info.email.clone());
@@ -566,9 +608,11 @@ impl App {
             M::Select(id) => {
                 self.account.admin.armed = None;
                 self.account.admin.link = None;
+                self.account.admin.picked = Some(id.clone());
                 return self.load_detail(id);
             }
             M::DetailLoaded(Ok(detail)) => {
+                self.account.admin.picked = Some(detail.user.id.clone());
                 self.account.admin.edit = (detail.user.name.clone(), detail.user.email.clone());
                 self.account.admin.selected = Some(detail);
             }
@@ -582,28 +626,24 @@ impl App {
             }
             M::CreateUser => {
                 let (username, email, name) = self.account.admin.new_user.clone();
-                self.account.admin.busy = true;
-                return self.call(
+                return self.admin_call(
                     move |b| {
                         Box::pin(async move { b.admin_create_user(username, email, name).await })
                     },
-                    |r| AccountMsg::UserCreated(r).into(),
+                    AccountMsg::UserCreated,
                 );
             }
-            M::UserCreated(r) => {
-                self.account.admin.busy = false;
-                match r {
-                    Ok(user) => {
-                        self.account.admin.new_user = Default::default();
-                        self.account.admin.notice = Some(format!("Created {}.", user.username));
-                        let id = user.id;
-                        return Task::batch([self.load_admin(), self.load_detail(id)]);
-                    }
-                    Err(e) => {
-                        self.account.admin.notice = Some(format!("Could not create the user: {e}"));
-                    }
+            M::UserCreated(r) => match r {
+                Ok(user) => {
+                    self.account.admin.new_user = Default::default();
+                    self.account.admin.notice = Some(format!("Created {}.", user.username));
+                    let id = user.id;
+                    return Task::batch([self.load_admin(), self.load_detail(id)]);
                 }
-            }
+                Err(e) => {
+                    self.account.admin.notice = Some(format!("Could not create the user: {e}"));
+                }
+            },
             M::Edit(field, value) => {
                 if field == 0 {
                     self.account.admin.edit.0 = value;
@@ -619,14 +659,19 @@ impl App {
                 let (name, email) = self.account.admin.edit.clone();
                 self.account.admin.notice = (sel.user.email != email.trim())
                     .then(|| "Confirm in your browser to save the new email address.".into());
-                return self.call(
+                return self.admin_call(
                     move |b| Box::pin(async move { b.admin_update_user(id, name, email).await }),
-                    |r| AccountMsg::UserSaved(r).into(),
+                    AccountMsg::UserSaved,
                 );
             }
             M::UserSaved(r) => match r {
                 Ok(user) => {
                     self.account.admin.notice = Some("Saved.".into());
+                    // Loading the saved user again would put it back on the screen and
+                    // throw away what was typed for another one selected meanwhile.
+                    if !self.account.admin.shows(&user.id) {
+                        return self.load_admin();
+                    }
                     return Task::batch([self.load_admin(), self.load_detail(user.id)]);
                 }
                 Err(e) => self.account.admin.notice = Some(format!("Not saved: {e}")),
@@ -637,11 +682,11 @@ impl App {
                     self.account.admin.notice =
                         Some("Confirm in your browser to disable the account.".into());
                 }
-                return self.call(
+                return self.admin_call(
                     move |b| {
                         Box::pin(async move { b.admin_set_disabled(id, disabled).await.map(drop) })
                     },
-                    |r| AccountMsg::UserChanged(r).into(),
+                    AccountMsg::UserChanged,
                 );
             }
             M::SetAdmin(id, admin) => {
@@ -663,9 +708,9 @@ impl App {
                     f
                 };
                 return if me && !admin {
-                    self.call(change, |r| AccountMsg::SelfDemoted(r).into())
+                    self.admin_call(change, AccountMsg::SelfDemoted)
                 } else {
-                    self.call(change, |r| AccountMsg::UserChanged(r).into())
+                    self.admin_call(change, AccountMsg::UserChanged)
                 };
             }
             M::SelfDemoted(r) => match r {
@@ -689,9 +734,9 @@ impl App {
                 self.account.admin.armed = None;
                 self.account.admin.notice =
                     Some("Confirm in your browser to delete the user.".into());
-                return self.call(
+                return self.admin_call(
                     move |b| Box::pin(async move { b.admin_delete_user(id).await }),
-                    |r| AccountMsg::UserGone(r).into(),
+                    AccountMsg::UserGone,
                 );
             }
             M::UserGone(r) => {
@@ -705,23 +750,28 @@ impl App {
                 return self.load_admin();
             }
             M::UserLink(id) => {
+                let Some(sel) = self.account.admin.selected.as_ref() else {
+                    return Task::none();
+                };
+                let name = sel.user.name.clone();
                 self.account.admin.notice =
                     Some("Confirm in your browser to make a login link.".into());
-                return self.call(
-                    move |b| Box::pin(async move { b.admin_login_link(id).await }),
-                    |r| AccountMsg::UserLinkMade(r).into(),
+                let user = id.clone();
+                return self.admin_call(
+                    move |b| Box::pin(async move { b.admin_login_link(user).await }),
+                    move |r| AccountMsg::UserLinkMade(id.clone(), name.clone(), r),
                 );
             }
-            M::UserLinkMade(r) => match r {
-                Ok(link) => {
+            M::UserLinkMade(id, name, r) => match r {
+                Ok(link) if self.account.admin.shows(&id) => {
                     self.account.admin.notice = None;
-                    let who = self
-                        .account
-                        .admin
-                        .selected
-                        .as_ref()
-                        .map(|d| d.user.name.clone());
-                    self.account.admin.link = Some(ShownLink::new(link, who));
+                    self.account.admin.link = Some(ShownLink::new(link, Some(name)));
+                }
+                // Under another user's page it would be handed to the wrong person.
+                Ok(_) => {
+                    self.account.admin.notice = Some(format!(
+                        "The login link for {name} is not shown: somebody else is selected."
+                    ));
                 }
                 Err(e) => self.account.admin.notice = Some(format!("Could not make a link: {e}")),
             },
@@ -729,18 +779,18 @@ impl App {
                 self.account.admin.armed = None;
                 self.account.admin.notice =
                     Some("Confirm in your browser to remove the passkey.".into());
-                return self.call(
+                return self.admin_call(
                     move |b| Box::pin(async move { b.admin_remove_passkey(id, passkey).await }),
-                    |r| AccountMsg::UserChanged(r).into(),
+                    AccountMsg::UserChanged,
                 );
             }
             M::RevokeSessions(id, session) => {
                 self.account.admin.armed = None;
                 self.account.admin.notice =
                     Some("Confirm in your browser to end the session.".into());
-                return self.call(
+                return self.admin_call(
                     move |b| Box::pin(async move { b.admin_revoke_sessions(id, session).await }),
-                    |r| AccountMsg::UserChanged(r).into(),
+                    AccountMsg::UserChanged,
                 );
             }
             M::UserChanged(r) => {
@@ -762,9 +812,9 @@ impl App {
             }
             M::SignupLinksLoaded(Ok(list)) => self.account.admin.signup_links = Some(list),
             M::MakeSignupLink => {
-                return self.call(
+                return self.admin_call(
                     |b| Box::pin(async move { b.admin_create_signup_link(168, 1).await }),
-                    |r| AccountMsg::SignupLinkMade(r).into(),
+                    AccountMsg::SignupLinkMade,
                 );
             }
             M::SignupLinkMade(r) => {
@@ -789,14 +839,14 @@ impl App {
                 );
             }
             M::DeleteSignupLink(id) => {
-                return self.call(
+                return self.admin_call(
                     move |b| {
                         Box::pin(async move {
                             b.admin_delete_signup_link(id).await?;
                             b.admin_signup_links().await
                         })
                     },
-                    |r| AccountMsg::SignupLinksLoaded(r).into(),
+                    AccountMsg::SignupLinksLoaded,
                 );
             }
             M::SettingsLoaded(Ok(s)) => {
@@ -838,14 +888,30 @@ impl App {
         Task::none()
     }
 
-    fn save_settings(&self, change: impl FnOnce(&mut AdminSettings)) -> Task<Msg> {
+    /// Sends an administration request: no other is taken until it is answered.
+    fn admin_call<T: Send + 'static>(
+        &mut self,
+        request: impl FnOnce(
+            std::sync::Arc<dyn crate::backend::Backend>,
+        ) -> iced::futures::future::BoxFuture<'static, Res<T>>
+        + Send
+        + 'static,
+        answer: impl Fn(Res<T>) -> AccountMsg + Send + Sync + 'static,
+    ) -> Task<Msg> {
+        self.account.admin.busy = true;
+        self.call(request, move |r| {
+            AccountMsg::AdminDone(Box::new(answer(r))).into()
+        })
+    }
+
+    fn save_settings(&mut self, change: impl FnOnce(&mut AdminSettings)) -> Task<Msg> {
         let Some(mut s) = self.account.admin.settings.clone() else {
             return Task::none();
         };
         change(&mut s);
-        self.call(
+        self.admin_call(
             move |b| Box::pin(async move { b.admin_set_settings(s).await }),
-            |r| AccountMsg::SettingsLoaded(r).into(),
+            AccountMsg::SettingsLoaded,
         )
     }
 }
@@ -997,6 +1063,15 @@ mod new_device_tests {
         }
     }
 
+    /// The answer to a login link asked for Bea.
+    fn made() -> AccountMsg {
+        AccountMsg::AdminDone(Box::new(AccountMsg::UserLinkMade(
+            "u1".into(),
+            "Bea".into(),
+            Ok(link()),
+        )))
+    }
+
     #[test]
     fn a_new_email_address_asks_for_the_confirmation_and_a_new_name_does_not() {
         let mut app = app();
@@ -1018,6 +1093,7 @@ mod new_device_tests {
         app.account.admin.edit = ("Bee".into(), "bea@example.org".into());
         let _ = app.update_account(AccountMsg::SaveUser);
         assert!(app.account.admin.notice.is_none());
+        app.account.admin.busy = false;
         app.account.admin.edit.1 = "bee@example.org".into();
         let _ = app.update_account(AccountMsg::SaveUser);
         assert!(confirm_asked(app.account.admin.notice.as_deref()));
@@ -1036,15 +1112,56 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::ManagePasskeys);
         assert!(!confirm_asked(app.account.notice.as_deref()));
 
+        app.account.admin.selected = Some(selected());
         let _ = app.update_account(AccountMsg::UserLink("u1".into()));
         assert!(confirm_asked(app.account.admin.notice.as_deref()));
-        let _ = app.update_account(AccountMsg::UserLinkMade(Ok(link())));
+        let _ = app.update_account(made());
         assert!(app.account.admin.notice.is_none());
 
         let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), true));
         assert!(confirm_asked(app.account.admin.notice.as_deref()));
+        app.account.admin.busy = false;
         let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), false));
         assert!(!confirm_asked(app.account.admin.notice.as_deref()));
+    }
+
+    /// The confirmation takes as long as the person does, and they may look at somebody
+    /// else meanwhile: a link for Bea must not appear under another name.
+    #[test]
+    fn a_login_link_answered_for_somebody_no_longer_selected_is_not_shown() {
+        let mut app = app();
+        app.account.admin.selected = Some(selected());
+        let _ = app.update_account(AccountMsg::UserLink("u1".into()));
+        let _ = app.update_account(AccountMsg::Select("u2".into()));
+        let _ = app.update_account(made());
+        assert!(app.account.admin.link.is_none(), "not loaded yet");
+
+        let _ = app.update_account(AccountMsg::DetailLoaded(Ok(selected())));
+        let _ = app.update_account(AccountMsg::UserLink("u1".into()));
+        let _ = app.update_account(made());
+        let link = app.account.admin.link.expect("Bea is selected again");
+        assert_eq!(link.for_user.as_deref(), Some("Bea"));
+    }
+
+    #[test]
+    fn the_administration_takes_one_request_at_a_time() {
+        let mut app = app();
+        app.account.admin.selected = Some(selected());
+        let _ = app.update_account(AccountMsg::UserLink("u1".into()));
+        assert!(app.account.admin.busy);
+        let asked = app.account.admin.notice.clone();
+        let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), false));
+        assert_eq!(app.account.admin.notice, asked);
+
+        // Cancelled or failed, the next one is taken.
+        let _ = app.update_account(AccountMsg::AdminDone(Box::new(AccountMsg::UserLinkMade(
+            "u1".into(),
+            "Bea".into(),
+            Err(BackendError("The confirmation was cancelled.".into())),
+        ))));
+        assert!(!app.account.admin.busy);
+        let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), false));
+        assert!(app.account.admin.busy);
     }
 
     #[test]

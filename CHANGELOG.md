@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Administration: a login link is no longer shown under the name of whoever is selected when it arrives, and no second request is taken while one waits for the confirmation in the browser. A save that finishes no longer selects the saved user again.
 - Changing an e-mail address, making somebody a server administrator and making a login link (for a new device or for another user) ask for the passkey confirmation in the browser, as the server now requires. "Add or rename passkeys", also offered after signing in, opens the identity provider directly, so that it works without a passkey.
 - Files posted in communities and DMs of other servers open and can be saved.
 - "Retry" sends a message with its files, without picking them again.
