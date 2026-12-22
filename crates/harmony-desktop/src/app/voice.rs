@@ -200,14 +200,23 @@ impl App {
                 self.voice.menu = None;
                 let b = Arc::clone(&self.backend);
                 let chosen = self.voice.chosen.clone();
+                self.voice.join_n += 1;
+                self.voice.choice_n += 1;
+                let (n, ticket) = (self.voice.join_n, self.voice.choice_n);
                 Task::perform(
                     async move {
-                        let _ = b.voice_set_devices(chosen).await;
+                        let _ = b.voice_set_devices(chosen, ticket).await;
                         b.voice_join(channel).await
                     },
-                    |r| Msg::Voice(VoiceMsg::Joined(r)),
+                    move |r| Msg::Voice(VoiceMsg::JoinAnswer(n, r)),
                 )
             }
+            // The answer of a join that a newer one overtook changes nothing and says nothing.
+            VoiceMsg::JoinAnswer(n, r) if n != self.voice.join_n => {
+                let _ = r;
+                Task::none()
+            }
+            VoiceMsg::JoinAnswer(_, r) => self.update_voice(VoiceMsg::Joined(r)),
             VoiceMsg::Joined(r) => {
                 self.voice.joining = None;
                 if let Err(e) = r {
@@ -337,20 +346,30 @@ impl App {
             }
             VoiceMsg::Choose(kind, id) => {
                 // Shown at once; kept (and saved) only when the switch worked.
-                let before = std::mem::replace(self.voice.chosen.of_mut(kind), id);
+                *self.voice.chosen.of_mut(kind) = id;
                 let chosen = self.voice.chosen.clone();
+                self.voice.choice_n += 1;
+                let ticket = self.voice.choice_n;
                 let b = Arc::clone(&self.backend);
-                Task::perform(async move { b.voice_set_devices(chosen).await }, move |r| {
-                    Msg::Voice(VoiceMsg::Chosen(kind, before, r))
-                })
+                Task::perform(
+                    async move { b.voice_set_devices(chosen, ticket).await },
+                    move |r| Msg::Voice(VoiceMsg::Chosen(ticket, r)),
+                )
             }
-            VoiceMsg::Chosen(kind, before, r) => {
+            VoiceMsg::Chosen(ticket, r) => {
                 match r {
-                    Ok(()) => crate::prefs::save_voice_devices(&self.voice.chosen),
-                    Err(e) => {
-                        *self.voice.chosen.of_mut(kind) = before;
-                        self.toast_as(crate::theme::ToastKind::Error, e.0);
+                    Ok(switch) => {
+                        if let Some(e) = switch.error {
+                            self.toast_as(crate::theme::ToastKind::Error, e);
+                        }
+                        // Only the newest choice settles what is shown and saved: the devices
+                        // the call really has (a failed one falls back to those).
+                        if ticket == self.voice.choice_n {
+                            self.voice.chosen = switch.in_use;
+                            crate::prefs::save_voice_devices(&self.voice.chosen);
+                        }
                     }
+                    Err(e) => self.toast_as(crate::theme::ToastKind::Error, e.0),
                 }
                 self.voice_refresh();
                 Task::none()
@@ -914,25 +933,69 @@ mod tests {
         assert!(app.voice.records_next >= 2, "asked again");
     }
 
+    fn switch(
+        mic: &str,
+        error: Option<&str>,
+    ) -> Result<crate::voice::DeviceSwitch, crate::backend::BackendError> {
+        Ok(crate::voice::DeviceSwitch {
+            in_use: crate::voice::ChosenDevices {
+                mic: mic.into(),
+                ..Default::default()
+            },
+            error: error.map(str::to_owned),
+        })
+    }
+
     #[tokio::test]
     async fn a_device_that_did_not_open_is_not_kept_and_a_good_one_is_saved() {
-        use crate::backend::BackendError;
         let (mut app, _) = signed_in().await;
         let kind = crate::voice::DeviceKind::Mic;
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "m2".into())));
         assert_eq!(app.voice.chosen.mic, "m2", "shown at once");
         let _ = app.update(Msg::Voice(VoiceMsg::Chosen(
-            kind,
-            String::new(),
-            Err(BackendError("no such device".into())),
+            1,
+            switch("", Some("no such device")),
         )));
         assert_eq!(
             app.voice.chosen.mic, "",
             "the old microphone is still in use"
         );
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "m2".into())));
-        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(kind, String::new(), Ok(()))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, switch("m2", None))));
         assert_eq!(app.voice.chosen.mic, "m2");
+    }
+
+    #[tokio::test]
+    async fn two_quick_choices_end_on_the_one_that_worked_and_that_is_what_is_saved() {
+        // CD9: choose A, then B at once. A fails (answered late), B works: B stays, and the
+        // old device does not come back from A's rollback.
+        let (mut app, _) = signed_in().await;
+        let kind = crate::voice::DeviceKind::Mic;
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "A".into())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "B".into())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(1, switch("", None))));
+        assert_eq!(app.voice.chosen.mic, "B", "an older answer changes nothing");
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, switch("B", None))));
+        assert_eq!(app.voice.chosen.mic, "B");
+        // The newest fails: it falls back to what the call really has (A worked meanwhile).
+        let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "C".into())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(3, switch("B", Some("busy")))));
+        assert_eq!(app.voice.chosen.mic, "B");
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_an_overtaken_join_changes_nothing_and_shows_no_error() {
+        let (mut app, _) = signed_in().await;
+        let a = ChannelId::new("a");
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(a.clone())));
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(ChannelId::new("b"))));
+        // The older join answers with an error: the view of the newer one stays, no toast.
+        let _ = app.update(Msg::Voice(VoiceMsg::JoinAnswer(
+            1,
+            Err(crate::backend::BackendError("too late".into())),
+        )));
+        assert!(app.voice.view && app.voice.joining.is_some());
+        assert!(app.toast.as_ref().is_none_or(|t| !t.0.contains("too late")));
     }
 
     #[tokio::test]

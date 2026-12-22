@@ -2305,8 +2305,19 @@ pub trait Backend: Send + Sync + 'static {
     }
 
     /// Takes effect at once for the speakers and the microphone, and with the next camera start.
-    fn voice_set_devices(&self, _chosen: crate::voice::ChosenDevices) -> Fut<'_, ()> {
-        Box::pin(async { Ok(()) })
+    /// `ticket` numbers the choices in the order the user made them: the newest one wins, whatever
+    /// order they run in. The answer says what the call really has now.
+    fn voice_set_devices(
+        &self,
+        chosen: crate::voice::ChosenDevices,
+        _ticket: u64,
+    ) -> Fut<'_, crate::voice::DeviceSwitch> {
+        Box::pin(async move {
+            Ok(crate::voice::DeviceSwitch {
+                in_use: chosen,
+                error: None,
+            })
+        })
     }
 
     /// Volume (0 to 1.5) and mute of the screen audio received from `connection`.

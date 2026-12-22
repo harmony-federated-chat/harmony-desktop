@@ -160,10 +160,7 @@ impl State {
 }
 
 /// Converts the frame the pool just delivered and gives it to the state's throttle.
-fn on_frame(
-    pool: &Direct3D11CaptureFramePool,
-    state: &mut State,
-) -> Result<(), MediaError> {
+fn on_frame(pool: &Direct3D11CaptureFramePool, state: &mut State) -> Result<(), MediaError> {
     let frame = pool.TryGetNextFrame().map_err(failed)?;
     let size = frame.ContentSize().map_err(failed)?;
     if (size.Width, size.Height) != state.pool_size && size.Width > 0 && size.Height > 0 {

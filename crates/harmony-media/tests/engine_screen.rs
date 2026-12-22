@@ -211,10 +211,16 @@ async fn a_picker_held_across_a_close_leaves_no_system_audio_behind() {
     r.hold.store(true, Ordering::SeqCst);
     let e = r.engine.clone();
     let share = tokio::spawn(async move { e.start_screen(with_sound()).await });
-    until("the picker is open", || r.pickers.load(Ordering::SeqCst) == 1).await;
+    until("the picker is open", || {
+        r.pickers.load(Ordering::SeqCst) == 1
+    })
+    .await;
     PeerMedia::close(&r.engine);
     r.hold.store(false, Ordering::SeqCst);
-    assert!(share.await.unwrap().is_err(), "nothing opens on a closed engine");
+    assert!(
+        share.await.unwrap().is_err(),
+        "nothing opens on a closed engine"
+    );
     assert!(
         !r.engine.screen_echo_cancel_active(),
         "the system audio's canceller stayed in the slot of a closed engine"

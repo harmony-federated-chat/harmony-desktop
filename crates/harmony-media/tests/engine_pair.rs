@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use harmony_client::chat::{KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
+use harmony_media::backend::BoxFuture;
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::frame::tone_frequency;
-use harmony_media::backend::BoxFuture;
 use harmony_media::{
-    AudioProcessing, AudioSink, EngineConfig, EngineEvent, MediaEngine, MediaError,
-    ScreenBackend, ScreenOptions, Stream, VideoFrame, VideoSink,
+    AudioProcessing, AudioSink, EngineConfig, EngineEvent, MediaEngine, MediaError, ScreenBackend,
+    ScreenOptions, Stream, VideoFrame, VideoSink,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -940,7 +940,10 @@ async fn the_encoder_sends_the_last_of_two_quick_frames() {
         }
     }
     let last = last.expect("a screen picture arrived");
-    assert!((last - 200.0).abs() < 25.0, "the last picture is {last}, not 200");
+    assert!(
+        (last - 200.0).abs() < 25.0,
+        "the last picture is {last}, not 200"
+    );
     a.engine.close();
     b.engine.close();
 }

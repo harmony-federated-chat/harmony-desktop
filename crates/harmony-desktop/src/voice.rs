@@ -400,6 +400,14 @@ impl MismatchCounter {
     }
 }
 
+/// What a device choice came to: the devices the call really has now (what a failed choice
+/// falls back to) and, for the newest choice, why a device did not open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceSwitch {
+    pub in_use: ChosenDevices,
+    pub error: Option<String>,
+}
+
 /// The devices the user chose (empty: the default one).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChosenDevices {
@@ -505,6 +513,9 @@ pub struct VoiceSnapshot {
     pub self_deaf: bool,
     pub camera: bool,
     pub screen: bool,
+    /// A camera or share is opening (the picker or the device): the button waits.
+    pub camera_starting: bool,
+    pub screen_starting: bool,
     /// Whether this device shares its computer's sound with the screen.
     pub screen_audio: bool,
     /// Participants of every voice room, by channel.
@@ -535,6 +546,9 @@ pub struct Panel {
     pub camera_on: bool,
     pub screen: String,
     pub screen_on: bool,
+    /// The button waits: a start is under way and another press would be ignored.
+    pub camera_starting: bool,
+    pub screen_starting: bool,
 }
 
 pub fn panel(s: &VoiceSnapshot) -> Panel {
@@ -546,10 +560,20 @@ pub fn panel(s: &VoiceSnapshot) -> Panel {
         mute_on: s.self_mute || s.self_deaf,
         deafen: on(s.self_deaf, "Deafen", "Undeafen"),
         deafen_on: s.self_deaf,
-        camera: on(s.camera, "Turn camera on", "Turn camera off"),
+        camera: if s.camera_starting {
+            "Starting camera...".to_owned()
+        } else {
+            on(s.camera, "Turn camera on", "Turn camera off")
+        },
         camera_on: s.camera,
-        screen: on(s.screen, "Share your screen", "Stop sharing"),
+        screen: if s.screen_starting {
+            "Starting share...".to_owned()
+        } else {
+            on(s.screen, "Share your screen", "Stop sharing")
+        },
         screen_on: s.screen,
+        camera_starting: s.camera_starting,
+        screen_starting: s.screen_starting,
     }
 }
 
@@ -672,6 +696,9 @@ pub struct VoiceUi {
     pub menu_at: iced::Point,
     /// A join is under way.
     pub joining: Option<ChannelId>,
+    /// The joins and the device choices made so far, to tell the newest one's answer.
+    pub join_n: u64,
+    pub choice_n: u64,
     /// A screen share also shares the computer's sound.
     pub share_audio: bool,
     /// Where the user dragged the floating preview (its top left); none: the default corner.
@@ -740,9 +767,11 @@ pub enum VoiceMsg {
         u64,
         Result<Vec<crate::calls::CallInfo>, crate::backend::BackendError>,
     ),
-    /// The backend switched to a device (or kept the old one): the kind, the choice before it,
-    /// and how it went.
-    Chosen(DeviceKind, String, Result<(), crate::backend::BackendError>),
+    /// The backend answered a device choice (numbered in the order the user made them): what
+    /// the call really has now, and why a device did not open.
+    Chosen(u64, Result<DeviceSwitch, crate::backend::BackendError>),
+    /// The answer to the join of that number; only the newest join's counts.
+    JoinAnswer(u64, Result<(), crate::backend::BackendError>),
 }
 
 /// What the DM header's call control is: a button to start, one to join the call that is going
@@ -777,6 +806,8 @@ impl Default for VoiceUi {
             menu: None,
             menu_at: iced::Point::ORIGIN,
             joining: None,
+            join_n: 0,
+            choice_n: 0,
             share_audio: true,
             preview_at: None,
             preview_drag: None,
@@ -1209,6 +1240,19 @@ mod tests {
         assert!(m.push(0.1, 100));
         assert!(m.push(0.0, 350));
         assert!(!m.push(0.0, 500));
+    }
+
+    #[test]
+    fn a_camera_or_share_that_is_starting_shows_it_and_waits() {
+        let mut s = VoiceSnapshot::default();
+        let p = panel(&s);
+        assert!(!p.camera_starting && !p.screen_starting);
+        s.camera_starting = true;
+        s.screen_starting = true;
+        let p = panel(&s);
+        assert!(p.camera_starting && p.screen_starting);
+        assert_eq!(p.camera, "Starting camera...");
+        assert_eq!(p.screen, "Starting share...");
     }
 
     #[test]

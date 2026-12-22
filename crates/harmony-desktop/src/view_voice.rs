@@ -203,10 +203,11 @@ fn member_menu<'a>(room: &ChannelId, m: &RoomMember, s: &VoiceSubject) -> El<'a>
         .into()
 }
 
-fn control<'a>(label: &str, on: bool, msg: VoiceMsg, accent: Color) -> El<'a> {
+fn control<'a>(label: &str, on: bool, waiting: bool, msg: VoiceMsg, accent: Color) -> El<'a> {
+    // While a start is under way the button waits (a press would be ignored).
     let b = button(text(label.to_owned()).size(12))
         .padding([4, 8])
-        .on_press(v(msg));
+        .on_press_maybe((!waiting).then(|| v(msg)));
     if on {
         b.style(theme::primary(accent)).into()
     } else {
@@ -240,16 +241,28 @@ pub(super) fn call_panel<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
     }
     col = col.push(
         row![
-            control(&p.mute, p.mute_on, VoiceMsg::Mute, accent),
-            control(&p.deafen, p.deafen_on, VoiceMsg::Deafen, accent),
-            control("Devices", ui.devices_open, VoiceMsg::Devices, accent),
+            control(&p.mute, p.mute_on, false, VoiceMsg::Mute, accent),
+            control(&p.deafen, p.deafen_on, false, VoiceMsg::Deafen, accent),
+            control("Devices", ui.devices_open, false, VoiceMsg::Devices, accent),
         ]
         .spacing(4),
     );
     col = col.push(
         row![
-            control(&p.camera, p.camera_on, VoiceMsg::Camera, accent),
-            control(&p.screen, p.screen_on, VoiceMsg::Screen, accent),
+            control(
+                &p.camera,
+                p.camera_on,
+                p.camera_starting,
+                VoiceMsg::Camera,
+                accent
+            ),
+            control(
+                &p.screen,
+                p.screen_on,
+                p.screen_starting,
+                VoiceMsg::Screen,
+                accent
+            ),
         ]
         .spacing(4),
     );
@@ -359,10 +372,22 @@ fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
         tiles(app, accent)
     };
     let bar = row![
-        control(&p.mute, p.mute_on, VoiceMsg::Mute, accent),
-        control(&p.deafen, p.deafen_on, VoiceMsg::Deafen, accent),
-        control(&p.camera, p.camera_on, VoiceMsg::Camera, accent),
-        control(&p.screen, p.screen_on, VoiceMsg::Screen, accent),
+        control(&p.mute, p.mute_on, false, VoiceMsg::Mute, accent),
+        control(&p.deafen, p.deafen_on, false, VoiceMsg::Deafen, accent),
+        control(
+            &p.camera,
+            p.camera_on,
+            p.camera_starting,
+            VoiceMsg::Camera,
+            accent
+        ),
+        control(
+            &p.screen,
+            p.screen_on,
+            p.screen_starting,
+            VoiceMsg::Screen,
+            accent
+        ),
         button(text("Leave").size(12))
             .padding([4, 10])
             .on_press(v(VoiceMsg::Leave))

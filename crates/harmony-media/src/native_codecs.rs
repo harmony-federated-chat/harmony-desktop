@@ -250,7 +250,14 @@ mod tests {
     #[test]
     fn a_keyframe_of_an_absurd_size_is_refused_before_libvpx_allocates_it() {
         let mut dec = native().unwrap().vp8_decoder().unwrap();
-        for (w, h) in [(16383, 16383), (4097, 100), (100, 4097), (1, 2), (2, 2), (15, 100)] {
+        for (w, h) in [
+            (16383, 16383),
+            (4097, 100),
+            (100, 4097),
+            (1, 2),
+            (2, 2),
+            (15, 100),
+        ] {
             let e = dec.decode(&header(w, h)).unwrap_err().to_string();
             assert!(e.contains("outside what calls use"), "{w}x{h}: {e}");
         }
@@ -261,7 +268,10 @@ mod tests {
 
     #[test]
     fn a_delta_frame_has_no_size_to_refuse() {
-        assert_eq!(keyframe_size(&[0x11, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0]), None);
+        assert_eq!(
+            keyframe_size(&[0x11, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0]),
+            None
+        );
         assert_eq!(keyframe_size(&[0x10, 0, 0]), None);
         assert_eq!(keyframe_size(&header(17, 31)), Some((17, 31)));
     }
@@ -279,7 +289,12 @@ mod tests {
             .data;
         data[6..10].copy_from_slice(&[17, 0, 17, 0]);
         assert_eq!(keyframe_size(&data), Some((17, 17)));
-        let frames = native().unwrap().vp8_decoder().unwrap().decode(&data).unwrap();
+        let frames = native()
+            .unwrap()
+            .vp8_decoder()
+            .unwrap()
+            .decode(&data)
+            .unwrap();
         assert_eq!((frames[0].width, frames[0].height), (16, 16));
         assert_eq!(frames[0].y.len(), 16 * 16);
     }

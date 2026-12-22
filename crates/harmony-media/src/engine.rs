@@ -845,6 +845,19 @@ impl MediaEngine {
         self.inner.config.camera.list().await
     }
 
+    /// Whether a camera is being sent (what the engine really runs, whatever a start that just
+    /// failed or was ignored said).
+    #[must_use]
+    pub fn camera_running(&self) -> bool {
+        self.inner.video.lock().unwrap().contains_key("camera")
+    }
+
+    /// Whether a screen share is being sent.
+    #[must_use]
+    pub fn screen_running(&self) -> bool {
+        self.inner.video.lock().unwrap().contains_key("screen")
+    }
+
     /// Stops the camera; its track goes inactive with the next offer.
     pub fn stop_camera(&self) {
         self.stop_video("camera");
@@ -2417,10 +2430,7 @@ mod tests {
         r.audio_seq.insert(keep, 5);
         r.audio_seq.insert(gone, 7);
         let (tx, _rx) = std_mpsc::sync_channel(1);
-        r.video.insert(
-            gone,
-            (tx, None, false, "c/camera".into()),
-        );
+        r.video.insert(gone, (tx, None, false, "c/camera".into()));
         r.prune(|m| m == keep, &HashSet::new());
         assert_eq!(r.audio_seq.keys().copied().collect::<Vec<_>>(), [keep]);
         assert!(r.video.is_empty());
@@ -2452,10 +2462,7 @@ mod tests {
 
         let mut r = Receiving::default();
         let (tx, _rx) = std_mpsc::sync_channel(1);
-        r.video.insert(
-            mid,
-            (tx, None, false, "c2/camera".into()),
-        );
+        r.video.insert(mid, (tx, None, false, "c2/camera".into()));
         r.levels.insert("c2".into(), (vec![1], 1));
         r.levels.insert("c3".into(), (vec![1], 1));
         let live: HashSet<String> = ["c2".to_owned()].into();

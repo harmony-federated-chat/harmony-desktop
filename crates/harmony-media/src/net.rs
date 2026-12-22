@@ -1122,7 +1122,9 @@ mod tests {
 
     /// A TURN server on loopback that allocates (long-term credentials, user `u`, password `p`)
     /// and records the lifetime of every Refresh without ever answering it.
-    fn fake_turn(noisy: bool) -> (
+    fn fake_turn(
+        noisy: bool,
+    ) -> (
         SocketAddr,
         Arc<std::sync::Mutex<Vec<u32>>>,
         Arc<std::sync::atomic::AtomicBool>,
@@ -1207,9 +1209,9 @@ mod tests {
 
     /// An engine with a TURN allocation on `addr`, waited for.
     async fn engine_with_allocation(addr: SocketAddr) -> crate::engine::MediaEngine {
-        use harmony_client::chat::PeerMedia;
         use crate::engine::{EngineConfig, MediaEngine};
         use crate::fake::{FakeAudio, FakeVideo};
+        use harmony_client::chat::PeerMedia;
         let video = Arc::new(FakeVideo::new(320, 180, 30));
         let mut config = EngineConfig::new(
             Arc::new(FakeAudio::tone(440.0)),

@@ -3125,11 +3125,14 @@ async fn the_backend_joins_a_voice_channel_with_fake_devices() {
     assert_eq!(a_side.audio.opened_input(), None);
     alice
         .backend
-        .voice_set_devices(crate::voice::ChosenDevices {
-            mic: "usb".into(),
-            speaker: "hdmi".into(),
-            camera: String::new(),
-        })
+        .voice_set_devices(
+            crate::voice::ChosenDevices {
+                mic: "usb".into(),
+                speaker: "hdmi".into(),
+                camera: String::new(),
+            },
+            1,
+        )
         .await
         .unwrap();
     assert_eq!(a_side.audio.opened_input().as_deref(), Some("usb"));
