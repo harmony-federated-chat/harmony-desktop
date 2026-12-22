@@ -8,7 +8,7 @@ use harmony_client::chat as sdk;
 
 use std::collections::HashMap;
 
-use crate::backend::{Community, ChannelId, CommunityId, Folder, FolderId, RailEntry};
+use crate::backend::{ChannelId, Community, CommunityId, Folder, FolderId, RailEntry};
 
 /// `#rrggbb` for a colour.
 pub fn hex(color: [u8; 3]) -> String {
@@ -106,7 +106,12 @@ pub fn spaces(entries: &[RailEntry], host_of: impl Fn(&CommunityId) -> String) -
 
 /// The server a community's space entry is for: what the list already says, else what the
 /// community says, else the home server.
-pub fn host_for(id: &CommunityId, current: &[sdk::Space], view: Option<&str>, home: &str) -> String {
+pub fn host_for(
+    id: &CommunityId,
+    current: &[sdk::Space],
+    view: Option<&str>,
+    home: &str,
+) -> String {
     current
         .iter()
         .find(|s| s.kind == "community" && s.id == id.0)
@@ -209,12 +214,19 @@ mod tests {
         let current = [entry("other.org", "a")];
         assert_eq!(host_for(&c("a"), &current, None, "home.org"), "other.org");
         assert_eq!(host_for(&c("b"), &current, None, "home.org"), "home.org");
-        assert_eq!(host_for(&c("b"), &current, Some("x.org"), "home.org"), "x.org");
+        assert_eq!(
+            host_for(&c("b"), &current, Some("x.org"), "home.org"),
+            "x.org"
+        );
     }
 
     #[test]
     fn listed_communities_of_other_servers_have_a_stand_in_until_loaded() {
-        let spaces = [entry("home.org", "h"), entry("other.org", "a"), entry("other.org", "b")];
+        let spaces = [
+            entry("home.org", "h"),
+            entry("other.org", "a"),
+            entry("other.org", "b"),
+        ];
         let known = [Community {
             id: c("b"),
             name: "B".into(),
@@ -225,7 +237,10 @@ mod tests {
         }];
         let found = placeholders(&spaces, &known, "home.org");
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].id.clone(), found[0].host.as_str()), (c("a"), "other.org"));
+        assert_eq!(
+            (found[0].id.clone(), found[0].host.as_str()),
+            (c("a"), "other.org")
+        );
         assert_eq!(found[0].name, "Community on other.org");
     }
 

@@ -180,7 +180,11 @@ mod tests {
         let _ = app.update(Msg::Event(Event::Resync(None)));
         let _ = app.save_rail();
         assert!(!app.rail_saving, "the stale arrangement is not sent");
-        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("not saved")));
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|t| t.0.contains("not saved"))
+        );
         // Loaded again: saving works.
         let _ = app.update(Msg::RailLoaded(Ok(vec![])));
         let _ = app.save_rail();

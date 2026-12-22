@@ -535,7 +535,10 @@ mod tests {
         };
         assert_eq!(login.unsent, ["not sent yet"]);
         let note = login.sign_in_again_note().expect("a note");
-        assert!(note.contains("sets this computer up as a new device"), "{note}");
+        assert!(
+            note.contains("sets this computer up as a new device"),
+            "{note}"
+        );
         assert!(login.unsent_note().is_some());
     }
 

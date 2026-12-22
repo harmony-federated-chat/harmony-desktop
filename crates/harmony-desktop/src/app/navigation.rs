@@ -808,8 +808,15 @@ impl App {
             }
             Msg::DetailFailed(g, e) => {
                 // Of a server that does not answer, the rail says so already.
-                if self.chat.as_ref().is_some_and(|c| c.unavailable(&g).is_none()) {
-                    self.load_failed(Part::Community(g), Some(format!("Could not load community: {e}")));
+                if self
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.unavailable(&g).is_none())
+                {
+                    self.load_failed(
+                        Part::Community(g),
+                        Some(format!("Could not load community: {e}")),
+                    );
                 }
             }
             Msg::Listed(Ok((list, down))) => {

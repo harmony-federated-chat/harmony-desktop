@@ -110,109 +110,130 @@ impl App {
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
         let held = |fx: &Effect| self.chat.as_ref().is_some_and(|c| c.holds_back(fx));
-        Task::batch(effects.into_iter().filter(|fx| !held(fx)).map(|fx| match fx {
-            Effect::LoadMessages { channel, before } => {
-                let older = before.is_some();
-                let ch = channel.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.load_messages(ch, before, PAGE_SIZE).await }),
-                    move |result| Msg::Page {
-                        channel: channel.clone(),
-                        older,
-                        result,
-                    },
-                )
-            }
-            Effect::CatchUp { channel } => {
-                let ch = channel.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.load_messages(ch, None, PAGE_SIZE).await }),
-                    move |result| Msg::CaughtUp {
-                        channel: channel.clone(),
-                        result,
-                    },
-                )
-            }
-            Effect::LoadCommunity(id) => {
-                let asked = id.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.community_detail(id).await }),
-                    move |r| match r {
-                        Err(e) => Msg::DetailFailed(asked.clone(), e),
-                        ok => Msg::DetailLoaded(ok, false),
-                    },
-                )
-            }
-            Effect::ListCommunities => self.call(
-                |b| {
-                    Box::pin(async move {
-                        let list = b.list_communities().await?;
-                        Ok((list, b.unavailable_hosts()))
-                    })
-                },
-                Msg::Listed,
-            ),
-            Effect::LoadDms => Task::batch([
-                self.call(
-                    |b| Box::pin(async move { b.list_dms().await }),
-                    Msg::DmsLoaded,
-                ),
-                self.call(
-                    |b| Box::pin(async move { b.list_dm_requests().await }),
-                    Msg::RequestsLoaded,
-                ),
-            ]),
-            Effect::LoadReceipts { channel } => Task::batch([
-                self.call(
-                    {
-                        let channel = channel.clone();
-                        move |b| Box::pin(async move { b.load_read_receipts(channel).await })
-                    },
-                    move |r| Msg::ReceiptsLoaded(channel.clone(), r),
-                ),
-                self.call(
-                    |b| Box::pin(async move { b.receipt_settings().await }),
-                    Msg::ReceiptSettingsLoaded,
-                ),
-            ]),
-            Effect::LoadNotifications => self.load_notifications(),
-            Effect::LoadPins(channel) => {
-                let ch = channel.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.pins(ch).await }),
-                    move |r| crate::expressions::ExprMsg::PinsLoaded(channel.clone(), r).into(),
-                )
-            }
-            Effect::LoadThreads(channel) => {
-                let ch = channel.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.threads(ch, None).await }),
-                    move |r| crate::threads::ThreadMsg::Listed(channel.clone(), r).into(),
-                )
-            }
-            Effect::ReloadThread(channel, id) => {
-                let tid = id.clone();
-                self.call(
-                    move |b| Box::pin(async move { b.thread_messages(channel, id, None).await }),
-                    move |r| crate::threads::ThreadMsg::Loaded(tid.clone(), r).into(),
-                )
-            }
-            Effect::OpenThread(channel, id) => {
-                Task::done(crate::threads::ThreadMsg::Reopen(channel, id).into())
-            }
-            Effect::MarkThreadRead {
-                channel,
-                thread,
-                up_to,
-            } => self.call(
-                move |b| Box::pin(async move { b.mark_thread_read(channel, thread, up_to).await }),
-                Msg::Ignored,
-            ),
-            Effect::MarkRead { channel, up_to } => self.call(
-                move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
-                Msg::Ignored,
-            ),
-        }))
+        Task::batch(
+            effects
+                .into_iter()
+                .filter(|fx| !held(fx))
+                .map(|fx| match fx {
+                    Effect::LoadMessages { channel, before } => {
+                        let older = before.is_some();
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| {
+                                Box::pin(
+                                    async move { b.load_messages(ch, before, PAGE_SIZE).await },
+                                )
+                            },
+                            move |result| Msg::Page {
+                                channel: channel.clone(),
+                                older,
+                                result,
+                            },
+                        )
+                    }
+                    Effect::CatchUp { channel } => {
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| {
+                                Box::pin(async move { b.load_messages(ch, None, PAGE_SIZE).await })
+                            },
+                            move |result| Msg::CaughtUp {
+                                channel: channel.clone(),
+                                result,
+                            },
+                        )
+                    }
+                    Effect::LoadCommunity(id) => {
+                        let asked = id.clone();
+                        self.call(
+                            move |b| Box::pin(async move { b.community_detail(id).await }),
+                            move |r| match r {
+                                Err(e) => Msg::DetailFailed(asked.clone(), e),
+                                ok => Msg::DetailLoaded(ok, false),
+                            },
+                        )
+                    }
+                    Effect::ListCommunities => self.call(
+                        |b| {
+                            Box::pin(async move {
+                                let list = b.list_communities().await?;
+                                Ok((list, b.unavailable_hosts()))
+                            })
+                        },
+                        Msg::Listed,
+                    ),
+                    Effect::LoadDms => Task::batch([
+                        self.call(
+                            |b| Box::pin(async move { b.list_dms().await }),
+                            Msg::DmsLoaded,
+                        ),
+                        self.call(
+                            |b| Box::pin(async move { b.list_dm_requests().await }),
+                            Msg::RequestsLoaded,
+                        ),
+                    ]),
+                    Effect::LoadReceipts { channel } => Task::batch([
+                        self.call(
+                            {
+                                let channel = channel.clone();
+                                move |b| {
+                                    Box::pin(async move { b.load_read_receipts(channel).await })
+                                }
+                            },
+                            move |r| Msg::ReceiptsLoaded(channel.clone(), r),
+                        ),
+                        self.call(
+                            |b| Box::pin(async move { b.receipt_settings().await }),
+                            Msg::ReceiptSettingsLoaded,
+                        ),
+                    ]),
+                    Effect::LoadNotifications => self.load_notifications(),
+                    Effect::LoadPins(channel) => {
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| Box::pin(async move { b.pins(ch).await }),
+                            move |r| {
+                                crate::expressions::ExprMsg::PinsLoaded(channel.clone(), r).into()
+                            },
+                        )
+                    }
+                    Effect::LoadThreads(channel) => {
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| Box::pin(async move { b.threads(ch, None).await }),
+                            move |r| crate::threads::ThreadMsg::Listed(channel.clone(), r).into(),
+                        )
+                    }
+                    Effect::ReloadThread(channel, id) => {
+                        let tid = id.clone();
+                        self.call(
+                            move |b| {
+                                Box::pin(async move { b.thread_messages(channel, id, None).await })
+                            },
+                            move |r| crate::threads::ThreadMsg::Loaded(tid.clone(), r).into(),
+                        )
+                    }
+                    Effect::OpenThread(channel, id) => {
+                        Task::done(crate::threads::ThreadMsg::Reopen(channel, id).into())
+                    }
+                    Effect::MarkThreadRead {
+                        channel,
+                        thread,
+                        up_to,
+                    } => self.call(
+                        move |b| {
+                            Box::pin(
+                                async move { b.mark_thread_read(channel, thread, up_to).await },
+                            )
+                        },
+                        Msg::Ignored,
+                    ),
+                    Effect::MarkRead { channel, up_to } => self.call(
+                        move |b| Box::pin(async move { b.mark_read(channel, up_to).await }),
+                        Msg::Ignored,
+                    ),
+                }),
+        )
     }
 
     /// Starts fetching the images in the open channel that have no preview yet.

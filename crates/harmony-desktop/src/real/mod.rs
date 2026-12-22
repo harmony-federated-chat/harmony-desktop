@@ -2862,10 +2862,16 @@ mod fault_tests {
         let first = uploads.add(file("a.txt", 1));
         let second = uploads.add(file("a.txt", 2));
         assert_eq!(uploads.get(&first).map(|u| u.bytes.to_vec()), Some(vec![1]));
-        assert_eq!(uploads.get(&second).map(|u| u.bytes.to_vec()), Some(vec![2]));
+        assert_eq!(
+            uploads.get(&second).map(|u| u.bytes.to_vec()),
+            Some(vec![2])
+        );
         uploads.sent(std::slice::from_ref(&first));
         assert!(uploads.get(&first).is_none());
-        assert_eq!(uploads.get(&second).map(|u| u.bytes.to_vec()), Some(vec![2]));
+        assert_eq!(
+            uploads.get(&second).map(|u| u.bytes.to_vec()),
+            Some(vec![2])
+        );
     }
 
     #[tokio::test]
@@ -2874,7 +2880,10 @@ mod fault_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.txt");
         std::fs::write(&path, "secret").unwrap();
-        let backend = Arc::new(RealBackend::new(Profile::new(dir.path(), "default"), "http://localhost"));
+        let backend = Arc::new(RealBackend::new(
+            Profile::new(dir.path(), "default"),
+            "http://localhost",
+        ));
         let picker = Arc::new(crate::picker::FixedPicker::default());
         let (mut app, _) = App::boot(backend.clone(), picker);
         let first = backend.upload_attachment(path.clone()).await.unwrap();

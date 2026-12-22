@@ -8,11 +8,11 @@ use std::collections::HashMap;
 
 use iced::Task;
 
-use crate::refresh::{Part, Refresh};
 use crate::app::{App, Msg};
 use crate::backend::{
     ChannelId, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId, ThreadInfo, UserId,
 };
+use crate::refresh::{Part, Refresh};
 use crate::state::Effect;
 
 type Res<T> = Result<T, crate::backend::BackendError>;

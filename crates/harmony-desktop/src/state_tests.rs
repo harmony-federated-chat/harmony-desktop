@@ -1451,9 +1451,12 @@ fn a_conversation_is_not_marked_read_before_it_was_listed_again() {
     c.catch_up_failed(&"c1".into());
     assert!(c.holds_back(&read));
     // The next break asks again.
-    assert!(c.on_event(Event::Resync(None), T0).contains(&Effect::CatchUp {
-        channel: "c1".into()
-    }));
+    assert!(
+        c.on_event(Event::Resync(None), T0)
+            .contains(&Effect::CatchUp {
+                channel: "c1".into()
+            })
+    );
     c.on_caught_up(&"c1".into(), page(&[("3", T0 + 2 * MIN)]));
     assert!(!c.holds_back(&read));
 }

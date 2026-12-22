@@ -5,7 +5,7 @@
 //! and the task that turns SDK events into UI events.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harmony_client::certs::HttpCertResolver;
