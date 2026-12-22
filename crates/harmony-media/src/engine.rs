@@ -470,6 +470,9 @@ struct Held {
 /// since when video frames of each mid are held.
 type ReceiverState = (sframe::Receiver, FutureBuffer<Held>, u64, HashMap<Mid, u64>);
 
+/// Sees the datagrams the engine sends (tests).
+pub type WireTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// A received video mid's decoder queue, the layer taken, whether a frame was lost since the last
 /// one queued (the next one carries it to the decoder), and the sender's `source/track` it was
 /// made for.
@@ -944,7 +947,7 @@ impl MediaEngine {
 
     /// Sees every datagram the engine sends, as it goes out (tests read the RTP headers).
     #[doc(hidden)]
-    pub fn tap_wire(&self, tap: Arc<dyn Fn(&[u8]) + Send + Sync>) {
+    pub fn tap_wire(&self, tap: WireTap) {
         self.inner.net.lock().unwrap().tap = Some(tap);
     }
 

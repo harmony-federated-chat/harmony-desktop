@@ -185,7 +185,7 @@ struct Shaper {
 /// the reader tasks), which feeds it [`NetIn`] and the `Rtc`'s transmits.
 pub(crate) struct Net {
     /// Sees each datagram sent (tests).
-    pub(crate) tap: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
+    pub(crate) tap: Option<crate::engine::WireTap>,
     options: IceOptions,
     ip: IpAddr,
     udp: Option<Arc<UdpSocket>>,

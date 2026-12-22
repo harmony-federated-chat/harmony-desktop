@@ -979,7 +979,7 @@ async fn a_second_share_with_sound_continues_the_rtp_time_on_the_wire() {
         audio: true,
         ..ScreenOptions::default()
     };
-    a.engine.start_screen(share.clone()).await.unwrap();
+    a.engine.start_screen(share).await.unwrap();
     while let Some(e) = a.events.recv().await {
         if matches!(e, EngineEvent::NegotiationNeeded) {
             break;
@@ -996,8 +996,9 @@ async fn a_second_share_with_sound_continues_the_rtp_time_on_the_wire() {
                 let ts: Vec<u32> = wire.iter().filter(|p| p.0 == *s).map(|p| p.1).collect();
                 ts.windows(2).any(|w| w[1].wrapping_sub(w[0]) == 960)
             })
-            .map(|s| wire.iter().filter(|p| p.0 == s).map(|p| p.1).collect())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |s| {
+                wire.iter().filter(|p| p.0 == s).map(|p| p.1).collect()
+            })
     };
     eventually("the first share's sound is on the wire", 15, || {
         audio(&wire.lock().unwrap()).len() >= 20

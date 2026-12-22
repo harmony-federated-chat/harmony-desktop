@@ -933,17 +933,14 @@ mod tests {
         assert!(app.voice.records_next >= 2, "asked again");
     }
 
-    fn switch(
-        mic: &str,
-        error: Option<&str>,
-    ) -> Result<crate::voice::DeviceSwitch, crate::backend::BackendError> {
-        Ok(crate::voice::DeviceSwitch {
+    fn switch(mic: &str, error: Option<&str>) -> crate::voice::DeviceSwitch {
+        crate::voice::DeviceSwitch {
             in_use: crate::voice::ChosenDevices {
                 mic: mic.into(),
                 ..Default::default()
             },
             error: error.map(str::to_owned),
-        })
+        }
     }
 
     #[tokio::test]
@@ -954,14 +951,14 @@ mod tests {
         assert_eq!(app.voice.chosen.mic, "m2", "shown at once");
         let _ = app.update(Msg::Voice(VoiceMsg::Chosen(
             1,
-            switch("", Some("no such device")),
+            Ok(switch("", Some("no such device"))),
         )));
         assert_eq!(
             app.voice.chosen.mic, "",
             "the old microphone is still in use"
         );
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "m2".into())));
-        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, switch("m2", None))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, Ok(switch("m2", None)))));
         assert_eq!(app.voice.chosen.mic, "m2");
     }
 
@@ -973,13 +970,16 @@ mod tests {
         let kind = crate::voice::DeviceKind::Mic;
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "A".into())));
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "B".into())));
-        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(1, switch("", None))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(1, Ok(switch("", None)))));
         assert_eq!(app.voice.chosen.mic, "B", "an older answer changes nothing");
-        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, switch("B", None))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(2, Ok(switch("B", None)))));
         assert_eq!(app.voice.chosen.mic, "B");
         // The newest fails: it falls back to what the call really has (A worked meanwhile).
         let _ = app.update(Msg::Voice(VoiceMsg::Choose(kind, "C".into())));
-        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(3, switch("B", Some("busy")))));
+        let _ = app.update(Msg::Voice(VoiceMsg::Chosen(
+            3,
+            Ok(switch("B", Some("busy"))),
+        )));
         assert_eq!(app.voice.chosen.mic, "B");
     }
 

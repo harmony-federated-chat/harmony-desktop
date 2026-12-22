@@ -159,12 +159,12 @@ impl VideoDecoder for Vp8Decoder {
     fn decode(&mut self, data: &[u8]) -> Result<Vec<VideoFrame>, MediaError> {
         // The size comes from the keyframe header, before libvpx allocates anything for it. A
         // delta frame has no size (libvpx keeps the last keyframe's, which was checked then).
-        if let Some((w, h)) = keyframe_size(data) {
-            if !(MIN_SIDE..=MAX_SIDE).contains(&w) || !(MIN_SIDE..=MAX_SIDE).contains(&h) {
-                return Err(MediaError::Failed(format!(
-                    "a {w}x{h} picture is outside what calls use ({MIN_SIDE} to {MAX_SIDE})"
-                )));
-            }
+        if let Some((w, h)) = keyframe_size(data)
+            && (!(MIN_SIDE..=MAX_SIDE).contains(&w) || !(MIN_SIDE..=MAX_SIDE).contains(&h))
+        {
+            return Err(MediaError::Failed(format!(
+                "a {w}x{h} picture is outside what calls use ({MIN_SIDE} to {MAX_SIDE})"
+            )));
         }
         self.0.decode(data).map_err(failed)?;
         let mut out = Vec::new();
@@ -242,8 +242,8 @@ mod tests {
     /// A keyframe header of the given size followed by nothing libvpx could decode.
     fn header(w: u32, h: u32) -> Vec<u8> {
         let mut d = vec![0x10, 0, 0, 0x9d, 0x01, 0x2a];
-        d.extend_from_slice(&(w as u16).to_le_bytes());
-        d.extend_from_slice(&(h as u16).to_le_bytes());
+        d.extend_from_slice(&u16::try_from(w).unwrap().to_le_bytes());
+        d.extend_from_slice(&u16::try_from(h).unwrap().to_le_bytes());
         d
     }
 
