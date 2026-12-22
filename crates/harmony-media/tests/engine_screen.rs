@@ -126,7 +126,8 @@ async fn a_second_share_with_sound_continues_the_rtp_time() {
 async fn cancelling_a_second_picker_leaves_the_running_share_as_it_was() {
     let r = rig();
     r.engine.start_screen(with_sound()).await.unwrap();
-    assert!(r.engine.screen_echo_cancel_active());
+    let canceller = r.engine.screen_echo_cancel_id();
+    assert!(canceller.is_some());
     until("the sound runs", || r.engine.screen_audio_clock() >= 4_800).await;
 
     r.hold.store(true, Ordering::SeqCst);
@@ -139,7 +140,11 @@ async fn cancelling_a_second_picker_leaves_the_running_share_as_it_was() {
     .await;
     // While the picker is open the old share's sound still has its echo cancellation, and only
     // the old capture sends.
-    assert!(r.engine.screen_echo_cancel_active(), "during the picker");
+    assert_eq!(
+        r.engine.screen_echo_cancel_id(),
+        canceller,
+        "during the picker"
+    );
     let before = r.engine.screen_audio_clock();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let during = r.engine.screen_audio_clock() - before;
@@ -150,7 +155,11 @@ async fn cancelling_a_second_picker_leaves_the_running_share_as_it_was() {
     r.hold.store(false, Ordering::SeqCst);
     assert!(second.await.unwrap().is_err(), "cancelled");
 
-    assert!(r.engine.screen_echo_cancel_active(), "after the cancel");
+    assert_eq!(
+        r.engine.screen_echo_cancel_id(),
+        canceller,
+        "the converged canceller of the running share, not a fresh one"
+    );
     let after = r.engine.screen_audio_clock();
     until("the running share's sound goes on", || {
         r.engine.screen_audio_clock() >= after + 4_800
@@ -192,4 +201,22 @@ async fn a_small_camera_reports_two_layers_and_a_large_one_three() {
     assert_eq!(small.stats().video_layers, 2, "and it stays at two");
     PeerMedia::close(&small);
     PeerMedia::close(&large);
+}
+
+/// CD10: the share's own closed check (under the system audio's lock). The picker is held, not the
+/// audio: the audio is open and its canceller made by the time the close comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picker_held_across_a_close_leaves_no_system_audio_behind() {
+    let r = rig();
+    r.hold.store(true, Ordering::SeqCst);
+    let e = r.engine.clone();
+    let share = tokio::spawn(async move { e.start_screen(with_sound()).await });
+    until("the picker is open", || r.pickers.load(Ordering::SeqCst) == 1).await;
+    PeerMedia::close(&r.engine);
+    r.hold.store(false, Ordering::SeqCst);
+    assert!(share.await.unwrap().is_err(), "nothing opens on a closed engine");
+    assert!(
+        !r.engine.screen_echo_cancel_active(),
+        "the system audio's canceller stayed in the slot of a closed engine"
+    );
 }

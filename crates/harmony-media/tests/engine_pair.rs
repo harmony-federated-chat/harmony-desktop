@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 use harmony_client::chat::{KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::frame::tone_frequency;
+use harmony_media::backend::BoxFuture;
 use harmony_media::{
-    AudioProcessing, EngineConfig, EngineEvent, MediaEngine, ScreenOptions, VideoFrame,
+    AudioProcessing, AudioSink, EngineConfig, EngineEvent, MediaEngine, MediaError,
+    ScreenBackend, ScreenOptions, Stream, VideoFrame, VideoSink,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -877,4 +879,144 @@ async fn a_saved_device_that_is_gone_falls_back_to_the_default_one() {
         assert!(!matches!(e, EngineEvent::NoAudioDevice { .. }), "{e:?}");
     }
     a.engine.close();
+}
+
+/// A capture that gives one picture, then another 10 ms later, then nothing (a screen that
+/// changed twice and stood still).
+struct TwoQuickFrames;
+
+impl ScreenBackend for TwoQuickFrames {
+    fn open(
+        &self,
+        _options: ScreenOptions,
+        sink: VideoSink,
+    ) -> BoxFuture<'static, Result<Stream, MediaError>> {
+        drop(std::thread::spawn(move || {
+            sink(VideoFrame::filled(640, 360, 50));
+            std::thread::sleep(Duration::from_millis(10));
+            sink(VideoFrame::filled(640, 360, 200));
+        }));
+        Box::pin(async { Ok(Stream::new(())) })
+    }
+    fn open_audio(&self, _sink: AudioSink) -> Result<Stream, MediaError> {
+        Err(MediaError::Unsupported("system audio".into()))
+    }
+}
+
+/// CD11 / M5 at the engine: of two frames 10 ms apart the encoder sends the last one, so the
+/// receiver ends on the final picture (a queue that dropped the newest frame would end on the
+/// first, which the encoder then repeats).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_encoder_sends_the_last_of_two_quick_frames() {
+    let mut a = side_full(
+        "ca",
+        FakeAudio::tone(0.0),
+        FakeVideo::new(640, 360, 30),
+        |c| c.screen = Arc::new(TwoQuickFrames),
+    );
+    let mut b = side("cb", 0.0);
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+    a.engine
+        .start_screen(ScreenOptions::default())
+        .await
+        .unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    let mut last = None;
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        if let Ok(Some(EngineEvent::Video { track, frame, .. })) =
+            tokio::time::timeout(Duration::from_millis(100), b.events.recv()).await
+            && track == "screen"
+        {
+            last = Some(frame.mean_luma(8, 8, 632, 352));
+        }
+    }
+    let last = last.expect("a screen picture arrived");
+    assert!((last - 200.0).abs() < 25.0, "the last picture is {last}, not 200");
+    a.engine.close();
+    b.engine.close();
+}
+
+/// CD11 / M8: the system audio's RTP time as the packets carry it goes on after a second share,
+/// read on the wire (not the engine's own counter).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_share_with_sound_continues_the_rtp_time_on_the_wire() {
+    let mut a = side_full(
+        "ca",
+        FakeAudio::tone(0.0).without_input(),
+        FakeVideo::new(640, 360, 30).with_audio(1000.0),
+        |_| {},
+    );
+    let b = side("cb", 0.0);
+    // (ssrc, rtp timestamp) of every RTP packet sent; with no microphone the only audio
+    // stream is the share's sound (its timestamps step by 960 samples per packet).
+    let wire: Arc<Mutex<Vec<(u32, u32)>>> = Arc::default();
+    let w = wire.clone();
+    a.engine.tap_wire(Arc::new(move |d: &[u8]| {
+        // RTP version 2, not RTCP (payload types 192 to 223 are RTCP).
+        if d.len() >= 12 && d[0] >> 6 == 2 && !(192..=223).contains(&d[1]) {
+            let ts = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
+            let ssrc = u32::from_be_bytes([d[8], d[9], d[10], d[11]]);
+            w.lock().unwrap().push((ssrc, ts));
+        }
+    }));
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    a.engine.set_media_keys(keys("ca", 0, 7));
+    b.engine.set_media_keys(keys("cb", 1, 7));
+    connected(&a).await;
+    let share = ScreenOptions {
+        audio: true,
+        ..ScreenOptions::default()
+    };
+    a.engine.start_screen(share.clone()).await.unwrap();
+    while let Some(e) = a.events.recv().await {
+        if matches!(e, EngineEvent::NegotiationNeeded) {
+            break;
+        }
+    }
+    negotiate(&a, &b, "a@example.org", "sa").await;
+    // The audio stream: the SSRC whose timestamps step by 960.
+    let audio = |wire: &[(u32, u32)]| -> Vec<u32> {
+        let mut ssrcs: Vec<u32> = wire.iter().map(|p| p.0).collect();
+        ssrcs.dedup();
+        ssrcs
+            .into_iter()
+            .find(|s| {
+                let ts: Vec<u32> = wire.iter().filter(|p| p.0 == *s).map(|p| p.1).collect();
+                ts.windows(2).any(|w| w[1].wrapping_sub(w[0]) == 960)
+            })
+            .map(|s| wire.iter().filter(|p| p.0 == s).map(|p| p.1).collect())
+            .unwrap_or_default()
+    };
+    eventually("the first share's sound is on the wire", 15, || {
+        audio(&wire.lock().unwrap()).len() >= 20
+    })
+    .await;
+    a.engine.stop_screen();
+    let before = *audio(&wire.lock().unwrap()).last().unwrap();
+    let count = audio(&wire.lock().unwrap()).len();
+    a.engine.start_screen(share).await.unwrap();
+    eventually("the second share's sound is on the wire", 15, || {
+        audio(&wire.lock().unwrap()).len() >= count + 20
+    })
+    .await;
+    let all = audio(&wire.lock().unwrap());
+    let after = all[count..].iter().copied().min().unwrap();
+    // Time goes on from where it was (a restarted clock would be near 0), by about the time the
+    // restart took: never back, never a jump of seconds.
+    let step = after.wrapping_sub(before);
+    assert!(
+        (1..48_000 * 3).contains(&step),
+        "before {before}, after {after}: a step of {step} samples"
+    );
+    a.engine.close();
+    b.engine.close();
 }

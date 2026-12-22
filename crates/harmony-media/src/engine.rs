@@ -921,6 +921,20 @@ impl MediaEngine {
         self.inner.screen_apm.lock().unwrap().is_some()
     }
 
+    /// Which echo canceller the running share's system audio has (tests: a fresh one after a
+    /// cancelled picker would be a different number).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn screen_echo_cancel_id(&self) -> Option<u64> {
+        self.inner.screen_apm.lock().unwrap().as_ref().map(Apm::id)
+    }
+
+    /// Sees every datagram the engine sends, as it goes out (tests read the RTP headers).
+    #[doc(hidden)]
+    pub fn tap_wire(&self, tap: Arc<dyn Fn(&[u8]) + Send + Sync>) {
+        self.inner.net.lock().unwrap().tap = Some(tap);
+    }
+
     /// The system audio's RTP clock in samples (tests).
     #[doc(hidden)]
     #[must_use]

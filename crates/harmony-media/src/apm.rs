@@ -42,11 +42,24 @@ impl AudioProcessing {
 
 /// The processor of one connection: render frames (what plays) in, capture frames processed.
 pub struct Apm {
+    /// Which processor this is (tests tell a converged one from a fresh one).
+    id: u64,
     #[cfg(any(target_os = "linux", windows))]
     inner: Option<crate::native_apm::Processor>,
 }
 
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Apm {
+    /// The processor's number: no two made have the same.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// A processor doing `settings`.
     #[must_use]
     pub fn new(settings: AudioProcessing) -> Self {
@@ -54,6 +67,7 @@ impl Apm {
         {
             let on = settings.echo_cancel || settings.noise_suppress || settings.gain_control;
             Self {
+                id: next_id(),
                 inner: on
                     .then(|| crate::native_apm::Processor::new(settings))
                     .flatten(),
@@ -62,7 +76,7 @@ impl Apm {
         #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = settings;
-            Self {}
+            Self { id: next_id() }
         }
     }
 

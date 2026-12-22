@@ -184,6 +184,8 @@ struct Shaper {
 /// The sockets, connections and servers of one engine. Owned by the driver task (it spawns
 /// the reader tasks), which feeds it [`NetIn`] and the `Rtc`'s transmits.
 pub(crate) struct Net {
+    /// Sees each datagram sent (tests).
+    pub(crate) tap: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
     options: IceOptions,
     ip: IpAddr,
     udp: Option<Arc<UdpSocket>>,
@@ -246,6 +248,7 @@ impl Net {
             tcp_local = Some(local);
         }
         let net = Self {
+            tap: None,
             options,
             ip,
             udp,
@@ -462,6 +465,9 @@ impl Net {
         data: &[u8],
         now: Instant,
     ) {
+        if let Some(tap) = &self.tap {
+            tap(data);
+        }
         if let Some(s) = &mut self.shaper {
             let start = s.busy_until.max(now);
             if start > now + SHAPER_QUEUE {
