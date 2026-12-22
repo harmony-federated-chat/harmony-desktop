@@ -241,7 +241,7 @@ pub fn account_extras(app: &App) -> El<'_> {
         );
     }
     keys = keys.push(muted(
-        "Adding or renaming a passkey needs your browser: it opens your identity provider, signed in.",
+        "Adding or renaming a passkey needs your browser: it opens your identity provider.",
     ));
     keys = keys.push(small("Add or rename passkeys", AccountMsg::ManagePasskeys));
     col = col.push(card(keys));

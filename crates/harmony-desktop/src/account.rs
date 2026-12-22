@@ -448,8 +448,7 @@ impl App {
                 );
             }
             M::ManagePasskeys => {
-                self.account.notice =
-                    Some("Confirm in your browser to open your identity provider.".into());
+                self.account.notice = Some("Opening your identity provider in the browser.".into());
                 return self.call(
                     |b| Box::pin(async move { b.manage_passkeys().await }),
                     |r| AccountMsg::OwnDone(r).into(),
@@ -1033,8 +1032,9 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
         assert!(app.account.notice.is_none() && !app.account.busy);
 
+        // Somebody without a passkey must get there too.
         let _ = app.update_account(AccountMsg::ManagePasskeys);
-        assert!(confirm_asked(app.account.notice.as_deref()));
+        assert!(!confirm_asked(app.account.notice.as_deref()));
 
         let _ = app.update_account(AccountMsg::UserLink("u1".into()));
         assert!(confirm_asked(app.account.admin.notice.as_deref()));

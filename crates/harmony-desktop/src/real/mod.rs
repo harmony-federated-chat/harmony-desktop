@@ -38,6 +38,7 @@ use harmony_client::chat::{
 };
 use harmony_client::login::{
     LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open, parse_one_time,
+    passkeys_page,
 };
 use harmony_e2ee::CertResolver;
 use iced::futures::StreamExt as _;
@@ -1100,12 +1101,13 @@ impl Backend for RealBackend {
 
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async move {
-            let link = self
-                .account()?
-                .login_link(&Self::step_up(), Some(15))
+            // Not a login link: that takes a passkey, which a user without any cannot give.
+            let server = self.live()?.saved.server.clone();
+            let http = harmony_client::tls::http_client().map_err(BackendError)?;
+            let origin = idp_origin(&http, &server)
                 .await
-                .map_err(account::bad)?;
-            open_in_browser(&link.url);
+                .map_err(|_| BackendError("Cannot reach your server.".to_owned()))?;
+            open_in_browser(&passkeys_page(&origin));
             Ok(())
         })
     }
