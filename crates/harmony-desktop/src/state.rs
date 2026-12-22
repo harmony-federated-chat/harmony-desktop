@@ -245,7 +245,8 @@ impl Timeline {
         if gap {
             self.drop_older = self.loading_older;
         }
-        if gap || !page.has_more {
+        // A conversation with nothing from the host has nothing older that is known either.
+        if gap || !page.has_more || refresh.knew_nothing() {
             self.has_more = page.has_more;
         }
         self.has_newer = false;
@@ -261,6 +262,7 @@ impl Timeline {
         self.loaded = false;
         self.has_newer = false;
         self.refresh = None;
+        self.drop_older = self.loading_older;
     }
 
     /// Notes a change for the refresh under way.
@@ -279,7 +281,7 @@ impl Timeline {
         let first = self
             .messages
             .iter()
-            .find(|m| m.delivery != Delivery::Sending)?;
+            .find(|m| !matches!(m.delivery, Delivery::Sending | Delivery::Failed(_)))?;
         self.loading_older = true;
         Some(first.id.clone())
     }
@@ -302,6 +304,7 @@ impl Timeline {
 
     pub fn older_failed(&mut self) {
         self.loading_older = false;
+        self.drop_older = false;
     }
 
     /// Replaces the window with the page around `id`. Returns the scroll offset, or `None` if
@@ -2318,15 +2321,22 @@ impl Chat {
             .map(|(c, _)| c.clone())
             .collect();
         channels.sort();
-        if let Some(cur) = self.current_channel()
-            && let Some(i) = channels.iter().position(|c| c == cur)
-        {
-            channels[..=i].rotate_right(1);
-        }
+        // The open one first, then those in extra lanes; neither is ever unloaded, since
+        // nothing would load it again while it stays on screen.
+        channels.sort_by_key(|c| (self.current_channel() != Some(c), !self.is_viewing(c)));
+        let viewed = channels.iter().filter(|c| self.is_viewing(c)).count();
         // The others load afresh when they are opened.
-        for channel in channels.split_off(channels.len().min(8)) {
+        for channel in channels.split_off(channels.len().min(viewed.max(8))) {
             if let Some(t) = self.timelines.get_mut(&channel) {
                 t.unload();
+            }
+        }
+        // Another break while a catch-up is still owed.
+        for channel in &channels {
+            if let Some(t) = self.timelines.get_mut(channel)
+                && let Some(r) = &mut t.refresh
+            {
+                r.broke_again(&t.messages);
             }
         }
         let mut fx: Vec<Effect> = channels

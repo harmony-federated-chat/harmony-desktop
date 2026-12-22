@@ -16,6 +16,8 @@ use crate::backend::{
 pub struct Refresh {
     /// The host's messages shown before. A page that holds none of them leaves a gap.
     known: HashSet<MessageId>,
+    /// The host's messages shown before the latest break, if more broke since the first.
+    earlier: HashSet<MessageId>,
     /// Changed since the page was asked for: what is shown is newer than the page.
     touched: HashSet<MessageId>,
     deleted: HashSet<MessageId>,
@@ -38,6 +40,18 @@ impl Refresh {
         }
     }
 
+    /// The connection broke again before the page came: `shown` arrived before this break,
+    /// and changes seen until now are older than the page to come.
+    pub fn broke_again(&mut self, shown: &[Message]) {
+        self.touched.clear();
+        self.earlier = Self::of(shown).known;
+    }
+
+    /// Whether nothing from the host was shown before the first break.
+    pub fn knew_nothing(&self) -> bool {
+        self.known.is_empty()
+    }
+
     /// Message `id` was edited, replaced or reacted to; `shown` says whether it is loaded.
     pub fn changed(&mut self, id: &MessageId, shown: bool) {
         if shown {
@@ -53,21 +67,31 @@ impl Refresh {
 
     /// Whether messages are missing between what was shown and the newest page.
     pub fn is_gap(&self, page: &MessagePage) -> bool {
+        let before = if self.known.is_empty() {
+            &self.earlier
+        } else {
+            &self.known
+        };
         page.has_more
-            && !self.known.is_empty()
-            && !page.messages.iter().any(|m| self.known.contains(&m.id))
+            && !before.is_empty()
+            && !page.messages.iter().any(|m| before.contains(&m.id))
     }
 
     /// Joins the newest page to what is shown. Across a gap, what was known is dropped (it
     /// loads again on scrolling up); inside the range of the page, what the host no longer
-    /// lists is gone. Messages still being sent stay at the end.
+    /// lists is gone. Messages still being sent stay at the end, and across a gap so do those
+    /// that failed.
     pub fn merge(&self, shown: Vec<Message>, page: MessagePage) -> Vec<Message> {
         let gap = self.is_gap(&page);
         let first = page.messages.first().map(|m| m.timestamp);
         let has_more = page.has_more;
         let (pending, shown): (Vec<Message>, Vec<Message>) = shown
             .into_iter()
-            .partition(|m| m.delivery == Delivery::Sending);
+            .partition(|m| match m.delivery {
+                Delivery::Sending => true,
+                Delivery::Failed(_) => gap,
+                _ => false,
+            });
         let listed: HashSet<MessageId> = page.messages.iter().map(|m| m.id.clone()).collect();
         let mut merged: Vec<Message> = page
             .messages
@@ -82,7 +106,8 @@ impl Refresh {
             .collect();
         merged.extend(shown.into_iter().filter(|m| {
             let covered = !has_more || first.is_some_and(|at| m.timestamp > at);
-            !listed.contains(&m.id) && !(self.known.contains(&m.id) && (gap || covered))
+            let seen = self.known.contains(&m.id) || self.earlier.contains(&m.id);
+            !listed.contains(&m.id) && !(seen && (gap || covered))
         }));
         // A stable sort keeps the server's order for messages of the same millisecond.
         merged.sort_by_key(|m| m.timestamp);

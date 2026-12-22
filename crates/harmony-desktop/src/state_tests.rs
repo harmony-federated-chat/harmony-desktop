@@ -3194,3 +3194,128 @@ fn picking_a_colon_suggestion_replaces_the_typed_query() {
     content.perform(Action::Move(Motion::DocumentEnd));
     assert!(crate::compose_keys::mention_popup(&c, &content).is_none());
 }
+
+// ---- the review of the G1b fixes (D1-D8) ----
+
+fn catch_ups(fx: &[Effect]) -> Vec<String> {
+    fx.iter()
+        .filter_map(|f| match f {
+            Effect::CatchUp { channel } => Some(channel.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_resync_never_unloads_what_is_looked_at() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let others: Vec<ChannelId> = (0..10).map(|i| ChannelId::new(format!("x{i}"))).collect();
+    for id in &others {
+        c.on_page(id, page(&[("1", T0)]), false);
+    }
+    c.set_watching([others[9].clone()].into());
+    c.on_page(&others[9], page(&[("1", T0)]), false);
+    let fx = c.on_event(Event::Resync(None), T0);
+    assert!(catch_ups(&fx).contains(&"x9".to_owned()), "{fx:?}");
+    assert!(c.timeline(&others[9]).unwrap().loaded);
+    assert_eq!(catch_ups(&fx).len(), 8, "the limit stays for the rest");
+    // More of them looked at than the limit allows: none goes.
+    let mut c = chat();
+    for id in &others {
+        c.on_page(id, page(&[("1", T0)]), false);
+    }
+    c.set_watching(others.iter().cloned().collect());
+    let fx = c.on_event(Event::Resync(None), T0);
+    assert_eq!(catch_ups(&fx).len(), 10);
+}
+
+fn failed_msg(id: &str, ts: Millis) -> Message {
+    let mut m = msg(id, "me", ts);
+    m.delivery = Delivery::Failed("down".into());
+    m
+}
+
+fn ids_of(t: &Timeline) -> Vec<&str> {
+    t.messages.iter().map(|m| m.id.0.as_str()).collect()
+}
+
+#[test]
+fn a_failed_message_does_not_block_what_was_missed() {
+    let mut t = Timeline::default();
+    t.apply_initial(page(&[("1", T0)]));
+    t.push_pending(failed_msg("local-3", T0 + MIN));
+    t.merge_recent(page(&[("80", T0 + 9 * MIN), ("81", T0 + 10 * MIN)]));
+    assert_eq!(ids_of(&t), ["80", "81", "local-3"]);
+    assert_eq!(t.begin_load_older(), Some("80".into()));
+    // A failed message at the top is passed over too.
+    let mut t = Timeline::default();
+    t.apply_initial(page(&[("80", T0 + 9 * MIN)]));
+    t.messages.insert(0, failed_msg("local-3", T0));
+    assert_eq!(t.begin_load_older(), Some("80".into()));
+}
+
+#[test]
+fn a_channel_that_was_empty_has_older_messages_after_a_long_break() {
+    let mut t = Timeline::default();
+    t.apply_initial(MessagePage {
+        messages: vec![],
+        has_more: false,
+    });
+    t.merge_recent(page(&[("80", T0)]));
+    assert!(t.has_more);
+}
+
+#[test]
+fn a_second_break_drops_what_arrived_between_the_two() {
+    let mut c = after_a_break();
+    c.catch_up_failed(&"c1".into());
+    incoming(&mut c, "c1", "ada", "between", "7");
+    c.on_event(Event::Resync(None), T0);
+    c.on_caught_up(&"c1".into(), page(&[("80", T0 + 90 * MIN)]));
+    assert_eq!(ids(&c), ["80"]);
+}
+
+#[test]
+fn an_edit_before_the_second_break_does_not_beat_the_newer_page() {
+    let mut c = after_a_break();
+    c.catch_up_failed(&"c1".into());
+    c.on_event(
+        Event::MessageEdited {
+            channel: "c1".into(),
+            id: "2".into(),
+            content: "seen live".into(),
+        },
+        T0,
+    );
+    c.on_event(Event::Resync(None), T0);
+    let mut newer = page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]);
+    newer.messages[1].content = "edited again".into();
+    c.on_caught_up(&"c1".into(), newer);
+    assert_eq!(shown(&c)[1].1, "edited again");
+}
+
+fn older_under_way() -> Timeline {
+    let mut t = Timeline::default();
+    t.apply_initial(page(&[("50", T0 + 5 * MIN)]));
+    assert!(t.begin_load_older().is_some());
+    t
+}
+
+#[test]
+fn an_older_page_that_fails_after_a_gap_leaves_the_next_one_alone() {
+    let mut t = older_under_way();
+    t.merge_recent(page(&[("80", T0 + 9 * MIN)]));
+    t.older_failed();
+    assert!(t.begin_load_older().is_some());
+    t.apply_older(page(&[("79", T0 + 8 * MIN)]));
+    assert_eq!(ids_of(&t), ["79", "80"]);
+}
+
+#[test]
+fn an_older_page_for_an_unloaded_conversation_is_dropped() {
+    let mut t = older_under_way();
+    t.unload();
+    t.apply_older(page(&[("49", T0)]));
+    assert!(t.messages.is_empty());
+}
