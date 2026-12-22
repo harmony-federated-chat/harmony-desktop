@@ -1292,11 +1292,14 @@ impl Inner {
 
     /// The sender of a received mid; asks core's track map when it is new.
     fn track_of(&self, mid: Mid) -> Option<TrackInfo> {
-        let mut r = self.receiving.lock().unwrap();
-        if let Some(t) = r.known.get(&mid) {
+        if let Some(t) = self.receiving.lock().unwrap().known.get(&mid) {
             return Some(t.clone());
         }
-        for t in (self.tracks)() {
+        // Core's lookup takes core's session lock, which core holds while it closes the engine:
+        // ask without holding any lock of ours.
+        let tracks = (self.tracks)();
+        let mut r = self.receiving.lock().unwrap();
+        for t in tracks {
             r.known.insert(Mid::from(t.mid.as_str()), t);
         }
         r.known.get(&mid).cloned()
@@ -2039,6 +2042,8 @@ impl PeerMedia for MediaEngine {
         let inner = &self.inner;
         let r = (|| {
             let offer = SdpOffer::from_sdp_string(&sdp).map_err(protocol)?;
+            // Asked before any lock is taken (see `track_of`).
+            let tracks = (inner.tracks)();
             let mut sig = inner.sig.lock().unwrap();
             sig.pending = None;
             sig.pending_tracks.clear();
@@ -2048,7 +2053,7 @@ impl PeerMedia for MediaEngine {
             sig.tracks.retain(|t| rtc.media(t.mid).is_some());
             // Receive mids the host stopped: free their decoders and buffers; senders that left
             // lose their level meter and "not verified" mark.
-            let live: HashSet<String> = (inner.tracks)()
+            let live: HashSet<String> = tracks
                 .into_iter()
                 .filter(|t| receives(&rtc, Mid::from(t.mid.as_str())))
                 .map(|t| t.source)
