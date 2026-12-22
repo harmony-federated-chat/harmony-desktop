@@ -1435,6 +1435,10 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendError(pub String);
 
+/// The channel was private when the user wrote, and turned public before it was encrypted.
+pub const CHANNEL_OPENED: &str = "This channel is no longer private, so nothing was sent. \
+     Send it again if everybody in the community may read it.";
+
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

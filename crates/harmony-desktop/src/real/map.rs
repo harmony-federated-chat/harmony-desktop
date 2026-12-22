@@ -547,10 +547,7 @@ pub fn dm_as(
         unread: counts.get(&channel.id).map_or(0, |c| c.0),
         last_activity: millis(channel.created_at),
         // The creator of a one-to-one request waits until the other person accepts.
-        status: if channel.kind == "dm"
-            && !channel.request
-            && !channel.pending_recipients.is_empty()
-        {
+        status: if channel.kind == "dm" && !channel.request && !channel.pending().is_empty() {
             crate::backend::DmStatus::Waiting
         } else {
             crate::backend::DmStatus::Open

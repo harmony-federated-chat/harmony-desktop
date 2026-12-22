@@ -408,11 +408,7 @@ impl App {
             if content.is_empty() {
                 return Task::none();
             }
-            chat.edit_local(&channel, &mid, content.clone());
-            return self.call(
-                move |b| Box::pin(async move { b.edit_message(channel, mid, content).await }),
-                Msg::Ignored,
-            );
+            return self.dispatch_edit(channel, mid, content);
         }
         let wait = chat.slow_remaining(&channel, now_ms());
         if wait > 0 {
@@ -675,6 +671,59 @@ mod tests {
         let _ = app.update(Msg::OpenBeside(nav("c")));
         // New extras at the right end.
         assert_eq!(extra_navs(&app), vec![nav("b"), nav("c")]);
+    }
+
+    /// Nothing was sent because the channel is no longer private: the user is told, and has the
+    /// text back to send it knowingly.
+    #[test]
+    fn a_message_for_a_channel_that_opened_comes_back_into_the_box() {
+        let opened = || crate::backend::BackendError(crate::backend::CHANNEL_OPENED.into());
+        let mut app = app();
+        let channel = app.chat.as_ref().unwrap().current_channel().cloned();
+        let channel = channel.unwrap();
+        let last = |app: &App| {
+            let chat = app.chat.as_ref().unwrap();
+            chat.timeline(&channel).unwrap().messages.last().cloned()
+        };
+        // One that was sent before.
+        app.composer = text_editor::Content::with_text("old");
+        let _ = app.update(Msg::Submit);
+        let mut old = last(&app).unwrap();
+        let client_id = std::mem::replace(&mut old.id, MessageId::new("sent"));
+        let _ = app.update(Msg::SendDone {
+            channel: channel.clone(),
+            client_id,
+            result: Ok(old),
+        });
+        app.composer = text_editor::Content::with_text("for us only");
+        let _ = app.update(Msg::Submit);
+        assert_eq!(app.composer.text().trim(), "");
+        let sent = last(&app).unwrap();
+        assert_eq!(sent.content, "for us only");
+        let _ = app.update(Msg::SendDone {
+            channel: channel.clone(),
+            client_id: sent.id.clone(),
+            result: Err(opened()),
+        });
+        assert_eq!(app.composer.text().trim(), "for us only");
+        assert_ne!(last(&app).map(|m| m.id), Some(sent.id));
+        assert!(app.toast.is_some());
+
+        // An edit: the old text is shown again, and the new one is in the box.
+        let old = last(&app).unwrap();
+        app.composer = text_editor::Content::new();
+        let _ = app.dispatch_edit(channel.clone(), old.id.clone(), "changed".into());
+        assert_eq!(last(&app).unwrap().content, "changed");
+        let _ = app.update(Msg::EditDone {
+            channel: channel.clone(),
+            id: old.id.clone(),
+            before: Some(old.content.clone()),
+            content: "changed".into(),
+            result: Err(opened()),
+        });
+        assert_eq!(last(&app).unwrap().content, old.content);
+        assert_eq!(app.composer.text().trim(), "changed");
+        assert_eq!(app.editing, Some(old.id));
     }
 
     #[test]

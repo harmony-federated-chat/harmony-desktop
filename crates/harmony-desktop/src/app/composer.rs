@@ -11,6 +11,10 @@ use crate::state::Nav;
 
 use super::*;
 
+fn is_opened<T>(result: &Res<T>) -> bool {
+    matches!(result, Err(e) if e.0 == crate::backend::CHANNEL_OPENED)
+}
+
 impl App {
     /// Recomputes the mention suggestions from the text before the cursor.
     pub(super) fn refresh_mention(&mut self) {
@@ -32,6 +36,56 @@ impl App {
         )
     }
 
+    /// Shows the edited message at once, and sends the edit.
+    pub(crate) fn dispatch_edit(
+        &mut self,
+        channel: ChannelId,
+        id: MessageId,
+        content: String,
+    ) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        let known = chat
+            .threads
+            .message(&id)
+            .or_else(|| chat.timeline(&channel)?.get(&id));
+        let before = known.map(|m| m.content.clone());
+        chat.edit_local(&channel, &id, content.clone());
+        let (ch, mid, text) = (channel.clone(), id.clone(), content.clone());
+        self.call(
+            move |b| Box::pin(async move { b.edit_message(ch, mid, text).await }),
+            move |result| Msg::EditDone {
+                channel: channel.clone(),
+                id: id.clone(),
+                before: before.clone(),
+                content: content.clone(),
+                result,
+            },
+        )
+    }
+
+    /// The channel is open to more people than the message was written for. It was not sent: its
+    /// text goes back into the box, if that is empty, or the message stays to be tried again.
+    fn give_back(&mut self, channel: &ChannelId, client_id: &MessageId) {
+        self.toast(crate::backend::CHANNEL_OPENED.to_owned());
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        if chat.current_channel() != Some(channel)
+            || self.editing.is_some()
+            || !self.composer.text().trim().is_empty()
+        {
+            return;
+        }
+        if let Some(m) = chat.take_back(channel, client_id) {
+            self.composer = text_editor::Content::with_text(&chat.mention_text(&m.content));
+            self.composer
+                .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            self.reply_to = m.reply_to.map(|r| r.id);
+        }
+    }
+
     pub(super) fn submit(&mut self) -> Task<Msg> {
         let text = self.composer.text();
         let Some(chat) = &mut self.chat else {
@@ -46,11 +100,7 @@ impl App {
             if content.is_empty() {
                 return Task::none();
             }
-            chat.edit_local(&ch, &id, content.clone());
-            return self.call(
-                move |b| Box::pin(async move { b.edit_message(ch, id, content).await }),
-                Msg::Ignored,
-            );
+            return self.dispatch_edit(ch, id, content);
         }
         if self.uploading > 0 {
             return Task::none();
@@ -170,13 +220,43 @@ impl App {
                 client_id,
                 result,
             } => {
+                let opened = is_opened(&result);
                 if let Some(chat) = &mut self.chat {
                     match &result {
                         Ok(_) => chat.note_sent(&channel, now_ms()),
                         Err(e) => chat.note_refused(&channel, &e.0, now_ms()),
                     }
                     let fx = chat.send_result(&channel, &client_id, result);
+                    if opened {
+                        self.give_back(&channel, &client_id);
+                    }
                     return self.run_effects(fx);
+                }
+            }
+            Msg::EditDone {
+                channel,
+                id,
+                before,
+                content,
+                result,
+            } => {
+                let opened = is_opened(&result);
+                if let Err(e) = result {
+                    self.toast(e.0);
+                }
+                if let (true, Some(chat), Some(before)) = (opened, &mut self.chat, before) {
+                    // The others still see the old text.
+                    chat.edit_local(&channel, &id, before);
+                    let text = chat.mention_text(&content);
+                    if chat.threads.message(&id).is_some() {
+                        self.thread_ui.edit.get_or_insert((id, text));
+                    } else if chat.current_channel() == Some(&channel)
+                        && self.editing.is_none()
+                        && self.composer.text().trim().is_empty()
+                    {
+                        self.composer = text_editor::Content::with_text(&text);
+                        self.editing = Some(id);
+                    }
                 }
             }
             Msg::Retry(id) => {

@@ -275,6 +275,14 @@ pub enum Msg {
         client_id: MessageId,
         result: Res<ChatMessage>,
     },
+    EditDone {
+        channel: ChannelId,
+        id: MessageId,
+        /// The text before the edit.
+        before: Option<String>,
+        content: String,
+        result: Res<()>,
+    },
     Retry(MessageId),
     /// A formatting shortcut of the composer.
     Format(crate::compose_keys::Fmt),
@@ -1070,6 +1078,7 @@ impl App {
             Msg::Composer(..)
             | Msg::Submit
             | Msg::SendDone { .. }
+            | Msg::EditDone { .. }
             | Msg::Retry(..)
             | Msg::Format(..)
             | Msg::MentionPick(..)

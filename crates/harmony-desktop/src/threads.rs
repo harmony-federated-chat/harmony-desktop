@@ -503,11 +503,7 @@ impl App {
                 if content.is_empty() || chat.threads.message(&id).is_none() {
                     return Task::none();
                 }
-                chat.edit_local(&channel, &id, content.clone());
-                return self.call(
-                    move |b| Box::pin(async move { b.edit_message(channel, id, content).await }),
-                    Msg::Ignored,
-                );
+                return self.dispatch_edit(channel, id, content);
             }
             T::Positions(id, result) => {
                 if let Ok(list) = result {

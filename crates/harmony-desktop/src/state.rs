@@ -1866,6 +1866,19 @@ impl Chat {
         vec![]
     }
 
+    /// Takes a message that was not sent out of the channel, for the user to change it. Not one
+    /// with files or a sticker: it stays to be tried again.
+    pub fn take_back(&mut self, channel: &ChannelId, client_id: &MessageId) -> Option<Message> {
+        let messages = &mut self.timelines.get_mut(channel)?.messages;
+        let at = messages.iter().position(|m| {
+            &m.id == client_id
+                && matches!(m.delivery, Delivery::Failed(_))
+                && m.attachments.is_empty()
+                && m.sticker.is_none()
+        })?;
+        Some(messages.remove(at))
+    }
+
     /// The texts of the messages that are not sent, oldest first.
     pub fn unsent(&self) -> Vec<String> {
         let mut unsent: Vec<&Message> = self

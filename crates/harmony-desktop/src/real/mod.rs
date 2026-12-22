@@ -86,6 +86,7 @@ fn describe(err: &ChatError) -> BackendError {
         ChatError::SessionExpired => {
             "Your sign-in on this device has expired. Sign in again to continue.".to_owned()
         }
+        ChatError::ChannelOpened => crate::backend::CHANNEL_OPENED.to_owned(),
         ChatError::Api {
             code: ChatErrorCode::MissingPermission,
             ..
