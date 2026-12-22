@@ -131,14 +131,17 @@ for user in alice bob alice2 alice3; do
 done
 echo "ok: alice (three devices) and bob signed in with the app's own enrolment"
 
-# "Add another device": a code made by a signed-in device is redeemed like a browser at
-# /lc/<code> would (the cookie jar stands in for the browser), then a normal Harmony login finds
-# the identity provider session and completes without a passkey. A cancelled code is used up.
+# "Add another device": a code is redeemed like a browser at /lc/<code> would (the cookie jar
+# stands in for the browser), then a normal Harmony login finds the identity provider session and
+# completes without a passkey. A cancelled code is used up. Making a code in Harmony needs the
+# passkey confirmation, which a script cannot present, so the codes come from Pocket ID itself.
 admin_api=$base/.p2/harmony-admin/v0
 # Pocket ID rate limits redeeming codes per address, and the four sign-ins above used it up.
 retry() { local n; for n in $(seq 12); do "$@" && return 0; sleep 5; done; return 1; }
 hsat=$(login_user alice)
-mk_link() { curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $hsat" "$admin_api/me/login-link" | json "d['token']"; }
+status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H "Authorization: Bearer $hsat" "$admin_api/me/login-link")
+[ "$status" = 401 ] || { echo "a login link without the confirmation: $status" >&2; exit 1; }
+mk_link() { pid_post POST "users/$(cat "$work/alice.id")/one-time-access-token" '{"ttl":"5m"}' | json "d['token']"; }
 cancelled=$(mk_link)
 retry curl -fsS --max-time 10 -o /dev/null -X DELETE -H "Authorization: Bearer $hsat" "$admin_api/me/login-link/$cancelled" \
     || { echo "cancelling a code failed" >&2; exit 1; }

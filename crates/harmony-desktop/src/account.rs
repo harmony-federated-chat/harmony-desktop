@@ -361,8 +361,15 @@ impl App {
             }
             M::SaveProfile => {
                 self.account.busy = true;
-                self.account.notice = None;
                 let (name, email) = self.account.profile.clone();
+                // Only a new address is confirmed.
+                let new_address = self
+                    .account
+                    .info
+                    .as_ref()
+                    .is_some_and(|i| i.email != email.trim());
+                self.account.notice = new_address
+                    .then(|| "Confirm in your browser to save the new email address.".into());
                 return self.call(
                     move |b| Box::pin(async move { b.update_profile(name, email).await }),
                     |r| AccountMsg::ProfileSaved(r).into(),
@@ -387,7 +394,7 @@ impl App {
                 }
                 self.account.confirming_device = false;
                 self.account.busy = true;
-                self.account.notice = None;
+                self.account.notice = Some("Confirm in your browser to make the code.".into());
                 return self.call(
                     |b| Box::pin(async move { b.new_device_link().await }),
                     |r| AccountMsg::LinkMade(r).into(),
@@ -396,7 +403,10 @@ impl App {
             M::LinkMade(r) => {
                 self.account.busy = false;
                 match r {
-                    Ok(link) => self.account.link = Some(ShownLink::new(link, None)),
+                    Ok(link) => {
+                        self.account.notice = None;
+                        self.account.link = Some(ShownLink::new(link, None));
+                    }
                     Err(e) => self.account.notice = Some(format!("Could not make a link: {e}")),
                 }
             }
@@ -438,7 +448,8 @@ impl App {
                 );
             }
             M::ManagePasskeys => {
-                self.account.notice = Some("Opening your identity provider in the browser.".into());
+                self.account.notice =
+                    Some("Confirm in your browser to open your identity provider.".into());
                 return self.call(
                     |b| Box::pin(async move { b.manage_passkeys().await }),
                     |r| AccountMsg::OwnDone(r).into(),
@@ -607,6 +618,8 @@ impl App {
                 };
                 let id = sel.user.id.clone();
                 let (name, email) = self.account.admin.edit.clone();
+                self.account.admin.notice = (sel.user.email != email.trim())
+                    .then(|| "Confirm in your browser to save the new email address.".into());
                 return self.call(
                     move |b| Box::pin(async move { b.admin_update_user(id, name, email).await }),
                     |r| AccountMsg::UserSaved(r).into(),
@@ -641,7 +654,7 @@ impl App {
                         .is_some_and(|i| i.username == d.user.username)
                 });
                 self.account.admin.notice = Some(if admin {
-                    "Making them a server administrator...".into()
+                    "Confirm in your browser to make them a server administrator.".into()
                 } else {
                     "Removing server administrator...".into()
                 });
@@ -693,6 +706,8 @@ impl App {
                 return self.load_admin();
             }
             M::UserLink(id) => {
+                self.account.admin.notice =
+                    Some("Confirm in your browser to make a login link.".into());
                 return self.call(
                     move |b| Box::pin(async move { b.admin_login_link(id).await }),
                     |r| AccountMsg::UserLinkMade(r).into(),
@@ -700,6 +715,7 @@ impl App {
             }
             M::UserLinkMade(r) => match r {
                 Ok(link) => {
+                    self.account.admin.notice = None;
                     let who = self
                         .account
                         .admin
@@ -959,6 +975,76 @@ mod new_device_tests {
                 .as_deref()
                 .is_some_and(|n| n.contains("expires"))
         );
+    }
+
+    fn confirm_asked(notice: Option<&str>) -> bool {
+        notice.is_some_and(|n| n.starts_with("Confirm in your browser"))
+    }
+
+    fn selected() -> AdminUserDetail {
+        AdminUserDetail {
+            user: AdminUser {
+                id: "u1".into(),
+                username: "bea".into(),
+                name: "Bea".into(),
+                email: "bea@example.org".into(),
+                is_admin: false,
+                admin_by_config: false,
+                disabled: false,
+                last_seen: None,
+            },
+            passkeys: Vec::new(),
+            sessions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_new_email_address_asks_for_the_confirmation_and_a_new_name_does_not() {
+        let mut app = app();
+        app.account.info = Some(AccountInfo {
+            username: "me".into(),
+            name: "Me".into(),
+            email: "me@example.org".into(),
+            is_admin: true,
+            passkeys: Vec::new(),
+        });
+        app.account.profile = ("Me too".into(), "me@example.org ".into());
+        let _ = app.update_account(AccountMsg::SaveProfile);
+        assert!(app.account.notice.is_none());
+        app.account.profile.1 = "new@example.org".into();
+        let _ = app.update_account(AccountMsg::SaveProfile);
+        assert!(confirm_asked(app.account.notice.as_deref()));
+
+        app.account.admin.selected = Some(selected());
+        app.account.admin.edit = ("Bee".into(), "bea@example.org".into());
+        let _ = app.update_account(AccountMsg::SaveUser);
+        assert!(app.account.admin.notice.is_none());
+        app.account.admin.edit.1 = "bee@example.org".into();
+        let _ = app.update_account(AccountMsg::SaveUser);
+        assert!(confirm_asked(app.account.admin.notice.as_deref()));
+    }
+
+    #[test]
+    fn login_links_and_administrator_rights_ask_for_the_confirmation() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::NewDevice);
+        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
+        assert!(confirm_asked(app.account.notice.as_deref()));
+        let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
+        assert!(app.account.notice.is_none() && !app.account.busy);
+
+        let _ = app.update_account(AccountMsg::ManagePasskeys);
+        assert!(confirm_asked(app.account.notice.as_deref()));
+
+        let _ = app.update_account(AccountMsg::UserLink("u1".into()));
+        assert!(confirm_asked(app.account.admin.notice.as_deref()));
+        let _ = app.update_account(AccountMsg::UserLinkMade(Ok(link())));
+        assert!(app.account.admin.notice.is_none());
+
+        let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), true));
+        assert!(confirm_asked(app.account.admin.notice.as_deref()));
+        let _ = app.update_account(AccountMsg::SetAdmin("u1".into(), false));
+        assert!(!confirm_asked(app.account.admin.notice.as_deref()));
     }
 
     #[test]

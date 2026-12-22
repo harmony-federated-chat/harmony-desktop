@@ -869,7 +869,7 @@ impl Backend for RealBackend {
     fn update_profile(&self, name: String, email: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .update_profile(Some(name.trim()), Some(email.trim()))
+                .update_profile(&Self::step_up(), Some(name.trim()), Some(email.trim()))
                 .await
                 .map(drop)
                 .map_err(account::bad)
@@ -880,7 +880,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .login_link(Some(15))
+                .login_link(&Self::step_up(), Some(15))
                 .await
                 .map_err(account::bad)?;
             let mut link = account::link(link);
@@ -1102,7 +1102,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .login_link(Some(15))
+                .login_link(&Self::step_up(), Some(15))
                 .await
                 .map_err(account::bad)?;
             open_in_browser(&link.url);
@@ -1162,7 +1162,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let u = self
                 .account()?
-                .update_user(&id, Some(name.trim()), Some(email.trim()))
+                .update_user(&Self::step_up(), &id, Some(name.trim()), Some(email.trim()))
                 .await
                 .map_err(account::bad)?;
             Ok(account::user(u))
@@ -1184,7 +1184,7 @@ impl Backend for RealBackend {
     fn admin_set_admin(&self, id: String, admin: bool) -> Fut<'_, AdminUser> {
         Box::pin(async move {
             self.account()?
-                .set_user_admin(&id, admin)
+                .set_user_admin(&Self::step_up(), &id, admin)
                 .await
                 .map(account::user)
                 .map_err(account::bad)
@@ -1204,7 +1204,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .user_login_link(&id, Some(60))
+                .user_login_link(&Self::step_up(), &id, Some(60))
                 .await
                 .map_err(account::bad)?;
             Ok(account::link(link))
