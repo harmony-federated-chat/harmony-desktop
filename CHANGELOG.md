@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Files posted in communities and DMs of other servers open and can be saved.
+- "Retry" sends a message with its files, without picking them again.
+- A lapsed sign-in is named in plain words.
+- Restoring the key backup says when parts of it could not be opened.
+
 ### Added
 
 - Desktop DM and group-DM calls (V1j2): a Call / Join call button in the DM header, an incoming-call card (Accept, Decline) with a ring sound (silent for muted rings) and a system notification (freedesktop notifications on Linux, withdrawn when the ring stops), and call lines ("Call, 5 minutes", "Missed call from ...") in the DM timeline.
