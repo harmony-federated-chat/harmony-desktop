@@ -239,7 +239,8 @@ async fn stun_gathers_a_server_reflexive_candidate() {
 /// recovers, so do they.
 #[tokio::test(flavor = "multi_thread")]
 async fn camera_bitrate_follows_the_bandwidth_estimate_on_an_impaired_link() {
-    let a = side("ca", 440.0, host_only(), FakeVideo::noisy(640, 360, 30));
+    // 1280x720: a camera of at most 640x360 has two layers (V1t3b, M7), this test is about three.
+    let a = side("ca", 440.0, host_only(), FakeVideo::noisy(1280, 720, 30));
     let b = side("cb", 0.0, host_only(), FakeVideo::new(64, 64, 5));
     call(&a, &b).await;
     eventually("connected", 10, || {
