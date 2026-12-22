@@ -49,7 +49,11 @@ impl App {
         let lists = self.call(
             |b| {
                 Box::pin(async move {
-                    let communities = b.list_communities().await?;
+                    // Without the whole list, what was read still shows.
+                    let (communities, unlisted) = match b.list_communities().await {
+                        Ok(list) => (list, None),
+                        Err(e) => (b.communities_read(), Some(e)),
+                    };
                     // One that cannot be loaded does not hold up the rest: its server may
                     // not answer.
                     let details = iced::futures::future::join_all(
@@ -62,9 +66,10 @@ impl App {
                     let dms = b.list_dms().await?;
                     // The arrangement is a nicety: the rail works without it.
                     let rail = b.load_rail().await.ok();
-                    let pins = b.load_pinned_channels().await.unwrap_or_default();
+                    let pins = b.load_pinned_channels().await.ok();
                     Ok(Initial {
                         communities,
+                        unlisted,
                         details,
                         dms,
                         rail,
@@ -177,7 +182,8 @@ impl App {
                 if let Some(rail) = init.rail {
                     chat.set_rail_layout(rail);
                 }
-                chat.set_pinned_channels(init.pins);
+                let unlisted = init.unlisted;
+                chat.set_pinned_channels(init.pins.unwrap_or_default());
                 let shot = self.profile_shot.is_some().then(|| {
                     Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
                         Msg::Shot(0)
@@ -186,6 +192,12 @@ impl App {
                 let first = chat.communities.first().map(|c| c.id.clone());
                 let fx = first.map_or_else(Vec::new, |id| chat.select_community(&id));
                 let navigation = self.after_navigation(fx);
+                if let Some(e) = unlisted {
+                    self.load_failed(
+                        Part::Communities,
+                        Some(format!("Could not load all your communities: {e}")),
+                    );
+                }
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`, `chat-lanes`,
                 // `create-community`, `security`, `settings`, `channel-menu`, `category-menu` or `status`.
                 let mut hook = Task::none();
@@ -832,10 +844,25 @@ impl App {
                 }
                 return self.run_effects(fx);
             }
-            Msg::Listed(Err(e)) => self.load_failed(
-                Part::Communities,
-                Some(format!("Could not load your communities: {e}")),
-            ),
+            Msg::Listed(Err(e)) => {
+                self.load_failed(
+                    Part::Communities,
+                    Some(format!("Could not load your communities: {e}")),
+                );
+                // What was read still shows; nothing goes for a list that is not whole.
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                chat.set_down(self.backend.unavailable_hosts());
+                let mut fx = vec![];
+                for c in self.backend.communities_read() {
+                    if !chat.communities.iter().any(|x| x.id == c.id) {
+                        fx.push(Effect::LoadCommunity(c.id.clone()));
+                    }
+                    chat.add_community(c);
+                }
+                return self.run_effects(fx);
+            }
             Msg::DetailLoaded(Ok(detail), select) => {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();

@@ -405,15 +405,14 @@ impl Live {
             .collect()
     }
 
-    /// The communities, with stand-ins for those of other servers that are not loaded.
-    pub async fn all_communities(&self) -> Vec<Community> {
+    /// The communities, with stand-ins for those of other servers that are not loaded. Fails
+    /// without the space list: the list would lack those, and they would seem to be left.
+    pub async fn all_communities(&self) -> Result<Vec<Community>> {
+        let spaces = call(self.client.list_spaces().await)?;
         let mut list = self.communities();
-        // Without the space list, what is loaded is all there is to say.
-        if let Ok(spaces) = self.client.list_spaces().await {
-            let missing = super::rail::placeholders(&spaces, &list, &self.domain);
-            list.extend(missing);
-        }
-        list
+        let missing = super::rail::placeholders(&spaces, &list, &self.domain);
+        list.extend(missing);
+        Ok(list)
     }
 
     /// The other servers that do not answer.
@@ -429,10 +428,8 @@ impl Live {
 
     /// Loads the communities of other servers that are not loaded yet (those of `host`, or
     /// all), and says that each changed.
-    async fn load_foreign(&self, host: Option<&str>) -> Vec<Event> {
-        let Ok(spaces) = self.client.list_spaces().await else {
-            return vec![];
-        };
+    async fn load_foreign(&self, host: Option<&str>) -> Result<Vec<Event>> {
+        let spaces = call(self.client.list_spaces().await)?;
         let mut out = vec![];
         for c in super::rail::placeholders(&spaces, &self.communities(), &self.domain) {
             if host.is_some_and(|h| h != c.host) {
@@ -443,7 +440,15 @@ impl Live {
                 out.push(Event::CommunityChanged(c.id));
             }
         }
-        out
+        Ok(out)
+    }
+
+    /// Another server answers again: loads what is missing of it, then has it listed again.
+    async fn after_host_back(&self, host: String) {
+        for event in self.load_foreign(Some(&host)).await.unwrap_or_default() {
+            self.emit(event);
+        }
+        self.emit(Event::Resync(Some(host)));
     }
 
     /// The rail arrangement the home server remembers.
@@ -796,12 +801,15 @@ impl Live {
     }
 
     /// Reaches the other servers that the space list names; the client library reports those
-    /// that do not answer and keeps trying them.
+    /// that do not answer and keeps trying them. Repeated until the home server says which
+    /// they are: without that, none of them is contacted.
     async fn restore_foreign(&self) {
-        if self.client.list_communities().await.is_err() {
-            return;
-        }
-        for event in self.load_foreign(None).await {
+        let events = until_it_works(std::time::Duration::from_secs(1), || async {
+            self.client.list_communities().await.ok()?;
+            self.load_foreign(None).await.ok()
+        })
+        .await;
+        for event in events {
             self.emit(event);
         }
         self.emit(Event::CommunitiesChanged);
@@ -947,10 +955,8 @@ impl Live {
             E::HostUnavailable { host, .. } => vec![Event::HostUnavailable(host)],
             E::HostAvailable { host } => {
                 lock(&self.offline).remove(&host);
-                let mut out = vec![Event::HostAvailable(host.clone())];
-                out.extend(self.load_foreign(Some(&host)).await);
-                out.push(Event::Resync(Some(host)));
-                out
+                // The rest takes requests to it: see `after_host_back`.
+                vec![Event::HostAvailable(host)]
             }
             E::Closed { reason } => {
                 if let Some(tx) = lock(&self.first).take() {
@@ -1351,14 +1357,61 @@ async fn pump(live: Arc<Live>, mut events: ChatEvents) {
             live.restore_foreign().await;
         }
     }));
+    // Loads that may hang are not awaited here, where live messages of all servers pass. Like
+    // `_restore`, they end with the pump.
+    let mut loads = tokio::task::JoinSet::new();
     while let Some(event) = events.next_event().await {
+        let back = match &event {
+            sdk::Event::HostAvailable { host } => Some(host.clone()),
+            _ => None,
+        };
         for out in live.translate(event).await {
             live.emit(out);
         }
+        if let Some(host) = back {
+            let live = Arc::clone(&live);
+            loads.spawn(async move { live.after_host_back(host).await });
+        }
+        while loads.try_join_next().is_some() {}
     }
     if let Some(tx) = lock(&live.first).take() {
         let _ = tx.send(Err(
             "The connection closed before the server answered.".to_owned()
         ));
+    }
+}
+
+/// Runs `attempt` until it gives a result, with a pause that doubles from `first` up to a
+/// minute.
+async fn until_it_works<T, F: Future<Output = Option<T>>>(
+    first: std::time::Duration,
+    mut attempt: impl FnMut() -> F,
+) -> T {
+    let mut pause = first;
+    loop {
+        if let Some(done) = attempt().await {
+            return done;
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use std::time::Duration;
+
+    use super::until_it_works;
+
+    #[tokio::test]
+    async fn it_is_repeated_until_it_works() {
+        let mut tries = 0;
+        let out = until_it_works(Duration::from_millis(1), || {
+            tries += 1;
+            let n = tries;
+            async move { (n == 4).then_some(n) }
+        })
+        .await;
+        assert_eq!(out, 4);
     }
 }

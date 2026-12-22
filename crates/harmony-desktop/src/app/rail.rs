@@ -192,6 +192,55 @@ mod tests {
     }
 
     #[test]
+    fn an_arrangement_thrown_away_during_a_save_is_loaded_again_after_it() {
+        let mut app = app();
+        let _ = app.save_rail();
+        let _ = app.update(Msg::Event(Event::Resync(None)));
+        let _ = app.update(Msg::RailLoaded(Ok(vec![])));
+        assert!(!app.rail_fresh, "not taken over, so not fresh");
+        let failed = crate::backend::BackendError("down".into());
+        let task = app.update(Msg::RailSaved(Err(failed)));
+        assert_eq!(task.units(), 1, "loaded again");
+        let _ = app.update(Msg::RailLoaded(Ok(vec![])));
+        assert!(app.rail_fresh);
+    }
+
+    #[test]
+    fn pins_not_loaded_are_not_saved() {
+        let mut app = app();
+        app.pins_loaded = false;
+        let (g, c) = (CommunityId::new("g1"), ChannelId::new("c1"));
+        let task = app.update(Msg::PinChannel(g.clone(), c));
+        assert_eq!(task.units(), 1, "only loading them again");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|t| t.0.contains("not saved"))
+        );
+        let _ = app.update(Msg::PinnedChannelsLoaded(Ok(Default::default())));
+        assert!(app.pins_loaded);
+    }
+
+    #[test]
+    fn pins_that_fail_at_the_start_are_tried_again() {
+        let mut app = app();
+        let _ = app.update(Msg::Initial(Ok(Initial {
+            communities: vec![],
+            details: vec![],
+            dms: vec![],
+            rail: Some(vec![]),
+            unlisted: None,
+            pins: None,
+            down: vec![],
+        })));
+        assert!(!app.pins_loaded);
+        let due = app
+            .retries
+            .due(crate::backend::now_ms() + crate::refresh::RETRY_FIRST);
+        assert!(due.contains(&Part::Pins), "{due:?}");
+    }
+
+    #[test]
     fn a_change_from_another_device_is_a_fresh_arrangement() {
         let mut app = app();
         let _ = app.update(Msg::Event(Event::Resync(None)));

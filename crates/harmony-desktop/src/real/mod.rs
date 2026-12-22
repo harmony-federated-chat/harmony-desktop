@@ -1689,7 +1689,11 @@ impl Backend for RealBackend {
     }
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {
-        Box::pin(async move { Ok(self.live()?.all_communities().await) })
+        Box::pin(async move { self.live()?.all_communities().await })
+    }
+
+    fn communities_read(&self) -> Vec<Community> {
+        self.live().map(|l| l.communities()).unwrap_or_default()
     }
 
     fn unavailable_hosts(&self) -> Vec<String> {

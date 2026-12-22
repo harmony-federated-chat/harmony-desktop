@@ -1974,6 +1974,11 @@ pub trait Backend: Send + Sync + 'static {
 
     // Navigation data
     fn list_communities(&self) -> Fut<'_, Vec<Community>>;
+    /// The communities that are loaded now: what there is to show when
+    /// [`Backend::list_communities`] fails.
+    fn communities_read(&self) -> Vec<Community> {
+        vec![]
+    }
     /// The other servers that do not answer now. Their communities stay listed.
     fn unavailable_hosts(&self) -> Vec<String> {
         Vec::new()

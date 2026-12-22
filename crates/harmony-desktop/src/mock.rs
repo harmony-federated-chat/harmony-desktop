@@ -1484,6 +1484,14 @@ impl Backend for MockBackend {
         })
     }
 
+    fn communities_read(&self) -> Vec<Community> {
+        self.lock()
+            .communities
+            .iter()
+            .map(|d| d.community.clone())
+            .collect()
+    }
+
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail> {
         Box::pin(async move {
             self.latency().await;

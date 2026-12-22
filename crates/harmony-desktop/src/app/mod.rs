@@ -65,7 +65,10 @@ pub struct Initial {
     pub rail: Option<Vec<RailEntry>>,
     /// The other servers that do not answer.
     pub down: Vec<String>,
-    pub pins: std::collections::HashMap<CommunityId, Vec<ChannelId>>,
+    /// Why the list of communities is not the whole one.
+    pub unlisted: Option<BackendError>,
+    /// `None`: they could not be loaded.
+    pub pins: Option<std::collections::HashMap<CommunityId, Vec<ChannelId>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -709,6 +712,8 @@ pub struct App {
     /// The arrangement shown is the server's as loaded since the last break: only then is
     /// it saved over the server's.
     rail_fresh: bool,
+    /// The pins have been loaded; they are saved as whole lists, so never before.
+    pins_loaded: bool,
     pub(crate) retries: crate::refresh::Retries,
     /// Where the test hook saves its screenshot.
     profile_shot: Option<PathBuf>,
@@ -812,6 +817,7 @@ impl App {
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,
+            pins_loaded: true,
             retries: crate::refresh::Retries::default(),
             voice: crate::voice::VoiceUi {
                 chosen: crate::prefs::load_voice_devices(),

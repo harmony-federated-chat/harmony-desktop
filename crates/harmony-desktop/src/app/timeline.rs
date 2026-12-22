@@ -448,6 +448,65 @@ mod retry_tests {
     }
 
     #[test]
+    fn a_partial_list_of_communities_is_shown_and_listed_again() {
+        let mut app = app();
+        let _ = app.update(Msg::Listed(Err(BackendError("no space list".into()))));
+        let chat = app.chat.as_ref().unwrap();
+        assert!(!chat.communities.is_empty(), "what was read shows");
+        let due = app.retries.due(crate::backend::now_ms() + RETRY_FIRST);
+        assert!(due.contains(&Part::Communities), "{due:?}");
+    }
+
+    #[test]
+    fn a_retry_asks_for_each_noted_part() {
+        let mut app = app();
+        let chat = app.chat.as_mut().unwrap();
+        let community = CommunityId::new("g1");
+        chat.set_communities(vec![crate::backend::Community {
+            id: community.clone(),
+            name: "One".into(),
+            icon: None,
+            banner: None,
+            description: String::new(),
+            host: String::new(),
+        }]);
+        chat.set_dms(vec![crate::backend::DmChannel {
+            id: ChannelId::new("d1"),
+            participants: vec![],
+            name: None,
+            unread: 0,
+            last_activity: 0,
+            status: crate::backend::DmStatus::Open,
+            my_persona: None,
+        }]);
+        let channel = ChannelId::new("d1");
+        chat.on_page(
+            &channel,
+            crate::backend::MessagePage {
+                messages: vec![],
+                has_more: false,
+            },
+            false,
+        );
+        let _ = chat.resync(None);
+        chat.catch_up_failed(&channel);
+        for part in [
+            Part::CatchUp(channel.clone()),
+            Part::Threads(channel),
+            Part::Community(community),
+            Part::Communities,
+            Part::Dms,
+            Part::Rail,
+            Part::Pins,
+        ] {
+            app.retries.failed(part.clone(), 0);
+            let task = app.retry_loads(crate::backend::Millis::MAX);
+            assert!(task.units() >= 1, "nothing asked for {part:?}");
+            app.retries.ok(&part);
+        }
+    }
+
+    #[test]
     fn what_could_not_be_loaded_again_is_tried_again() {
         let mut app = app();
         let channel = ChannelId::new("c1");
