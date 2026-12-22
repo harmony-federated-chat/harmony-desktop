@@ -122,6 +122,8 @@ pub struct Community {
     pub banner: Option<String>,
     /// What the community is about; empty if nobody wrote anything.
     pub description: String,
+    /// The domain of the server that keeps it; empty or the account's own for the home server.
+    pub host: String,
 }
 
 /// A folder in the server rail: a name and colour (both optional) around some communities.
@@ -1335,9 +1337,9 @@ pub enum Event {
     MessageReplaced(Message),
     /// This account is no longer in the community (left, kicked or banned).
     CommunityRemoved(CommunityId),
-    /// The connection came back, or a new one is up: messages may have been missed, so the
-    /// channels in view should be listed again.
-    Resync,
+    /// A connection came back, or a new one is up: messages may have been missed, so what
+    /// that server keeps should be listed again. `None` is the home server.
+    Resync(Option<String>),
     /// The user's arrangement of the server rail changed, on another device.
     RailChanged(Vec<RailEntry>),
     /// The user's pinned channels changed, on another device (all communities).

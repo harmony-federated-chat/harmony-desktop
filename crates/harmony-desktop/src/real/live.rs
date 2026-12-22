@@ -4,8 +4,8 @@
 //! The running part of a session: the chat client, the cache that maps its state to the UI's,
 //! and the task that turns SDK events into UI events.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harmony_client::certs::HttpCertResolver;
@@ -66,7 +66,8 @@ pub struct Live {
     ui: mpsc::UnboundedSender<Event>,
     cache: Mutex<Cache>,
     first: Mutex<Option<oneshot::Sender<std::result::Result<(), String>>>>,
-    offline: AtomicBool,
+    /// The servers whose connection is lost.
+    offline: Mutex<HashSet<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// What the gateway forgets when the connection is replaced: the community in view and the
     /// status, sent again after every reconnect.
@@ -119,7 +120,7 @@ impl Live {
             ui,
             cache: Mutex::new(Cache::default()),
             first: Mutex::new(Some(first)),
-            offline: AtomicBool::new(false),
+            offline: Mutex::new(HashSet::new()),
             tasks: Mutex::new(Vec::new()),
             focus: Mutex::new(None),
             status: Mutex::new("online"),
@@ -274,13 +275,13 @@ impl Live {
 
     /// Asks the UI to list its channels again, now and twice more: a message sent just before
     /// a new connection was up is not pushed to it, and the keys for it may arrive late.
-    pub fn resync_soon(&self) {
-        self.emit(Event::Resync);
+    pub fn resync_soon(&self, host: Option<String>) {
+        self.emit(Event::Resync(host.clone()));
         let ui = self.ui.clone();
         tokio::spawn(async move {
             for secs in [3, 8] {
                 tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-                let _ = ui.send(Event::Resync);
+                let _ = ui.send(Event::Resync(host.clone()));
             }
         });
     }
@@ -715,7 +716,7 @@ impl Live {
                 call(self.client.accept_dm_invite_on(&domain, &code).await)?
             }
         };
-        self.resync_soon();
+        self.resync_soon(None);
         self.dm_from(&channel).await
     }
 
@@ -747,26 +748,11 @@ impl Live {
                 if let Ok(view) = self.client.get_community(&joined.community.id).await {
                     self.remember_view(view);
                 }
-                // The home server remembers the space, so it is back after a restart.
-                let host = if joined.community.host.is_empty() {
-                    domain
-                } else {
-                    joined.community.host.clone()
-                };
-                let _ = self
-                    .client
-                    .put_space(&sdk::Space {
-                        key: format!("{host}/{}", joined.community.id),
-                        host,
-                        kind: "community".to_owned(),
-                        id: joined.community.id.clone(),
-                        ..sdk::Space::default()
-                    })
-                    .await;
                 joined
             }
         };
-        self.resync_soon();
+        let host = &joined.community.host;
+        self.resync_soon((!host.is_empty() && *host != self.domain).then(|| host.clone()));
         Ok(map::community(&joined.community))
     }
 
@@ -900,19 +886,27 @@ impl Live {
         use sdk::Event as E;
         let me = self.saved.fid.as_str();
         match event {
-            E::Connected { resumed } => {
+            E::Connected {
+                host,
+                home,
+                resumed,
+            } => {
+                let was_offline = lock(&self.offline).remove(&host);
                 if resumed {
                     return vec![];
                 }
                 self.restore_connection_state();
-                let mut out = vec![Event::Resync];
-                if self.offline.swap(false, Ordering::AcqRel) {
+                let mut out = vec![Event::Resync((!home).then_some(host))];
+                if was_offline && home {
                     out.insert(0, Event::Notice("Back online.".to_owned()));
                 }
                 out
             }
-            E::Disconnected { .. } => {
-                self.offline.store(true, Ordering::Release);
+            E::Disconnected { host, home, .. } => {
+                lock(&self.offline).insert(host);
+                if !home {
+                    return vec![];
+                }
                 vec![Event::Notice("Connection lost. Reconnecting...".to_owned())]
             }
             E::Closed { reason } => {

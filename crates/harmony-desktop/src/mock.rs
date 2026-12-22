@@ -2174,6 +2174,7 @@ impl Backend for MockBackend {
                 icon: None,
                 banner: None,
                 description: String::new(),
+                host: String::new(),
             };
             let me = s.me.clone();
             let ch = Channel {
@@ -3134,6 +3135,7 @@ fn seed(now: Millis) -> State {
                 icon: (spec.id == "g-hq").then(|| "icon-hq".to_owned()),
                 banner: (spec.id == "g-hq").then(|| "banner-hq".to_owned()),
                 description: String::new(),
+                host: String::new(),
             },
             categories,
             roles: roles(spec.id),

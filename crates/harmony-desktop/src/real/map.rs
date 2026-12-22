@@ -226,6 +226,7 @@ pub fn community(c: &sdk::Community) -> Community {
         icon: c.icon.clone(),
         banner: c.banner.clone(),
         description: c.description.clone().unwrap_or_default(),
+        host: c.host.clone(),
     }
 }
 

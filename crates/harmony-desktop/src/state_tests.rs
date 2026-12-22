@@ -67,6 +67,7 @@ fn chat() -> Chat {
             icon: None,
             banner: None,
             description: String::new(),
+            host: String::new(),
         },
         Community {
             id: CommunityId::new("g2"),
@@ -74,6 +75,7 @@ fn chat() -> Chat {
             icon: None,
             banner: None,
             description: String::new(),
+            host: String::new(),
         },
     ]);
     for (g, chans) in [("g1", ["c1", "c2"]), ("g2", ["c3", "c4"])] {
@@ -85,6 +87,7 @@ fn chat() -> Chat {
                 icon: None,
                 banner: None,
                 description: String::new(),
+                host: String::new(),
             },
             categories: vec![Category {
                 id: CategoryId::new(format!("cat-{g}")),
@@ -821,6 +824,7 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             icon: None,
             banner: None,
             description: String::new(),
+            host: String::new(),
         },
         categories: vec![],
         roles: vec![role("member", 1, false), role("admin", 3, true)],
@@ -888,6 +892,7 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
             icon: None,
             banner: None,
             description: String::new(),
+            host: String::new(),
         },
         categories: vec![],
         roles: vec![
@@ -1189,7 +1194,7 @@ fn a_resync_lists_the_open_and_the_loaded_channels_again() {
     open(&mut c, "g1", "c1");
     c.on_page(&"c1".into(), page(&[("1", T0)]), false);
     c.on_page(&"c2".into(), page(&[("5", T0)]), false);
-    let mut fx = c.on_event(Event::Resync, T0);
+    let mut fx = c.on_event(Event::Resync(None), T0);
     fx.retain(|f| matches!(f, Effect::CatchUp { .. }));
     assert_eq!(
         fx,
@@ -1209,6 +1214,35 @@ fn a_resync_lists_the_open_and_the_loaded_channels_again() {
         channel: "c1".into(),
         up_to: "9".into()
     }));
+}
+
+#[test]
+fn a_resync_of_one_server_lists_only_what_belongs_to_it() {
+    let mut c = chat();
+    let mut communities = c.communities.clone();
+    communities[1].host = "other.org".into();
+    c.set_communities(communities);
+    open(&mut c, "g1", "c1");
+    for id in ["c1", "c3", "d1"] {
+        c.on_page(&id.into(), page(&[("1", T0)]), false);
+    }
+    c.threads.set_list(&"c1".into(), vec![]);
+    c.threads.set_list(&"c3".into(), vec![]);
+
+    let catch_up = |id: &str| Effect::CatchUp { channel: id.into() };
+    assert_eq!(
+        c.on_event(Event::Resync(Some("other.org".into())), T0),
+        vec![catch_up("c3"), Effect::LoadThreads("c3".into())]
+    );
+    assert_eq!(
+        c.on_event(Event::Resync(None), T0),
+        vec![
+            catch_up("c1"),
+            catch_up("d1"),
+            Effect::LoadThreads("c1".into()),
+            Effect::LoadNotifications
+        ]
+    );
 }
 
 // ---- mentions ----
@@ -2887,7 +2921,7 @@ fn dm_unread_follows_its_setting() {
 #[test]
 fn settings_are_loaded_again_on_resync() {
     let c = chat();
-    assert!(c.resync().contains(&Effect::LoadNotifications));
+    assert!(c.resync(None).contains(&Effect::LoadNotifications));
 }
 
 #[test]

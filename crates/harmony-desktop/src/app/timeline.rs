@@ -211,7 +211,7 @@ impl App {
             Msg::Event(ev) => {
                 let now = now_ms();
                 let mut extra = Task::none();
-                if matches!(ev, Event::Resync) {
+                if matches!(ev, Event::Resync(None)) {
                     // Back online: pictures that failed may load now, and other devices may
                     // have rearranged the rail meanwhile.
                     self.images.retry_failed();

@@ -120,6 +120,13 @@ impl App {
                     move |r| crate::threads::ThreadMsg::Listed(channel.clone(), r).into(),
                 )
             }
+            Effect::ReloadThread(channel, id) => {
+                let tid = id.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.thread_messages(channel, id, None).await }),
+                    move |r| crate::threads::ThreadMsg::Loaded(tid.clone(), r).into(),
+                )
+            }
             Effect::OpenThread(channel, id) => {
                 Task::done(crate::threads::ThreadMsg::Reopen(channel, id).into())
             }

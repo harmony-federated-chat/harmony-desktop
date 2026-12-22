@@ -502,6 +502,8 @@ pub enum Effect {
     },
     LoadCommunity(CommunityId),
     LoadDms,
+    /// Load the messages of the open thread again.
+    ReloadThread(ChannelId, crate::backend::ThreadId),
     /// List the newest messages of a channel again and merge them into what is shown.
     CatchUp {
         channel: ChannelId,
@@ -2078,7 +2080,7 @@ impl Chat {
                 self.threads.set_read(&thread, last_read, mention_count);
                 vec![]
             }
-            Event::Resync => self.resync(),
+            Event::Resync(host) => self.resync(host.as_deref()),
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
@@ -2125,25 +2127,76 @@ impl Chat {
         notes
     }
 
-    /// After a reconnect: list the open channel and every channel already loaded again.
-    pub fn resync(&self) -> Vec<Effect> {
+    /// The server that keeps a community, if it is not the home server.
+    pub fn community_host(&self, id: &CommunityId) -> Option<&str> {
+        let host = &self.communities.iter().find(|c| &c.id == id)?.host;
+        (!host.is_empty() && host != host_of(&self.me.handle)).then_some(host)
+    }
+
+    /// Whether the conversation `channel` belongs to the server `host` (`None`: the home
+    /// server). A conversation belongs to the servers of the people in it too.
+    fn belongs_to(&self, channel: &ChannelId, host: Option<&str>) -> bool {
+        if let Some(dm) = self.dm(channel) {
+            return host.is_none_or(|h| dm.participants.iter().any(|u| host_of(&u.handle) == h));
+        }
+        let community = self.details.iter().find_map(|(g, d)| {
+            d.categories
+                .iter()
+                .flat_map(|c| c.channels.iter())
+                .chain(d.voice.iter())
+                .any(|c| &c.id == channel)
+                .then_some(g)
+        });
+        community.and_then(|g| self.community_host(g)) == host
+    }
+
+    /// After a reconnect to `host` (`None`: the home server): list again the open channel and
+    /// every channel of that server already loaded, and their threads.
+    pub fn resync(&self, host: Option<&str>) -> Vec<Effect> {
+        let host = host.filter(|h| *h != host_of(&self.me.handle));
+        self.resync_where(|c| self.belongs_to(c, host), host.is_none())
+    }
+
+    /// The same for every server: after keys were restored, say.
+    pub fn resync_all(&self) -> Vec<Effect> {
+        self.resync_where(|_| true, true)
+    }
+
+    fn resync_where(&self, wanted: impl Fn(&ChannelId) -> bool, settings: bool) -> Vec<Effect> {
         let mut channels: Vec<ChannelId> = self
             .timelines
             .iter()
-            .filter(|(_, t)| t.loaded)
+            .filter(|(c, t)| t.loaded && wanted(c))
             .map(|(c, _)| c.clone())
             .collect();
         channels.sort();
-        if let Some(cur) = self.current_channel() {
-            channels.retain(|c| c != cur);
-            channels.insert(0, cur.clone());
+        if let Some(cur) = self.current_channel()
+            && let Some(i) = channels.iter().position(|c| c == cur)
+        {
+            channels[..=i].rotate_right(1);
         }
         channels.truncate(8);
-        channels
+        let mut fx: Vec<Effect> = channels
             .into_iter()
             .map(|channel| Effect::CatchUp { channel })
-            .chain([Effect::LoadNotifications])
-            .collect()
+            .collect();
+        let mut threads: Vec<ChannelId> = self
+            .threads
+            .listed_channels()
+            .filter(|c| wanted(c))
+            .cloned()
+            .collect();
+        threads.sort();
+        fx.extend(threads.into_iter().map(Effect::LoadThreads));
+        if let Some(open) = &self.threads.open
+            && wanted(&open.channel)
+        {
+            fx.push(Effect::ReloadThread(open.channel.clone(), open.id.clone()));
+        }
+        if settings {
+            fx.push(Effect::LoadNotifications);
+        }
+        fx
     }
 
     /// The result of [`Effect::CatchUp`].

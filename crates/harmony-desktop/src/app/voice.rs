@@ -929,7 +929,7 @@ mod tests {
         let dm = ChannelId::new(DM);
         let _ = app.update(Msg::SelectDm(dm.clone()));
         assert!(app.voice.records_asked.contains(&dm));
-        let _ = app.update(Msg::Event(crate::backend::Event::Resync));
+        let _ = app.update(Msg::Event(crate::backend::Event::Resync(None)));
         assert!(app.voice.records_next >= 2, "asked again");
     }
 

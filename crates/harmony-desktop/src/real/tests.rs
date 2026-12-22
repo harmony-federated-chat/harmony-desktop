@@ -992,9 +992,24 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
         .backend
         .live()
         .unwrap()
-        .translate(harmony_client::chat::Event::Connected { resumed: false })
+        .translate(connected(DOMAIN, true))
         .await;
-    assert!(again.contains(&Event::Resync), "{again:?}");
+    assert!(again.contains(&Event::Resync(None)), "{again:?}");
+    let other = alice
+        .backend
+        .live()
+        .unwrap()
+        .translate(connected("other.org", false))
+        .await;
+    assert_eq!(other, [Event::Resync(Some("other.org".into()))]);
+}
+
+fn connected(host: &str, home: bool) -> harmony_client::chat::Event {
+    harmony_client::chat::Event::Connected {
+        host: host.to_owned(),
+        home,
+        resumed: false,
+    }
 }
 
 /// A PNG on disk, for icons and avatars.

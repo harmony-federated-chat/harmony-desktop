@@ -70,6 +70,11 @@ impl Threads {
         };
     }
 
+    /// The channels whose threads were listed.
+    pub fn listed_channels(&self) -> impl Iterator<Item = &ChannelId> {
+        self.by_channel.keys()
+    }
+
     /// Adds an older page to the list (no duplicates) and moves the cursor.
     pub fn append(&mut self, channel: &ChannelId, page: Vec<ThreadInfo>) {
         self.set_cursor(channel, &page);

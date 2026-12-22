@@ -435,6 +435,7 @@ mod tests {
                 icon: None,
                 banner: None,
                 description: String::new(),
+                host: String::new(),
             },
             categories: Vec::<Category>::new(),
             roles: vec![
