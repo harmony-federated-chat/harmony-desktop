@@ -82,6 +82,15 @@ impl App {
                 move |b| Box::pin(async move { b.community_detail(id).await }),
                 |r| Msg::DetailLoaded(r, false),
             ),
+            Effect::ListCommunities => self.call(
+                |b| {
+                    Box::pin(async move {
+                        let list = b.list_communities().await?;
+                        Ok((list, b.unavailable_hosts()))
+                    })
+                },
+                Msg::Listed,
+            ),
             Effect::LoadDms => Task::batch([
                 self.call(
                     |b| Box::pin(async move { b.list_dms().await }),

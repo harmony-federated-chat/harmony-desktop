@@ -8,7 +8,7 @@ use harmony_client::chat as sdk;
 
 use std::collections::HashMap;
 
-use crate::backend::{ChannelId, CommunityId, Folder, FolderId, RailEntry};
+use crate::backend::{Community, ChannelId, CommunityId, Folder, FolderId, RailEntry};
 
 /// `#rrggbb` for a colour.
 pub fn hex(color: [u8; 3]) -> String {
@@ -104,6 +104,37 @@ pub fn spaces(entries: &[RailEntry], host_of: impl Fn(&CommunityId) -> String) -
     out
 }
 
+/// The server a community's space entry is for: what the list already says, else what the
+/// community says, else the home server.
+pub fn host_for(id: &CommunityId, current: &[sdk::Space], view: Option<&str>, home: &str) -> String {
+    current
+        .iter()
+        .find(|s| s.kind == "community" && s.id == id.0)
+        .map(|s| s.host.as_str())
+        .or(view)
+        .filter(|h| !h.is_empty())
+        .unwrap_or(home)
+        .to_owned()
+}
+
+/// Stand-ins for the communities of other servers that the space list names and that are not
+/// `known`: their server has not sent them yet, or does not answer.
+pub fn placeholders(spaces: &[sdk::Space], known: &[Community], home: &str) -> Vec<Community> {
+    spaces
+        .iter()
+        .filter(|s| s.kind == "community" && !s.host.is_empty() && s.host != home)
+        .filter(|s| !known.iter().any(|c| c.id.0 == s.id))
+        .map(|s| Community {
+            id: CommunityId::new(&s.id),
+            name: format!("Community on {}", s.host),
+            icon: None,
+            banner: None,
+            description: String::new(),
+            host: s.host.clone(),
+        })
+        .collect()
+}
+
 /// The pinned channels of each community (v0.2), as the space list has them.
 pub fn pins(spaces: &[sdk::Space]) -> HashMap<CommunityId, Vec<ChannelId>> {
     spaces
@@ -161,6 +192,41 @@ mod tests {
         let mut shuffled = list.clone();
         shuffled.reverse();
         assert_eq!(layout(&shuffled), entries);
+    }
+
+    fn entry(host: &str, id: &str) -> sdk::Space {
+        sdk::Space {
+            key: format!("{host}/{id}"),
+            host: host.into(),
+            kind: "community".into(),
+            id: id.into(),
+            ..sdk::Space::default()
+        }
+    }
+
+    #[test]
+    fn a_community_not_loaded_is_saved_under_its_own_server() {
+        let current = [entry("other.org", "a")];
+        assert_eq!(host_for(&c("a"), &current, None, "home.org"), "other.org");
+        assert_eq!(host_for(&c("b"), &current, None, "home.org"), "home.org");
+        assert_eq!(host_for(&c("b"), &current, Some("x.org"), "home.org"), "x.org");
+    }
+
+    #[test]
+    fn listed_communities_of_other_servers_have_a_stand_in_until_loaded() {
+        let spaces = [entry("home.org", "h"), entry("other.org", "a"), entry("other.org", "b")];
+        let known = [Community {
+            id: c("b"),
+            name: "B".into(),
+            icon: None,
+            banner: None,
+            description: String::new(),
+            host: "other.org".into(),
+        }];
+        let found = placeholders(&spaces, &known, "home.org");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].id.clone(), found[0].host.as_str()), (c("a"), "other.org"));
+        assert_eq!(found[0].name, "Community on other.org");
     }
 
     #[test]

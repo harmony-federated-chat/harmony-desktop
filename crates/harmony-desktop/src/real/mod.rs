@@ -1663,7 +1663,13 @@ impl Backend for RealBackend {
     }
 
     fn list_communities(&self) -> Fut<'_, Vec<Community>> {
-        Box::pin(async move { Ok(self.live()?.communities()) })
+        Box::pin(async move { Ok(self.live()?.all_communities().await) })
+    }
+
+    fn unavailable_hosts(&self) -> Vec<String> {
+        self.live()
+            .map(|l| l.unavailable_hosts())
+            .unwrap_or_default()
     }
 
     fn call_decline(&self, channel: ChannelId) -> Fut<'_, ()> {

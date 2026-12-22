@@ -1340,6 +1340,12 @@ pub enum Event {
     /// A connection came back, or a new one is up: messages may have been missed, so what
     /// that server keeps should be listed again. `None` is the home server.
     Resync(Option<String>),
+    /// Another server does not answer: what it keeps stays as it was until it does.
+    HostUnavailable(String),
+    /// A server reported as unavailable answers again.
+    HostAvailable(String),
+    /// The list of communities changed in a way no other event says: list it again.
+    CommunitiesChanged,
     /// The user's arrangement of the server rail changed, on another device.
     RailChanged(Vec<RailEntry>),
     /// The user's pinned channels changed, on another device (all communities).
@@ -1957,6 +1963,10 @@ pub trait Backend: Send + Sync + 'static {
 
     // Navigation data
     fn list_communities(&self) -> Fut<'_, Vec<Community>>;
+    /// The other servers that do not answer now. Their communities stay listed.
+    fn unavailable_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
     fn community_detail(&self, id: CommunityId) -> Fut<'_, CommunityDetail>;
     fn list_dms(&self) -> Fut<'_, Vec<DmChannel>>;
     /// Opens the DM with `users`. With one person who is not in a DM with the user yet, this is

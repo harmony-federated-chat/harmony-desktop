@@ -504,6 +504,8 @@ pub enum Effect {
     LoadDms,
     /// Load the messages of the open thread again.
     ReloadThread(ChannelId, crate::backend::ThreadId),
+    /// List the communities and the servers that do not answer again.
+    ListCommunities,
     /// List the newest messages of a channel again and merge them into what is shown.
     CatchUp {
         channel: ChannelId,
@@ -581,6 +583,8 @@ pub struct Chat {
     next_local: u64,
     /// Hosts that limit this account because its home server cannot be reached.
     host_modes: std::collections::BTreeMap<String, HostMode>,
+    /// The other servers that do not answer.
+    down: std::collections::BTreeSet<String>,
     /// When slow mode lets this account write again, by channel.
     slow_until: HashMap<ChannelId, Millis>,
     /// The pinned messages of the channels looked at, newest pin first.
@@ -621,6 +625,7 @@ impl Chat {
             last_typing_sent: None,
             next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
+            down: std::collections::BTreeSet::new(),
             slow_until: HashMap::new(),
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
@@ -885,7 +890,20 @@ impl Chat {
         self.details.insert(detail.community.id.clone(), detail);
     }
 
-    pub fn set_dms(&mut self, dms: Vec<DmChannel>) {
+    pub fn set_dms(&mut self, mut dms: Vec<DmChannel>) {
+        // The list leaves out what a server that does not answer keeps.
+        let kept: Vec<DmChannel> = self
+            .dms
+            .iter()
+            .filter(|d| {
+                !dms.iter().any(|x| x.id == d.id)
+                    && d.participants
+                        .iter()
+                        .any(|u| self.down.contains(host_of(&u.handle)))
+            })
+            .cloned()
+            .collect();
+        dms.extend(kept);
         for u in dms.iter().flat_map(|d| d.participants.iter()) {
             self.users.insert(u.id.clone(), u.as_root());
         }
@@ -1339,6 +1357,10 @@ impl Chat {
 
     pub fn select_community(&mut self, id: &CommunityId) -> Vec<Effect> {
         let Some(detail) = self.details.get(id) else {
+            if self.unavailable(id).is_some() {
+                self.nav = Nav::Channel(id.clone(), ChannelId::new(""));
+                return vec![];
+            }
             return vec![Effect::LoadCommunity(id.clone())];
         };
         let remembered = self
@@ -1562,7 +1584,15 @@ impl Chat {
     /// If the channel that is open was deleted, opens another one of the community.
     pub fn reselect_if_gone(&mut self, id: &CommunityId) -> Option<Vec<Effect>> {
         match &self.nav {
-            Nav::Channel(g, c) if g == id && !c.0.is_empty() && self.channel(c).is_none() => {
+            Nav::Channel(g, c)
+                if g == id
+                    && self.channel(c).is_none()
+                    // Nothing was open while the community was not loaded.
+                    && (!c.0.is_empty()
+                        || self
+                            .detail(id)
+                            .is_some_and(|d| d.categories.iter().any(|x| !x.channels.is_empty()))) =>
+            {
                 Some(self.select_community(id))
             }
             _ => None,
@@ -2081,6 +2111,15 @@ impl Chat {
                 vec![]
             }
             Event::Resync(host) => self.resync(host.as_deref()),
+            Event::HostUnavailable(host) => {
+                self.down.insert(host);
+                vec![Effect::ListCommunities]
+            }
+            Event::HostAvailable(host) => {
+                self.down.remove(&host);
+                vec![Effect::ListCommunities]
+            }
+            Event::CommunitiesChanged => vec![Effect::ListCommunities],
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
@@ -2098,7 +2137,11 @@ impl Chat {
     /// reached (core §11), and about messages that cannot be verified yet (§11.4). Empty when
     /// everything is normal.
     pub fn status_notes(&self) -> Vec<String> {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = self
+            .current_community()
+            .and_then(|g| self.unavailable_note(g))
+            .into_iter()
+            .collect();
         for (host, mode) in &self.host_modes {
             notes.push(match mode {
                 HostMode::Normal => continue,
@@ -2131,6 +2174,47 @@ impl Chat {
     pub fn community_host(&self, id: &CommunityId) -> Option<&str> {
         let host = &self.communities.iter().find(|c| &c.id == id)?.host;
         (!host.is_empty() && host != host_of(&self.me.handle)).then_some(host)
+    }
+
+    /// The servers that do not answer, as the backend has them.
+    pub fn set_down(&mut self, hosts: Vec<String>) {
+        self.down = hosts.into_iter().collect();
+    }
+
+    /// The server of a community that does not answer now.
+    pub fn unavailable(&self, id: &CommunityId) -> Option<&str> {
+        self.community_host(id).filter(|h| self.down.contains(*h))
+    }
+
+    /// What to say about a community whose server does not answer.
+    pub fn unavailable_note(&self, id: &CommunityId) -> Option<String> {
+        self.unavailable(id).map(|host| {
+            format!("The server {host} is not answering. This community comes back by itself.")
+        })
+    }
+
+    /// Takes over a new list of communities. Those of a server that does not answer stay as
+    /// they were, in their place in the rail. Says whether the open one is gone.
+    pub fn take_communities(&mut self, list: Vec<Community>) -> (bool, Vec<Effect>) {
+        let listed = |id: &CommunityId| list.iter().any(|c| &c.id == id);
+        let (kept, gone): (Vec<Community>, Vec<Community>) = self
+            .communities
+            .iter()
+            .filter(|c| !listed(&c.id))
+            .cloned()
+            .partition(|c| self.unavailable(&c.id).is_some());
+        let open = self.current_community().cloned();
+        let gone: Vec<CommunityId> = gone.into_iter().map(|c| c.id).collect();
+        let mut list = list;
+        list.extend(kept);
+        self.set_communities(list);
+        let mut fx = vec![];
+        let mut closed = false;
+        for id in gone {
+            closed |= open.as_ref() == Some(&id);
+            fx.extend(self.drop_community(&id, false));
+        }
+        (closed, fx)
     }
 
     /// Whether the conversation `channel` belongs to the server `host` (`None`: the home

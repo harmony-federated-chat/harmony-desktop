@@ -1001,7 +1001,25 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
         .unwrap()
         .translate(connected("other.org", false))
         .await;
-    assert_eq!(other, [Event::Resync(Some("other.org".into()))]);
+    assert_eq!(
+        other,
+        [
+            Event::HostAvailable("other.org".into()),
+            Event::Resync(Some("other.org".into()))
+        ]
+    );
+    let lost = alice
+        .backend
+        .live()
+        .unwrap()
+        .translate(harmony_client::chat::Event::Disconnected {
+            host: "other.org".into(),
+            home: false,
+            reason: "gone".into(),
+        })
+        .await;
+    assert_eq!(lost, [Event::HostUnavailable("other.org".into())]);
+    assert_eq!(alice.backend.unavailable_hosts(), ["other.org"]);
 }
 
 fn connected(host: &str, home: bool) -> harmony_client::chat::Event {

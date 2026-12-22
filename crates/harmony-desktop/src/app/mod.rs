@@ -61,7 +61,10 @@ pub struct Initial {
     pub communities: Vec<Community>,
     pub details: Vec<CommunityDetail>,
     pub dms: Vec<DmChannel>,
-    pub rail: Vec<RailEntry>,
+    /// `None`: it could not be loaded.
+    pub rail: Option<Vec<RailEntry>>,
+    /// The other servers that do not answer.
+    pub down: Vec<String>,
     pub pins: std::collections::HashMap<CommunityId, Vec<ChannelId>>,
 }
 
@@ -117,6 +120,8 @@ pub enum Msg {
     // navigation: communities, channels, conversations
     /// The invite pending since sign-in was joined (or not).
     InviteJoined(Res<Joined>),
+    /// The communities and the unavailable servers, listed again.
+    Listed(Res<(Vec<Community>, Vec<String>)>),
     Initial(Res<Initial>),
     GoHome,
     SelectCommunity(CommunityId),
@@ -695,6 +700,9 @@ pub struct App {
     /// A save of the rail is under way; changes made meanwhile are saved after it.
     rail_saving: bool,
     rail_dirty: bool,
+    /// The arrangement shown is the server's as loaded since the last break: only then is
+    /// it saved over the server's.
+    rail_fresh: bool,
     /// Where the test hook saves its screenshot.
     profile_shot: Option<PathBuf>,
 }
@@ -796,6 +804,7 @@ impl App {
             rail_menu: None,
             rail_saving: false,
             rail_dirty: false,
+            rail_fresh: true,
             voice: crate::voice::VoiceUi {
                 chosen: crate::prefs::load_voice_devices(),
                 ..crate::voice::VoiceUi::default()
@@ -981,6 +990,7 @@ impl App {
             | Msg::PinnedChannelsSaved(..)
             | Msg::DetailLoaded(..)
             | Msg::DmsLoaded(..)
+            | Msg::Listed(..)
             | Msg::Jump(..)
             | Msg::OpenDm(..)
             | Msg::DmOpened(..)

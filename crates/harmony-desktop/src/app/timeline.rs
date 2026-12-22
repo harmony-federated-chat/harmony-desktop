@@ -211,7 +211,12 @@ impl App {
             Msg::Event(ev) => {
                 let now = now_ms();
                 let mut extra = Task::none();
+                if matches!(ev, Event::RailChanged(_)) {
+                    self.rail_fresh = true;
+                }
                 if matches!(ev, Event::Resync(None)) {
+                    // Until it is loaded again, the arrangement shown may be out of date.
+                    self.rail_fresh = false;
                     // Back online: pictures that failed may load now, and other devices may
                     // have rearranged the rail meanwhile.
                     self.images.retry_failed();

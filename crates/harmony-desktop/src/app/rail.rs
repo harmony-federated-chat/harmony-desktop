@@ -16,6 +16,13 @@ impl App {
         let Some(chat) = &self.chat else {
             return Task::none();
         };
+        if !self.rail_fresh {
+            self.toast("Your servers are not arranged as they are on your other devices yet, so this change was not saved. Try again in a moment.");
+            return self.call(
+                |b| Box::pin(async move { b.load_rail().await }),
+                Msg::RailLoaded,
+            );
+        }
         if self.rail_saving {
             self.rail_dirty = true;
             return Task::none();
@@ -125,6 +132,7 @@ impl App {
                 return self.rail_action(action);
             }
             Msg::RailLoaded(Ok(layout)) => {
+                self.rail_fresh = true;
                 if let Some(chat) = &mut self.chat {
                     if !self.rail_saving {
                         chat.set_rail_layout(layout);
@@ -143,5 +151,45 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::Event;
+    use crate::mock::MockBackend;
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        app
+    }
+
+    #[test]
+    fn an_arrangement_not_loaded_since_a_break_is_not_saved() {
+        let mut app = app();
+        let _ = app.update(Msg::Event(Event::Resync(None)));
+        let _ = app.save_rail();
+        assert!(!app.rail_saving, "the stale arrangement is not sent");
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("not saved")));
+        // Loaded again: saving works.
+        let _ = app.update(Msg::RailLoaded(Ok(vec![])));
+        let _ = app.save_rail();
+        assert!(app.rail_saving);
+    }
+
+    #[test]
+    fn a_change_from_another_device_is_a_fresh_arrangement() {
+        let mut app = app();
+        let _ = app.update(Msg::Event(Event::Resync(None)));
+        let _ = app.update(Msg::Event(Event::RailChanged(vec![])));
+        let _ = app.save_rail();
+        assert!(app.rail_saving);
     }
 }

@@ -143,7 +143,10 @@ pub(super) fn channel_list<'a>(
     now: crate::backend::Millis,
 ) -> El<'a> {
     let Some(detail) = chat.detail(g) else {
-        return container(muted("Loading..."))
+        let note = chat
+            .unavailable_note(g)
+            .unwrap_or_else(|| "Loading...".to_owned());
+        return container(muted(note))
             .padding(16)
             .height(Length::Fill)
             .into();
@@ -190,6 +193,9 @@ pub(super) fn channel_list<'a>(
     ]
     .spacing(6);
     let mut col = Column::new().spacing(1).padding([0, 8]);
+    if let Some(note) = chat.unavailable_note(g) {
+        col = col.push(container(muted(note)).padding([8, 6]));
+    }
     // The user's pinned channels, in their order; they stay in their category too.
     let pinned = chat.pinned_channels(g);
     if !pinned.is_empty() {

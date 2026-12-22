@@ -329,8 +329,13 @@ pub(super) fn community_slot<'a>(
     let (unread, mentions) = chat.community_badge(&c.id, app.now);
     let radius = if selected { 14.0 } else { 24.0 };
     let face = community_face(app, c, 48.0, radius, selected, accent);
-    // A muted community is dimmed.
-    let face: El<'a> = if chat.community_muted(&c.id, app.now) {
+    // A muted community is dimmed, and so is one whose server does not answer.
+    let down = chat.unavailable(&c.id);
+    let tip = down.map_or_else(
+        || c.name.clone(),
+        |host| format!("{}: the server {host} is not answering", c.name),
+    );
+    let face: El<'a> = if down.is_some() || chat.community_muted(&c.id, app.now) {
         stack![
             face,
             container(space::horizontal())
@@ -346,7 +351,7 @@ pub(super) fn community_slot<'a>(
         app,
         face,
         RailItem::Community(c.id.clone()),
-        c.name.clone(),
+        tip,
         selected,
         unread > 0 && !selected,
         mentions,

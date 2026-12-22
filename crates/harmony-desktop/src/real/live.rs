@@ -4,7 +4,7 @@
 //! The running part of a session: the chat client, the cache that maps its state to the UI's,
 //! and the task that turns SDK events into UI events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -405,6 +405,47 @@ impl Live {
             .collect()
     }
 
+    /// The communities, with stand-ins for those of other servers that are not loaded.
+    pub async fn all_communities(&self) -> Vec<Community> {
+        let mut list = self.communities();
+        // Without the space list, what is loaded is all there is to say.
+        if let Ok(spaces) = self.client.list_spaces().await {
+            let missing = super::rail::placeholders(&spaces, &list, &self.domain);
+            list.extend(missing);
+        }
+        list
+    }
+
+    /// The other servers that do not answer.
+    pub fn unavailable_hosts(&self) -> Vec<String> {
+        let mut hosts: BTreeSet<String> = lock(&self.offline)
+            .iter()
+            .filter(|h| **h != self.domain)
+            .cloned()
+            .collect();
+        hosts.extend(self.client.unavailable_hosts().into_iter().map(|u| u.host));
+        hosts.into_iter().collect()
+    }
+
+    /// Loads the communities of other servers that are not loaded yet (those of `host`, or
+    /// all), and says that each changed.
+    async fn load_foreign(&self, host: Option<&str>) -> Vec<Event> {
+        let Ok(spaces) = self.client.list_spaces().await else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for c in super::rail::placeholders(&spaces, &self.communities(), &self.domain) {
+            if host.is_some_and(|h| h != c.host) {
+                continue;
+            }
+            if let Ok(view) = self.client.get_community(&c.id.0).await {
+                self.remember_view(view);
+                out.push(Event::CommunityChanged(c.id));
+            }
+        }
+        out
+    }
+
     /// The rail arrangement the home server remembers.
     pub async fn rail_layout(&self) -> Result<Vec<RailEntry>> {
         Ok(super::rail::layout(&call(self.client.list_spaces().await)?))
@@ -413,14 +454,12 @@ impl Live {
     /// Stores the rail arrangement in the space list: folders first, then communities, then
     /// the folders that are gone (deleting a folder keeps its communities).
     pub async fn save_rail(&self, entries: &[RailEntry]) -> Result<()> {
+        let current = call(self.client.list_spaces().await)?;
         let host_of = |c: &CommunityId| {
-            self.view(&c.0)
-                .map(|v| v.community.host)
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| self.domain.clone())
+            let view = self.view(&c.0).map(|v| v.community.host);
+            super::rail::host_for(c, &current, view.as_deref(), &self.domain)
         };
         let mut wanted = super::rail::spaces(entries, host_of);
-        let current = call(self.client.list_spaces().await)?;
         super::rail::keep_pins(&mut wanted, &current);
         // The echo of our own changes must not undo the next ones.
         self.saving.fetch_add(1, Ordering::AcqRel);
@@ -756,24 +795,16 @@ impl Live {
         Ok(map::community(&joined.community))
     }
 
-    /// Reconnects to the communities of other servers that the home server remembers.
+    /// Reaches the other servers that the space list names; the client library reports those
+    /// that do not answer and keeps trying them.
     async fn restore_foreign(&self) {
-        let Ok(spaces) = self.client.list_spaces().await else {
+        if self.client.list_communities().await.is_err() {
             return;
-        };
-        for space in spaces
-            .into_iter()
-            .filter(|s| s.kind == "community" && s.host != self.domain)
-        {
-            if self.client.connect_host(&space.host).await.is_err() {
-                continue;
-            }
-            if let Ok(view) = self.client.get_community(&space.id).await {
-                let id = view.community.id.clone();
-                self.remember_view(view);
-                self.emit(Event::CommunityChanged(CommunityId::new(id)));
-            }
         }
+        for event in self.load_foreign(None).await {
+            self.emit(event);
+        }
+        self.emit(Event::CommunitiesChanged);
     }
 
     // ---- messages -----------------------------------------------------------------------
@@ -892,22 +923,34 @@ impl Live {
                 resumed,
             } => {
                 let was_offline = lock(&self.offline).remove(&host);
+                let mut out = vec![];
+                if !home && (was_offline || !resumed) {
+                    out.push(Event::HostAvailable(host.clone()));
+                }
                 if resumed {
-                    return vec![];
+                    return out;
                 }
                 self.restore_connection_state();
-                let mut out = vec![Event::Resync((!home).then_some(host))];
                 if was_offline && home {
-                    out.insert(0, Event::Notice("Back online.".to_owned()));
+                    out.push(Event::Notice("Back online.".to_owned()));
                 }
+                out.push(Event::Resync((!home).then_some(host)));
                 out
             }
             E::Disconnected { host, home, .. } => {
-                lock(&self.offline).insert(host);
+                lock(&self.offline).insert(host.clone());
                 if !home {
-                    return vec![];
+                    return vec![Event::HostUnavailable(host)];
                 }
                 vec![Event::Notice("Connection lost. Reconnecting...".to_owned())]
+            }
+            E::HostUnavailable { host, .. } => vec![Event::HostUnavailable(host)],
+            E::HostAvailable { host } => {
+                lock(&self.offline).remove(&host);
+                let mut out = vec![Event::HostAvailable(host.clone())];
+                out.extend(self.load_foreign(Some(&host)).await);
+                out.push(Event::Resync(Some(host)));
+                out
             }
             E::Closed { reason } => {
                 if let Some(tx) = lock(&self.first).take() {
@@ -988,6 +1031,8 @@ impl Live {
                     if gen_now.load(Ordering::Acquire) == generation {
                         let _ = ui.send(Event::PinnedChannelsChanged(super::rail::pins(&items)));
                         let _ = ui.send(Event::RailChanged(super::rail::layout(&items)));
+                        // A community may have been listed or taken off.
+                        let _ = ui.send(Event::CommunitiesChanged);
                     }
                 });
                 vec![]

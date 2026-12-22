@@ -1245,6 +1245,91 @@ fn a_resync_of_one_server_lists_only_what_belongs_to_it() {
     );
 }
 
+/// A chat whose second community is kept by another server, both in one folder.
+fn chat_with_a_foreign_community() -> Chat {
+    let mut c = chat();
+    let mut communities = c.communities.clone();
+    communities[1].host = "other.org".into();
+    c.set_communities(communities);
+    c.set_rail_layout(vec![folder(&["g2", "g1"])]);
+    c
+}
+
+fn folder(ids: &[&str]) -> crate::backend::RailEntry {
+    crate::backend::RailEntry::Folder(crate::backend::Folder {
+        id: crate::backend::FolderId::new("f1"),
+        name: None,
+        color: None,
+        communities: ids.iter().map(|i| CommunityId::new(*i)).collect(),
+    })
+}
+
+#[test]
+fn a_community_of_an_unanswering_server_keeps_its_place_and_says_why() {
+    let mut c = chat_with_a_foreign_community();
+    let g2 = CommunityId::new("g2");
+    let fx = c.on_event(Event::HostUnavailable("other.org".into()), T0);
+    assert_eq!(fx, vec![Effect::ListCommunities]);
+    // The list leaves it out.
+    let home = vec![c.communities[0].clone()];
+    let (gone, _) = c.take_communities(home);
+    assert!(!gone);
+    assert_eq!(c.communities.len(), 2);
+    assert_eq!(c.rail.entries(), [folder(&["g2", "g1"])]);
+    assert_eq!(
+        c.unavailable_note(&g2).as_deref(),
+        Some("The server other.org is not answering. This community comes back by itself.")
+    );
+    assert_eq!(c.unavailable_note(&"g1".into()), None);
+    // It answers again.
+    c.on_event(Event::HostAvailable("other.org".into()), T0);
+    assert_eq!(c.unavailable_note(&g2), None);
+}
+
+#[test]
+fn an_unanswering_community_not_loaded_yet_can_be_selected() {
+    let mut c = chat();
+    let mut list = c.communities.clone();
+    list.push(Community {
+        id: CommunityId::new("g3"),
+        name: "Community on other.org".into(),
+        icon: None,
+        banner: None,
+        description: String::new(),
+        host: "other.org".into(),
+    });
+    c.set_down(vec!["other.org".into()]);
+    let (_, fx) = c.take_communities(list);
+    assert!(fx.is_empty(), "nothing to load from it: {fx:?}");
+    assert!(c.select_community(&"g3".into()).is_empty());
+    assert_eq!(c.current_community(), Some(&CommunityId::new("g3")));
+}
+
+#[test]
+fn a_community_no_longer_listed_by_an_answering_server_goes() {
+    let mut c = chat_with_a_foreign_community();
+    open(&mut c, "g2", "c3");
+    let home = vec![c.communities[0].clone()];
+    let (gone, _) = c.take_communities(home);
+    assert!(gone);
+    assert_eq!(c.communities.len(), 1);
+    assert_ne!(c.current_community(), Some(&CommunityId::new("g2")));
+}
+
+#[test]
+fn conversations_with_an_unanswering_server_stay_listed() {
+    let mut c = chat();
+    let mut dms = c.dms.clone();
+    dms[0].participants[0].handle = "ada@other.org".into();
+    c.set_dms(dms);
+    c.set_down(vec!["other.org".into()]);
+    c.set_dms(vec![]);
+    assert!(c.dm(&"d1".into()).is_some());
+    c.set_down(vec![]);
+    c.set_dms(vec![]);
+    assert!(c.dm(&"d1".into()).is_none());
+}
+
 // ---- mentions ----
 
 #[test]

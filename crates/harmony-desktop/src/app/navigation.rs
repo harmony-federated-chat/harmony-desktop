@@ -46,15 +46,18 @@ impl App {
             |b| {
                 Box::pin(async move {
                     let communities = b.list_communities().await?;
+                    // One that cannot be loaded does not hold up the rest: its server may
+                    // not answer.
                     let details = iced::futures::future::join_all(
                         communities.iter().map(|c| b.community_detail(c.id.clone())),
                     )
                     .await
                     .into_iter()
-                    .collect::<Res<Vec<_>>>()?;
+                    .filter_map(Result::ok)
+                    .collect();
                     let dms = b.list_dms().await?;
                     // The arrangement is a nicety: the rail works without it.
-                    let rail = b.load_rail().await.unwrap_or_default();
+                    let rail = b.load_rail().await.ok();
                     let pins = b.load_pinned_channels().await.unwrap_or_default();
                     Ok(Initial {
                         communities,
@@ -62,6 +65,7 @@ impl App {
                         dms,
                         rail,
                         pins,
+                        down: b.unavailable_hosts(),
                     })
                 })
             },
@@ -150,12 +154,16 @@ impl App {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
+                chat.set_down(init.down);
                 chat.set_communities(init.communities);
                 for d in init.details {
                     chat.set_detail(d);
                 }
                 chat.set_dms(init.dms);
-                chat.set_rail_layout(init.rail);
+                self.rail_fresh = init.rail.is_some();
+                if let Some(rail) = init.rail {
+                    chat.set_rail_layout(rail);
+                }
                 chat.set_pinned_channels(init.pins);
                 let shot = self.profile_shot.is_some().then(|| {
                     Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
@@ -170,6 +178,18 @@ impl App {
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    // The second community's server does not answer.
+                    Ok("unreachable") => {
+                        if let Some(chat) = &mut self.chat
+                            && let Some(g) = chat.communities.get(1).map(|c| c.id.clone())
+                        {
+                            let mut list = chat.communities.clone();
+                            list[1].host = "other.example".into();
+                            chat.set_communities(list);
+                            chat.set_down(vec!["other.example".into()]);
+                            hook = Task::done(Msg::SelectCommunity(g));
+                        }
+                    }
                     Ok("notifications") => {
                         hook = self.open_notifications_hook();
                     }
@@ -761,6 +781,19 @@ impl App {
                 }
                 return self.run_effects(vec![Effect::LoadCommunity(g)]);
             }
+            Msg::Listed(Ok((list, down))) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                chat.set_down(down);
+                let (gone, fx) = chat.take_communities(list);
+                if gone {
+                    self.dialog = None;
+                    return self.after_navigation(fx);
+                }
+                return self.run_effects(fx);
+            }
+            Msg::Listed(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
             Msg::DetailLoaded(Ok(detail), select) => {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
