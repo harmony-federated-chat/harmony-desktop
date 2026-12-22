@@ -493,8 +493,7 @@ impl Login {
             .as_deref()
             .filter(|e| e.contains("Sign in again"))
             .filter(|e| {
-                !e.starts_with("Could not resume your session")
-                    || e.contains("refused the session")
+                !e.starts_with("Could not resume your session") || e.contains("refused the session")
             })
             .map(|_| {
                 "Signing in again sets this computer up as a new device. To keep reading older \

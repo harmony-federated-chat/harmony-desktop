@@ -72,9 +72,7 @@ impl Refresh {
         } else {
             &self.known
         };
-        page.has_more
-            && !before.is_empty()
-            && !page.messages.iter().any(|m| before.contains(&m.id))
+        page.has_more && !before.is_empty() && !page.messages.iter().any(|m| before.contains(&m.id))
     }
 
     /// Joins the newest page to what is shown. Across a gap, what was known is dropped (it
@@ -85,9 +83,8 @@ impl Refresh {
         let gap = self.is_gap(&page);
         let first = page.messages.first().map(|m| m.timestamp);
         let has_more = page.has_more;
-        let (pending, shown): (Vec<Message>, Vec<Message>) = shown
-            .into_iter()
-            .partition(|m| match m.delivery {
+        let (pending, shown): (Vec<Message>, Vec<Message>) =
+            shown.into_iter().partition(|m| match m.delivery {
                 Delivery::Sending => true,
                 Delivery::Failed(_) => gap,
                 _ => false,

@@ -229,7 +229,9 @@ mod tests {
                 .as_ref()
                 .is_some_and(|t| t.0.contains("not saved"))
         );
-        let _ = app.update(Msg::PinnedChannelsLoaded(Ok(Default::default())));
+        let _ = app.update(Msg::PinnedChannelsLoaded(Ok(
+            std::collections::HashMap::new(),
+        )));
         assert!(app.pins_loaded);
     }
 

@@ -3290,7 +3290,10 @@ fn community(id: &str) -> Community {
 #[test]
 fn a_folder_waits_for_a_community_not_known_yet() {
     let mut c = chat();
-    c.set_rail_layout(vec![folder(&["g9"]), folder_named("f2", &["g1", "g8", "g2"])]);
+    c.set_rail_layout(vec![
+        folder(&["g9"]),
+        folder_named("f2", &["g1", "g8", "g2"]),
+    ]);
     // Unknown ones are not shown but saved unchanged.
     assert_eq!(c.rail.entries(), [folder_named("f2", &["g1", "g2"])]);
     assert_eq!(
@@ -3337,7 +3340,10 @@ fn dissolving_a_folder_frees_what_is_hidden_in_it() {
 fn a_reconnect_lists_the_communities_again_and_loads_new_ones() {
     let mut c = chat();
     assert!(c.resync(None).contains(&Effect::ListCommunities));
-    assert!(!c.resync(Some("other.org")).contains(&Effect::ListCommunities));
+    assert!(
+        !c.resync(Some("other.org"))
+            .contains(&Effect::ListCommunities)
+    );
     let mut list = c.communities.clone();
     list.push(community("g9"));
     let (_, fx) = c.take_communities(list);
