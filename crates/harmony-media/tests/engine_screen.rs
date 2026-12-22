@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use harmony_client::chat::PeerMedia;
 use harmony_media::backend::BoxFuture;
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::{
@@ -117,7 +118,7 @@ async fn a_second_share_with_sound_continues_the_rtp_time() {
         r.engine.screen_audio_clock() >= before + 4_800
     })
     .await;
-    harmony_client::chat::PeerMedia::close(&r.engine);
+    PeerMedia::close(&r.engine);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -151,5 +152,38 @@ async fn cancelling_a_second_picker_leaves_the_running_share_as_it_was() {
         r.engine.screen_audio_clock() >= after + 4_800
     })
     .await;
-    harmony_client::chat::PeerMedia::close(&r.engine);
+    PeerMedia::close(&r.engine);
+}
+
+fn camera_engine(width: u32, height: u32) -> MediaEngine {
+    let video = Arc::new(FakeVideo::new(width, height, 30));
+    let mut config = EngineConfig::new(
+        Arc::new(FakeAudio::tone(440.0)),
+        video.clone(),
+        video,
+        harmony_media::codec::native().unwrap(),
+    );
+    config.processing = AudioProcessing::off();
+    config.bind = "127.0.0.1".parse().unwrap();
+    MediaEngine::start(config, "c1", Arc::new(Vec::new)).unwrap().0
+}
+
+/// M7: the camera's layers are counted from its picture (spec 4.5: a camera of at most 640x360
+/// has no `f`), so no bit rate is budgeted or padded for the missing one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_camera_reports_two_layers_and_a_large_one_three() {
+    let small = camera_engine(640, 360);
+    small.start_camera(None).await.unwrap();
+    until("the small camera is budgeted for two layers", || {
+        small.stats().video_layers == 2
+    })
+    .await;
+    let large = camera_engine(1280, 720);
+    large.start_camera(None).await.unwrap();
+    until("a frame has been seen", || large.stats().video_layers > 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(large.stats().video_layers, 3);
+    assert_eq!(small.stats().video_layers, 2, "and it stays at two");
+    PeerMedia::close(&small);
+    PeerMedia::close(&large);
 }
