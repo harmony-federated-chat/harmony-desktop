@@ -486,11 +486,16 @@ mod code_tests {
 }
 
 impl Login {
-    /// What signing in again costs, when an earlier session ended.
+    /// What signing in again costs, when an earlier session ended. A session that merely could
+    /// not be resumed (the server did not answer) is taken up by signing in, as it is.
     pub fn sign_in_again_note(&self) -> Option<&'static str> {
         self.error
             .as_deref()
             .filter(|e| e.contains("Sign in again"))
+            .filter(|e| {
+                !e.starts_with("Could not resume your session")
+                    || e.contains("refused the session")
+            })
             .map(|_| {
                 "Signing in again sets this computer up as a new device. To keep reading older \
                  messages, then approve it from another of your signed-in devices or enter your \
@@ -540,6 +545,26 @@ mod tests {
             "{note}"
         );
         assert!(login.unsent_note().is_some());
+    }
+
+    #[test]
+    fn a_session_that_may_still_resume_does_not_warn_of_a_new_device() {
+        let note = |error: &str| {
+            Login {
+                error: Some(error.into()),
+                ..Login::default()
+            }
+            .sign_in_again_note()
+        };
+        assert!(note(
+            "Could not resume your session (The server did not answer in time.). Sign in again to continue."
+        )
+        .is_none());
+        assert!(note(
+            "Could not resume your session (The server refused the session (x).). Sign in again to continue."
+        )
+        .is_some());
+        assert!(note("Your session has ended. Sign in again.").is_some());
     }
 
     #[test]
