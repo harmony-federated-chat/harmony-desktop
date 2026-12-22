@@ -159,11 +159,10 @@ impl State {
     }
 }
 
-/// Converts the frame the pool just delivered and gives it to `sink`.
+/// Converts the frame the pool just delivered and gives it to the state's throttle.
 fn on_frame(
     pool: &Direct3D11CaptureFramePool,
     state: &mut State,
-    sink: &VideoSink,
 ) -> Result<(), MediaError> {
     let frame = pool.TryGetNextFrame().map_err(failed)?;
     let size = frame.ContentSize().map_err(failed)?;
@@ -178,7 +177,7 @@ fn on_frame(
         )
         .map_err(failed)?;
     }
-    let verdict = state.throttle.verdict(Instant::now());
+    let now = Instant::now();
     let surface = frame.Surface().map_err(failed)?;
     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(failed)?;
     // SAFETY: the surface is a Direct3D 11 texture; it is copied to a staging texture that is
@@ -202,7 +201,10 @@ fn on_frame(
         let stride = mapped.RowPitch as usize;
         let len = stride * desc.Height as usize;
         let data = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
-        if verdict == Verdict::Later {
+        // Only now, with the pixels in hand: a frame that failed before this used up neither the
+        // kept frame nor the time slot.
+        let verdict = state.throttle.verdict(now);
+        if let Verdict::Later(ticket) = verdict {
             let raw = RawFrame {
                 data: data.to_vec(),
                 stride,
@@ -210,13 +212,13 @@ fn on_frame(
                 height: h,
             };
             state.gpu.context.Unmap(&staging, 0);
-            state.throttle.keep(raw);
+            state.throttle.keep(ticket, raw);
             return Ok(());
         }
         let converted = bgra_to_i420(data, stride, w, h);
         state.gpu.context.Unmap(&staging, 0);
-        if let Some(f) = converted {
-            sink(f);
+        if let (Verdict::Now(ticket), Some(f)) = (verdict, converted) {
+            state.throttle.deliver_now(ticket, now, f);
         }
     }
     Ok(())
@@ -270,12 +272,11 @@ fn start(
         staging: None,
         pool_size: (size.Width, size.Height),
         throttle: {
-            let sink = sink.clone();
-            Throttle::new(options.fps, move |raw: RawFrame| {
-                if let Some(f) = bgra_to_i420(&raw.data, raw.stride, raw.width, raw.height) {
-                    sink(f);
-                }
-            })
+            Throttle::new(
+                options.fps,
+                |raw: RawFrame| bgra_to_i420(&raw.data, raw.stride, raw.width, raw.height),
+                move |f| sink(f),
+            )
         },
     })));
     let (st, stop) = (state.clone(), stopped.clone());
@@ -286,7 +287,7 @@ fn start(
                     return Ok(());
                 }
                 if let (Some(p), Ok(mut s)) = (p.as_ref(), st.lock())
-                    && let Err(e) = on_frame(p, &mut s.0, &sink)
+                    && let Err(e) = on_frame(p, &mut s.0)
                 {
                     tracing::debug!("screen frame: {e}");
                 }

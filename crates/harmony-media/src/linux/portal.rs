@@ -412,19 +412,23 @@ fn run(
     // due, so the last change before the picture stands still is never lost.
     let throttle = {
         let sink = sink.clone();
-        Throttle::new(fps, move |raw: RawFrame| {
-            let planes: Vec<(&[u8], i32)> =
-                raw.planes.iter().map(|(b, s)| (b.as_slice(), *s)).collect();
-            // A panic must not unwind out of the thread unannounced either.
-            let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                to_i420_planes(raw.format, &planes, raw.width, raw.height)
-            }));
-            if let Ok(Some(frame)) = converted {
+        Throttle::new(
+            fps,
+            |raw: RawFrame| {
+                let planes: Vec<(&[u8], i32)> =
+                    raw.planes.iter().map(|(b, s)| (b.as_slice(), *s)).collect();
+                // A panic must not unwind out of the thread unannounced either.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    to_i420_planes(raw.format, &planes, raw.width, raw.height)
+                }))
+                .unwrap_or(None)
+            },
+            // Nor may the sink's.
+            move |frame| {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(frame)));
-            }
-        })
+            },
+        )
     };
-    let sink = sink.clone();
     let _listener = stream
         .add_local_listener_with_user_data(spa::param::video::VideoInfoRaw::default())
         .state_changed({
@@ -454,9 +458,11 @@ fn run(
             };
             let (w, h) = (format.size().width, format.size().height);
             let video_format = format.format();
-            let now_or_later = throttle.verdict(std::time::Instant::now());
+            let now = std::time::Instant::now();
             // A panic must not unwind out of this C callback (it would abort the process).
             let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // The buffer first: one that cannot be read costs the kept frame and the time
+                // slot nothing (the verdict only asks).
                 let mut planes = Vec::new();
                 for data in buffer.datas_mut() {
                     let (size, offset, stride) = {
@@ -466,20 +472,28 @@ fn run(
                     let bytes = data.data()?.get(offset..offset.checked_add(size)?)?;
                     planes.push((bytes, stride));
                 }
-                if now_or_later == Verdict::Later {
-                    throttle.keep(RawFrame {
-                        format: video_format,
-                        width: w,
-                        height: h,
-                        planes: planes.iter().map(|(b, s)| (b.to_vec(), *s)).collect(),
-                    });
-                    return None;
+                match throttle.verdict(now) {
+                    Verdict::Later(ticket) => {
+                        throttle.keep(
+                            ticket,
+                            RawFrame {
+                                format: video_format,
+                                width: w,
+                                height: h,
+                                planes: planes.iter().map(|(b, s)| (b.to_vec(), *s)).collect(),
+                            },
+                        );
+                        None
+                    }
+                    Verdict::Now(ticket) => {
+                        to_i420_planes(video_format, &planes, w, h).map(|f| (ticket, f))
+                    }
                 }
-                to_i420_planes(video_format, &planes, w, h)
             }));
-            if let Ok(Some(frame)) = converted {
-                // Nor may the sink's.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(frame)));
+            if let Ok(Some((ticket, frame))) = converted {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    throttle.deliver_now(ticket, now, frame);
+                }));
             }
         })
         .register()?;
