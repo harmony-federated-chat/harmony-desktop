@@ -2000,6 +2000,19 @@ fn a_persona_shows_only_in_the_community_that_presents_it() {
 }
 
 #[test]
+fn a_dm_asks_who_came_and_left_when_opened_and_when_it_changes() {
+    let mut c = chat();
+    let dm = c.dms[0].id.clone();
+    assert!(c.select_dm(&dm).contains(&Effect::LoadPeople(dm.clone())));
+    assert_eq!(
+        c.on_event(Event::PeopleChanged(dm.clone()), T0),
+        vec![Effect::LoadPeople(dm)]
+    );
+    let fx = c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::LoadPeople(_))));
+}
+
+#[test]
 fn a_persona_shows_in_the_dm_that_presents_it() {
     let mut chat = chat();
     let dm = DmChannel {

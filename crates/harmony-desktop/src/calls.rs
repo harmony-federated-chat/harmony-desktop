@@ -160,7 +160,7 @@ pub fn ring_diff(before: &[Ring], after: &[Ring]) -> RingDiff {
     }
 }
 
-/// A line in the DM timeline for an ended call.
+/// A line in the DM timeline: an ended call, or a change of a group DM's people.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallLine {
     pub id: String,
@@ -184,6 +184,60 @@ pub fn call_lines(
         .collect();
     lines.sort_by_key(|l| l.timestamp);
     lines
+}
+
+/// Who came to a group DM and who left it, when this device noticed (harmony-chat §4.3.9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeopleChange {
+    pub at: Millis,
+    pub added: Vec<UserId>,
+    pub removed: Vec<UserId>,
+}
+
+/// The changes of a group DM's people as lines of its timeline, oldest first.
+pub fn people_lines(
+    changes: &[PeopleChange],
+    me: &UserId,
+    name_of: &dyn Fn(&UserId) -> String,
+) -> Vec<CallLine> {
+    let say = |ids: &[UserId], one: &str, many: &str| {
+        let mut names: Vec<String> = ids.iter().filter(|i| *i != me).map(name_of).collect();
+        if ids.contains(me) {
+            names.push(if names.is_empty() { "You" } else { "you" }.to_owned());
+        }
+        let last = names.pop()?;
+        Some(if !names.is_empty() {
+            format!("{} and {last} {many}", names.join(", "))
+        } else if ids.contains(me) {
+            format!("{last} {many}")
+        } else {
+            format!("{last} {one}")
+        })
+    };
+    changes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| CallLine {
+            id: format!("people:{i}:{}", c.at),
+            timestamp: c.at,
+            text: [
+                say(
+                    &c.added,
+                    "was added to this chat.",
+                    "were added to this chat.",
+                ),
+                say(
+                    &c.removed,
+                    "is no longer in this chat.",
+                    "are no longer in this chat.",
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -358,6 +412,30 @@ mod tests {
             ["Call, no answer", "Missed call from Ada"]
         );
         assert!(lines[0].timestamp < lines[1].timestamp);
+    }
+
+    #[test]
+    fn who_came_to_a_group_dm_and_who_left_it_is_a_line() {
+        let me = u("me");
+        let say = |added: &[&str], removed: &[&str]| {
+            let c = PeopleChange {
+                at: 5,
+                added: added.iter().map(|i| u(i)).collect(),
+                removed: removed.iter().map(|i| u(i)).collect(),
+            };
+            people_lines(&[c], &me, &name).remove(0).text
+        };
+        assert_eq!(say(&["ada"], &[]), "Ada was added to this chat.");
+        assert_eq!(
+            say(&["ada", "bob", "me"], &[]),
+            "Ada, bob and you were added to this chat."
+        );
+        assert_eq!(say(&["me"], &[]), "You were added to this chat.");
+        assert_eq!(say(&[], &["me"]), "You are no longer in this chat.");
+        assert_eq!(
+            say(&["ada"], &["bob"]),
+            "Ada was added to this chat. bob is no longer in this chat."
+        );
     }
 
     #[test]

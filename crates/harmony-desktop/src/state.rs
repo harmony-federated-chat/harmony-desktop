@@ -563,6 +563,8 @@ pub enum Effect {
     LoadReceipts {
         channel: ChannelId,
     },
+    /// List how the people of a DM changed.
+    LoadPeople(ChannelId),
     /// List the pinned messages of a channel (spec §2.17).
     LoadPins(ChannelId),
     /// Load the notification settings again (§2.21.3).
@@ -632,6 +634,8 @@ pub struct Chat {
     down: std::collections::BTreeSet<String>,
     /// When slow mode lets this account write again, by channel.
     slow_until: HashMap<ChannelId, Millis>,
+    /// How the people of the DMs looked at changed, the oldest first.
+    pub people_changes: HashMap<ChannelId, Vec<crate::calls::PeopleChange>>,
     /// The pinned messages of the channels looked at, newest pin first.
     pins: HashMap<ChannelId, Vec<Pin>>,
     /// Threads and forum posts of the channels looked at, and the open thread.
@@ -672,6 +676,7 @@ impl Chat {
             host_modes: std::collections::BTreeMap::new(),
             down: std::collections::BTreeSet::new(),
             slow_until: HashMap::new(),
+            people_changes: HashMap::new(),
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
             notif: crate::notif::Settings::default(),
@@ -1582,6 +1587,9 @@ impl Chat {
                 channel: channel.clone(),
             });
             fx.push(Effect::LoadPins(channel.clone()));
+            if self.dm(channel).is_some() {
+                fx.push(Effect::LoadPeople(channel.clone()));
+            }
         }
         if self.channel(channel).is_some() {
             fx.push(Effect::LoadThreads(channel.clone()));
@@ -2130,6 +2138,7 @@ impl Chat {
                 }
                 vec![]
             }
+            Event::PeopleChanged(channel) => vec![Effect::LoadPeople(channel)],
             Event::PinsChanged(channel) => vec![Effect::LoadPins(channel)],
             Event::WebhookUpdated(hook) => {
                 if let Some(d) = self.details.get_mut(&hook.community) {

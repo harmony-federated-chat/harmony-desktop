@@ -222,6 +222,7 @@ pub enum Msg {
     },
     /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
     ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
+    PeopleChangesLoaded(ChannelId, Res<Vec<crate::calls::PeopleChange>>),
     ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
     SetReceipts(bool),
     /// The DM's own choice: `None` follows the setting.
@@ -1039,6 +1040,7 @@ impl App {
             | Msg::RailSaved(..) => self.update_rail(msg),
             Msg::Page { .. }
             | Msg::ReceiptsLoaded(..)
+            | Msg::PeopleChangesLoaded(..)
             | Msg::ReceiptSettingsLoaded(..)
             | Msg::SetReceipts(..)
             | Msg::SetDmReceipts(..)

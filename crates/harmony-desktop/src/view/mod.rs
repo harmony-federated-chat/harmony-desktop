@@ -38,6 +38,7 @@ pub(crate) use composer::{composer_box, composer_pad, mention_list, thread_edito
 use composer::*;
 use dialog::*;
 use login::*;
+pub(crate) use navigation::lock_mark;
 use navigation::*;
 use rail::*;
 use settings::*;

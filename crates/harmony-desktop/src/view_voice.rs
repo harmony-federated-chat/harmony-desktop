@@ -60,8 +60,10 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
                 text("\u{266a}").size(14).color(theme::t().text_faint),
                 text(ch.name.as_str())
                     .size(14)
-                    .font(if inside { BOLD } else { SEMI }),
+                    .font(if inside { BOLD } else { SEMI })
+                    .width(Length::Fill),
             ]
+            .push(ch.private.then(crate::view::lock_mark))
             .spacing(8)
             .align_y(Alignment::Center),
         )
@@ -679,18 +681,24 @@ pub(crate) fn dm_call_control<'a>(app: &'a App, dm: &ChannelId) -> Option<El<'a>
     })
 }
 
-/// The lines of the ended calls of a DM, oldest first.
+/// The lines of a DM's ended calls and of the changes of its people, oldest first.
 pub(crate) fn call_lines_of(
     app: &App,
     chat: &crate::state::Chat,
     dm: &ChannelId,
 ) -> Vec<crate::calls::CallLine> {
-    app.voice.records.get(dm).map_or_else(Vec::new, |r| {
-        crate::calls::call_lines(r, &chat.me.id, &|u| chat.user_name(u))
-    })
+    let name = |u: &crate::backend::UserId| chat.user_name(u);
+    let mut lines = app.voice.records.get(dm).map_or_else(Vec::new, |r| {
+        crate::calls::call_lines(r, &chat.me.id, &name)
+    });
+    if let Some(changes) = chat.people_changes.get(dm) {
+        lines.extend(crate::calls::people_lines(changes, &chat.me.id, &name));
+        lines.sort_by_key(|l| l.timestamp);
+    }
+    lines
 }
 
-/// An ended call between the messages: a centred muted line with the time.
+/// An ended call, or a change of the people, between the messages: a centred muted line with the time.
 pub(crate) fn call_line<'a>(line: &crate::calls::CallLine, tz_offset_min: i32) -> El<'a> {
     container(
         row![

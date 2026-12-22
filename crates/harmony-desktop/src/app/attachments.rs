@@ -188,6 +188,13 @@ impl App {
                         ),
                     ]),
                     Effect::LoadNotifications => self.load_notifications(),
+                    Effect::LoadPeople(channel) => {
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| Box::pin(async move { b.people_changes(ch).await }),
+                            move |r| Msg::PeopleChangesLoaded(channel.clone(), r),
+                        )
+                    }
                     Effect::LoadPins(channel) => {
                         let ch = channel.clone();
                         self.call(

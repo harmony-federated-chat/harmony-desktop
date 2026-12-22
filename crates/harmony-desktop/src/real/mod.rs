@@ -2110,6 +2110,21 @@ impl Backend for RealBackend {
         })
     }
 
+    fn people_changes(&self, channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {
+        Box::pin(async move {
+            let changes = sdk(self.live()?.client.participant_changes(&channel.0).await)?;
+            let ids = |s: &std::collections::BTreeSet<String>| s.iter().map(UserId::new).collect();
+            Ok(changes
+                .iter()
+                .map(|c| crate::calls::PeopleChange {
+                    at: c.at.cast_signed(),
+                    added: ids(&c.added),
+                    removed: ids(&c.removed),
+                })
+                .collect())
+        })
+    }
+
     fn pins(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::Pin>> {
         Box::pin(async move {
             let live = self.live()?;

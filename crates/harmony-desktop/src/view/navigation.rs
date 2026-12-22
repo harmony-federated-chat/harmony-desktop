@@ -426,7 +426,7 @@ fn drop_line<'a>(accent: Color) -> El<'a> {
         .into()
 }
 
-fn lock_mark<'a>() -> El<'a> {
+pub(crate) fn lock_mark<'a>() -> El<'a> {
     let color = theme::t().text_faint;
     iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
         "../../assets/icons/lock.svg"

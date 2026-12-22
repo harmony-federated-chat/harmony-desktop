@@ -1379,6 +1379,8 @@ pub enum Event {
     },
     /// A report was filed or changed in this community (for moderators).
     ReportsChanged(CommunityId),
+    /// The people of a group DM changed: list the changes again.
+    PeopleChanged(ChannelId),
     /// The pins of a channel changed: list them again.
     PinsChanged(ChannelId),
     /// Voice changed (a participant, the speaking set, a picture, the connection): read
@@ -1586,6 +1588,10 @@ pub trait Backend: Send + Sync + 'static {
         _sticker: String,
     ) -> Fut<'_, Message> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// How the people of a group DM changed, the oldest first.
+    fn people_changes(&self, _channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {
+        Box::pin(async { Ok(vec![]) })
     }
     /// The pinned messages of a channel or DM, newest pin first.
     fn pins(&self, _channel: ChannelId) -> Fut<'_, Vec<Pin>> {

@@ -149,6 +149,12 @@ impl App {
                     chat.set_receipts(&channel, list);
                 }
             }
+            Msg::PeopleChangesLoaded(channel, Ok(changes)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.people_changes.insert(channel, changes);
+                }
+            }
+            Msg::PeopleChangesLoaded(_, Err(e)) => eprintln!("changes not loaded: {}", e.0),
             Msg::ReceiptSettingsLoaded(Ok(settings)) => {
                 if let Some(chat) = &mut self.chat {
                     chat.set_receipt_settings(settings);

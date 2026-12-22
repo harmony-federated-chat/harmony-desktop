@@ -14,7 +14,7 @@ use crate::backend::{
     PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
     WebhookInfo, WebhookSource,
 };
-use crate::chanperms::{Kind, Overwrite, is_private};
+use crate::chanperms::{Kind, Overwrite};
 use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
 
 /// `ada` of `ada@example.org`.
@@ -291,19 +291,33 @@ pub fn overwrites_json(list: &[Overwrite]) -> serde_json::Value {
         .into()
 }
 
-/// `@everyone` cannot see the channel, by the overwrites in force (the category's while synced).
-fn private(c: &sdk::Channel, all: &[sdk::Channel]) -> bool {
-    let parent = c
-        .parent_id
-        .as_deref()
-        .and_then(|p| all.iter().find(|x| x.id == p && x.kind == "category"));
-    let list = match parent {
-        Some(p) if c.inherit_overwrites => &p.overwrites,
-        _ => &c.overwrites,
+/// Why nothing is sent in an encrypted chat, or in the call there (`in_call`), because of a device
+/// of `fid` (`mine`: of this account). The library goes on by itself when it is resolved.
+pub fn refused_text(
+    fid: &str,
+    mine: bool,
+    reason: harmony_e2ee::HoldReason,
+    in_call: bool,
+) -> String {
+    let mut text = if reason == harmony_e2ee::HoldReason::NotInDm {
+        format!(
+            "{fid} is in the encrypted group of a DM without being in the DM. Nothing is sent \
+             there until they are removed."
+        )
+    } else if mine {
+        "A sign-in on your account that you did not approve is in an encrypted chat. Nothing is \
+         sent there until you approve it or it is removed. Check your devices in the settings."
+            .to_owned()
+    } else {
+        format!(
+            "{fid} has a device in an encrypted chat that they did not approve. Nothing is sent \
+             there until they approve it or it is removed."
+        )
     };
-    c.community_id
-        .as_deref()
-        .is_some_and(|g| is_private(&overwrites(list), g))
+    if in_call {
+        text.push_str(" Your call sends no sound or picture until then.");
+    }
+    text
 }
 
 /// The voice channels of a community, in order.
@@ -319,7 +333,7 @@ pub fn voice_channels(channels: &[sdk::Channel]) -> Vec<Channel> {
             unread: 0,
             mentions: 0,
             slowmode: 0,
-            private: false,
+            private: c.private,
         })
         .collect()
 }
@@ -339,7 +353,7 @@ pub fn categories(channels: &[sdk::Channel], counts: &Counts) -> Vec<Category> {
             unread,
             mentions,
             slowmode: c.slowmode_seconds,
-            private: private(c, &by_position),
+            private: c.private,
         }
     };
     let mut loose = Vec::new();
@@ -1254,6 +1268,37 @@ mod tests {
         assert_eq!(r.len(), 1, "unreadable emoji are left out");
         assert_eq!(r[0].users.len(), 3);
         assert!(r[0].users.contains(&UserId::new("me@x.org")));
+    }
+
+    #[test]
+    fn the_library_says_which_channels_are_private() {
+        let mut v = view();
+        // What the overwrites say is not looked at: the lock shows what is encrypted for whom.
+        v.channels[2].overwrites = serde_json::from_value(serde_json::json!([
+            { "type": "role", "id": "c1", "allow": "0", "deny": "1" }
+        ]))
+        .unwrap();
+        v.channels[1].private = true;
+        v.channels[3].private = true;
+        let locked: Vec<String> = categories(&v.channels, &Counts::new())
+            .into_iter()
+            .flat_map(|c| c.channels)
+            .chain(voice_channels(&v.channels))
+            .filter(|c| c.private)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(locked, ["random", "Lounge"]);
+    }
+
+    #[test]
+    fn a_held_group_says_why_and_that_the_call_is_silent() {
+        use harmony_e2ee::HoldReason::{NotInDm, Unapproved};
+        let say = |mine, reason, call| refused_text("eve@x.org", mine, reason, call);
+        assert!(say(false, Unapproved, false).starts_with("eve@x.org has a device"));
+        assert!(say(true, Unapproved, false).contains("on your account"));
+        assert!(say(false, NotInDm, false).contains("without being in the DM"));
+        assert!(!say(false, NotInDm, false).contains("call"));
+        assert!(say(false, NotInDm, true).contains("Your call sends no sound or picture"));
     }
 
     #[test]

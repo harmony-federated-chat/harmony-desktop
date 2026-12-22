@@ -67,6 +67,7 @@ async fn run(backend: &RealBackend, chat: &mut Chat, fx: Effect) {
         Effect::LoadDms
         | Effect::LoadMessages { .. }
         | Effect::MarkRead { .. }
+        | Effect::LoadPeople(_)
         | Effect::LoadPins(_)
         | Effect::LoadThreads(_)
         | Effect::ReloadThread(..)
