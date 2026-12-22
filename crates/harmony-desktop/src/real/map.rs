@@ -304,6 +304,11 @@ pub fn refused_text(
             "{fid} is in the encrypted group of a DM without being in the DM. Nothing is sent \
              there until they are removed."
         )
+    } else if reason == harmony_e2ee::HoldReason::NotMember {
+        format!(
+            "{fid} can read encrypted chats of a community, but the server says they are not a \
+             member. Nothing is sent there until they are removed."
+        )
     } else if mine {
         "A sign-in on your account that you did not approve is in an encrypted chat. Nothing is \
          sent there until you approve it or it is removed. Check your devices in the settings."
@@ -1292,13 +1297,14 @@ mod tests {
 
     #[test]
     fn a_held_group_says_why_and_that_the_call_is_silent() {
-        use harmony_e2ee::HoldReason::{NotInDm, Unapproved};
+        use harmony_e2ee::HoldReason::{NotInDm, NotMember, Unapproved};
         let say = |mine, reason, call| refused_text("eve@x.org", mine, reason, call);
         assert!(say(false, Unapproved, false).starts_with("eve@x.org has a device"));
         assert!(say(true, Unapproved, false).contains("on your account"));
         assert!(say(false, NotInDm, false).contains("without being in the DM"));
         assert!(!say(false, NotInDm, false).contains("call"));
         assert!(say(false, NotInDm, true).contains("Your call sends no sound or picture"));
+        assert!(say(false, NotMember, false).contains("they are not a member"));
     }
 
     #[test]

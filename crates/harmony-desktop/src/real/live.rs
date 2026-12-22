@@ -598,24 +598,9 @@ impl Live {
 
     pub async fn community_detail(&self, id: &str) -> Result<CommunityDetail> {
         let view = call(self.client.get_community(id).await)?;
-        let mut members = Vec::new();
-        let mut after: Option<String> = None;
-        while members.len() < 1000 {
-            let page = call(
-                self.client
-                    .list_members(id, after.as_deref(), Some(100))
-                    .await,
-            )?;
-            let next = page
-                .next
-                .as_ref()
-                .and_then(|v| v.as_str().map(str::to_owned));
-            members.extend(page.items);
-            if next.is_none() {
-                break;
-            }
-            after = next;
-        }
+        // Not the server's list alone: also whoever can read the encrypted chats without being
+        // in it.
+        let members = call(self.client.all_members(id).await)?;
         self.learn_names(members.iter().map(|m| m.fid.clone()).collect())
             .await;
         {
