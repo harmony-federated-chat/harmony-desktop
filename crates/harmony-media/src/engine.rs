@@ -270,6 +270,13 @@ fn camera_factor(i: usize, width: u32, height: u32) -> Option<u32> {
     }
 }
 
+/// How many camera layers a `width` x `height` picture has.
+fn camera_layer_count(width: u32, height: u32) -> usize {
+    (0..CAMERA_LAYERS.len())
+        .filter(|&i| camera_factor(i, width, height).is_some())
+        .count()
+}
+
 /// The screen share's bit rate at `fps`.
 fn screen_rate(fps: u32) -> u32 {
     if fps > 30 { 4_000_000 } else { 2_500_000 }
@@ -296,6 +303,8 @@ struct Rates {
     screen_nominal: Option<u32>,
     /// The screen share carries system audio.
     screen_audio_on: bool,
+    /// How many of the camera's layers the picture has (a small one has no `f`).
+    camera_layers: usize,
     camera: [Option<u32>; 3],
     screen: u32,
     audio: u32,
@@ -334,7 +343,7 @@ impl Rates {
         budget = budget.saturating_sub(self.screen);
         self.camera = [None; 3];
         if self.camera_on {
-            for (i, &(_, _, nominal)) in CAMERA_LAYERS.iter().enumerate() {
+            for (i, &(_, _, nominal)) in CAMERA_LAYERS.iter().enumerate().take(self.camera_layers) {
                 if i == 0 {
                     self.camera[0] = Some(budget.clamp(MIN_CAMERA, nominal));
                 } else if budget >= nominal {
@@ -354,6 +363,7 @@ impl Rates {
         let next = if self.camera_on {
             CAMERA_LAYERS
                 .iter()
+                .take(self.camera_layers)
                 .zip(self.camera)
                 .find(|(_, r)| r.is_none())
                 .map_or(0, |(l, _)| l.2)
@@ -366,7 +376,11 @@ impl Rates {
 
     /// What all of it would take at the nominal rates: what str0m should probe for.
     fn desired(&self, audio_max: u32) -> u64 {
-        let camera: u32 = CAMERA_LAYERS.iter().map(|l| l.2).sum();
+        let camera: u32 = CAMERA_LAYERS
+            .iter()
+            .take(self.camera_layers)
+            .map(|l| l.2)
+            .sum();
         let video = self.screen_nominal.unwrap_or(0) + if self.camera_on { camera } else { 0 };
         let screen_audio = if self.screen_audio_on {
             SCREEN_AUDIO_RATE
@@ -437,6 +451,15 @@ impl Drop for VideoPipe {
     }
 }
 
+/// The system audio capture of a share being started.
+struct ScreenAudio {
+    stream: Stream,
+    /// Replaces the running share's echo canceller once the share is installed.
+    apm: Apm,
+    /// Set when the share is installed: until then the capture sends nothing.
+    live: Arc<AtomicBool>,
+}
+
 /// A received frame waiting for its keys.
 struct Held {
     data: MediaData,
@@ -449,7 +472,7 @@ type ReceiverState = (sframe::Receiver, FutureBuffer<Held>, u64, HashMap<Mid, u6
 /// A received video mid's decoder queue, the layer taken, its lost-frame flag, and the sender's
 /// `source/track` it was made for.
 type VideoRx = (
-    std_mpsc::SyncSender<Vec<u8>>,
+    std_mpsc::SyncSender<(Vec<u8>, bool)>,
     Option<Rid>,
     Arc<AtomicBool>,
     String,
@@ -532,10 +555,14 @@ struct Inner {
     devices: Mutex<(Option<String>, Option<String>)>,
     /// The RTP clock of the voice (samples sent), kept across microphone switches.
     mic_clock: AtomicU64,
+    /// The system audio's RTP clock (samples at 48 kHz), for the whole call.
+    screen_clock: AtomicU64,
     /// The microphone stream allowed to send (a new one takes over when it is open), and the
     /// last id given out.
     mic_active: AtomicU64,
     mic_ids: AtomicU64,
+    /// Held by a microphone or speaker switch while it opens the device.
+    switching: Mutex<()>,
     /// Frames that waited for keys and may be decrypted now, to be handled by the driver before
     /// anything newer (in order).
     replay: Mutex<Vec<MediaData>>,
@@ -612,8 +639,10 @@ impl MediaEngine {
             screen_apm: Mutex::new(None),
             devices: Mutex::new((config.input_device.clone(), config.output_device.clone())),
             mic_clock: AtomicU64::new(0),
+            screen_clock: AtomicU64::new(0),
             mic_active: AtomicU64::new(0),
             mic_ids: AtomicU64::new(0),
+            switching: Mutex::new(()),
             replay: Mutex::default(),
             mismatching: Mutex::default(),
             keys_ready: AtomicBool::new(false),
@@ -653,6 +682,7 @@ impl MediaEngine {
                 video_started: false,
                 screen_nominal: None,
                 screen_audio_on: false,
+                camera_layers: CAMERA_LAYERS.len(),
                 screen_audio: 0,
                 camera: [None; 3],
                 screen: 0,
@@ -680,11 +710,12 @@ impl MediaEngine {
                 speakers: speakers.is_none(),
             });
         }
-        inner
-            .mic_active
-            .store(inner.mic_ids.load(Ordering::SeqCst), Ordering::SeqCst);
+        // Only the microphone that is open sends.
+        if let Some((_, id)) = &mic {
+            inner.mic_active.store(*id, Ordering::SeqCst);
+        }
         *inner.speakers.lock().unwrap() = speakers;
-        *inner.mic.lock().unwrap() = mic;
+        *inner.mic.lock().unwrap() = mic.map(|(stream, _)| stream);
         tokio::spawn(drive(Arc::downgrade(&inner), net_rx));
         Ok((Self { inner }, rx))
     }
@@ -707,12 +738,14 @@ impl MediaEngine {
     ///
     /// No such device, or it cannot be opened.
     pub fn set_input_device(&self, device: Option<String>) -> Result<(), MediaError> {
+        // One switch at a time, in the order chosen: a slow one cannot be overtaken by a later
+        // one, and the stream that sends is the one that was opened.
+        let _one_at_a_time = self.inner.switching.lock().unwrap();
         let old = std::mem::replace(&mut self.inner.devices.lock().unwrap().0, device);
         let mic = Inner::open_mic(&self.inner);
         match mic {
-            Ok(m) => {
+            Ok((m, id)) => {
                 // The new stream sends from now on; the old one is silent until it is dropped.
-                let id = self.inner.mic_ids.load(Ordering::SeqCst);
                 self.inner.mic_active.store(id, Ordering::SeqCst);
                 // `close` sets `closed` before it takes the stream out: under this lock a
                 // stream that finished opening after the close is dropped, not kept.
@@ -741,6 +774,7 @@ impl MediaEngine {
     ///
     /// No such device, or it cannot be opened.
     pub fn set_output_device(&self, device: Option<String>) -> Result<(), MediaError> {
+        let _one_at_a_time = self.inner.switching.lock().unwrap();
         let old = std::mem::replace(&mut self.inner.devices.lock().unwrap().1, device);
         match Inner::open_speakers(&self.inner) {
             Ok(s) => {
@@ -825,12 +859,10 @@ impl MediaEngine {
         let fps = options.fps;
         // The system audio first. When the backend cannot capture it, the share starts without
         // sound and says so.
-        let previous_apm = self.inner.screen_apm.lock().unwrap().take();
         let audio = if options.audio {
             match Inner::open_screen_audio(&self.inner, &*screen) {
                 Ok(a) => Some(a),
                 Err(e) => {
-                    *self.inner.screen_apm.lock().unwrap() = None;
                     self.inner.emit(EngineEvent::ScreenAudioUnavailable {
                         reason: e.to_string(),
                     });
@@ -847,31 +879,51 @@ impl MediaEngine {
                 options.max_height.min(SCREEN_MAX.1),
                 move |sink| screen.open(options, sink),
             )
-            .await
-            .inspect_err(|_| {
-                // A share that is still running keeps the echo cancellation it has.
-                *self.inner.screen_apm.lock().unwrap() = previous_apm;
-            })?;
+            .await?;
         {
             let mut rates = self.inner.rates.lock().unwrap();
             rates.screen_nominal = Some(screen_rate(fps));
             rates.screen_audio_on = audio.is_some();
         }
-        {
+        let previous = {
             let mut slot = self.inner.screen_audio.lock().unwrap();
             if self.inner.closed.load(Ordering::SeqCst) {
                 drop(slot);
                 drop((audio, pipe));
                 return Err(closed_error());
             }
-            *slot = audio;
-        }
+            // Only now the new share's sound and echo canceller replace the old ones.
+            let (stream, apm, live) = match audio {
+                Some(a) => (Some(a.stream), Some(a.apm), Some(a.live)),
+                None => (None, None, None),
+            };
+            *self.inner.screen_apm.lock().unwrap() = apm;
+            if let Some(live) = live {
+                live.store(true, Ordering::SeqCst);
+            }
+            std::mem::replace(&mut *slot, stream)
+        };
+        drop(previous);
         self.install("screen", pipe)
     }
 
     /// Stops the screen share.
     pub fn stop_screen(&self) {
         self.stop_video("screen");
+    }
+
+    /// Whether the running share's system audio has its echo canceller (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn screen_echo_cancel_active(&self) -> bool {
+        self.inner.screen_apm.lock().unwrap().is_some()
+    }
+
+    /// The system audio's RTP clock in samples (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn screen_audio_clock(&self) -> u64 {
+        self.inner.screen_clock.load(Ordering::SeqCst)
     }
 
     /// Simulates a bad link (tests): sending beyond its rate drops packets. `None` lifts it.
@@ -1075,6 +1127,18 @@ impl Inner {
                 .sum::<u64>();
     }
 
+    /// The camera's picture is `width` x `height`: only the layers it has are budgeted.
+    fn note_camera_size(&self, width: u32, height: u32) {
+        let layers = camera_layer_count(width, height);
+        let changed = {
+            let mut rates = self.rates.lock().unwrap();
+            std::mem::replace(&mut rates.camera_layers, layers) != layers
+        };
+        if changed {
+            self.reallocate(None);
+        }
+    }
+
     fn emit(&self, e: EngineEvent) {
         let _ = self.events.send(e);
     }
@@ -1140,7 +1204,8 @@ impl Inner {
         ok
     }
 
-    fn open_mic(this: &Arc<Self>) -> Result<Stream, MediaError> {
+    /// Opens a microphone stream; its id is what `mic_active` names once it may send.
+    fn open_mic(this: &Arc<Self>) -> Result<(Stream, u64), MediaError> {
         let weak = Arc::downgrade(this);
         let enc: Box<dyn AudioEncoder> =
             this.config.codecs.opus_encoder(this.config.audio_bitrate)?;
@@ -1211,28 +1276,35 @@ impl Inner {
                 }
             }),
         )
+        .map(|stream| (stream, id))
     }
 
     /// Captures the system audio of a screen share and sends it as the `screen_audio` track
     /// (mono Opus at up to [`SCREEN_AUDIO_RATE`]; it is not muted with the microphone).
+    ///
+    /// The capture stays silent, and its echo canceller unused, until the share is installed
+    /// (`ScreenAudio::live`): a share that is still running keeps both while a second picker is
+    /// open or cancelled.
     fn open_screen_audio(
         this: &Arc<Self>,
         backend: &dyn ScreenBackend,
-    ) -> Result<Stream, MediaError> {
+    ) -> Result<ScreenAudio, MediaError> {
         let weak = Arc::downgrade(this);
         let enc: Box<dyn AudioEncoder> = this.config.codecs.opus_encoder(SCREEN_AUDIO_RATE)?;
         // The monitor of the output carries the call as well as the shared sound: cancel what
         // the speakers play (as heard on the monitor, delayed), so the others do not hear
         // themselves. Whatever the user's microphone settings, this is echo cancellation only.
-        *this.screen_apm.lock().unwrap() = Some(Apm::new(AudioProcessing {
+        let apm = Apm::new(AudioProcessing {
             echo_cancel: true,
             noise_suppress: false,
             gain_control: false,
-        }));
-        let state = Mutex::new((enc, Vec::<i16>::new(), 0u64, SCREEN_AUDIO_RATE));
-        backend.open_audio(Arc::new(move |frame| {
+        });
+        let state = Mutex::new((enc, Vec::<i16>::new(), SCREEN_AUDIO_RATE));
+        let live = Arc::new(AtomicBool::new(false));
+        let on = live.clone();
+        let stream = backend.open_audio(Arc::new(move |frame| {
             let Some(inner) = weak.upgrade() else { return };
-            if inner.closed.load(Ordering::SeqCst) {
+            if inner.closed.load(Ordering::SeqCst) || !on.load(Ordering::SeqCst) {
                 return;
             }
             let mut frame = frame;
@@ -1240,7 +1312,7 @@ impl Inner {
                 apm.process_capture(&mut frame.samples);
             }
             let mut guard = state.lock().unwrap();
-            let (enc, acc, samples, rate) = &mut *guard;
+            let (enc, acc, rate) = &mut *guard;
             let want = inner.rates.lock().unwrap().screen_audio;
             if want >= MIN_SCREEN_AUDIO && want != *rate && enc.set_bitrate(want).is_ok() {
                 *rate = want;
@@ -1250,8 +1322,12 @@ impl Inner {
                 return;
             }
             let pcm = std::mem::take(acc);
-            let time = MediaTime::new(*samples, Frequency::FORTY_EIGHT_KHZ);
-            *samples += pcm.len() as u64;
+            // The clock lives as long as the engine, like the microphone's: a second share on the
+            // same track continues in RTP time.
+            let at = inner
+                .screen_clock
+                .fetch_add(pcm.len() as u64, Ordering::SeqCst);
+            let time = MediaTime::new(at, Frequency::FORTY_EIGHT_KHZ);
             let Some(mid) = inner.send_mid("screen_audio") else {
                 return;
             };
@@ -1260,7 +1336,8 @@ impl Inner {
             if inner.send_frame(mid, None, Codec::Opus, time, &packet, None) {
                 inner.stats.lock().unwrap().screen_audio_sent += 1;
             }
-        }))
+        }))?;
+        Ok(ScreenAudio { stream, apm, live })
     }
 
     fn open_speakers(this: &Arc<Self>) -> Result<Stream, MediaError> {
@@ -1479,7 +1556,7 @@ impl Inner {
             let Ok(dec) = self.config.codecs.vp8_decoder() else {
                 return;
             };
-            let (tx, rx) = std_mpsc::sync_channel::<Vec<u8>>(30);
+            let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(30);
             let weak = Arc::downgrade(self);
             let (mid, source, name) = (data.mid, track.source.clone(), track.track.clone());
             let gap = Arc::new(AtomicBool::new(false));
@@ -1817,6 +1894,9 @@ fn encode_loop(
                 }
             },
         };
+        if track == "camera" {
+            inner.note_camera_size(frame.width, frame.height);
+        }
         let Some(mid) = inner.send_mid(track) else {
             last = Some((frame, Instant::now()));
             continue;
@@ -1865,17 +1945,17 @@ fn decode_loop(
     source: &str,
     track: &str,
     mut dec: Box<dyn crate::codec::VideoDecoder>,
-    rx: &std_mpsc::Receiver<Vec<u8>>,
+    rx: &std_mpsc::Receiver<(Vec<u8>, bool)>,
     gap: &AtomicBool,
 ) {
     let mut waiting = true;
     let mut asked: Option<Instant> = None;
-    while let Ok(data) = rx.recv() {
+    while let Ok((data, lost)) = rx.recv() {
         let Some(inner) = weak.upgrade() else { return };
         if inner.closed.load(Ordering::SeqCst) {
             return;
         }
-        if gap.swap(false, Ordering::SeqCst) {
+        if gap.swap(false, Ordering::SeqCst) | lost {
             waiting = true;
         }
         if waiting && is_vp8_keyframe(&data) {
@@ -1912,13 +1992,17 @@ fn decode_loop(
 /// Hands a received video frame to its decoder. The frame is passed on even when frames before
 /// it are missing: it may be the keyframe that answers a request after a loss (a browser's
 /// keyframe can look non-contiguous), and the decoder skips the deltas after a gap by itself.
+///
+/// A loss before the frame travels with it (set before the decoder can see the frame, so it
+/// never decodes the frame after a loss or marks a later, good one). The shared flag is for
+/// losses that have no frame to carry them: one dropped here, or a held frame that expired.
 fn queue_video(
-    tx: &std_mpsc::SyncSender<Vec<u8>>,
+    tx: &std_mpsc::SyncSender<(Vec<u8>, bool)>,
     gap: &AtomicBool,
     contiguous: bool,
     frame: Vec<u8>,
 ) {
-    if !contiguous | tx.try_send(frame).is_err() {
+    if tx.try_send((frame, !contiguous)).is_err() {
         gap.store(true, Ordering::SeqCst);
     }
 }
@@ -2209,16 +2293,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_non_contiguous_frame_still_reaches_the_decoder_with_a_gap_marked() {
-        let (tx, rx) = std_mpsc::sync_channel::<Vec<u8>>(4);
+    fn the_loss_mark_travels_with_the_frame_it_precedes() {
+        let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(4);
         let gap = AtomicBool::new(false);
         queue_video(&tx, &gap, false, vec![1]);
-        assert_eq!(rx.try_recv().unwrap(), vec![1]);
-        assert!(gap.load(Ordering::SeqCst));
-        let gap = AtomicBool::new(false);
-        queue_video(&tx, &gap, true, vec![2]);
-        assert_eq!(rx.try_recv().unwrap(), vec![2]);
+        // Not a flag the decoder may read before or after the frame: the frame carries it.
         assert!(!gap.load(Ordering::SeqCst));
+        assert_eq!(rx.try_recv().unwrap(), (vec![1], true));
+        queue_video(&tx, &gap, true, vec![2]);
+        assert_eq!(rx.try_recv().unwrap(), (vec![2], false));
+        // A frame dropped because the decoder is behind is a loss for the next one.
+        let (tx, rx) = std_mpsc::sync_channel::<(Vec<u8>, bool)>(1);
+        queue_video(&tx, &gap, true, vec![3]);
+        queue_video(&tx, &gap, true, vec![4]);
+        assert!(gap.load(Ordering::SeqCst));
+        assert_eq!(rx.try_recv().unwrap(), (vec![3], false));
+    }
+
+    fn camera_rates(layers: usize) -> Rates {
+        Rates {
+            estimate: 0,
+            camera_on: true,
+            video_started: true,
+            screen_nominal: None,
+            screen_audio_on: false,
+            camera_layers: layers,
+            camera: [None; 3],
+            screen: 0,
+            audio: 0,
+            screen_audio: 0,
+        }
+    }
+
+    #[test]
+    fn a_small_camera_budgets_two_layers_only() {
+        let mut small = camera_rates(camera_layer_count(640, 360));
+        small.allocate(64_000);
+        assert_eq!(small.camera, [Some(150_000), Some(500_000), None]);
+        // Nothing is asked for the layer that is never sent: no padding for it.
+        assert_eq!(small.minimum(), u64::from(small.audio) + 650_000);
+        assert_eq!(small.desired(64_000), (64_000 + 650_000) * 115 / 100);
+        let mut large = camera_rates(camera_layer_count(1280, 720));
+        large.allocate(64_000);
+        assert_eq!(large.camera, [Some(150_000), Some(500_000), Some(1_200_000)]);
+        assert_eq!(large.desired(64_000), (64_000 + 1_850_000) * 115 / 100);
     }
 
     #[test]

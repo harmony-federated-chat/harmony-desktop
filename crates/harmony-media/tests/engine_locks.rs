@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! V1t3b, M1: the engine never calls core's track lookup while it holds one of its own locks.
-//! Core's lookup takes the session lock, which core holds while it closes the engine; a lookup
-//! under `rtc` or `receiving` could deadlock a Leave that raced an offer or a received frame.
+//! V1t3b, races of the engine. M1: the engine never calls core's track lookup while it holds one
+//! of its own locks. Core's lookup takes the session lock, which core holds while it closes the
+//! engine; a lookup under `rtc` or `receiving` could deadlock a Leave that raced an offer or a
+//! received frame. M9: two overlapping microphone switches leave the working one sending.
 #![cfg(any(target_os = "linux", windows))]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use harmony_client::chat::{KeyUpdate, MediaMember, MediaState, PeerMedia, TrackInfo};
 use harmony_media::fake::{FakeAudio, FakeVideo};
-use harmony_media::{AudioProcessing, EngineConfig, MediaEngine};
+use harmony_media::backend::AudioBackend;
+use harmony_media::{
+    AudioProcessing, AudioSink, AudioSource, Device, EngineConfig, MediaEngine, MediaError, Stream,
+};
 
 struct Side {
     engine: MediaEngine,
@@ -29,7 +33,16 @@ fn side(
     blocking: &Arc<AtomicBool>,
     entered: &Arc<AtomicUsize>,
 ) -> Side {
-    let audio = Arc::new(FakeAudio::tone(freq));
+    side_with_audio(conn, Arc::new(FakeAudio::tone(freq)), session, blocking, entered)
+}
+
+fn side_with_audio(
+    conn: &str,
+    audio: Arc<dyn AudioBackend>,
+    session: &Arc<Mutex<()>>,
+    blocking: &Arc<AtomicBool>,
+    entered: &Arc<AtomicUsize>,
+) -> Side {
     let video = Arc::new(FakeVideo::new(320, 180, 30));
     let mut config = EngineConfig::new(
         audio,
@@ -213,4 +226,76 @@ async fn leaving_while_a_frame_looks_up_its_track_does_not_deadlock() {
     }
     assert_eq!(b.engine.state(), MediaState::Closed);
     a.engine.close();
+}
+
+/// Holds the open of the "usb" microphone until released.
+struct SlowUsb {
+    inner: FakeAudio,
+    hold: Arc<AtomicBool>,
+    entered: Arc<AtomicBool>,
+}
+
+impl AudioBackend for SlowUsb {
+    fn inputs(&self) -> Vec<Device> {
+        self.inner.inputs()
+    }
+    fn outputs(&self) -> Vec<Device> {
+        self.inner.outputs()
+    }
+    fn open_input(&self, d: Option<&str>, sink: AudioSink) -> Result<Stream, MediaError> {
+        if d == Some("usb") {
+            self.entered.store(true, Ordering::SeqCst);
+            while self.hold.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.inner.open_input(d, sink)
+    }
+    fn open_output(&self, d: Option<&str>, src: AudioSource) -> Result<Stream, MediaError> {
+        self.inner.open_output(d, src)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_switch_that_fails_after_a_slow_one_leaves_the_slow_one_sending() {
+    let hold = Arc::new(AtomicBool::new(false));
+    let slow_entered = Arc::new(AtomicBool::new(false));
+    let audio = Arc::new(SlowUsb {
+        inner: FakeAudio::tone(440.0),
+        hold: hold.clone(),
+        entered: slow_entered.clone(),
+    });
+    let none = Arc::new(Mutex::new(()));
+    let a = side_with_audio("ca", audio, &none, &Arc::default(), &Arc::default());
+    let b = side("cb", 0.0, &none, &Arc::default(), &Arc::default());
+    let sdp = offer(&a, &b).await;
+    let answer = b.engine.accept_offer(sdp).await.unwrap();
+    a.engine.accept_answer(answer).await.unwrap();
+    eventually("connected", || {
+        a.engine.state() == MediaState::Connected && b.engine.state() == MediaState::Connected
+    })
+    .await;
+    a.engine.set_media_keys(keys("ca", 0));
+    b.engine.set_media_keys(keys("cb", 1));
+    eventually("the microphone sends", || a.engine.stats().audio_sent > 0).await;
+
+    // Choose "usb" (slow to open), then at once "nope" (cannot be opened).
+    hold.store(true, Ordering::SeqCst);
+    let e = a.engine.clone();
+    let usb = std::thread::spawn(move || e.set_input_device(Some("usb".into())));
+    eventually("usb is being opened", || slow_entered.load(Ordering::SeqCst)).await;
+    let e = a.engine.clone();
+    let nope = std::thread::spawn(move || e.set_input_device(Some("nope".into())));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    hold.store(false, Ordering::SeqCst);
+    assert!(usb.join().unwrap().is_ok());
+    assert!(nope.join().unwrap().is_err());
+
+    let sent = a.engine.stats().audio_sent;
+    eventually("the microphone that did open sends", || {
+        a.engine.stats().audio_sent > sent + 5
+    })
+    .await;
+    a.engine.close();
+    b.engine.close();
 }
