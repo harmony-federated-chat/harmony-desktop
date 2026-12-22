@@ -271,9 +271,9 @@ async fn a_microphone_switch_that_fails_after_a_slow_one_leaves_the_slow_one_sen
         hold: hold.clone(),
         entered: slow_entered.clone(),
     });
-    let none = Arc::new(Mutex::new(()));
-    let a = side_with_audio("ca", audio, &none, &Arc::default(), &Arc::default());
-    let b = side("cb", 0.0, &none, &Arc::default(), &Arc::default());
+    let no_session = Arc::new(Mutex::new(()));
+    let a = side_with_audio("ca", audio, &no_session, &Arc::default(), &Arc::default());
+    let b = side("cb", 0.0, &no_session, &Arc::default(), &Arc::default());
     let sdp = offer(&a, &b).await;
     let answer = b.engine.accept_offer(sdp).await.unwrap();
     a.engine.accept_answer(answer).await.unwrap();
@@ -294,11 +294,11 @@ async fn a_microphone_switch_that_fails_after_a_slow_one_leaves_the_slow_one_sen
     })
     .await;
     let e = a.engine.clone();
-    let nope = std::thread::spawn(move || e.set_input_device(Some("nope".into())));
+    let refused = std::thread::spawn(move || e.set_input_device(Some("nope".into())));
     tokio::time::sleep(Duration::from_millis(200)).await;
     hold.store(false, Ordering::SeqCst);
     assert!(usb.join().unwrap().is_ok());
-    assert!(nope.join().unwrap().is_err());
+    assert!(refused.join().unwrap().is_err());
 
     let sent = a.engine.stats().audio_sent;
     eventually("the microphone that did open sends", || {
