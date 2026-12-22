@@ -191,6 +191,16 @@ impl App {
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    // The session ended with a message not sent.
+                    Ok("signed-out") => {
+                        hook = Task::done(Msg::Event(crate::backend::Event::SessionEnded(
+                            "Your certificate expired and could not be renewed. Sign in again to continue."
+                                .into(),
+                        )));
+                        if let Some(chat) = &mut self.chat {
+                            let _ = chat.send("Not sent yet", None, vec![], now_ms());
+                        }
+                    }
                     // The second community's server does not answer.
                     Ok("unreachable") => {
                         if let Some(chat) = &mut self.chat

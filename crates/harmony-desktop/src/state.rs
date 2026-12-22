@@ -1854,6 +1854,20 @@ impl Chat {
         vec![]
     }
 
+    /// The texts of the messages that are not sent, oldest first.
+    pub fn unsent(&self) -> Vec<String> {
+        let mut unsent: Vec<&Message> = self
+            .timelines
+            .values()
+            .flat_map(|t| t.messages.iter())
+            .chain(self.threads.open.iter().flat_map(|o| o.messages.iter()))
+            .filter(|m| matches!(m.delivery, Delivery::Sending | Delivery::Failed(_)))
+            .filter(|m| !m.content.is_empty())
+            .collect();
+        unsent.sort_by_key(|m| m.timestamp);
+        unsent.into_iter().map(|m| m.content.clone()).collect()
+    }
+
     /// The outgoing message for a failed local copy, flipping it back to "sending".
     pub fn retry(&mut self, channel: &ChannelId, client_id: &MessageId) -> Option<OutgoingMessage> {
         let tl = self.timelines.get_mut(channel)?;

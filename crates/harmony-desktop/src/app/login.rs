@@ -68,6 +68,11 @@ impl App {
                     l.server = s;
                 }
             }
+            Msg::CopyUnsent => {
+                if let Screen::Login(l) = &self.screen {
+                    return iced::clipboard::write(l.unsent.join("\n\n"));
+                }
+            }
             Msg::ToggleServerField => {
                 if let Screen::Login(l) = &mut self.screen {
                     l.show_server = !l.show_server;
@@ -477,5 +482,67 @@ mod code_tests {
         app.dialog = Some(Dialog::PasskeyOffer);
         let _ = app.update(Msg::PasskeyOfferAccept);
         assert!(app.dialog.is_none());
+    }
+}
+
+impl Login {
+    /// What signing in again costs, when an earlier session ended.
+    pub fn sign_in_again_note(&self) -> Option<&'static str> {
+        self.error
+            .as_deref()
+            .filter(|e| e.contains("Sign in again"))
+            .map(|_| {
+                "Signing in again sets this computer up as a new device. To keep reading older \
+                 messages, then approve it from another of your signed-in devices or enter your \
+                 recovery code. Without either they cannot be read here any more."
+            })
+    }
+
+    pub fn unsent_note(&self) -> Option<&'static str> {
+        (!self.unsent.is_empty())
+            .then_some("Messages that were not sent are lost when you sign in again.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::Event;
+    use crate::mock::MockBackend;
+
+    #[test]
+    fn an_ended_session_says_what_signing_in_again_costs_and_keeps_the_unsent_texts() {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = Chat::new(crate::mock::seed_user());
+        chat.nav = Nav::Dm(ChannelId::new("d1"));
+        let out = chat.send("not sent yet", None, vec![], 1).unwrap();
+        chat.send_result(
+            &out.channel,
+            &out.client_id,
+            Err(crate::backend::BackendError("down".into())),
+        );
+        app.chat = Some(chat);
+        let _ = app.update(Msg::Event(Event::SessionEnded(
+            "Your certificate expired and could not be renewed. Sign in again to continue.".into(),
+        )));
+        let Screen::Login(login) = &app.screen else {
+            panic!("not the sign-in screen");
+        };
+        assert_eq!(login.unsent, ["not sent yet"]);
+        let note = login.sign_in_again_note().expect("a note");
+        assert!(note.contains("sets this computer up as a new device"), "{note}");
+        assert!(login.unsent_note().is_some());
+    }
+
+    #[test]
+    fn a_first_sign_in_has_nothing_to_warn_about() {
+        let login = Login::default();
+        assert!(login.sign_in_again_note().is_none());
+        assert!(login.unsent_note().is_none());
     }
 }

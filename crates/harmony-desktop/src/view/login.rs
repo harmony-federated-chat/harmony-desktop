@@ -67,6 +67,17 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     if let Some(e) = &l.error {
         form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
+    if let Some(note) = l.sign_in_again_note() {
+        form = form.push(muted(note));
+    }
+    if let Some(note) = l.unsent_note() {
+        form = form.push(muted(note));
+        form = form.push(
+            button(text("Copy unsent messages").size(13))
+                .on_press(Msg::CopyUnsent)
+                .style(theme::secondary),
+        );
+    }
     if l.busy {
         form = form.push(muted(
             "Finish signing in with your browser, then come back here.",

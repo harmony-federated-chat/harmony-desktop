@@ -98,6 +98,8 @@ pub enum Msg {
     LoginChecked(Res<LoginStatus>),
     ServerInput(String),
     ToggleServerField,
+    /// Copies the messages that were not sent when the session ended.
+    CopyUnsent,
     SignIn,
     LoggedIn(Res<User>),
     LoginInviteToggle,
@@ -577,6 +579,8 @@ pub struct MentionPopup {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Login {
+    /// The texts of messages that were not sent when the session ended.
+    pub unsent: Vec<String>,
     pub server: String,
     pub show_server: bool,
     pub busy: bool,
@@ -944,6 +948,7 @@ impl App {
             Msg::LoginChecked(..)
             | Msg::ServerInput(..)
             | Msg::ToggleServerField
+            | Msg::CopyUnsent
             | Msg::SignIn
             | Msg::LoggedIn(..)
             | Msg::LoginInviteToggle

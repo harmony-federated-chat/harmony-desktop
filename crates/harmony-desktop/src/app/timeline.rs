@@ -202,11 +202,13 @@ impl App {
                 }
             }
             Msg::Event(Event::SessionEnded(why)) => {
-                self.chat = None;
+                let unsent = self.chat.take().map(|c| c.unsent()).unwrap_or_default();
                 self.settings = None;
                 self.dialog = None;
                 let back = self.end_call_ui();
-                self.screen = Screen::Login(self.new_login(Some(why)));
+                let mut login = self.new_login(Some(why));
+                login.unsent = unsent;
+                self.screen = Screen::Login(login);
                 return back;
             }
             Msg::Event(ev) => {

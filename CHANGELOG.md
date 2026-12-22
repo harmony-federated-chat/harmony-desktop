@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - "Retry" sends a message with its files, without picking them again.
 - A lapsed sign-in is named in plain words.
 - Restoring the key backup says when parts of it could not be opened.
+- A community whose server does not answer stays in its place in the rail, says so, and comes back by itself. An arrangement of the rail that is out of date is no longer saved over the server's.
+- After a break, only what belongs to the server that was away is listed again. No unmarked gap is left after a long absence, messages deleted meanwhile disappear, and what could not be loaded is tried again.
+- Two picked files of the same name and size are no longer mixed up, and a removed file is never sent.
+- Signing in again says what it costs, and keeps the texts of unsent messages for copying.
 
 ### Added
 

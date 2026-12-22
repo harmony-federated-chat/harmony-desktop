@@ -117,6 +117,16 @@ fn describe(err: &ChatError) -> BackendError {
     })
 }
 
+/// Why the saved session could not be taken up again.
+fn resume_failed(e: BackendError) -> BackendError {
+    if e.0.contains("Sign in again") {
+        return e;
+    }
+    BackendError(format!(
+        "Could not resume your session ({e}). Sign in again to continue."
+    ))
+}
+
 fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
     r.map_err(|e| describe(&e))
 }
@@ -626,9 +636,7 @@ impl Backend for RealBackend {
             };
             match self.sign_in_with(saved).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
-                Err(e) => fail(format!(
-                    "Could not resume your session ({e}). Sign in again to continue."
-                )),
+                Err(e) => Err(resume_failed(e)),
             }
         })
     }
@@ -2877,6 +2885,17 @@ mod fault_tests {
         assert!(lock(&backend.uploads).get(&first).is_none());
         let sent = lock(&backend.uploads).get(&second).map(|u| u.bytes);
         assert_eq!(sent.as_deref().map(Vec::as_slice), Some(&b"public"[..]));
+    }
+
+    #[test]
+    fn a_session_that_cannot_resume_asks_once_to_sign_in_again() {
+        for why in [
+            describe(&ChatError::SessionExpired),
+            BackendError("The server did not answer in time.".into()),
+        ] {
+            let text = resume_failed(why).0;
+            assert_eq!(text.matches("Sign in again").count(), 1, "{text}");
+        }
     }
 
     #[test]
