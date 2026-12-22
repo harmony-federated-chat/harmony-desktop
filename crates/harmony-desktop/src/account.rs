@@ -409,7 +409,7 @@ impl App {
                     .account
                     .info
                     .as_ref()
-                    .is_some_and(|i| i.email != email.trim());
+                    .is_some_and(|i| !i.email.eq_ignore_ascii_case(email.trim()));
                 self.account.notice = new_address
                     .then(|| "Confirm in your browser to save the new email address.".into());
                 return self.call(
@@ -657,7 +657,7 @@ impl App {
                 };
                 let id = sel.user.id.clone();
                 let (name, email) = self.account.admin.edit.clone();
-                self.account.admin.notice = (sel.user.email != email.trim())
+                self.account.admin.notice = (!sel.user.email.eq_ignore_ascii_case(email.trim()))
                     .then(|| "Confirm in your browser to save the new email address.".into());
                 return self.admin_call(
                     move |b| Box::pin(async move { b.admin_update_user(id, name, email).await }),
@@ -1082,7 +1082,8 @@ mod new_device_tests {
             is_admin: true,
             passkeys: Vec::new(),
         });
-        app.account.profile = ("Me too".into(), "me@example.org ".into());
+        // The server ignores case, and asks nothing for the same address.
+        app.account.profile = ("Me too".into(), "Me@Example.org ".into());
         let _ = app.update_account(AccountMsg::SaveProfile);
         assert!(app.account.notice.is_none());
         app.account.profile.1 = "new@example.org".into();
@@ -1090,7 +1091,7 @@ mod new_device_tests {
         assert!(confirm_asked(app.account.notice.as_deref()));
 
         app.account.admin.selected = Some(selected());
-        app.account.admin.edit = ("Bee".into(), "bea@example.org".into());
+        app.account.admin.edit = ("Bee".into(), "BEA@example.org".into());
         let _ = app.update_account(AccountMsg::SaveUser);
         assert!(app.account.admin.notice.is_none());
         app.account.admin.busy = false;
