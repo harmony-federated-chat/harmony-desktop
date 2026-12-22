@@ -60,6 +60,7 @@ mod pointer;
 mod prefs;
 mod qr;
 mod rail;
+mod refresh;
 mod real;
 mod receipts;
 mod recent;

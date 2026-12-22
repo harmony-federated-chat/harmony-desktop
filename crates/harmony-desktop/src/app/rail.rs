@@ -9,6 +9,7 @@ use iced::widget::operation;
 use crate::rail::RailItem;
 
 use super::*;
+use crate::refresh::Part;
 
 impl App {
     /// Saves the arrangement of the rail; one save at a time.
@@ -131,7 +132,9 @@ impl App {
                 self.rail_menu = None;
                 return self.rail_action(action);
             }
+            Msg::RailLoaded(Err(_)) => self.load_failed(Part::Rail, None),
             Msg::RailLoaded(Ok(layout)) => {
+                self.retries.ok(&Part::Rail);
                 self.rail_fresh = true;
                 if let Some(chat) = &mut self.chat {
                     if !self.rail_saving {

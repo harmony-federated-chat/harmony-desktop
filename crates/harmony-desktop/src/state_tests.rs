@@ -1179,7 +1179,7 @@ fn a_catch_up_page_adds_missed_messages_in_order_without_duplicates() {
             msg("3", "bob", T0 + 2 * MIN),
             msg("4", "bob", T0 + 3 * MIN),
         ],
-        has_more: false,
+        has_more: true,
     });
     let ids: Vec<&str> = t.messages.iter().map(|m| m.id.0.as_str()).collect();
     assert_eq!(ids, ["1", "2", "3", "4", "local-1"]);
@@ -1328,6 +1328,150 @@ fn conversations_with_an_unanswering_server_stay_listed() {
     c.set_down(vec![]);
     c.set_dms(vec![]);
     assert!(c.dm(&"d1".into()).is_none());
+}
+
+/// The open channel c1 with the messages 1 to 3, about to be listed again after a break.
+fn after_a_break() -> Chat {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(
+        &"c1".into(),
+        page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]),
+        false,
+    );
+    c.on_event(Event::Resync(None), T0);
+    c
+}
+
+fn shown(c: &Chat) -> Vec<(String, String)> {
+    let t = c.timeline(&"c1".into()).unwrap();
+    t.messages
+        .iter()
+        .map(|m| (m.id.0.clone(), m.content.clone()))
+        .collect()
+}
+
+fn ids(c: &Chat) -> Vec<String> {
+    shown(c).into_iter().map(|(i, _)| i).collect()
+}
+
+const NEWER: [(&str, Millis); 2] = [("10", T0 + 10 * MIN), ("11", T0 + 11 * MIN)];
+
+#[test]
+fn after_more_than_a_page_was_missed_no_unmarked_gap_is_left() {
+    let mut c = after_a_break();
+    // One arrives live before the page does: it says nothing about the gap.
+    incoming(&mut c, "c1", "ada", "live", "11");
+    c.on_caught_up(&"c1".into(), page(&NEWER));
+    assert_eq!(ids(&c), ["10", "11"]);
+    // Scrolling up asks for what comes before the newest page.
+    assert_eq!(
+        c.request_older(&"c1".into()),
+        vec![Effect::LoadMessages {
+            channel: "c1".into(),
+            before: Some("10".into())
+        }]
+    );
+}
+
+#[test]
+fn an_older_page_asked_for_before_the_gap_is_dropped() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_page(&"c1".into(), page(&[("3", T0 + 2 * MIN)]), false);
+    c.request_older(&"c1".into());
+    c.on_event(Event::Resync(None), T0);
+    c.on_caught_up(&"c1".into(), page(&NEWER));
+    c.on_page(&"c1".into(), page(&[("2", T0 + MIN)]), true);
+    assert_eq!(ids(&c), ["10", "11"]);
+}
+
+#[test]
+fn messages_deleted_during_a_break_disappear() {
+    let mut c = after_a_break();
+    c.on_caught_up(&"c1".into(), page(&[("1", T0), ("3", T0 + 2 * MIN)]));
+    assert_eq!(ids(&c), ["1", "3"]);
+}
+
+#[test]
+fn what_happens_during_a_refresh_wins_over_the_older_page() {
+    let mut c = after_a_break();
+    c.on_event(
+        Event::MessageEdited {
+            channel: "c1".into(),
+            id: "2".into(),
+            content: "new".into(),
+        },
+        T0,
+    );
+    c.on_event(
+        Event::MessageDeleted {
+            channel: "c1".into(),
+            id: "3".into(),
+        },
+        T0,
+    );
+    let older = page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]);
+    let fx = c.on_caught_up(&"c1".into(), older);
+    assert_eq!(
+        shown(&c),
+        [("1".into(), "text 1".into()), ("2".into(), "new".into())]
+    );
+    assert!(!fx.iter().any(|f| matches!(f, Effect::CatchUp { .. })));
+}
+
+#[test]
+fn a_change_to_a_message_not_yet_listed_lists_once_more() {
+    let mut c = after_a_break();
+    c.on_event(
+        Event::MessageEdited {
+            channel: "c1".into(),
+            id: "4".into(),
+            content: "new".into(),
+        },
+        T0,
+    );
+    let fx = c.on_caught_up(&"c1".into(), page(&[("3", T0 + 2 * MIN)]));
+    assert_eq!(
+        fx,
+        vec![Effect::CatchUp {
+            channel: "c1".into()
+        }]
+    );
+}
+
+#[test]
+fn a_conversation_is_not_marked_read_before_it_was_listed_again() {
+    let mut c = after_a_break();
+    let read = Effect::MarkRead {
+        channel: "c1".into(),
+        up_to: "3".into(),
+    };
+    assert!(c.holds_back(&read));
+    c.catch_up_failed(&"c1".into());
+    assert!(c.holds_back(&read));
+    // The next break asks again.
+    assert!(c.on_event(Event::Resync(None), T0).contains(&Effect::CatchUp {
+        channel: "c1".into()
+    }));
+    c.on_caught_up(&"c1".into(), page(&[("3", T0 + 2 * MIN)]));
+    assert!(!c.holds_back(&read));
+}
+
+#[test]
+fn conversations_not_listed_again_load_afresh() {
+    let mut c = chat();
+    let all = ["c1", "c2", "c3", "c4", "d1", "d2", "d3", "d4", "d5"];
+    for id in all {
+        c.on_page(&id.into(), page(&[("1", T0)]), false);
+    }
+    let fx = c.resync_all();
+    let listed = fx
+        .iter()
+        .filter(|f| matches!(f, Effect::CatchUp { .. }))
+        .count();
+    assert_eq!(listed, 8);
+    assert!(!c.timeline(&"d5".into()).unwrap().loaded);
 }
 
 // ---- mentions ----
@@ -3005,7 +3149,7 @@ fn dm_unread_follows_its_setting() {
 
 #[test]
 fn settings_are_loaded_again_on_resync() {
-    let c = chat();
+    let mut c = chat();
     assert!(c.resync(None).contains(&Effect::LoadNotifications));
 }
 

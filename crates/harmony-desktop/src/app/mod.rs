@@ -121,6 +121,8 @@ pub enum Msg {
     /// The invite pending since sign-in was joined (or not).
     InviteJoined(Res<Joined>),
     /// The communities and the unavailable servers, listed again.
+    /// A community could not be loaded.
+    DetailFailed(CommunityId, crate::backend::BackendError),
     Listed(Res<(Vec<Community>, Vec<String>)>),
     Initial(Res<Initial>),
     GoHome,
@@ -703,6 +705,7 @@ pub struct App {
     /// The arrangement shown is the server's as loaded since the last break: only then is
     /// it saved over the server's.
     rail_fresh: bool,
+    pub(crate) retries: crate::refresh::Retries,
     /// Where the test hook saves its screenshot.
     profile_shot: Option<PathBuf>,
 }
@@ -805,6 +808,7 @@ impl App {
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,
+            retries: crate::refresh::Retries::default(),
             voice: crate::voice::VoiceUi {
                 chosen: crate::prefs::load_voice_devices(),
                 ..crate::voice::VoiceUi::default()
@@ -991,6 +995,7 @@ impl App {
             | Msg::DetailLoaded(..)
             | Msg::DmsLoaded(..)
             | Msg::Listed(..)
+            | Msg::DetailFailed(..)
             | Msg::Jump(..)
             | Msg::OpenDm(..)
             | Msg::DmOpened(..)

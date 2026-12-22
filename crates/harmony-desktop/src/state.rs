@@ -4,6 +4,7 @@
 //! Pure application state and its transitions. Nothing here touches iced or the backend:
 //! methods mutate the model and return [`Effect`]s that the app turns into backend calls.
 
+use crate::refresh::Refresh;
 use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
@@ -197,6 +198,10 @@ pub struct Timeline {
     pub has_newer: bool,
     /// The message a jump landed on, and when its highlight ends.
     pub highlight: Option<(MessageId, Millis)>,
+    /// It is being listed again after a break.
+    pub refresh: Option<Refresh>,
+    /// The older page under way was asked for before a gap: it no longer fits.
+    drop_older: bool,
 }
 
 /// How long a message stays highlighted after a jump to it.
@@ -225,19 +230,45 @@ impl Timeline {
     }
 
     /// Merges the newest page of a channel that was listed again (after a reconnect, say):
-    /// messages already shown are refreshed, missed ones are added in time order, and the
-    /// older history and messages still being sent stay as they were.
+    /// see [`Refresh::merge`].
     pub fn merge_recent(&mut self, page: MessagePage) {
-        let (pending, mut shown): (Vec<Message>, Vec<Message>) = std::mem::take(&mut self.messages)
-            .into_iter()
-            .partition(|m| m.delivery == Delivery::Sending);
-        shown.retain(|m| !page.messages.iter().any(|p| p.id == m.id));
-        shown.extend(page.messages);
-        // A stable sort keeps the server's order for messages of the same millisecond.
-        shown.sort_by_key(|m| m.timestamp);
-        shown.extend(pending);
-        self.messages = shown;
+        let refresh = self
+            .refresh
+            .clone()
+            .unwrap_or_else(|| Refresh::of(&self.messages));
+        let gap = refresh.is_gap(&page);
+        // A window of older history is left alone: joining the newest page would hide what
+        // lies between them.
+        if gap && self.has_newer {
+            return;
+        }
+        if gap {
+            self.drop_older = self.loading_older;
+        }
+        if gap || !page.has_more {
+            self.has_more = page.has_more;
+        }
+        self.has_newer = false;
+        self.messages = refresh.merge(std::mem::take(&mut self.messages), page);
         self.loaded = true;
+    }
+
+    /// Forgets what is loaded, so that it loads afresh when it is looked at. What was not
+    /// sent stays.
+    fn unload(&mut self) {
+        self.messages
+            .retain(|m| matches!(m.delivery, Delivery::Sending | Delivery::Failed(_)));
+        self.loaded = false;
+        self.has_newer = false;
+        self.refresh = None;
+    }
+
+    /// Notes a change for the refresh under way.
+    fn touch(&mut self, id: &MessageId) {
+        let shown = self.messages.iter().any(|m| &m.id == id);
+        if let Some(r) = &mut self.refresh {
+            r.changed(id, shown);
+        }
     }
 
     /// Returns the id to page before, or `None` if nothing should be requested now.
@@ -254,6 +285,10 @@ impl Timeline {
     }
 
     pub fn apply_older(&mut self, page: MessagePage) {
+        if std::mem::take(&mut self.drop_older) {
+            self.loading_older = false;
+            return;
+        }
         let mut older: Vec<Message> = page
             .messages
             .into_iter()
@@ -280,6 +315,7 @@ impl Timeline {
         self.has_newer = page.has_newer;
         self.loading_older = false;
         self.loaded = true;
+        self.refresh = None;
         self.mark(id, now)
     }
 
@@ -360,12 +396,14 @@ impl Timeline {
 
     /// Swaps a shown message for a newer copy of it.
     pub fn replace(&mut self, msg: Message) {
+        self.touch(&msg.id);
         if let Some(m) = self.messages.iter_mut().find(|m| m.id == msg.id) {
             *m = msg;
         }
     }
 
     pub fn edit(&mut self, id: &MessageId, content: String) {
+        self.touch(id);
         if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
             m.content = content;
             m.edited = true;
@@ -373,6 +411,9 @@ impl Timeline {
     }
 
     pub fn delete(&mut self, id: &MessageId) {
+        if let Some(r) = &mut self.refresh {
+            r.removed(id);
+        }
         self.messages.retain(|m| &m.id != id);
     }
 
@@ -388,6 +429,7 @@ impl Timeline {
         user: &UserId,
         added: bool,
     ) -> bool {
+        self.touch(id);
         self.messages
             .iter_mut()
             .find(|m| &m.id == id)
@@ -2236,17 +2278,25 @@ impl Chat {
 
     /// After a reconnect to `host` (`None`: the home server): list again the open channel and
     /// every channel of that server already loaded, and their threads.
-    pub fn resync(&self, host: Option<&str>) -> Vec<Effect> {
+    pub fn resync(&mut self, host: Option<&str>) -> Vec<Effect> {
         let host = host.filter(|h| *h != host_of(&self.me.handle));
-        self.resync_where(|c| self.belongs_to(c, host), host.is_none())
+        let wanted: HashSet<ChannelId> = self
+            .timelines
+            .keys()
+            .chain(self.threads.listed_channels())
+            .chain(self.threads.open.iter().map(|o| &o.channel))
+            .filter(|c| self.belongs_to(c, host))
+            .cloned()
+            .collect();
+        self.resync_where(|c| wanted.contains(c), host.is_none())
     }
 
     /// The same for every server: after keys were restored, say.
-    pub fn resync_all(&self) -> Vec<Effect> {
+    pub fn resync_all(&mut self) -> Vec<Effect> {
         self.resync_where(|_| true, true)
     }
 
-    fn resync_where(&self, wanted: impl Fn(&ChannelId) -> bool, settings: bool) -> Vec<Effect> {
+    fn resync_where(&mut self, wanted: impl Fn(&ChannelId) -> bool, settings: bool) -> Vec<Effect> {
         let mut channels: Vec<ChannelId> = self
             .timelines
             .iter()
@@ -2259,10 +2309,15 @@ impl Chat {
         {
             channels[..=i].rotate_right(1);
         }
-        channels.truncate(8);
+        // The others load afresh when they are opened.
+        for channel in channels.split_off(channels.len().min(8)) {
+            if let Some(t) = self.timelines.get_mut(&channel) {
+                t.unload();
+            }
+        }
         let mut fx: Vec<Effect> = channels
             .into_iter()
-            .map(|channel| Effect::CatchUp { channel })
+            .filter_map(|channel| self.catch_up(channel))
             .collect();
         let mut threads: Vec<ChannelId> = self
             .threads
@@ -2276,6 +2331,7 @@ impl Chat {
             && wanted(&open.channel)
         {
             fx.push(Effect::ReloadThread(open.channel.clone(), open.id.clone()));
+            self.threads.begin_reload();
         }
         if settings {
             fx.push(Effect::LoadNotifications);
@@ -2283,10 +2339,64 @@ impl Chat {
         fx
     }
 
+    /// Asks for the newest page of a loaded conversation, unless one is under way.
+    fn catch_up(&mut self, channel: ChannelId) -> Option<Effect> {
+        let t = self.timelines.get_mut(&channel)?;
+        match &mut t.refresh {
+            Some(r) if r.in_flight => {
+                r.again = true;
+                return None;
+            }
+            Some(r) => r.in_flight = true,
+            None => t.refresh = Some(Refresh::of(&t.messages)),
+        }
+        Some(Effect::CatchUp { channel })
+    }
+
+    /// Tries a failed catch-up again, unless the conversation is gone.
+    pub fn retry_catch_up(&mut self, channel: &ChannelId) -> Option<Effect> {
+        if !self.exists(channel) {
+            if let Some(t) = self.timelines.get_mut(channel) {
+                t.refresh = None;
+            }
+            return None;
+        }
+        self.timelines.get(channel)?.refresh.as_ref()?;
+        self.catch_up(channel.clone())
+    }
+
+    /// Whether a community or conversation list still has `channel`.
+    pub fn exists(&self, channel: &ChannelId) -> bool {
+        self.dm(channel).is_some() || self.channel(channel).is_some()
+    }
+
+    /// [`Effect::CatchUp`] failed: the conversation stays out of date until it works.
+    pub fn catch_up_failed(&mut self, channel: &ChannelId) {
+        if let Some(r) = self
+            .timelines
+            .get_mut(channel)
+            .and_then(|t| t.refresh.as_mut())
+        {
+            r.in_flight = false;
+        }
+    }
+
+    /// Whether an effect must wait: nothing is marked read before the messages missed are
+    /// shown.
+    pub fn holds_back(&self, effect: &Effect) -> bool {
+        let Effect::MarkRead { channel, .. } = effect else {
+            return false;
+        };
+        self.timeline(channel).is_some_and(|t| t.refresh.is_some())
+    }
+
     /// The result of [`Effect::CatchUp`].
     pub fn on_caught_up(&mut self, channel: &ChannelId, page: MessagePage) -> Vec<Effect> {
         let tl = self.timelines.entry(channel.clone()).or_default();
         tl.merge_recent(page);
+        if tl.refresh.take().is_some_and(|r| r.again) {
+            return self.catch_up(channel.clone()).into_iter().collect();
+        }
         if self.is_viewing(channel) {
             if let Some(last) = self.timelines[channel]
                 .messages

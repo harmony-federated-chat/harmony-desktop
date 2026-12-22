@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use iced::Task;
 
+use crate::refresh::{Part, Refresh};
 use crate::app::{App, Msg};
 use crate::backend::{
     ChannelId, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId, ThreadInfo, UserId,
@@ -44,6 +45,17 @@ pub struct OpenThread {
     pub id: ThreadId,
     pub messages: Vec<Message>,
     pub loaded: bool,
+    /// It is being loaded again after a break.
+    pub refresh: Option<Refresh>,
+}
+
+impl OpenThread {
+    fn touch(&mut self, id: &MessageId) {
+        let shown = self.messages.iter().any(|m| &m.id == id);
+        if let Some(r) = &mut self.refresh {
+            r.changed(id, shown);
+        }
+    }
 }
 
 /// The threads known per channel, and the open one.
@@ -161,7 +173,18 @@ impl Threads {
             id: id.clone(),
             messages: vec![],
             loaded: false,
+            refresh: None,
         });
+    }
+
+    /// The open thread's messages are about to be loaded again.
+    pub fn begin_reload(&mut self) {
+        if let Some(o) = &mut self.open
+            && o.loaded
+            && o.refresh.is_none()
+        {
+            o.refresh = Some(Refresh::of(&o.messages));
+        }
     }
 
     pub fn close(&mut self) {
@@ -181,15 +204,20 @@ impl Threads {
     /// one to mark read, if the thread has unread messages.
     pub fn on_page(&mut self, id: &ThreadId, page: MessagePage) -> Option<Mark> {
         let open = self.open.as_mut().filter(|o| &o.id == id)?;
-        let mut messages = page.messages;
-        // Messages that arrived while the page was loading are kept.
-        for m in std::mem::take(&mut open.messages) {
-            if !messages.iter().any(|x| x.id == m.id) {
-                messages.push(m);
+        if let Some(refresh) = open.refresh.take() {
+            // Listed again after a break: what was deleted meanwhile goes.
+            open.messages = refresh.merge(std::mem::take(&mut open.messages), page);
+        } else {
+            let mut messages = page.messages;
+            // Messages that arrived while the page was loading are kept.
+            for m in std::mem::take(&mut open.messages) {
+                if !messages.iter().any(|x| x.id == m.id) {
+                    messages.push(m);
+                }
             }
+            messages.sort_by_key(|m| (m.timestamp, m.id.clone()));
+            open.messages = messages;
         }
-        messages.sort_by_key(|m| (m.timestamp, m.id.clone()));
-        open.messages = messages;
         open.loaded = true;
         let channel = open.channel.clone();
         let last = open.messages.last()?.id.clone();
@@ -235,6 +263,9 @@ impl Threads {
     }
 
     pub fn edit(&mut self, id: &MessageId, content: &str) {
+        if let Some(o) = &mut self.open {
+            o.touch(id);
+        }
         if let Some(m) = self
             .open
             .as_mut()
@@ -258,6 +289,9 @@ impl Threads {
         user: &UserId,
         added: bool,
     ) -> bool {
+        if let Some(o) = &mut self.open {
+            o.touch(id);
+        }
         self.open
             .as_mut()
             .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
@@ -290,6 +324,9 @@ impl Threads {
 
     pub fn delete_message(&mut self, id: &MessageId) {
         if let Some(o) = &mut self.open {
+            if let Some(r) = &mut o.refresh {
+                r.removed(id);
+            }
             o.messages.retain(|m| &m.id != id);
         }
     }
@@ -391,8 +428,17 @@ impl App {
         match msg {
             T::Listed(channel, result) => {
                 // A channel the account cannot list threads of just has none to show.
-                if let Ok(list) = result {
-                    chat.threads.set_list(&channel, list);
+                let part = Part::Threads(channel.clone());
+                match result {
+                    Ok(list) => {
+                        chat.threads.set_list(&channel, list);
+                        self.retries.ok(&part);
+                    }
+                    // A list that was there is to be brought up to date: try again.
+                    Err(_) if chat.threads.listed_channels().any(|c| c == &channel) => {
+                        self.retries.failed(part, crate::backend::now_ms());
+                    }
+                    Err(_) => {}
                 }
             }
             T::More(channel) => {
@@ -470,6 +516,10 @@ impl App {
             }
             T::Loaded(id, result) => match result {
                 Ok(page) => {
+                    if let Some(o) = &chat.threads.open {
+                        let part = Part::Thread(o.channel.clone(), id.clone());
+                        self.retries.ok(&part);
+                    }
                     let mark = chat.threads.on_page(&id, page);
                     let read = self.run_effects(
                         mark.into_iter()
@@ -482,7 +532,19 @@ impl App {
                     );
                     return Task::batch([read, self.fetch_previews()]);
                 }
-                Err(e) => self.toast(e.0),
+                Err(e) => {
+                    // A load again after a break is tried until it works.
+                    let again = chat
+                        .threads
+                        .open
+                        .as_ref()
+                        .filter(|o| o.id == id && o.refresh.is_some())
+                        .map(|o| Part::Thread(o.channel.clone(), id.clone()));
+                    match again {
+                        Some(part) => self.load_failed(part, Some(e.0)),
+                        None => self.toast(e.0),
+                    }
+                }
             },
             T::Compose(action) => {
                 let clicked = matches!(action, iced::widget::text_editor::Action::Click(_));

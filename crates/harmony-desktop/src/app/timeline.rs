@@ -10,6 +10,7 @@ use crate::files::{self};
 use crate::state::Nav;
 
 use super::*;
+use crate::refresh::Part;
 
 /// The messages of a jump to a message.
 #[derive(Debug, Clone)]
@@ -211,6 +212,10 @@ impl App {
             Msg::Event(ev) => {
                 let now = now_ms();
                 let mut extra = Task::none();
+                // A connection is up: what failed is tried again right away.
+                if matches!(ev, Event::Resync(_)) {
+                    extra = self.retry_loads(crate::backend::Millis::MAX);
+                }
                 if matches!(ev, Event::RailChanged(_)) {
                     self.rail_fresh = true;
                 }
@@ -222,7 +227,7 @@ impl App {
                     self.images.retry_failed();
                     // Calls may have started and ended while the connection was away.
                     self.voice.records_asked.clear();
-                    extra = self
+                    let reload = self
                         .call(
                             |b| Box::pin(async move { b.load_rail().await }),
                             Msg::RailLoaded,
@@ -231,6 +236,7 @@ impl App {
                             |b| Box::pin(async move { b.load_pinned_channels().await }),
                             Msg::PinnedChannelsLoaded,
                         ));
+                    extra = Task::batch([extra, reload]);
                 }
                 if let Event::CommunityChanged(c) = &ev
                     && self.moderation.as_ref().is_some_and(|m| {
@@ -266,9 +272,25 @@ impl App {
                 }
             }
             Msg::CaughtUp { channel, result } => {
-                if let (Some(chat), Ok(page)) = (&mut self.chat, result) {
-                    let fx = chat.on_caught_up(&channel, page);
-                    return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(page) => {
+                        let fx = chat.on_caught_up(&channel, page);
+                        self.retries.ok(&Part::CatchUp(channel));
+                        return Task::batch([self.run_effects(fx), self.fetch_previews()]);
+                    }
+                    Err(e) => {
+                        chat.catch_up_failed(&channel);
+                        // A channel deleted during the break is not worth a word.
+                        if chat.exists(&channel) {
+                            let what = format!("Could not load the messages again: {e}");
+                            self.load_failed(Part::CatchUp(channel), Some(what));
+                        } else {
+                            self.load_failed(Part::CatchUp(channel), None);
+                        }
+                    }
                 }
             }
             Msg::ReactionHover(id, emoji) => {
@@ -358,6 +380,7 @@ impl App {
                 {
                     self.toast = None;
                 }
+                return self.retry_loads(self.now);
             }
 
             Msg::Hover(id) => self.hovered = id,
@@ -401,5 +424,50 @@ mod hover_tests {
         assert_eq!(hovered, Some(b.clone()));
         unhover(&mut hovered, &b);
         assert_eq!(hovered, None);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::BackendError;
+    use crate::mock::MockBackend;
+    use crate::refresh::{Part, RETRY_FIRST};
+
+    fn app() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        app
+    }
+
+    #[test]
+    fn what_could_not_be_loaded_again_is_tried_again() {
+        let mut app = app();
+        let channel = ChannelId::new("c1");
+        let community = CommunityId::new("g1");
+        let failed = || BackendError("down".into());
+        let _ = app.update(Msg::CaughtUp {
+            channel: channel.clone(),
+            result: Err(failed()),
+        });
+        let _ = app.update(Msg::DetailFailed(community.clone(), failed()));
+        let _ = app.update(Msg::DmsLoaded(Err(failed())));
+        let _ = app.update(Msg::RailLoaded(Err(failed())));
+        let _ = app.update(Msg::PinnedChannelsLoaded(Err(failed())));
+        let due = app.retries.due(crate::backend::now_ms() + RETRY_FIRST);
+        for part in [
+            Part::CatchUp(channel),
+            Part::Community(community),
+            Part::Dms,
+            Part::Rail,
+            Part::Pins,
+        ] {
+            assert!(due.contains(&part), "{part:?} in {due:?}");
+        }
     }
 }

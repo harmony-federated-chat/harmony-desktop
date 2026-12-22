@@ -16,6 +16,7 @@ use crate::chanlayout::{
 use crate::state::{Chat, Effect};
 
 use super::*;
+use crate::refresh::Part;
 
 impl App {
     pub(super) fn after_navigation(&mut self, effects: Vec<Effect>) -> Task<Msg> {
@@ -41,6 +42,7 @@ impl App {
 
     pub(super) fn start_main(&mut self, me: User) -> Task<Msg> {
         self.chat = Some(Chat::new(me));
+        self.retries = crate::refresh::Retries::default();
         self.screen = Screen::Main;
         self.approval = crate::approval::ApprovalUi::default();
         let approval = self.load_approval();
@@ -163,6 +165,15 @@ impl App {
                 }
                 chat.set_dms(init.dms);
                 self.rail_fresh = init.rail.is_some();
+                if init.rail.is_none() {
+                    self.retries.failed(Part::Rail, crate::backend::now_ms());
+                }
+                for c in &chat.communities {
+                    if chat.detail(&c.id).is_none() && chat.unavailable(&c.id).is_none() {
+                        self.retries
+                            .failed(Part::Community(c.id.clone()), crate::backend::now_ms());
+                    }
+                }
                 if let Some(rail) = init.rail {
                     chat.set_rail_layout(rail);
                 }
@@ -703,7 +714,9 @@ impl App {
             Msg::MovePinned(g, id, step) => {
                 return self.edit_pins(&g, |c, g| c.move_pinned(g, &id, step));
             }
+            Msg::PinnedChannelsLoaded(Err(_)) => self.load_failed(Part::Pins, None),
             Msg::PinnedChannelsLoaded(Ok(pins)) => {
+                self.retries.ok(&Part::Pins);
                 if let Some(chat) = &mut self.chat {
                     chat.set_pinned_channels(pins);
                 }
@@ -783,7 +796,14 @@ impl App {
                 }
                 return self.run_effects(vec![Effect::LoadCommunity(g)]);
             }
+            Msg::DetailFailed(g, e) => {
+                // Of a server that does not answer, the rail says so already.
+                if self.chat.as_ref().is_some_and(|c| c.unavailable(&g).is_none()) {
+                    self.load_failed(Part::Community(g), Some(format!("Could not load community: {e}")));
+                }
+            }
             Msg::Listed(Ok((list, down))) => {
+                self.retries.ok(&Part::Communities);
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
@@ -795,12 +815,16 @@ impl App {
                 }
                 return self.run_effects(fx);
             }
-            Msg::Listed(Err(e)) => self.toast(format!("Could not load your communities: {e}")),
+            Msg::Listed(Err(e)) => self.load_failed(
+                Part::Communities,
+                Some(format!("Could not load your communities: {e}")),
+            ),
             Msg::DetailLoaded(Ok(detail), select) => {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
                 let id = detail.community.id.clone();
+                self.retries.ok(&Part::Community(id.clone()));
                 chat.add_community(detail.community.clone());
                 chat.set_detail(detail);
                 // The open channel was deleted (here or by someone else): open another one.
@@ -814,11 +838,15 @@ impl App {
             }
             Msg::DetailLoaded(Err(e), _) => self.toast(format!("Could not load community: {e}")),
             Msg::DmsLoaded(Ok(dms)) => {
+                self.retries.ok(&Part::Dms);
                 if let Some(chat) = &mut self.chat {
                     chat.set_dms(dms);
                 }
             }
-            Msg::DmsLoaded(Err(e)) => self.toast(format!("Could not load conversations: {e}")),
+            Msg::DmsLoaded(Err(e)) => self.load_failed(
+                Part::Dms,
+                Some(format!("Could not load conversations: {e}")),
+            ),
             Msg::Jump(target) => {
                 self.dialog = None;
                 if self.dm_beside(&target) {

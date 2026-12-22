@@ -344,8 +344,9 @@ impl App {
                         restore.code.clear();
                         restore.result = Some(Ok(n));
                         // Messages that could not be read before may decrypt now.
-                        if let Some(chat) = &self.chat {
-                            return self.run_effects(chat.resync_all());
+                        if let Some(chat) = &mut self.chat {
+                            let fx = chat.resync_all();
+                            return self.run_effects(fx);
                         }
                     }
                     Err(e) => restore.result = Some(Err(e.to_string())),

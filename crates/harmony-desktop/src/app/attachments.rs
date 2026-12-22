@@ -15,8 +15,62 @@ use crate::picker::{self, PickError};
 use crate::state::Effect;
 
 use super::*;
+use crate::refresh::Part;
 
 impl App {
+    /// Notes that `part` could not be loaded, to try it again; says so the first time.
+    pub(crate) fn load_failed(&mut self, part: Part, what: Option<String>) {
+        if self.retries.failed(part, crate::backend::now_ms())
+            && let Some(what) = what
+        {
+            self.toast(what);
+        }
+    }
+
+    /// Loads again what failed and whose pause is over at `now`.
+    pub(crate) fn retry_loads(&mut self, now: crate::backend::Millis) -> Task<Msg> {
+        let mut tasks = vec![];
+        for part in self.retries.due(now) {
+            let Some(chat) = &mut self.chat else {
+                break;
+            };
+            let effect = match part {
+                Part::CatchUp(c) => chat.retry_catch_up(&c),
+                Part::Thread(c, t) => chat
+                    .threads
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.id == t)
+                    .then_some(Effect::ReloadThread(c, t)),
+                Part::Threads(c) => Some(Effect::LoadThreads(c)),
+                // One whose server does not answer is loaded when it does.
+                Part::Community(g) => (chat.unavailable(&g).is_none()
+                    && chat.communities.iter().any(|c| c.id == g))
+                .then_some(Effect::LoadCommunity(g)),
+                Part::Communities => Some(Effect::ListCommunities),
+                Part::Dms => Some(Effect::LoadDms),
+                Part::Rail => {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.load_rail().await }),
+                        Msg::RailLoaded,
+                    ));
+                    None
+                }
+                Part::Pins => {
+                    tasks.push(self.call(
+                        |b| Box::pin(async move { b.load_pinned_channels().await }),
+                        Msg::PinnedChannelsLoaded,
+                    ));
+                    None
+                }
+            };
+            if let Some(effect) = effect {
+                tasks.push(self.run_effects(vec![effect]));
+            }
+        }
+        Task::batch(tasks)
+    }
+
     /// Uploads files for the message being written; the limits were checked by the caller for
     /// picked files, and here for dropped ones.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
@@ -55,7 +109,8 @@ impl App {
 
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
-        Task::batch(effects.into_iter().map(|fx| match fx {
+        let held = |fx: &Effect| self.chat.as_ref().is_some_and(|c| c.holds_back(fx));
+        Task::batch(effects.into_iter().filter(|fx| !held(fx)).map(|fx| match fx {
             Effect::LoadMessages { channel, before } => {
                 let older = before.is_some();
                 let ch = channel.clone();
@@ -78,10 +133,16 @@ impl App {
                     },
                 )
             }
-            Effect::LoadCommunity(id) => self.call(
-                move |b| Box::pin(async move { b.community_detail(id).await }),
-                |r| Msg::DetailLoaded(r, false),
-            ),
+            Effect::LoadCommunity(id) => {
+                let asked = id.clone();
+                self.call(
+                    move |b| Box::pin(async move { b.community_detail(id).await }),
+                    move |r| match r {
+                        Err(e) => Msg::DetailFailed(asked.clone(), e),
+                        ok => Msg::DetailLoaded(ok, false),
+                    },
+                )
+            }
             Effect::ListCommunities => self.call(
                 |b| {
                     Box::pin(async move {
