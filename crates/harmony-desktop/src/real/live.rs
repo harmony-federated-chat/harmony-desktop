@@ -43,7 +43,7 @@ struct Cache {
     /// How to reach other servers, by domain.
     urls: HashMap<String, String>,
     /// The files of messages seen, by attachment id: they carry the keys to read them.
-    attachments: HashMap<String, harmony_e2ee::attachment::AttachmentRef>,
+    attachments: HashMap<String, (String, harmony_e2ee::attachment::AttachmentRef)>,
     /// The compiled content rules of channels read so far (`None`: it has none).
     rules: HashMap<String, Option<Arc<sdk::CompiledRules>>>,
     /// The names of the voice channels seen, by channel id.
@@ -292,12 +292,12 @@ impl Live {
     /// The file of an attachment, decrypted.
     pub async fn download(&self, id: &str) -> Result<Vec<u8>> {
         let found = lock(&self.cache).attachments.get(id).cloned();
-        let Some(file) = found else {
+        let Some((channel, file)) = found else {
             return Err(crate::backend::BackendError(
                 "This file is not available any more. Open the channel again.".to_owned(),
             ));
         };
-        call(self.client.download_attachment(&file).await)
+        call(self.client.download_attachment(&channel, &file).await)
     }
 
     /// The people who reacted to a message with `emoji`.
@@ -835,7 +835,8 @@ impl Live {
         }
         if let sdk::MessageContent::Ready(b) = &m.content {
             for a in &b.attachments {
-                c.attachments.insert(a.id.clone(), a.clone());
+                c.attachments
+                    .insert(a.id.clone(), (m.channel_id.clone(), a.clone()));
             }
         }
         let key = (m.channel_id.clone(), m.id.clone());
