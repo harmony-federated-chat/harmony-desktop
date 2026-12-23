@@ -241,7 +241,8 @@ impl App {
                     Ok(
                         what @ ("devices-ask" | "devices-yours" | "devices-result" | "new-way"
                         | "new-way-code" | "old-backup" | "signed-out-by"
-                        | "devices-pending" | "backup-reminder"),
+                        | "devices-pending" | "backup-reminder" | "fresh-ask" | "remake-backup"
+                        | "sessions-fresh" | "devices-result-old" | "logged-out-key"),
                     ) => hook = self.demo_devices(what),
                     // The second community's server does not answer.
                     Ok("unreachable") => {
