@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
     AroundPage, Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community,
-    CommunityDetail, CommunityId, Delivery, DmChannel, Event, HostMode, Member, Message, MessageId,
-    MessagePage, Millis, ModPerms, OutgoingMessage, Presence, Reaction, ReadReceipt,
-    ReceiptSettings, ReplyRef, Role, RoleId, User, UserId, is_placeholder,
+    CommunityDetail, CommunityId, Delivery, DeviceMark, DmChannel, Event, HostMode, Member,
+    Message, MessageId, MessagePage, Millis, ModPerms, OutgoingMessage, Presence, Reaction,
+    ReadReceipt, ReceiptSettings, ReplyRef, Role, RoleId, User, UserId, is_placeholder,
 };
 use crate::backend::{BotCommandInfo, CommandUseInfo, CustomEmoji, Pin, Sticker};
 use crate::rail::Rail;
@@ -410,6 +410,13 @@ impl Timeline {
         if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
             m.content = content;
             m.edited = true;
+        }
+    }
+
+    pub fn mark_device(&mut self, id: &MessageId, device: Option<DeviceMark>) {
+        self.touch(id);
+        if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
+            m.device = device;
         }
     }
 
@@ -1787,6 +1794,7 @@ impl Chat {
             reactions: vec![],
             attachments: attachments.clone(),
             delivery: Delivery::Sending,
+            device: None,
             sticker: None,
             thread: None,
             webhook: None,
@@ -1919,6 +1927,14 @@ impl Chat {
         self.threads.edit(id, &content);
         if let Some(t) = self.timelines.get_mut(channel) {
             t.edit(id, content);
+        }
+    }
+
+    /// What a message says about its device changes.
+    fn check_local(&mut self, channel: &ChannelId, id: &MessageId, device: Option<DeviceMark>) {
+        self.threads.mark_device(id, device);
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.mark_device(id, device);
         }
     }
 
@@ -2055,12 +2071,22 @@ impl Chat {
                 id,
                 author,
                 content,
+                device,
             } => {
                 let shown = (self.timelines.get(&channel).and_then(|t| t.get(&id)))
                     .or_else(|| self.threads.message(&id));
                 if shown.is_none_or(|m| m.author == author) {
                     self.edit_local(&channel, &id, content);
+                    self.check_local(&channel, &id, device);
                 }
+                vec![]
+            }
+            Event::MessageChecked {
+                channel,
+                id,
+                device,
+            } => {
+                self.check_local(&channel, &id, device);
                 vec![]
             }
             Event::MessageDeleted { channel, id } => {
@@ -2721,6 +2747,7 @@ impl Chat {
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sending,
+            device: None,
             sticker: Some(sticker.to_owned()),
             thread: None,
             webhook: None,

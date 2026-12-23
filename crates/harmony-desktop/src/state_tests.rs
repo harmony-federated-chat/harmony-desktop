@@ -38,6 +38,7 @@ fn msg(id: &str, author: &str, ts: Millis) -> Message {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        device: None,
         sticker: None,
         thread: None,
         webhook: None,
@@ -1403,6 +1404,7 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
             id: "2".into(),
             author: uid("ada"),
             content: "new".into(),
+            device: None,
         },
         T0,
     );
@@ -1422,6 +1424,46 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
     assert!(!fx.iter().any(|f| matches!(f, Effect::CatchUp { .. })));
 }
 
+/// E10: the mark comes and goes without a new message, and an edit brings its own.
+#[test]
+fn the_mark_for_a_device_comes_and_goes() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(Event::MessageNew(msg("m1", "ada", T0)), T0);
+    let mark = |c: &Chat| c.timelines[&"c1".into()].get(&"m1".into()).unwrap().device;
+    let before = shown(&c);
+    for device in [
+        Some(DeviceMark::Unchecked),
+        Some(DeviceMark::Unapproved),
+        None,
+    ] {
+        let fx = c.on_event(
+            Event::MessageChecked {
+                channel: "c1".into(),
+                id: "m1".into(),
+                device,
+            },
+            T0,
+        );
+        assert_eq!(mark(&c), device);
+        assert!(fx.is_empty());
+    }
+    assert_eq!(shown(&c), before);
+    for device in [Some(DeviceMark::Unapproved), None] {
+        c.on_event(
+            Event::MessageEdited {
+                channel: "c1".into(),
+                id: "m1".into(),
+                author: uid("ada"),
+                content: "x".into(),
+                device,
+            },
+            T0,
+        );
+        assert_eq!(mark(&c), device);
+    }
+}
+
 /// A host can name anybody as the author of a message when it announces an edit.
 #[test]
 fn an_edit_by_somebody_else_changes_nothing() {
@@ -1433,6 +1475,7 @@ fn an_edit_by_somebody_else_changes_nothing() {
         id: "m1".into(),
         author: uid(author),
         content: format!("by {author}"),
+        device: None,
     };
     c.on_event(edit("ada"), T0);
     c.on_event(edit("mallory"), T0);
@@ -1448,6 +1491,7 @@ fn a_change_to_a_message_not_yet_listed_lists_once_more() {
             id: "4".into(),
             author: uid("ada"),
             content: "new".into(),
+            device: None,
         },
         T0,
     );
@@ -3064,6 +3108,7 @@ fn live_reactions_edits_and_deletes_reach_the_open_thread() {
             id: "m6".into(),
             author: uid("ada"),
             content: "new".into(),
+            device: None,
         },
         T0,
     );
@@ -3403,6 +3448,7 @@ fn an_edit_before_the_second_break_does_not_beat_the_newer_page() {
             id: "2".into(),
             author: uid("ada"),
             content: "seen live".into(),
+            device: None,
         },
         T0,
     );

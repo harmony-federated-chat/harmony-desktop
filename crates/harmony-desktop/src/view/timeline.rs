@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
-use crate::backend::{ChannelId, Delivery, Message};
+use crate::backend::{ChannelId, Delivery, DeviceMark, Message};
 use crate::fonts::EMOJI;
 use crate::state::{Chat, Item, Nav, format_day, format_time};
 use crate::theme::{self};
@@ -444,6 +444,23 @@ pub(super) fn message<'a>(
                 .size(11)
                 .color(theme::t().warning),
         );
+    }
+    match m.device {
+        Some(DeviceMark::Unapproved) => {
+            body = body.push(
+                text("Sent from a device that isn't approved")
+                    .size(12)
+                    .color(theme::t().warning),
+            );
+        }
+        Some(DeviceMark::Unchecked) => {
+            body = body.push(
+                text("Couldn't check this device yet")
+                    .size(12)
+                    .color(theme::t().text_muted),
+            );
+        }
+        None => {}
     }
     if let Delivery::Failed(reason) = &m.delivery {
         body = body.push(

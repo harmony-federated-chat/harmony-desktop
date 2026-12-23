@@ -10,7 +10,8 @@ use iced::Task;
 
 use crate::app::{App, Msg};
 use crate::backend::{
-    ChannelId, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId, ThreadInfo, UserId,
+    ChannelId, DeviceMark, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId,
+    ThreadInfo, UserId,
 };
 use crate::refresh::{Part, Refresh};
 use crate::state::Effect;
@@ -273,6 +274,15 @@ impl Threads {
         {
             content.clone_into(&mut m.content);
             m.edited = true;
+        }
+    }
+
+    pub fn mark_device(&mut self, id: &MessageId, device: Option<DeviceMark>) {
+        if let Some(o) = &mut self.open {
+            o.touch(id);
+            if let Some(m) = o.messages.iter_mut().find(|m| &m.id == id) {
+                m.device = device;
+            }
         }
     }
 
@@ -793,6 +803,7 @@ mod tests {
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sent,
+            device: None,
             sticker: None,
             thread: Some(ThreadId::new(thread)),
             webhook: None,

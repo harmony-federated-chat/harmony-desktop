@@ -1280,9 +1280,19 @@ impl Live {
                     id: MessageId::new(message_id),
                     author: UserId::new(author),
                     content: body.text,
+                    device: map::device_mark(body.verification),
                 })
                 .into_iter()
                 .collect(),
+            E::SenderChecked {
+                channel_id,
+                message_id,
+                verification,
+            } => vec![Event::MessageChecked {
+                channel: ChannelId::new(channel_id),
+                id: MessageId::new(message_id),
+                device: map::device_mark(verification),
+            }],
             E::MessageDeleted { channel_id, id } => vec![Event::MessageDeleted {
                 channel: ChannelId::new(channel_id),
                 id: MessageId::new(id),

@@ -6,13 +6,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use harmony_client::chat as sdk;
+use harmony_e2ee::Verification;
 
 use crate::backend::{
     Attachment, BotCommandInfo, Category, CategoryId, Channel, ChannelId, ChannelKind,
     CommandOptionInfo, CommandOptionKind, CommandUseInfo, CommandValue, Community, CommunityDetail,
-    CommunityId, Delivery, DmChannel, Member, Message, MessageId, Millis, ModPerms, NO_CATEGORY,
-    PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo, User, UserId,
-    WebhookInfo, WebhookSource,
+    CommunityId, Delivery, DeviceMark, DmChannel, Member, Message, MessageId, Millis, ModPerms,
+    NO_CATEGORY, PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo,
+    User, UserId, WebhookInfo, WebhookSource,
 };
 use crate::chanperms::{Kind, Overwrite};
 use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
@@ -652,6 +653,15 @@ pub fn reactions(list: &[sdk::Reaction], me: &str) -> Vec<Reaction> {
         .collect()
 }
 
+/// What a message says about its device. While the answer is awaited it says nothing.
+pub fn device_mark(verification: Verification) -> Option<DeviceMark> {
+    match verification {
+        Verification::Unapproved => Some(DeviceMark::Unapproved),
+        Verification::ApprovalUnanswered => Some(DeviceMark::Unchecked),
+        _ => None,
+    }
+}
+
 pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Message {
     let (text, mut delivery) = content(&m.content);
     if delivery == Delivery::Sent && m.host_verification == sdk::HostVerification::Degraded {
@@ -672,6 +682,10 @@ pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Messag
         reactions: reactions(&m.reactions, me),
         attachments,
         delivery,
+        device: match &m.content {
+            sdk::MessageContent::Ready(b) if b.webhook.is_none() => device_mark(b.verification),
+            _ => None,
+        },
         sticker: match &m.content {
             sdk::MessageContent::Ready(b) => b.sticker.clone(),
             _ => None,
@@ -910,7 +924,6 @@ pub fn notif_update(u: &crate::notif::Update) -> sdk::NotificationUpdate {
 #[cfg(test)]
 mod tests {
     use harmony_client::chat::{Mentions, MessageBody, Pending};
-    use harmony_e2ee::Verification;
 
     use super::*;
 
@@ -1223,6 +1236,23 @@ mod tests {
             command: None,
             webhook: None,
         })
+    }
+
+    #[test]
+    fn a_device_is_marked_once_it_is_sure_or_nobody_answers() {
+        for (verification, mark) in [
+            (Verification::Unapproved, Some(DeviceMark::Unapproved)),
+            (
+                Verification::ApprovalUnanswered,
+                Some(DeviceMark::Unchecked),
+            ),
+            (Verification::ApprovalPending, None),
+            (Verification::CurrentVerified, None),
+            (Verification::HistoricallyVerified, None),
+            (Verification::RevokedAfter, None),
+        ] {
+            assert_eq!(device_mark(verification), mark);
+        }
     }
 
     #[test]

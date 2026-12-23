@@ -235,6 +235,7 @@ mod tests {
             reactions: vec![],
             attachments: atts,
             delivery: Delivery::Sent,
+            device: None,
             sticker: None,
             thread: None,
             webhook: None,

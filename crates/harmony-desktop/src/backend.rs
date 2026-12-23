@@ -825,6 +825,15 @@ pub enum Delivery {
     Unverified,
 }
 
+/// What is said about the device a message was sent from (harmony-chat §4.8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceMark {
+    /// The author never approved it.
+    Unapproved,
+    /// The author's server has not said so for a minute; it goes when the answer comes.
+    Unchecked,
+}
+
 /// What a host allows this account while its home server cannot be reached (core §11.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostMode {
@@ -850,6 +859,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     pub attachments: Vec<Attachment>,
     pub delivery: Delivery,
+    /// Set when the device it was sent from is not known to be approved. It is shown all the same.
+    pub device: Option<DeviceMark>,
     /// The id of the sticker this message is (harmony-chat §2.16); `content` is then empty.
     pub sticker: Option<String>,
     /// The thread the message is in (harmony-chat §2.18.2); `None` for channel messages.
@@ -1409,6 +1420,14 @@ pub enum Event {
         /// Who signed the edit: it changes no message of anybody else.
         author: UserId,
         content: String,
+        /// What the message says about its device from now on.
+        device: Option<DeviceMark>,
+    },
+    /// Only the mark for the device of a message changes: it is no new message.
+    MessageChecked {
+        channel: ChannelId,
+        id: MessageId,
+        device: Option<DeviceMark>,
     },
     MessageDeleted {
         channel: ChannelId,

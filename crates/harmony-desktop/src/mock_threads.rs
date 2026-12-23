@@ -63,6 +63,7 @@ fn message(
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        device: None,
         sticker: None,
         thread: Some(thread.clone()),
         webhook: None,

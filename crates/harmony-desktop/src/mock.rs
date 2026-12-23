@@ -104,6 +104,8 @@ struct State {
     next_ambient: Millis,
     /// `HARMONY_MOCK_CONTINUITY=1`: show the continuity notes once, for screenshots.
     demo_continuity: Option<crate::backend::HostMode>,
+    /// `HARMONY_MOCK_OPEN=device-marks`: the last messages say something about their devices.
+    demo_devices: bool,
     next_id: u64,
     rng: Rng,
     audit: Vec<crate::backend::AuditItem>,
@@ -283,6 +285,7 @@ impl State {
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sent,
+            device: None,
             sticker: None,
             thread: None,
             webhook: None,
@@ -318,6 +321,21 @@ impl State {
                 if let Some(last) = self.messages.get_mut(&channel).and_then(|m| m.last_mut()) {
                     last.delivery = Delivery::Unverified;
                     events.push(Event::MessageReplaced(last.clone()));
+                }
+            }
+        }
+        if std::mem::take(&mut self.demo_devices) {
+            use crate::backend::DeviceMark::{Unapproved, Unchecked};
+            if let Some((_, channel)) = self.all_channels().first().cloned() {
+                let me = self.me.id.clone();
+                let messages = self.messages.entry(channel).or_default();
+                let others = messages
+                    .iter_mut()
+                    .rev()
+                    .filter(|m| m.author != me && m.webhook.is_none());
+                for (m, mark) in others.zip([Unchecked, Unapproved]) {
+                    m.device = Some(mark);
+                    events.push(Event::MessageReplaced(m.clone()));
                 }
             }
         }
@@ -1809,6 +1827,7 @@ impl Backend for MockBackend {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: Delivery::Sent,
+                device: None,
                 sticker: None,
                 thread: None,
                 webhook: None,
@@ -1897,6 +1916,7 @@ impl Backend for MockBackend {
                 reactions: vec![],
                 attachments: msg.attachments,
                 delivery: Delivery::Sent,
+                device: None,
                 sticker: None,
                 thread: None,
                 webhook: None,
@@ -2187,6 +2207,7 @@ impl Backend for MockBackend {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: Delivery::Sent,
+                device: None,
                 sticker: Some(sticker),
                 thread: None,
                 webhook: None,
@@ -3279,6 +3300,7 @@ fn seed(now: Millis) -> State {
         demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY")
             .is_ok_and(|v| v == "1")
             .then_some(crate::backend::HostMode::Availability),
+        demo_devices: std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "device-marks"),
         next_id: 1000,
         rng: Rng(0x9e37_79b9_7f4a_7c15),
     };
@@ -3473,6 +3495,7 @@ fn seed(now: Millis) -> State {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: Delivery::Sent,
+                device: None,
                 sticker: None,
                 thread: None,
                 webhook: None,
@@ -3498,6 +3521,7 @@ fn seed(now: Millis) -> State {
                     reactions: vec![],
                     attachments: vec![],
                     delivery: Delivery::Sent,
+                    device: None,
                     sticker: None,
                     thread: None,
                     webhook: None,
@@ -3605,6 +3629,7 @@ fn showcase(s: &mut State, now: Millis) {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        device: None,
         sticker: None,
         thread: None,
         webhook: None,
@@ -3723,6 +3748,7 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        device: None,
         sticker: None,
         thread: None,
         webhook: None,
@@ -3798,6 +3824,7 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         reactions: vec![],
         attachments: vec![],
         delivery: Delivery::Sent,
+        device: None,
         sticker: None,
         thread: None,
         webhook: None,
@@ -3866,6 +3893,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
             reactions: vec![],
             attachments: vec![],
             delivery: Delivery::Sent,
+            device: None,
             sticker: None,
             thread: None,
             webhook: None,

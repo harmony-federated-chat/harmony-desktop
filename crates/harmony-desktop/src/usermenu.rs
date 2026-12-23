@@ -616,6 +616,7 @@ mod tests {
             reactions: vec![],
             attachments: vec![],
             delivery: crate::backend::Delivery::Sent,
+            device: None,
             sticker: None,
             thread: Some(tid.clone()),
             webhook: None,

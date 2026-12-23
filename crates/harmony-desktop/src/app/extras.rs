@@ -1043,6 +1043,7 @@ mod tests {
                 reactions: vec![],
                 attachments: vec![],
                 delivery: crate::backend::Delivery::Sent,
+                device: None,
                 sticker: None,
                 thread: None,
                 webhook: None,
