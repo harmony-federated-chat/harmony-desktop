@@ -394,16 +394,10 @@ impl RealBackend {
     /// the account's state.
     pub async fn sign_in_with(&self, saved: SavedSession) -> Result<User> {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
-        let keys_dir = self.profile.ensure_keys_dir().map_err(BackendError)?;
+        self.profile.ensure_keys_dir().map_err(BackendError)?;
         // First of all: a second app learns here that another one has the state.
-        let store = match self.profile.seal_key() {
-            Some(key) => {
-                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
-            }
-            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
-        }
-        .map_err(|e| {
-            if e.0.contains(FileStore::IN_USE) {
+        let store = self.open_keys(&saved).map_err(|e| {
+            if e.contains(FileStore::IN_USE) {
                 BackendError(ALREADY_RUNNING.into())
             } else {
                 BackendError(format!("the key storage: {e}"))
@@ -703,6 +697,11 @@ impl RealBackend {
     }
 
     fn key_store(&self, saved: &SavedSession) -> Option<FileStore> {
+        self.open_keys(saved).ok()
+    }
+
+    /// The error is the storage's text.
+    fn open_keys(&self, saved: &SavedSession) -> std::result::Result<FileStore, String> {
         let keys_dir = self.profile.keys_dir();
         match self.profile.seal_key() {
             Some(key) => {
@@ -710,7 +709,21 @@ impl RealBackend {
             }
             None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
         }
-        .ok()
+        .map_err(|e| e.0)
+    }
+
+    /// The key storage of the saved session, to be held while a sign-in replaces that session;
+    /// an error if another app has it.
+    fn claim_keys(&self) -> Result<Option<FileStore>> {
+        let Some(saved) = self.profile.load().ok().flatten() else {
+            return Ok(None);
+        };
+        match self.open_keys(&saved) {
+            Ok(store) => Ok(Some(store)),
+            Err(e) if e.contains(FileStore::IN_USE) => fail(ALREADY_RUNNING),
+            // Unreadable keys are no reason not to sign in again.
+            Err(_) => Ok(None),
+        }
     }
 
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
@@ -722,6 +735,7 @@ impl RealBackend {
         fid: &str,
     ) -> Result<SavedSession> {
         self.end_previous();
+        let claim = self.claim_keys()?;
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let enrolled = enroll(&http, server, hsat, fid)
             .await
@@ -736,6 +750,8 @@ impl RealBackend {
         )
         .map_err(BackendError)?;
         self.profile.save(&saved).map_err(BackendError)?;
+        // Before the files go: one of them is its lock.
+        drop(claim);
         self.profile.drop_keys();
         Ok(saved)
     }
@@ -744,6 +760,8 @@ impl RealBackend {
     /// of a script or test. Does what the app does after the browser returns. Without a
     /// window, so it can run in scripts (`harmony-desktop --enrol`).
     pub async fn enrol_with_hsat(&self, server: &str, hsat: &str) -> Result<User> {
+        // Before anything is asked of a server.
+        drop(self.claim_keys()?);
         let server = normalize_server(server);
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let hsat = harmony_client::login::Hsat::new(hsat);
@@ -799,6 +817,8 @@ impl Backend for RealBackend {
         Box::pin(async move {
             lock(&self.uploads).clear();
             self.end_previous();
+            // Another app's session is not to be replaced: not after a browser step either.
+            drop(self.claim_keys()?);
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
@@ -3235,6 +3255,37 @@ mod fault_tests {
         // Nothing of the first app's was taken away.
         assert!(profile.load().unwrap().is_some());
         drop(first);
+    }
+
+    #[tokio::test]
+    async fn signing_in_leaves_a_running_apps_session_and_keys_alone() {
+        use harmony_client::chat::Persist as _;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        let saved = profile::SavedSession {
+            server: "http://localhost:9".into(),
+            fid: "ada@localhost".into(),
+            session_id: "d1".into(),
+            hsat: "hsat_secret".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        };
+        profile.save(&saved).unwrap();
+        let keys = profile.ensure_keys_dir().unwrap();
+        let first = FileStore::open_device(&keys, &saved.fid, &saved.session_id).unwrap();
+        first.persist().unwrap();
+        let file = FileStore::path_for(&keys, &saved.fid, &saved.session_id);
+        let before = std::fs::read(&file).unwrap();
+        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let refused = Err(BackendError(ALREADY_RUNNING.into()));
+        // The same server, another one in the field, and a script.
+        assert_eq!(second.start_login(None).await, refused);
+        let other = Some("http://localhost:7".to_owned());
+        assert_eq!(second.start_login(other).await, refused);
+        let script = second.enrol_with_hsat("http://localhost:9", "hsat_x").await;
+        assert_eq!(script, refused);
+        assert_eq!(profile.load().unwrap().unwrap().session_id, "d1");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     #[test]

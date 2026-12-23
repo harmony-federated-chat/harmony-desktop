@@ -289,12 +289,14 @@ impl Live {
     }
 
     pub fn shutdown(&self) {
-        // Also gives up the file, for a next client of this process.
-        self.keys.stop();
+        // The client first: nothing of it may take a write that no longer happens for done.
         self.client.close();
         for t in lock(&self.tasks).drain(..) {
             t.abort();
         }
+        // Also gives up the file, for a next client of this process. After a sign-out, which has
+        // stopped it already, this changes nothing.
+        self.keys.close();
     }
 
     pub fn me(&self) -> User {

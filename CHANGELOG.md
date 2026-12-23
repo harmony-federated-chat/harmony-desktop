@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- A second Harmony on the same data says that Harmony is already running, so that two cannot overwrite each other's encryption keys.
+- A second Harmony on the same data says that Harmony is already running, so that two cannot overwrite each other's encryption keys, and a sign-in in it changes nothing. Enter or Escape closes it.
 - Signing out deletes the keys on this computer at once, also when the server does not answer. When a session was ended elsewhere, the app says so and deletes them only after the server has said it twice, some time apart.
 - The warning at a message of a device that its user did not approve also shows when it came before the message.
 - A chat in which nothing can be sent says why and what can be done, and the notice about it names the chat.

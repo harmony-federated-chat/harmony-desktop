@@ -347,6 +347,16 @@ mod invite_tests {
     }
 
     #[test]
+    fn enter_and_escape_close_the_page_of_a_second_app() {
+        use iced::keyboard::{Key, key::Named};
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)));
+        assert!(app.update(Msg::Escape).units() > 0);
+        assert!(crate::app::closes_the_second_app(&Key::Named(Named::Enter)));
+        assert!(!crate::app::closes_the_second_app(&Key::Named(Named::Tab)));
+    }
+
+    #[test]
     fn signing_in_without_an_invite_joins_nothing() {
         let mut app = signed_out();
         let _ = app.update(Msg::SignIn);

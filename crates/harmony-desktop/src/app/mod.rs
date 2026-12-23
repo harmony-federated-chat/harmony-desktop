@@ -781,6 +781,11 @@ fn local_offset_minutes() -> i32 {
     sign * (h.parse::<i32>().unwrap_or(0) * 60 + m.parse::<i32>().unwrap_or(0))
 }
 
+/// Whether this key presses the only button of "Harmony is already running".
+pub(crate) fn closes_the_second_app(key: &Key) -> bool {
+    matches!(key, Key::Named(Named::Enter))
+}
+
 impl App {
     pub fn boot(backend: Arc<dyn Backend>, picker: Arc<dyn FilePicker>) -> (Self, Task<Msg>) {
         let saved = crate::prefs::load();
@@ -943,6 +948,15 @@ impl App {
                 _ => None,
             }),
         ];
+        // Escape comes above; the page has one button and no widget takes a key.
+        if matches!(self.screen, Screen::AlreadyRunning) {
+            subs.push(event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
+                    closes_the_second_app(&key).then_some(Msg::Quit)
+                }
+                _ => None,
+            }));
+        }
         if self.lane_drag.is_some() {
             subs.push(event::listen_with(|event, _, _| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
@@ -1212,7 +1226,9 @@ impl App {
                 return iced::exit();
             }
             Msg::Escape => {
-                if self.lane_drag.is_some() {
+                if matches!(self.screen, Screen::AlreadyRunning) {
+                    return self.update(Msg::Quit);
+                } else if self.lane_drag.is_some() {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
