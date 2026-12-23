@@ -30,6 +30,14 @@ fn app() -> App {
     app
 }
 
+/// An app and its backend.
+fn app_and_backend() -> (App, Arc<MockBackend>) {
+    let backend = Arc::new(MockBackend::new());
+    let mut app = app();
+    app.backend = backend.clone();
+    (app, backend)
+}
+
 fn session(n: u8) -> SessionInfo {
     block_on(MockBackend::new().list_sessions()).unwrap()[usize::from(n) - 1].clone()
 }
@@ -447,4 +455,78 @@ fn the_mock_reports_what_was_not_kept() {
     let done = block_on(b.report_lost(vec!["sid-2".into()], vec![])).unwrap();
     assert_eq!(done.sessions, ["sid-2", "sid-3"]);
     assert_eq!(block_on(b.list_sessions()).unwrap().len(), 1);
+}
+
+/// An app whose dialog waits for the browser with a loss to report.
+fn confirming() -> (App, Arc<MockBackend>) {
+    let (mut app, backend) = app_and_backend();
+    send(&mut app, DevicesMsg::Ask(session(2)));
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Found(Ok(Vec::new())));
+    assert!(flow(&app).busy);
+    (app, backend)
+}
+
+fn denied() -> BackendError {
+    BackendError("not confirmed".into())
+}
+
+#[test]
+fn cancel_ends_the_wait_for_the_browser() {
+    let (mut app, backend) = confirming();
+    send(&mut app, DevicesMsg::Cancel);
+    assert_eq!(backend.cancelled(), 1);
+    assert!(app.devices.sign_out.is_some(), "it may have been sent");
+    send(&mut app, DevicesMsg::Reported(Err(denied())));
+    assert!(app.devices.sign_out.is_none() && app.dialog.is_none());
+    assert!(app.toast.is_none());
+}
+
+#[test]
+fn what_was_sent_before_cancel_still_shows_its_result() {
+    let (mut app, _) = confirming();
+    send(&mut app, DevicesMsg::Cancel);
+    let done = report(KeyRemoval::Revoked, LostBackup::None);
+    send(&mut app, DevicesMsg::Reported(Ok(done)));
+    send(&mut app, DevicesMsg::Listed(Ok(Vec::new())));
+    assert_eq!(flow(&app).step, Step::Result);
+}
+
+#[test]
+fn there_is_no_cancel_where_no_browser_is_waited_for() {
+    let (mut app, backend) = app_and_backend();
+    send(&mut app, DevicesMsg::Ask(session(2)));
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Cancel);
+    assert!(flow(&app).busy);
+    assert_eq!(backend.cancelled(), 0);
+}
+
+#[test]
+fn a_new_backup_key_can_be_cancelled_in_settings() {
+    let (mut app, backend) = app_and_backend();
+    send(&mut app, DevicesMsg::NewKey);
+    send(&mut app, DevicesMsg::Cancel);
+    assert_eq!(backend.cancelled(), 1);
+    send(&mut app, DevicesMsg::NewKeyDone(Err(denied())));
+    assert!(!app.devices.replacing && app.toast.is_none());
+}
+
+#[test]
+fn deleting_the_backup_can_be_cancelled() {
+    use crate::app::Confirm;
+    let (mut app, backend) = app_and_backend();
+    let ask = Dialog::Confirm(Confirm::DeleteBackup, Default::default());
+    let _ = app.update(Msg::OpenDialog(ask));
+    let _ = app.update(Msg::CloseDialog);
+    assert!(app.dialog.is_none(), "nothing was waited for");
+    assert_eq!(backend.cancelled(), 0);
+    let ask = Dialog::Confirm(Confirm::DeleteBackup, Default::default());
+    let _ = app.update(Msg::OpenDialog(ask));
+    let _ = app.update(Msg::DialogSubmit);
+    let _ = app.update(Msg::CloseDialog);
+    assert_eq!(backend.cancelled(), 1);
+    assert!(app.dialog.is_some());
+    let _ = app.update(Msg::DialogDone(Err(denied())));
+    assert!(app.dialog.is_none() && app.toast.is_none());
 }

@@ -50,6 +50,9 @@ pub struct SignOutUi {
     pub keep: BTreeSet<String>,
     pub report: Option<LostReport>,
     pub busy: bool,
+    /// Busy with a request that may wait for the user's confirmation in the browser, so it can
+    /// be cancelled.
+    pub confirming: bool,
     pub error: Option<String>,
 }
 
@@ -77,6 +80,8 @@ pub struct DevicesUi {
     pub reminder_put_off: bool,
     /// A new backup key is being made.
     pub replacing: bool,
+    /// The user cancelled the wait for the browser: the error that follows is nothing to say.
+    pub cancelled: bool,
     /// The old recovery code as typed (Settings, Security).
     pub old_code: String,
     pub opening_old: bool,
@@ -375,6 +380,11 @@ impl App {
             return Task::none();
         };
         flow.busy = true;
+        flow.confirming = true;
+        self.devices.cancelled = false;
+        let Some(flow) = &self.devices.sign_out else {
+            return Task::none();
+        };
         let keep = (flow.yours.iter())
             .map(|y| y.session.clone())
             .filter(|s| flow.keep.contains(s))
@@ -406,9 +416,15 @@ impl App {
         )
     }
 
+    pub(crate) fn cancel_confirmation(&mut self) {
+        self.devices.cancelled = true;
+        self.backend.cancel_confirmation();
+    }
+
     fn sign_out_failed(&mut self, e: BackendError) {
         if let Some(flow) = &mut self.devices.sign_out {
             flow.busy = false;
+            flow.confirming = false;
             flow.error = Some(e.0);
         }
     }
@@ -425,17 +441,23 @@ impl App {
                     keep: BTreeSet::new(),
                     report: None,
                     busy: false,
+                    confirming: false,
                     error: None,
                 });
                 self.dialog = Some(Dialog::SignOutDevice);
                 // Read again: the names of what was approved come from it.
                 return self.list_again();
             }
-            M::Cancel => {
-                if self.devices.sign_out.as_ref().is_some_and(|f| !f.busy) {
-                    self.close_sign_out();
+            M::Cancel => match &mut self.devices.sign_out {
+                Some(f) if !f.busy => self.close_sign_out(),
+                // What was sent already goes on: the dialog stays until the answer.
+                Some(f) if f.confirming => {
+                    f.confirming = false;
+                    self.cancel_confirmation();
                 }
-            }
+                None if self.devices.replacing => self.cancel_confirmation(),
+                _ => {}
+            },
             M::Just => return self.just_sign_out(),
             M::JustDone(Ok(key)) => {
                 self.close_sign_out();
@@ -445,7 +467,14 @@ impl App {
                 }
                 return Task::batch([self.list_again(), self.load_pending_sign_outs()]);
             }
-            M::JustDone(Err(e)) | M::Found(Err(e)) | M::Reported(Err(e)) => self.sign_out_failed(e),
+            M::JustDone(Err(e)) | M::Found(Err(e)) => self.sign_out_failed(e),
+            M::Reported(Err(e)) => {
+                if std::mem::take(&mut self.devices.cancelled) {
+                    self.close_sign_out();
+                    return Task::batch([self.list_again(), self.load_pending_sign_outs()]);
+                }
+                self.sign_out_failed(e);
+            }
             M::Lost => {
                 let Some(flow) = self.idle_sign_out() else {
                     return Task::none();
@@ -497,6 +526,8 @@ impl App {
                 let Some(flow) = &mut self.devices.sign_out else {
                     return Task::none();
                 };
+                flow.confirming = false;
+                self.devices.cancelled = false;
                 // Still busy: the result shows once the list is read and it can be closed.
                 flow.report = Some(report);
                 let risk = match backup {
@@ -536,8 +567,10 @@ impl App {
                     return Task::none();
                 }
                 self.devices.replacing = true;
+                self.devices.cancelled = false;
                 if let Some(flow) = &mut self.devices.sign_out {
                     flow.busy = true;
+                    flow.confirming = true;
                     flow.error = None;
                 }
                 return self.call(
@@ -564,7 +597,9 @@ impl App {
             }
             M::NewKeyDone(Err(e)) => {
                 self.devices.replacing = false;
-                if matches!(self.dialog, Some(Dialog::SignOutDevice)) {
+                if std::mem::take(&mut self.devices.cancelled) {
+                    self.close_sign_out();
+                } else if matches!(self.dialog, Some(Dialog::SignOutDevice)) {
                     self.sign_out_failed(e);
                 } else {
                     self.toast(e.0);
@@ -710,6 +745,7 @@ impl App {
             keep: BTreeSet::new(),
             report: Some(report.clone()),
             busy: false,
+            confirming: false,
             error: None,
         };
         match what {

@@ -85,6 +85,8 @@ struct State {
     /// Sessions whose keys still count.
     pending: Vec<String>,
     at_risk: bool,
+    /// How often a confirmation was cancelled.
+    cancelled: usize,
     personas: Vec<PersonaInfo>,
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
     approval: crate::backend::Approval,
@@ -440,6 +442,11 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    #[cfg(test)]
+    pub fn cancelled(&self) -> usize {
+        self.lock().cancelled
+    }
+
     /// What was sent into threads (for tests).
     #[cfg(test)]
     pub fn thread_outbox(&self) -> Vec<OutgoingMessage> {
@@ -766,6 +773,10 @@ impl Backend for MockBackend {
             s.signed_in = true;
             Ok(s.me.clone())
         })
+    }
+
+    fn cancel_confirmation(&self) {
+        self.lock().cancelled += 1;
     }
 
     fn logout(&self) -> Fut<'_, ()> {
@@ -3244,6 +3255,7 @@ fn seed(now: Millis) -> State {
         needs_new_way: false,
         pending: Vec::new(),
         at_risk: false,
+        cancelled: 0,
         personas: vec![],
         approval: mock_approval(),
         sign_ins: mock_sign_ins(now),

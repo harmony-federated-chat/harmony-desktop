@@ -1582,6 +1582,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Starts OIDC login in the system browser and resolves once it completes.
     fn start_login(&self, server: Option<String>) -> Fut<'_, User>;
     fn logout(&self) -> Fut<'_, ()>;
+    /// Stops waiting for the user's confirmation in the browser ("Cancel"): the request that
+    /// waits for it fails. One that was sent already goes on.
+    fn cancel_confirmation(&self) {}
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
 

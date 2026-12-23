@@ -360,7 +360,19 @@ impl App {
         }
     }
 
+    fn waits_for_browser(&self) -> bool {
+        matches!(
+            &self.dialog,
+            Some(Dialog::Confirm(Confirm::DeleteBackup, f)) if f.busy
+        )
+    }
+
     pub(super) fn dialog_done(&mut self, result: Res<DialogOk>) -> Task<Msg> {
+        let cancelled = std::mem::take(&mut self.devices.cancelled);
+        if cancelled && result.is_err() && matches!(self.dialog, Some(Dialog::Confirm(..))) {
+            self.dialog = None;
+            return Task::none();
+        }
         match result {
             Ok(DialogOk::Community(c)) => {
                 self.dialog = None;
@@ -532,6 +544,9 @@ impl App {
             }
             // A working dialog or a shown code is left as it is.
             Msg::CloseDialog | Msg::OpenDialog(..) if self.dialog_locked() => {}
+            // Cancel while the browser is waited for: the answer closes the dialog, or shows
+            // what was done if the request was sent already.
+            Msg::CloseDialog if self.waits_for_browser() => self.cancel_confirmation(),
             Msg::OpenDialog(d) => {
                 if self.chat.is_none() {
                     return Task::none();

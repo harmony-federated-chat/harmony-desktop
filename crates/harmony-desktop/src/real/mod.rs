@@ -214,6 +214,8 @@ pub struct RealBackend {
     link_secret: Mutex<Option<String>>,
     /// The media engine and what it reported (voice, V1j).
     voice: voice::VoiceHost,
+    /// `true` once the user cancelled the confirmation that is waited for.
+    confirm_stop: tokio::sync::watch::Sender<bool>,
 }
 
 /// The fragment parameter of a new-device link that carries its secret.
@@ -346,6 +348,7 @@ impl RealBackend {
             device_epoch: std::sync::atomic::AtomicU64::new(0),
             link_secret: Mutex::new(None),
             voice: voice::VoiceHost::default(),
+            confirm_stop: tokio::sync::watch::Sender::default(),
         }
     }
 
@@ -533,6 +536,12 @@ impl RealBackend {
     /// How the user confirms a sensitive action: the system browser, at the identity provider.
     fn step_up() -> StepUpPrompt {
         StepUpPrompt::new(open_in_browser, LOGIN_WAIT)
+    }
+
+    /// The same, but [`Backend::cancel_confirmation`] ends the wait.
+    fn cancellable_step_up(&self) -> StepUpPrompt {
+        self.confirm_stop.send_replace(false);
+        Self::step_up().stopped_by(self.confirm_stop.subscribe())
     }
 
     /// Reads an avatar or icon the user chose.
@@ -739,6 +748,10 @@ impl Backend for RealBackend {
         })
     }
 
+    fn cancel_confirmation(&self) {
+        self.confirm_stop.send_replace(true);
+    }
+
     fn logout(&self) -> Fut<'_, ()> {
         Box::pin(async move {
             // Nothing picked here may end up in another account.
@@ -839,7 +852,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             Ok(devices::report(sdk(live
                 .client
-                .report_lost(&sessions, &keep, &Self::step_up())
+                .report_lost(&sessions, &keep, &self.cancellable_step_up())
                 .await)?))
         })
     }
@@ -849,7 +862,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             Ok(devices::backup(sdk(live
                 .client
-                .replace_backup_key(&Self::step_up())
+                .replace_backup_key(&self.cancellable_step_up())
                 .await)?))
         })
     }
@@ -1770,7 +1783,7 @@ impl Backend for RealBackend {
     }
 
     fn start_fresh(&self) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.start_fresh(&Self::step_up()).await) })
+        Box::pin(async move { sdk(self.live()?.client.start_fresh(&self.cancellable_step_up()).await) })
     }
 
     fn admin_login_links(&self) -> Fut<'_, Vec<crate::backend::AdminLinkInfo>> {
@@ -1793,7 +1806,7 @@ impl Backend for RealBackend {
     }
 
     fn delete_key_backup(&self) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.delete_vault(&Self::step_up()).await) })
+        Box::pin(async move { sdk(self.live()?.client.delete_vault(&self.cancellable_step_up()).await) })
     }
 
     fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {

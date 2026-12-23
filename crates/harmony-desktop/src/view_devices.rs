@@ -84,7 +84,7 @@ fn ask<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a, M
         ))
         .push(choice(
             "Cancel",
-            idle.then_some(M::Cancel),
+            (idle || flow.confirming).then_some(M::Cancel),
             theme::secondary,
         ))
 }
@@ -121,7 +121,7 @@ fn yours<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a,
     ))
     .push(choice(
         "Cancel",
-        idle.then_some(M::Cancel),
+        (idle || flow.confirming).then_some(M::Cancel),
         theme::secondary,
     ))
 }
@@ -168,6 +168,11 @@ fn result<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a
             idle.then_some(M::NewKey),
             theme::primary(accent),
         ));
+    }
+    if flow.confirming {
+        col = col
+            .push(muted(WORKING))
+            .push(choice("Cancel", Some(M::Cancel), theme::secondary));
     }
     let next = if report.backup == crate::backend::LostBackup::NeedsNewWay {
         "Continue"
@@ -304,11 +309,15 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
         return out;
     };
     let new_key = || {
-        small(
+        let mut buttons = vec![small(
             "Make a new backup key",
             (!app.devices.replacing).then_some(msg(M::NewKey)),
             theme::secondary,
-        )
+        )];
+        if app.devices.replacing {
+            buttons.push(small("Cancel", Some(msg(M::Cancel)), theme::secondary));
+        }
+        buttons
     };
     if info.needs_new_way {
         out.push(notice(
@@ -324,13 +333,13 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
     if info.waits_for_key {
         out.push(notice(
             "The new key for your backup has not arrived on this device yet. Open Harmony on another of your devices. If you have none left, make a new one.",
-            vec![new_key()],
+            new_key(),
             true,
         ));
     } else if app.devices.at_risk {
         out.push(notice(
             "Your backup may still be open to the lost device.",
-            vec![new_key()],
+            new_key(),
             true,
         ));
     }
