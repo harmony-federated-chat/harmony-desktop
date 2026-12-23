@@ -314,6 +314,96 @@ async fn a_lost_device_says_who_signed_it_out_and_can_sign_in_again() {
     assert_eq!(again.live().unwrap().saved.session_id, id);
 }
 
+impl World {
+    /// The server ends every session of `device` without a word to anybody.
+    async fn revoke(&self, session: &str) {
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE session_id = $1")
+            .bind(session)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    fn has_keys(&self, device: &str) -> bool {
+        self.root.path().join(device).join("keys").exists()
+    }
+}
+
+/// Q2: one answer of the server does not delete the profile, a second one half a minute later
+/// does. Nobody says who did it: the session just ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keys_go_after_the_second_answer() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let desktop = w.sign_in(w.start("desktop"), "The desktop").await;
+    // Not approved, so there is no key to take away and no statement.
+    let mut laptop = w.sign_in(w.start("laptop"), "The laptop").await;
+    let id = laptop.id();
+    desktop.backend.sign_out_device(id).await.unwrap();
+    laptop.is_signed_out().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(w.has_keys("laptop"), "one answer deleted the keys");
+    until("the keys are gone", async || !w.has_keys("laptop")).await;
+    assert!(laptop.backend.profile.load().unwrap().is_none());
+}
+
+/// Q1: the session was ended while the app was closed. The second answer may come at a later
+/// start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_while_the_app_was_closed_goes_at_a_later_start() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let laptop = w.sign_in(w.start("laptop"), "The laptop").await;
+    let id = laptop.id();
+    laptop.backend.logout_keep_profile();
+    w.revoke(&id).await;
+    for _ in 0..2 {
+        let err = w.start("laptop").login_status().await.unwrap_err();
+        assert!(err.0.contains("has ended. Sign in again"), "{err:?}");
+        assert!(w.has_keys("laptop"));
+    }
+    // Half a minute goes by.
+    let noted = w.root.path().join("laptop/session-end.json");
+    let mut check: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&noted).unwrap()).unwrap();
+    let first = check["check"]["first"].as_u64().unwrap();
+    check["check"]["first"] = (first - 31_000).into();
+    std::fs::write(&noted, serde_json::to_vec(&check).unwrap()).unwrap();
+    let err = w.start("laptop").login_status().await.unwrap_err();
+    assert!(err.0.contains("has ended. Sign in again"), "{err:?}");
+    assert!(!w.has_keys("laptop") && !noted.exists());
+    let status = w.start("laptop").login_status().await.unwrap();
+    assert!(matches!(status, LoginStatus::SignedOut), "{status:?}");
+}
+
+/// Q3: the server accepts connections and answers nothing: the keys go at once all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_deletes_the_keys_before_the_server_answers() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let laptop = w.sign_in(w.start("laptop"), "The laptop").await;
+    // The requests of the sign-out wait for the database.
+    let mut held = w.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let since = std::time::Instant::now();
+    let out = laptop.backend.logout();
+    let gone = async {
+        until("the keys are gone", async || !w.has_keys("laptop")).await;
+        since.elapsed()
+    };
+    let (key, gone) = tokio::join!(out, gone);
+    assert!(gone < Duration::from_secs(3), "{gone:?}");
+    assert_eq!(key.unwrap(), KeyRemoval::Pending);
+    assert!(since.elapsed() < Duration::from_secs(12));
+    held.rollback().await.unwrap();
+}
+
 /// The app is closed when its session ends, or closed before anybody said who ended it: the next
 /// start shows it, and the one after that as well.
 #[tokio::test(flavor = "multi_thread")]
@@ -337,7 +427,6 @@ async fn a_start_with_a_dead_session_shows_who_ended_it() {
         if !closed_first {
             laptop.is_signed_out().await;
             laptop.backend.logout_keep_profile();
-            assert!(!w.root.path().join("laptop/keys").exists());
         }
         for _ in 0..2 {
             let next = w.start("laptop").login_status().await.unwrap();

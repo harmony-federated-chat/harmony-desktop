@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Signing out deletes the keys on this computer at once, also when the server does not answer. When a session was ended elsewhere, the app says so and deletes them only after the server has said it twice, some time apart.
+- The warning at a message of a device that its user did not approve also shows when it came before the message.
 - A chat in which nothing can be sent says why and what can be done, and the notice about it names the chat.
 - When a server lets a device into an encrypted chat that its user did not approve, nothing is sent there, and a notice says why. It goes on by itself once the device is approved or removed.
 - When a device in an encrypted chat cannot be checked because its user's server does not answer, nothing is sent there, and a notice says so.
@@ -18,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A reply in a thread of a chat in which nothing can be sent says why, instead of a technical error.
 - Administration: a login link is no longer shown under the name of whoever is selected when it arrives, and no second request is taken while one waits for the confirmation in the browser. A save that finishes no longer selects the saved user again.
 - Changing an e-mail address, making somebody a server administrator and making a login link (for a new device or for another user) ask for the passkey confirmation in the browser, as the server now requires. "Add or rename passkeys", also offered after signing in, opens the identity provider directly, so that it works without a passkey.
 - Files posted in communities and DMs of other servers open and can be saved.

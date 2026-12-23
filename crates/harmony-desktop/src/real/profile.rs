@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harmony_client::chat::SignedOutTrace;
-use harmony_client::login::Hsat;
+use harmony_client::login::{EndCheck, Hsat};
 use harmony_client::seal::{self, KeyVault, SealKey};
 use harmony_core::certs::IdCert;
 use harmony_core::keys::SigningKey;
@@ -21,6 +21,14 @@ use serde::{Deserialize, Serialize};
 const SESSION_FILE: &str = "session.json";
 const KEYS_DIR: &str = "keys";
 const SIGNED_OUT_FILE: &str = "signed-out.json";
+const END_FILE: &str = "session-end.json";
+
+/// What the server said so far of a session that may be over.
+#[derive(Serialize, Deserialize)]
+struct NotedEnd {
+    session_id: String,
+    check: EndCheck,
+}
 
 /// What a profile keeps of a session that another device ended, until the next sign-in. It holds
 /// no key, so it is not encrypted: the profile's key is gone with the session.
@@ -30,7 +38,10 @@ pub enum SignedOutNote {
     /// Who did it.
     By { name: Option<String>, at: i64 },
     /// Nobody said so yet: what is needed to ask, and when the session ended (ms).
-    Ask { trace: SignedOutTrace, since: i64 },
+    Ask {
+        trace: Box<SignedOutTrace>,
+        since: i64,
+    },
 }
 
 /// What survives a restart: which server, who, and the session's credentials.
@@ -293,6 +304,7 @@ impl Profile {
         file.sync_all().map_err(io)?;
         std::fs::rename(&tmp, self.dir.join(SESSION_FILE)).map_err(io)?;
         self.drop_note();
+        self.drop_end_check();
         Ok(())
     }
 
@@ -315,6 +327,36 @@ impl Profile {
         serde_json::from_slice(&raw).ok()
     }
 
+    /// What the server said so far of the end of `session_id`.
+    pub fn end_check(&self, session_id: &str) -> EndCheck {
+        std::fs::read(self.dir.join(END_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<NotedEnd>(&raw).ok())
+            .filter(|noted| noted.session_id == session_id)
+            .map_or_else(EndCheck::default, |noted| noted.check)
+    }
+
+    /// Keeps [`Self::end_check`] for a later start.
+    pub fn note_end_check(&self, session_id: &str, check: EndCheck) {
+        use std::io::Write as _;
+        if check == EndCheck::default() {
+            self.drop_end_check();
+            return;
+        }
+        let path = self.dir.join(END_FILE);
+        let session_id = session_id.to_owned();
+        let done = private_file_options().open(&path).and_then(|mut file| {
+            file.write_all(&serde_json::to_vec(&NotedEnd { session_id, check })?)
+        });
+        if let Err(e) = done {
+            eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
+        }
+    }
+
+    pub fn drop_end_check(&self) {
+        let _ = std::fs::remove_file(self.dir.join(END_FILE));
+    }
+
     pub fn drop_note(&self) {
         let _ = std::fs::remove_file(self.dir.join(SIGNED_OUT_FILE));
     }
@@ -333,6 +375,7 @@ impl Profile {
             }
         }
         self.drop_note();
+        self.drop_end_check();
         if let Some(sealing) = &self.sealing {
             sealing
                 .vault

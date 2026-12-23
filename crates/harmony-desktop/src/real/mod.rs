@@ -40,9 +40,10 @@ use harmony_client::chat::{
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{
-    LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open, parse_one_time,
-    passkeys_page,
+    EndVerdict, LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open,
+    parse_one_time, passkeys_page,
 };
+use harmony_core::certs::IdCert;
 use harmony_e2ee::CertResolver;
 use iced::futures::StreamExt as _;
 use iced::futures::stream::{self, BoxStream};
@@ -481,6 +482,8 @@ impl RealBackend {
                 backend.maybe_nudge(&live).await;
             });
         }
+        // The server accepts the session, whatever it said before.
+        self.profile.drop_end_check();
         *lock(&self.events) = Some(ui_rx);
         if let Some(old) = lock(&self.live).replace(live) {
             old.shutdown();
@@ -642,14 +645,7 @@ impl RealBackend {
     /// Who signed out the device of a session that does not resume, asked before its keys are
     /// deleted. A statement that says so ends the profile.
     async fn who_signed_out(&self, saved: &SavedSession) -> Option<SignedOutBy> {
-        let keys_dir = self.profile.keys_dir();
-        let store = match self.profile.seal_key() {
-            Some(key) => {
-                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
-            }
-            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
-        }
-        .ok()?;
+        let store = self.key_store(saved)?;
         let by = sdk::signed_out_by(&saved.server, store).await.ok()??;
         if let Err(e) = self.profile.delete() {
             eprintln!("harmony-desktop: warning: {e}");
@@ -660,6 +656,51 @@ impl RealBackend {
             at: by.at,
         });
         Some(by)
+    }
+
+    /// The session did not resume with `error`: whether that is because it is over, which the
+    /// server is asked. Its profile goes when the server says so for the second time.
+    async fn may_have_ended(&self, saved: &SavedSession, error: BackendError) -> BackendError {
+        let over = "Your session on this device has ended. Sign in again to continue.";
+        match live::ask_end(&self.profile, saved).await {
+            EndVerdict::Unknown => resume_failed(error),
+            EndVerdict::GoesOn => {
+                let lapsed = IdCert::from_pem(&saved.cert_pem).is_ok_and(|cert| {
+                    let now = crate::backend::now_ms() / 1000;
+                    i64::try_from(cert.validity().not_after).is_ok_and(|end| end <= now)
+                });
+                if lapsed {
+                    return BackendError(
+                        "the clock of this computer is wrong; set it right and start again".into(),
+                    );
+                }
+                resume_failed(error)
+            }
+            EndVerdict::Ended => BackendError(over.into()),
+            EndVerdict::EndedForGood => {
+                let trace = (self.key_store(saved))
+                    .and_then(|store| sdk::signed_out_trace(&saved.server, store).ok());
+                if let Err(e) = self.profile.delete() {
+                    eprintln!("harmony-desktop: warning: {e}");
+                }
+                if let Some(trace) = trace.map(Box::new) {
+                    let since = crate::backend::now_ms();
+                    (self.profile).note_signed_out(&SignedOutNote::Ask { trace, since });
+                }
+                BackendError(over.into())
+            }
+        }
+    }
+
+    fn key_store(&self, saved: &SavedSession) -> Option<FileStore> {
+        let keys_dir = self.profile.keys_dir();
+        match self.profile.seal_key() {
+            Some(key) => {
+                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
+            }
+            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
+        }
+        .ok()
     }
 
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
@@ -736,7 +777,7 @@ impl Backend for RealBackend {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
                 Err(e) => match Box::pin(self.who_signed_out(&saved)).await {
                     Some(by) => Ok(LoginStatus::EndedBy(by)),
-                    None => Err(resume_failed(e)),
+                    None => Err(self.may_have_ended(&saved, e).await),
                 },
             }
         })
@@ -774,18 +815,19 @@ impl Backend for RealBackend {
                 // The call first (the session is still valid), with a short wait: the
                 // microphone, camera and screen are released whatever the host does.
                 self.voice.end_for_sign_out(&live).await;
+                // The keys on this computer go before the server is asked: it may not answer.
+                // The client goes on from memory.
+                live.stop_saving();
+                let deleted = self.profile.delete();
                 // Takes this device's key away too; without that, the session is still ended.
-                if let Ok(removal) = Box::pin(live.client.sign_out()).await {
-                    key = devices::key(removal);
-                } else {
-                    key = KeyRemoval::Pending;
-                    if let Ok(client) = Self::sessions_client(&live) {
-                        let _ = client.logout().await;
-                    }
-                }
+                key = Box::pin(live.client.sign_out())
+                    .await
+                    .map_or(KeyRemoval::Pending, devices::key);
                 live.end();
+                deleted.map_err(BackendError)?;
+            } else {
+                self.profile.delete().map_err(BackendError)?;
             }
-            self.profile.delete().map_err(BackendError)?;
             Ok(key)
         })
     }
@@ -3044,7 +3086,10 @@ impl Backend for RealBackend {
                             let weak = live.as_ref().map(Arc::downgrade);
                             ender.run(live).await;
                             if let Some(live) = weak {
-                                Live::close_once_told(live).await;
+                                tokio::join!(
+                                    Live::close_once_told(live.clone()),
+                                    Live::settle_end(live)
+                                );
                             }
                         }));
                     }

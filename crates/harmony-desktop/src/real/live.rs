@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harmony_client::certs::HttpCertResolver;
 use harmony_client::chat::{self as sdk, ChatEvents, Renewals, RenewingTokenSource, SessionEvent};
+use harmony_client::login::{EndVerdict, Hsat, SessionsClient};
 use iced::futures::future::join_all;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -54,6 +55,25 @@ struct Cache {
 
 /// The statement of who signed this device out comes up to 31 s after the end of the session.
 const TOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
+/// When to ask the server again whether the session is over ([`harmony_client::login::END_APART`]).
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(35);
+
+/// Asks the server whether the session `saved` is over; what it says is kept in the profile.
+pub async fn ask_end(profile: &Profile, saved: &SavedSession) -> EndVerdict {
+    let sessions = harmony_client::tls::http_client().ok().and_then(|http| {
+        SessionsClient::new(http, &saved.server, Hsat::new(saved.hsat.clone())).ok()
+    });
+    let Some(sessions) = sessions else {
+        return EndVerdict::Unknown;
+    };
+    let mut check = profile.end_check(&saved.session_id);
+    let said = check.ask(&sessions).await;
+    // Another sign-in may have taken the place of this one meanwhile.
+    if matches!(profile.load(), Ok(Some(now)) if now.session_id == saved.session_id) {
+        profile.note_end_check(&saved.session_id, check);
+    }
+    said
+}
 
 pub struct Live {
     pub client: Client,
@@ -200,7 +220,27 @@ impl Live {
         )));
     }
 
-    /// Deletes the profile of a session that is over, once: a later sign-in may have saved
+    /// Asks the server whether the session is over, and again later until that is clear. The
+    /// profile goes once it said so twice; else the next start goes on with that.
+    pub async fn settle_end(live: std::sync::Weak<Self>) {
+        while let Some(live) = live.upgrade() {
+            if live.forgotten.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            match ask_end(&live.profile, &live.saved).await {
+                EndVerdict::GoesOn => return,
+                EndVerdict::EndedForGood => {
+                    live.forget().await;
+                    return;
+                }
+                EndVerdict::Ended | EndVerdict::Unknown => {}
+            }
+            drop(live);
+            tokio::time::sleep(ASK_AGAIN).await;
+        }
+    }
+
+    /// Deletes the profile of a session that is over, once, unless a later sign-in has saved
     /// another one by then. The client stays open to hear who signed this device out
     /// ([`Self::close_once_told`]) and writes nothing any more. What is needed to ask at the next
     /// start stays, without a key.
@@ -211,7 +251,11 @@ impl Live {
         {
             return;
         }
-        let trace = self.client.signed_out_trace().await;
+        if matches!(self.profile.load(), Ok(Some(saved)) if saved.session_id != self.saved.session_id)
+        {
+            return;
+        }
+        let trace = self.client.signed_out_trace().await.map(Box::new);
         self.keys.stop();
         if let Err(e) = self.profile.delete() {
             eprintln!("harmony-desktop: warning: {e}");
@@ -235,6 +279,11 @@ impl Live {
     }
 
     /// Ends this client for good: nothing of it reaches the profile any more.
+    /// Writes no key file any more.
+    pub fn stop_saving(&self) {
+        self.keys.stop();
+    }
+
     pub fn end(&self) {
         self.keys.stop();
         self.shutdown();
@@ -946,17 +995,10 @@ impl Live {
     }
 
     async fn closed(&self, reason: &str) -> Vec<Event> {
-        // A closed connection is the end of the session only if the server refuses the token.
-        let sessions = super::RealBackend::sessions_client(self);
-        let refused = match sessions {
-            Ok(s) => matches!(
-                s.list().await,
-                Err(harmony_client::login::LoginError::Server { status: 401, .. })
-            ),
-            Err(_) => false,
-        };
-        if refused {
-            self.forget().await;
+        // A closed connection is the end of the session only if the server says so. The profile
+        // stays until it said so again ([`Self::settle_end`], after the event).
+        let said = ask_end(&self.profile, &self.saved).await;
+        if matches!(said, EndVerdict::Ended | EndVerdict::EndedForGood) {
             vec![Event::SessionEnded(
                 "Your session has ended. Sign in again.".to_owned(),
             )]
@@ -1015,7 +1057,9 @@ impl Live {
             }
             E::SignedOut(by) => {
                 let by = super::devices::signed_out(by);
-                if self.forgotten.load(std::sync::atomic::Ordering::SeqCst) {
+                // Another device of the user signed it: no server can make that up.
+                self.forget().await;
+                if matches!(self.profile.load(), Ok(None)) {
                     (self.profile).note_signed_out(&SignedOutNote::By {
                         name: by.name.clone(),
                         at: by.at,
@@ -1407,7 +1451,6 @@ impl Live {
             }
             E::KeysUpdated => self.recheck_pending().await,
             E::DeviceRemoved { session_id } if session_id == self.saved.session_id => {
-                self.forget().await;
                 vec![Event::SessionEnded(
                     "This device was signed out from another session.".to_owned(),
                 )]
