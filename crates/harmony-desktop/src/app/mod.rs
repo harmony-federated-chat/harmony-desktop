@@ -1221,9 +1221,7 @@ impl App {
                         .is_some_and(|c| c.channel_menu.take().is_some())
                 {
                 } else if self.dialog.is_some() {
-                    if !self.dialog_locked() {
-                        self.dialog = None;
-                    }
+                    self.leave_dialog();
                 } else if self.moderation.take().is_some() {
                 } else if self.settings.is_some() {
                     self.settings = None;

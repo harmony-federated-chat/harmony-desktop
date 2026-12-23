@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use iced::Task;
 
-use crate::app::{App, Dialog, Msg, SettingsTab};
+use crate::app::{App, Dialog, Form, Msg, SettingsTab};
 use crate::backend::{
     ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport, Millis,
     OldBackup, OldRead, OldWay, Restored, SessionInfo, SignedOutBy,
@@ -105,6 +105,8 @@ pub enum DevicesMsg {
     OpenNewWay,
     MakeCode,
     CodeMade(Res<String>),
+    /// The code of Settings, "New recovery code".
+    SettingsCode(Res<String>),
     Later,
     CodeSaved,
     BackupLoaded(Res<BackupInfo>),
@@ -311,8 +313,15 @@ impl App {
             Some(Dialog::NewWay) => {
                 self.devices.new_way.busy || self.devices.new_way.code.is_some()
             }
-            Some(Dialog::Recovery(Some(_), _)) => true,
+            Some(Dialog::Recovery(code, f)) => code.is_some() || f.error.is_none(),
             _ => false,
+        }
+    }
+
+    /// Closes the open dialog because of something from elsewhere, unless it must stay.
+    pub(crate) fn leave_dialog(&mut self) {
+        if !self.dialog_locked() {
+            self.dialog = None;
         }
     }
 
@@ -573,6 +582,14 @@ impl App {
                     Err(e) => way.error = Some(e.0),
                 }
             }
+            M::SettingsCode(Ok(code)) => {
+                // Shown whatever became of the dialog: it exists only here.
+                self.dialog = Some(Dialog::Recovery(Some(code), Form::default()));
+            }
+            M::SettingsCode(Err(e)) => match &mut self.dialog {
+                Some(Dialog::Recovery(None, f)) => f.error = Some(e.0),
+                _ => self.toast(e.0),
+            },
             M::Later => {
                 let way = &self.devices.new_way;
                 if !way.busy && way.code.is_none() {

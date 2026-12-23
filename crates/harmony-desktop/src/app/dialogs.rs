@@ -585,7 +585,7 @@ impl App {
                 if recovery {
                     tasks.push(self.call(
                         move |b| Box::pin(async move { b.create_recovery_code().await }),
-                        |r| Msg::DialogDone(r.map(DialogOk::Code)),
+                        |r| crate::devices::DevicesMsg::SettingsCode(r).into(),
                     ));
                 }
                 if let Some(g) = invite {

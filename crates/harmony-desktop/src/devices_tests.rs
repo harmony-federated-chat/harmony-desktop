@@ -242,6 +242,31 @@ fn the_code_of_settings_does_not_close_until_it_is_saved_either() {
     assert!(app.dialog.is_none());
 }
 
+/// While it is being made as well; and whatever closed the dialog, the code is shown.
+#[test]
+fn a_code_of_settings_that_is_being_made_is_not_lost() {
+    let form = crate::app::Form::default;
+    let mut app = app();
+    let _ = app.update(Msg::OpenDialog(Dialog::Recovery(None, form())));
+    let _ = app.update(Msg::Escape);
+    let _ = app.update(Msg::CloseDialog);
+    assert!(matches!(app.dialog, Some(Dialog::Recovery(None, _))));
+    app.dialog = None;
+    send(&mut app, DevicesMsg::SettingsCode(Ok("ABCDE".into())));
+    assert!(matches!(&app.dialog, Some(Dialog::Recovery(Some(c), _)) if c == "ABCDE"));
+    // One that could not be made can be closed.
+    app.dialog = Some(Dialog::Recovery(None, form()));
+    send(
+        &mut app,
+        DevicesMsg::SettingsCode(Err(BackendError("Offline.".into()))),
+    );
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Recovery(None, f)) if f.error.as_deref() == Some("Offline."))
+    );
+    let _ = app.update(Msg::Escape);
+    assert!(app.dialog.is_none());
+}
+
 #[test]
 fn later_hides_the_reminder_but_not_the_need() {
     let mut app = app();

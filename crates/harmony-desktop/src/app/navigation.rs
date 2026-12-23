@@ -869,7 +869,7 @@ impl App {
                 chat.set_down(down);
                 let (gone, fx) = chat.take_communities(list);
                 if gone {
-                    self.dialog = None;
+                    self.leave_dialog();
                     return self.after_navigation(fx);
                 }
                 return self.run_effects(fx);

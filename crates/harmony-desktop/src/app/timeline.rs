@@ -288,7 +288,7 @@ impl App {
                     let fx = chat.on_event(ev, now);
                     if removed {
                         // The open community may be gone: show where we ended up.
-                        self.dialog = None;
+                        self.leave_dialog();
                         return Task::batch([self.after_navigation(fx), extra]);
                     }
                     return Task::batch([self.run_effects(fx), self.fetch_previews(), extra]);
