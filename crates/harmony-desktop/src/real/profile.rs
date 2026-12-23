@@ -211,9 +211,23 @@ impl Profile {
         self.dir.join(KEYS_DIR)
     }
 
+    /// Puts the profile's key back into the vault if [`Self::delete`] took it out: whatever is
+    /// encrypted from now on must open at the next start. A vault that does not answer changes
+    /// nothing; it gave out the key when the app started.
+    fn keep_key(&self) -> Result<(), String> {
+        let Some(sealing) = &self.sealing else {
+            return Ok(());
+        };
+        if matches!(sealing.vault.get(&sealing.account), Ok(None)) {
+            (sealing.vault.set(&sealing.account, &sealing.key)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Creates the encryption state directory, readable by the owner only; a directory made by
     /// an earlier version with wider rights is tightened.
     pub fn ensure_keys_dir(&self) -> Result<PathBuf, String> {
+        self.keep_key()?;
         let dir = self.keys_dir();
         let io = |e: std::io::Error| format!("{}: {e}", dir.display());
         create_private_dir(&dir).map_err(io)?;
@@ -252,6 +266,7 @@ impl Profile {
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
         use std::io::Write as _;
         let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        self.keep_key()?;
         create_private_dir(&self.dir).map_err(io)?;
         let tmp = self.dir.join(format!("{SESSION_FILE}.tmp"));
         let mut bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
@@ -293,6 +308,24 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    /// Signing in again without closing the app, after the session was deleted.
+    #[test]
+    fn a_profile_used_again_after_its_deletion_opens_at_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        let open = || Profile::protected(root.path(), "alice", vault.clone()).0;
+        let p = open();
+        p.save(&sample()).unwrap();
+        p.delete().unwrap();
+        p.save(&sample()).unwrap();
+        assert_eq!(open().load().unwrap().unwrap().fid, "ada@localhost");
+        p.delete().unwrap();
+        // The key store may be written first.
+        p.ensure_keys_dir().unwrap();
+        let key = vault.get(&p.dir().display().to_string()).unwrap();
+        assert!(key.is_some());
+    }
 
     fn sample() -> SavedSession {
         SavedSession {
