@@ -1425,6 +1425,48 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
 }
 
 /// E10: the mark comes and goes without a new message, and an edit brings its own.
+/// A mark can come before the page, the pins or the thread with its message are shown.
+#[test]
+fn a_mark_that_comes_before_its_message_is_kept() {
+    let mut c = chat();
+    let check = |c: &mut Chat, channel: &str, device| {
+        let event = Event::MessageChecked {
+            channel: channel.into(),
+            id: "late".into(),
+            device,
+        };
+        c.on_event(event, T0);
+    };
+    let mut late = msg("late", "ada", T0);
+    late.device = None;
+    check(
+        &mut c,
+        late.channel.0.clone().as_str(),
+        Some(DeviceMark::Unapproved),
+    );
+    assert_eq!(c.device_mark(&late), Some(DeviceMark::Unapproved));
+    // The same id in another channel is another message, maybe another server's.
+    let elsewhere = Message {
+        channel: "elsewhere".into(),
+        ..late.clone()
+    };
+    assert_eq!(c.device_mark(&elsewhere), None);
+    // Nothing is made milder.
+    check(
+        &mut c,
+        late.channel.0.clone().as_str(),
+        Some(DeviceMark::Unchecked),
+    );
+    let marked = Message {
+        device: Some(DeviceMark::Unapproved),
+        ..late.clone()
+    };
+    assert_eq!(c.device_mark(&marked), Some(DeviceMark::Unapproved));
+    assert_eq!(c.device_mark(&late), Some(DeviceMark::Unchecked));
+    check(&mut c, late.channel.0.clone().as_str(), None);
+    assert_eq!(c.device_mark(&late), None);
+}
+
 #[test]
 fn the_mark_for_a_device_comes_and_goes() {
     let mut c = chat();

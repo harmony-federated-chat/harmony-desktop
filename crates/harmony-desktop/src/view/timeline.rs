@@ -454,7 +454,7 @@ pub(super) fn message<'a>(
                 .color(theme::t().warning),
         );
     }
-    body = body.push(m.device.map(device_note));
+    body = body.push(chat.device_mark(m).map(device_note));
     if let Delivery::Failed(reason) = &m.delivery {
         body = body.push(
             row![

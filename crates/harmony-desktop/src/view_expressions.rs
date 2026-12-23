@@ -418,7 +418,7 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
     .width(Length::Fill)
     .on_press(Msg::Locate(crate::app::JumpMsg::To(m.id.clone())))
     .style(theme::flat(false, 0.0));
-    let note = m.device.map(crate::view::timeline::device_note);
+    let note = chat.device_mark(m).map(crate::view::timeline::device_note);
     container(column![head, body].push(note).push(foot).spacing(4))
         .padding(10)
         .width(Length::Fill)

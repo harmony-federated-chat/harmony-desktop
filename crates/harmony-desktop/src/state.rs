@@ -608,6 +608,9 @@ fn host_of(handle: &str) -> &str {
     handle.rsplit_once('@').map_or("", |(_, h)| h)
 }
 
+/// How many marks for the devices of messages are kept.
+const MAX_MARKS: usize = 5000;
+
 pub struct Chat {
     pub me: User,
     users: HashMap<UserId, User>,
@@ -648,6 +651,9 @@ pub struct Chat {
     pub held: HashMap<ChannelId, String>,
     /// The pinned messages of the channels looked at, newest pin first.
     pins: HashMap<ChannelId, Vec<Pin>>,
+    /// The marks the client library told, by message, and in which order.
+    marks: HashMap<(ChannelId, MessageId), DeviceMark>,
+    mark_order: std::collections::VecDeque<(ChannelId, MessageId)>,
     /// Threads and forum posts of the channels looked at, and the open thread.
     pub threads: crate::threads::Threads,
     /// The notification settings of the user (§2.21.3).
@@ -689,6 +695,8 @@ impl Chat {
             people_changes: HashMap::new(),
             held: HashMap::new(),
             pins: HashMap::new(),
+            marks: HashMap::new(),
+            mark_order: std::collections::VecDeque::new(),
             threads: crate::threads::Threads::default(),
             notif: crate::notif::Settings::default(),
             watching: HashSet::new(),
@@ -1956,8 +1964,32 @@ impl Chat {
         }
     }
 
+    /// What to say about the device of a message. A mark may have come before the page or the pin
+    /// that shows the message, so the views ask for it here.
+    pub fn device_mark(&self, m: &Message) -> Option<DeviceMark> {
+        let told = self.marks.get(&(m.channel.clone(), m.id.clone())).copied();
+        if m.device == Some(DeviceMark::Unapproved) {
+            m.device
+        } else {
+            told.or(m.device)
+        }
+    }
+
     /// What a message says about its device changes.
     fn check_local(&mut self, channel: &ChannelId, id: &MessageId, device: Option<DeviceMark>) {
+        let key = (channel.clone(), id.clone());
+        self.marks.remove(&key);
+        self.mark_order.retain(|k| *k != key);
+        if let Some(device) = device {
+            self.marks.insert(key.clone(), device);
+            self.mark_order.push_back(key);
+        }
+        // The oldest goes: by now its message is shown with it.
+        if self.marks.len() > MAX_MARKS
+            && let Some(oldest) = self.mark_order.pop_front()
+        {
+            self.marks.remove(&oldest);
+        }
         self.threads.mark_device(id, device);
         if let Some(t) = self.timelines.get_mut(channel) {
             t.mark_device(id, device);
