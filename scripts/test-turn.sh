@@ -50,7 +50,7 @@ chmod 755 "$certs"; chmod 644 "$certs"/*
 
 $PODMAN network create "$NET" >/dev/null
 $PODMAN run -d --name "$NAME-pg" --network "$NET" -e POSTGRES_PASSWORD=test \
-    docker.io/library/postgres:17 -c max_connections=400 >/dev/null
+    docker.io/library/postgres:17 -c max_connections=400 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 $PODMAN run -d --name "$NAME" --network "$NET" -v "$certs":/certs:ro,Z --entrypoint turnserver \
     "$COTURN" \
     --use-auth-secret --static-auth-secret="$SECRET" --realm=harmony.test \
