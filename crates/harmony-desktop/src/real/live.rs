@@ -19,7 +19,7 @@ pub mod profiles;
 
 use super::invite::InviteTarget;
 use super::map::{self, Counts, People};
-use super::profile::{Profile, SavedSession};
+use super::profile::{Profile, SavedSession, SignedOutNote};
 use super::{Client, sdk as call};
 use crate::backend::{
     ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, HostMode, Message,
@@ -52,6 +52,9 @@ struct Cache {
     rings: Vec<crate::calls::Ring>,
 }
 
+/// The statement of who signed this device out comes up to 31 s after the end of the session.
+const TOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
+
 pub struct Live {
     pub client: Client,
     pub saved: SavedSession,
@@ -77,6 +80,12 @@ pub struct Live {
     saving: std::sync::atomic::AtomicUsize,
     /// Counts the space-list updates seen, to show only the last of a burst.
     rail_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Ends the writing of the key file, which the client would make again after its deletion.
+    keys: sdk::FileStoreStop,
+    /// The session ended and the profile was deleted.
+    forgotten: std::sync::atomic::AtomicBool,
+    /// Who signed this device out is known.
+    told: Arc<tokio::sync::Notify>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,6 +106,7 @@ impl Live {
         profile: Profile,
         renewing: Arc<RenewingTokenSource>,
         renewals: Renewals,
+        keys: sdk::FileStoreStop,
     ) -> Arc<Self> {
         let server_host = reqwest::Url::parse(&saved.server)
             .ok()
@@ -126,6 +136,9 @@ impl Live {
             status: Mutex::new("online"),
             saving: std::sync::atomic::AtomicUsize::new(0),
             rail_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            keys,
+            forgotten: std::sync::atomic::AtomicBool::new(false),
+            told: Arc::default(),
         });
         let mut tasks = vec![tokio::spawn(pump(Arc::clone(&live), events))];
         // Weak: the client holds this for as long as it lives, and `Live` holds the client.
@@ -167,11 +180,12 @@ impl Live {
         let over = match event {
             SessionEvent::CertRenewed(cert) => {
                 let saved = self.profile.load().and_then(|saved| match saved {
-                    Some(mut saved) => {
+                    // Not into a session that was saved after this one.
+                    Some(mut saved) if saved.session_id == self.saved.session_id => {
                         saved.cert_pem = cert.to_pem();
                         self.profile.save(&saved)
                     }
-                    None => Ok(()),
+                    _ => Ok(()),
                 });
                 if let Err(e) = saved {
                     eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
@@ -184,6 +198,46 @@ impl Live {
         self.emit(Event::SessionEnded(format!(
             "{over} Sign in again to continue."
         )));
+    }
+
+    /// Deletes the profile of a session that is over, once: a later sign-in may have saved
+    /// another one by then. The client stays open to hear who signed this device out
+    /// ([`Self::close_once_told`]) and writes nothing any more. What is needed to ask at the next
+    /// start stays, without a key.
+    async fn forget(&self) {
+        if self
+            .forgotten
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let trace = self.client.signed_out_trace().await;
+        self.keys.stop();
+        if let Err(e) = self.profile.delete() {
+            eprintln!("harmony-desktop: warning: {e}");
+        }
+        if let Ok(trace) = trace {
+            let since = crate::backend::now_ms();
+            (self.profile).note_signed_out(&SignedOutNote::Ask { trace, since });
+        }
+    }
+
+    /// Closes the client of a session that ended once it is known who ended it, or nobody said
+    /// so in time. A new sign-in closes it at once.
+    pub async fn close_once_told(live: std::sync::Weak<Self>) {
+        let Some(told) = live.upgrade().map(|l| Arc::clone(&l.told)) else {
+            return;
+        };
+        let _ = tokio::time::timeout(TOLD_WAIT, told.notified()).await;
+        if let Some(live) = live.upgrade() {
+            live.client.close();
+        }
+    }
+
+    /// Ends this client for good: nothing of it reaches the profile any more.
+    pub fn end(&self) {
+        self.keys.stop();
+        self.shutdown();
     }
 
     pub fn shutdown(&self) {
@@ -902,7 +956,7 @@ impl Live {
             Err(_) => false,
         };
         if refused {
-            let _ = self.profile.delete();
+            self.forget().await;
             vec![Event::SessionEnded(
                 "Your session has ended. Sign in again.".to_owned(),
             )]
@@ -959,7 +1013,17 @@ impl Live {
             E::NotificationSettingsUpdated(c) => {
                 vec![Event::NotificationSettingsUpdated(map::notif_change(&c))]
             }
-            E::SignedOut(by) => vec![Event::SignedOut(super::devices::signed_out(by))],
+            E::SignedOut(by) => {
+                let by = super::devices::signed_out(by);
+                if self.forgotten.load(std::sync::atomic::Ordering::SeqCst) {
+                    (self.profile).note_signed_out(&SignedOutNote::By {
+                        name: by.name.clone(),
+                        at: by.at,
+                    });
+                }
+                self.told.notify_one();
+                vec![Event::SignedOut(by)]
+            }
             E::SignOutsPending { sessions } => vec![Event::SignOutsPending(sessions)],
             E::BackupChanged(status) => {
                 vec![Event::BackupChanged(super::devices::backup_info(status))]
@@ -1326,7 +1390,7 @@ impl Live {
             }
             E::KeysUpdated => self.recheck_pending().await,
             E::DeviceRemoved { session_id } if session_id == self.saved.session_id => {
-                let _ = self.profile.delete();
+                self.forget().await;
                 vec![Event::SessionEnded(
                     "This device was signed out from another session.".to_owned(),
                 )]

@@ -575,11 +575,12 @@ pub struct SessionEnder {
 
 impl SessionEnder {
     /// Leaves with a short wait (the host has revoked the session already), closes the engine,
-    /// then lets core close what is left of the call. Runs on its own, not on the UI.
+    /// then lets core close what is left of the call. Runs on its own, not on the UI. The client
+    /// stays open ([`Live::close_once_told`]).
     pub async fn run(&self, live: Option<Arc<Live>>) {
         let Some(live) = live else { return };
         let _ = end_call_with(&live.client, &self.s, &self.seq, SESSION_END_WAIT).await;
-        live.client.close();
+        live.client.close_voice();
         live.notify_voice();
     }
 }

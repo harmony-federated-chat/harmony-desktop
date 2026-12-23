@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use harmony_client::chat::SignedOutTrace;
 use harmony_client::login::Hsat;
 use harmony_client::seal::{self, KeyVault, SealKey};
 use harmony_core::certs::IdCert;
@@ -19,6 +20,18 @@ use serde::{Deserialize, Serialize};
 
 const SESSION_FILE: &str = "session.json";
 const KEYS_DIR: &str = "keys";
+const SIGNED_OUT_FILE: &str = "signed-out.json";
+
+/// What a profile keeps of a session that another device ended, until the next sign-in. It holds
+/// no key, so it is not encrypted: the profile's key is gone with the session.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignedOutNote {
+    /// Who did it.
+    By { name: Option<String>, at: i64 },
+    /// Nobody said so yet: what is needed to ask, and when the session ended (ms).
+    Ask { trace: SignedOutTrace, since: i64 },
+}
 
 /// What survives a restart: which server, who, and the session's credentials.
 #[derive(Clone, Serialize, Deserialize)]
@@ -211,14 +224,16 @@ impl Profile {
         self.dir.join(KEYS_DIR)
     }
 
-    /// Puts the profile's key back into the vault if [`Self::delete`] took it out: whatever is
+    /// Puts the profile's key back into the vault if [`Self::delete`] took it out (and another start
+    /// may have made a new one): whatever is
     /// encrypted from now on must open at the next start. A vault that does not answer changes
     /// nothing; it gave out the key when the app started.
     fn keep_key(&self) -> Result<(), String> {
         let Some(sealing) = &self.sealing else {
             return Ok(());
         };
-        if matches!(sealing.vault.get(&sealing.account), Ok(None)) {
+        let there = sealing.vault.get(&sealing.account);
+        if matches!(there, Ok(there) if there.as_ref() != Some(&sealing.key)) {
             (sealing.vault.set(&sealing.account, &sealing.key)).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -276,7 +291,32 @@ impl Profile {
         let mut file = private_file_options().open(&tmp).map_err(io)?;
         file.write_all(&bytes).map_err(io)?;
         file.sync_all().map_err(io)?;
-        std::fs::rename(&tmp, self.dir.join(SESSION_FILE)).map_err(io)
+        std::fs::rename(&tmp, self.dir.join(SESSION_FILE)).map_err(io)?;
+        self.drop_note();
+        Ok(())
+    }
+
+    /// Remembers who ended the session of this profile, or how to ask. It lasts until the next
+    /// session is saved.
+    pub fn note_signed_out(&self, note: &SignedOutNote) {
+        use std::io::Write as _;
+        let path = self.dir.join(SIGNED_OUT_FILE);
+        let done = create_private_dir(&self.dir)
+            .and_then(|()| private_file_options().open(&path))
+            .and_then(|mut file| file.write_all(&serde_json::to_vec(note)?));
+        if let Err(e) = done {
+            eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
+        }
+    }
+
+    /// The note of [`Self::note_signed_out`], if there is one.
+    pub fn signed_out_note(&self) -> Option<SignedOutNote> {
+        let raw = std::fs::read(self.dir.join(SIGNED_OUT_FILE)).ok()?;
+        serde_json::from_slice(&raw).ok()
+    }
+
+    pub fn drop_note(&self) {
+        let _ = std::fs::remove_file(self.dir.join(SIGNED_OUT_FILE));
     }
 
     /// Forgets the session and the encryption state of the device.
@@ -292,6 +332,7 @@ impl Profile {
                 Err(e) => return Err(io(e)),
             }
         }
+        self.drop_note();
         if let Some(sealing) = &self.sealing {
             sealing
                 .vault

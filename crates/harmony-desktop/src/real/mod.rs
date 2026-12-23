@@ -16,6 +16,8 @@ mod follow;
 mod invite;
 mod keychain;
 mod live;
+#[cfg(test)]
+mod lost_tests;
 mod map;
 mod moderation;
 mod nudge;
@@ -61,10 +63,13 @@ use crate::backend::{
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
+use profile::SignedOutNote;
 pub use profile::{Profile, SavedSession, data_home};
 
 /// How long the browser has to complete a sign-in.
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
+/// How long the start waits to hear who ended the session before.
+const WHO_WAIT: Duration = Duration::from_secs(5);
 /// Largest file the desktop client attaches.
 const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 
@@ -395,6 +400,7 @@ impl RealBackend {
             None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
         }
         .map_err(|e| BackendError(format!("the key storage: {e}")))?;
+        let keys = store.stopper();
         // The certificate is renewed before it expires, so the session never needs the browser
         // again while the app runs (and for as long as it is started within a certificate's life).
         let renewing = Arc::new(RenewingTokenSource::new(
@@ -422,6 +428,7 @@ impl RealBackend {
             self.profile.clone(),
             renewing,
             renewals,
+            keys,
         );
         let ready = tokio::time::timeout(Duration::from_secs(30), first_rx).await;
         match ready {
@@ -461,6 +468,39 @@ impl RealBackend {
             old.shutdown();
         }
         Ok(me)
+    }
+
+    /// Ends the client of the session before: a new sign-in starts.
+    fn end_previous(&self) {
+        if let Some(old) = lock(&self.live).take() {
+            old.end();
+        }
+    }
+
+    /// Who ended the session of this profile, which is deleted, if it is known or can be asked.
+    async fn who_ended(&self) -> Option<SignedOutBy> {
+        let (trace, since) = match self.profile.signed_out_note()? {
+            SignedOutNote::By { name, at } => return Some(SignedOutBy { name, at }),
+            SignedOutNote::Ask { trace, since } => (trace, since),
+        };
+        let asked = tokio::time::timeout(WHO_WAIT, trace.signed_out_by()).await;
+        match asked.ok()?.ok()? {
+            Some(by) => {
+                let by = devices::signed_out(by);
+                self.profile.note_signed_out(&SignedOutNote::By {
+                    name: by.name.clone(),
+                    at: by.at,
+                });
+                Some(by)
+            }
+            None => {
+                // It would have come by now: the session just ended.
+                if crate::backend::now_ms() - since > 60_000 {
+                    self.profile.drop_note();
+                }
+                None
+            }
+        }
     }
 
     /// Stops the running client but keeps the profile, like closing the app.
@@ -593,7 +633,12 @@ impl RealBackend {
         if let Err(e) = self.profile.delete() {
             eprintln!("harmony-desktop: warning: {e}");
         }
-        Some(devices::signed_out(by))
+        let by = devices::signed_out(by);
+        self.profile.note_signed_out(&SignedOutNote::By {
+            name: by.name.clone(),
+            at: by.at,
+        });
+        Some(by)
     }
 
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
@@ -604,6 +649,7 @@ impl RealBackend {
         hsat: &harmony_client::login::Hsat,
         fid: &str,
     ) -> Result<SavedSession> {
+        self.end_previous();
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let enrolled = enroll(&http, server, hsat, fid)
             .await
@@ -660,7 +706,10 @@ impl Backend for RealBackend {
                 return Ok(LoginStatus::SignedIn(live.me()));
             }
             let Some(saved) = self.profile.load().map_err(BackendError)? else {
-                return Ok(LoginStatus::SignedOut);
+                return Ok(match self.who_ended().await {
+                    Some(by) => LoginStatus::EndedBy(by),
+                    None => LoginStatus::SignedOut,
+                });
             };
             match self.sign_in_with(saved.clone()).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
@@ -675,6 +724,7 @@ impl Backend for RealBackend {
     fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
         Box::pin(async move {
             lock(&self.uploads).clear();
+            self.end_previous();
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
@@ -704,7 +754,7 @@ impl Backend for RealBackend {
                 {
                     let _ = client.logout().await;
                 }
-                live.shutdown();
+                live.end();
             }
             self.profile.delete().map_err(BackendError)
         })
@@ -2919,7 +2969,13 @@ impl Backend for RealBackend {
                     let e = rx.recv().await?;
                     if matches!(e, Event::SessionEnded(_)) {
                         let live = live.and_then(|l| l.upgrade());
-                        drop(tokio::spawn(async move { ender.run(live).await }));
+                        drop(tokio::spawn(async move {
+                            let weak = live.as_ref().map(Arc::downgrade);
+                            ender.run(live).await;
+                            if let Some(live) = weak {
+                                Live::close_once_told(live).await;
+                            }
+                        }));
                     }
                     Some((e, rx))
                 }

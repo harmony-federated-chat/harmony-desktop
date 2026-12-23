@@ -1,0 +1,347 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Lost devices and ended sessions against a real server: sessions, certificates and approvals
+//! are its own, not stand-ins as in `real::tests`. Run with `make test-db-only`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use harmony_client::seal::MemoryVault;
+use harmony_core::certs::{IdCert, IdCsr, Serial, ValidityPeriod};
+use harmony_core::fid::Fid;
+use harmony_core::keys::SigningKey;
+use harmony_server::AppState;
+use harmony_server::chat::{ChatSensitive, ChatServices, extension_with_handle};
+use harmony_server::config::Config;
+use harmony_server::federation::FederatedCerts;
+use harmony_server::repo::ServiceRepo;
+use harmony_server::repo::sessions::{NewCode, NewSession, SessionRepo};
+use iced::futures::StreamExt as _;
+use iced::futures::future::BoxFuture;
+use iced::futures::stream::BoxStream;
+use sqlx::postgres::PgPoolOptions;
+
+use super::*;
+use crate::backend::LoginStatus;
+
+const DOMAIN: &str = "a.test";
+const FID: &str = "alice@a.test";
+const WAIT: Duration = Duration::from_secs(40);
+
+struct EveryoneActive;
+
+impl harmony_server::auth::ActorLookup for EveryoneActive {
+    fn find_by_external_id<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<Option<Fid>, harmony_server::ApiError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn is_active<'a>(
+        &'a self,
+        _: &'a Fid,
+    ) -> BoxFuture<'a, std::result::Result<bool, harmony_server::ApiError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// Whoever asks has confirmed.
+struct Confirmed;
+
+impl ChatSensitive for Confirmed {
+    fn check<'a>(
+        &'a self,
+        _: &'a axum::http::HeaderMap,
+    ) -> BoxFuture<'a, std::result::Result<(), axum::response::Response>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct World {
+    url: String,
+    pool: sqlx::PgPool,
+    root: tempfile::TempDir,
+    vault: Arc<MemoryVault>,
+}
+
+/// One run of the app on a device.
+struct Run {
+    backend: RealBackend,
+    events: BoxStream<'static, Event>,
+}
+
+impl World {
+    async fn new() -> Option<Self> {
+        let Ok(db) = std::env::var("HARMONY_TEST_DATABASE_URL") else {
+            eprintln!("skipped: HARMONY_TEST_DATABASE_URL not set");
+            return None;
+        };
+        let schema = format!("lost_{:x}", rand::random::<u64>());
+        let admin = PgPoolOptions::new().connect(&db).await.unwrap();
+        (sqlx::query(&format!("CREATE SCHEMA {schema}")).execute(&admin))
+            .await
+            .unwrap();
+        admin.close().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .after_connect(move |conn, _| {
+                let set = format!("SET search_path TO {schema}");
+                Box::pin(async move { sqlx::query(&set).execute(conn).await.map(drop) })
+            })
+            .connect(&db)
+            .await
+            .unwrap();
+        harmony_server::db::migrate(&pool).await.unwrap();
+        let config = Config::from_sources(None, |name| match name {
+            "HARMONY_DATABASE_URL" => Some(db.clone()),
+            "HARMONY_DOMAIN" => Some(DOMAIN.to_owned()),
+            "HARMONY_WEB_DIR" => Some("/nonexistent/harmony-web".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let now = u64::try_from(crate::backend::now_ms() / 1000).unwrap();
+        let cert = IdCert::self_sign(
+            &IdCsr::home_server(DOMAIN, &key).unwrap(),
+            &key,
+            Serial::try_from(1).unwrap(),
+            ValidityPeriod {
+                not_before: now - 60,
+                not_after: now + 365 * 86400,
+            },
+        )
+        .unwrap();
+        let identity = harmony_server::identity::ServerIdentity::new(
+            key,
+            cert,
+            DOMAIN,
+            config.identity.clone(),
+        );
+        let state = AppState::new(config, pool.clone()).with_identity(Arc::new(identity));
+        state.auth.set_actor_lookup(Arc::new(EveryoneActive));
+        let certs = FederatedCerts::new(
+            pool.clone(),
+            DOMAIN.to_owned(),
+            state.identity.clone(),
+            Arc::clone(&state.federation.resolver),
+        );
+        let services = ChatServices::new(&state)
+            .with_auth(state.tokens.clone())
+            .with_certs(Arc::new(certs))
+            .with_sensitive(Arc::new(Confirmed));
+        let (chat, handle) = extension_with_handle(&state, services);
+        handle.install(&state.gateway);
+        let app = harmony_server::router_with(state, vec![chat]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        ServiceRepo::new(pool.clone())
+            .add(FID, "harmony-chat", &url, true)
+            .await
+            .unwrap();
+        Some(Self {
+            url,
+            pool,
+            root: tempfile::tempdir().unwrap(),
+            vault: Arc::default(),
+        })
+    }
+
+    /// The app of `device` starts.
+    fn start(&self, device: &str) -> RealBackend {
+        let (profile, _) = Profile::protected(self.root.path(), device, self.vault.clone());
+        RealBackend::new(profile, &self.url)
+    }
+
+    /// What the sign-in page does: a session, whose token the app gets.
+    async fn token(&self, device: &str) -> String {
+        let repo = SessionRepo::new(self.pool.clone());
+        let (hsat, hash) = harmony_server::auth::new_hsat();
+        let code = harmony_server::auth::hash_secret(&format!("{:x}", rand::random::<u128>()));
+        let record = repo
+            .create_pending_session(
+                &NewSession {
+                    actor_fid: FID,
+                    iss: "https://idp.test",
+                    sub: "alice",
+                    sid: None,
+                    scopes: "",
+                    client_hint: Some(device),
+                },
+                &NewCode {
+                    code_hash: &code,
+                    redirect_uri: "http://127.0.0.1/cb",
+                    code_challenge: "x",
+                    ttl_secs: 60,
+                },
+            )
+            .await
+            .unwrap();
+        repo.set_token(record, &hash).await.unwrap().unwrap();
+        hsat
+    }
+
+    /// Signs `device` in, from its sign-in screen.
+    async fn sign_in(&self, backend: RealBackend, device: &str) -> Run {
+        let token = self.token(device).await;
+        Box::pin(backend.enrol_with_hsat(&self.url, &token))
+            .await
+            .unwrap();
+        let events = backend.events();
+        Run { backend, events }
+    }
+
+    /// `device` signs in and `by` approves it.
+    async fn approved(&self, backend: RealBackend, device: &str, by: &Run) -> Run {
+        let run = self.sign_in(backend, device).await;
+        let id = run.id();
+        until("the codes are compared", async || {
+            by.backend.start_verification(id.clone()).await.is_ok()
+        })
+        .await;
+        by.backend.approve_device(id).await.unwrap();
+        until("it is approved", async || {
+            run.backend.approval().await.unwrap() == crate::backend::Approval::Approved
+        })
+        .await;
+        run
+    }
+}
+
+impl Run {
+    fn id(&self) -> String {
+        self.backend.live().unwrap().saved.session_id.clone()
+    }
+
+    async fn hears<T>(&mut self, what: &str, f: impl Fn(Event) -> Option<T>) -> T {
+        let found = tokio::time::timeout(WAIT, async {
+            while let Some(e) = self.events.next().await {
+                if let Some(found) = f(e) {
+                    return found;
+                }
+            }
+            panic!("the events ended before {what}");
+        });
+        found
+            .await
+            .unwrap_or_else(|_| panic!("never heard of {what}"))
+    }
+
+    async fn is_signed_out(&mut self) {
+        self.hears("the end of the session", |e| {
+            matches!(e, Event::SessionEnded(_)).then_some(())
+        })
+        .await;
+    }
+
+    async fn hears_by(&mut self) -> Option<String> {
+        self.hears("who did it", |e| match e {
+            Event::SignedOut(by) => Some(by.name),
+            _ => None,
+        })
+        .await
+    }
+}
+
+async fn until(what: &str, mut f: impl AsyncFnMut() -> bool) {
+    let done = tokio::time::timeout(WAIT, async {
+        while !f().await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    done.await.unwrap_or_else(|_| panic!("never: {what}"));
+}
+
+fn ended_by(status: LoginStatus) -> Option<String> {
+    match status {
+        LoginStatus::EndedBy(by) => by.name,
+        other => panic!("not signed out by another device: {other:?}"),
+    }
+}
+
+/// The desktop reports the laptop lost. The laptop hears who did it and has no keys any more. It signs in again without being closed, gets live events, and the
+/// start after that opens the new session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_device_says_who_signed_it_out_and_can_sign_in_again() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let desktop = w.sign_in(w.start("desktop"), "The desktop").await;
+    let mut laptop = w.approved(w.start("laptop"), "The laptop", &desktop).await;
+    // The laptop reads the names when it connects.
+    laptop.backend.logout_keep_profile();
+    let backend = w.start("laptop");
+    assert!(matches!(
+        backend.login_status().await.unwrap(),
+        LoginStatus::SignedIn(_)
+    ));
+    laptop.events = backend.events();
+    laptop.backend = backend;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let id = laptop.id();
+    let report = desktop.backend.report_lost(vec![id.clone()], vec![]).await;
+    let report = report.unwrap();
+    assert_eq!(report.key, KeyRemoval::Revoked);
+    assert_eq!(report.sessions, vec![id]);
+    laptop.is_signed_out().await;
+    assert_eq!(laptop.hears_by().await.as_deref(), Some("The desktop"));
+    let keys = w.root.path().join("laptop/keys");
+    // Something that saves the keys, in the client that is still there.
+    let _ = (laptop.backend.chat_client().unwrap().set_keeper(true)).await;
+    assert!(!keys.exists(), "the open client wrote its keys back");
+    let status = laptop.backend.profile.signed_out_note();
+    assert!(matches!(status, Some(SignedOutNote::By { name: Some(n), .. }) if n == "The desktop"));
+
+    // The same app goes on: no other start in between.
+    let mut laptop = w.approved(laptop.backend, "The laptop", &desktop).await;
+    let club = desktop.backend.create_community("Club".into()).await;
+    let club = club.unwrap().id;
+    laptop
+        .hears("the new community", |e| match e {
+            Event::CommunityChanged(c) => (c == club).then_some(()),
+            Event::Resync(None) => Some(()),
+            _ => None,
+        })
+        .await;
+    let id = laptop.id();
+    laptop.backend.logout_keep_profile();
+    let again = w.start("laptop");
+    let status = again.login_status().await.unwrap();
+    assert!(matches!(status, LoginStatus::SignedIn(_)), "{status:?}");
+    assert_eq!(again.live().unwrap().saved.session_id, id);
+}
+
+/// The app is closed when its session ends, or closed before anybody said who ended it: the next
+/// start shows it, and the one after that as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_a_dead_session_shows_who_ended_it() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let desktop = w.sign_in(w.start("desktop"), "The desktop").await;
+    for closed_first in [true, false] {
+        let mut laptop = w.approved(w.start("laptop"), "The laptop", &desktop).await;
+        laptop.backend.logout_keep_profile();
+        laptop.backend = w.start("laptop");
+        laptop.backend.login_status().await.unwrap();
+        laptop.events = laptop.backend.events();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let id = laptop.id();
+        if closed_first {
+            laptop.backend.logout_keep_profile();
+        }
+        desktop.backend.sign_out_device(id).await.unwrap();
+        if !closed_first {
+            laptop.is_signed_out().await;
+            laptop.backend.logout_keep_profile();
+            assert!(!w.root.path().join("laptop/keys").exists());
+        }
+        for _ in 0..2 {
+            let next = w.start("laptop").login_status().await.unwrap();
+            assert_eq!(ended_by(next).as_deref(), Some("The desktop"));
+        }
+    }
+}
