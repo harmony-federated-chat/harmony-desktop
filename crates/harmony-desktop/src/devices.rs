@@ -67,6 +67,15 @@ pub struct NewWay {
     pub error: Option<String>,
 }
 
+/// What helps while the backup may be open to a lost device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskOffer {
+    /// "Make a new backup key".
+    Key,
+    /// A whole new backup: the server cannot take the old key away.
+    Backup,
+}
+
 #[derive(Default)]
 pub struct DevicesUi {
     pub sign_out: Option<SignOutUi>,
@@ -165,6 +174,17 @@ impl DevicesUi {
                 self.names.insert(id.clone(), s.device.clone());
             }
         }
+    }
+
+    /// What the warning about the backup offers while it may be open to a lost device.
+    pub fn risk_offer(&self) -> Option<RiskOffer> {
+        self.at_risk.then(|| {
+            if self.offers_new_key() {
+                RiskOffer::Key
+            } else {
+                RiskOffer::Backup
+            }
+        })
     }
 
     /// Whether a new backup key can help at all.
@@ -654,6 +674,7 @@ impl App {
             }
             M::NewKeyDone(Ok(result)) => {
                 self.devices.replacing = false;
+                self.devices.cancelled = false;
                 self.close_sign_out();
                 if matches!(result, LostBackup::Known | LostBackup::Unchecked) {
                     self.toast(

@@ -1834,12 +1834,12 @@ pub trait Backend: Send + Sync + 'static {
     fn restore_from_recovery_code(&self, _code: String) -> Fut<'_, Restored> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Deletes the key backup. A sensitive action: the user confirms in the browser.
-    /// Reads the backup, deletes it and the older ones, and makes a new one. The new recovery
-    /// code, shown once.
+    /// Makes a new backup whose key is the only one that counts. The new recovery code, shown
+    /// once. A sensitive action: the user confirms in the browser, at an old server perhaps twice.
     fn remake_backup(&self) -> Fut<'_, String> {
         Box::pin(async { Err(BackendError("Not supported.".into())) })
     }
+    /// Deletes the key backup. A sensitive action: the user confirms in the browser.
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

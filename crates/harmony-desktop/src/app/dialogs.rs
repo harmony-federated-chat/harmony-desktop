@@ -345,14 +345,17 @@ impl App {
                         self.dialog = None;
                         self.update(crate::threads::ThreadMsg::DeleteNow.into())
                     }
-                    Confirm::DeleteBackup => self.call(
-                        move |b| Box::pin(async move { b.delete_key_backup().await }),
-                        |r| {
-                            Msg::DialogDone(
-                                r.map(|()| DialogOk::Note("Key backup deleted.".into())),
-                            )
-                        },
-                    ),
+                    Confirm::DeleteBackup => {
+                        self.devices.cancelled = false;
+                        self.call(
+                            move |b| Box::pin(async move { b.delete_key_backup().await }),
+                            |r| {
+                                Msg::DialogDone(
+                                    r.map(|()| DialogOk::Note("Key backup deleted.".into())),
+                                )
+                            },
+                        )
+                    }
                 }
             }
             Some(Dialog::ModConfirm(..)) => self.submit_mod_confirm(),

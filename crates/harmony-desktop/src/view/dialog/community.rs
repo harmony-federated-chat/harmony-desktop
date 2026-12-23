@@ -434,9 +434,14 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     crate::approval::FRESH_WARNING,
                     "Start fresh",
                 ),
+                crate::app::Confirm::RemakeBackup if app.devices.offers_new_key() => (
+                    "Make a new backup?",
+                    "The lost device may know the key of your backup. With it, or with your old recovery code, somebody could let a new device in. Harmony makes a new backup with a new key. Your old recovery code then only opens your older messages.",
+                    "Make a new backup",
+                ),
                 crate::app::Confirm::RemakeBackup => (
                     "Make a new backup?",
-                    "The lost device may know the key of your backup. With it, or with your old recovery code, somebody could let a new device in. Harmony reads the backup, deletes it and makes a new one. Your older backups are deleted too, with any messages that are only in them.",
+                    "The lost device may know the key of your backup. With it, or with your old recovery code, somebody could let a new device in. Harmony reads the backup, deletes it and makes a new one. Your older backups are deleted too, with any messages that are only in them. You may have to confirm twice, and to approve your other devices again.",
                     "Delete it and make a new one",
                 ),
                 crate::app::Confirm::DeleteBackup => (

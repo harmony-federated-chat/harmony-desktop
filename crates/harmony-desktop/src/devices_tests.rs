@@ -681,3 +681,84 @@ fn signing_out_says_that_the_key_still_counts() {
         assert_eq!(app.toast.is_some(), said, "{key:?}");
     }
 }
+
+/// "Later", a failed attempt or a restart: the notice still offers a new backup, also at a server
+/// where a new key alone would not help.
+#[test]
+fn the_notice_offers_a_new_backup_until_it_is_made() {
+    use crate::app::Confirm;
+    use crate::devices::RiskOffer;
+    let old_server = || {
+        DevicesMsg::BackupLoaded(Ok(BackupInfo {
+            no_revocations: true,
+            ..info(false)
+        }))
+    };
+    let mut app = starting_fresh(true);
+    send(&mut app, old_server());
+    send(&mut app, DevicesMsg::FreshDone(Ok(())));
+    let _ = app.update(Msg::CloseDialog);
+    assert_eq!(app.devices.risk_offer(), Some(RiskOffer::Backup), "Later");
+
+    // The next start reads what was remembered.
+    let (mut app, backend) = app_and_backend();
+    assert_eq!(app.devices.risk_offer(), None);
+    block_on(backend.set_backup_at_risk(true)).unwrap();
+    send(
+        &mut app,
+        DevicesMsg::AtRiskLoaded(block_on(backend.backup_at_risk())),
+    );
+    assert_eq!(app.devices.risk_offer(), Some(RiskOffer::Key));
+    send(&mut app, old_server());
+    assert_eq!(app.devices.risk_offer(), Some(RiskOffer::Backup));
+    let ask = || Dialog::Confirm(Confirm::RemakeBackup, crate::app::Form::default());
+    let _ = app.update(Msg::OpenDialog(ask()));
+    let _ = app.update(Msg::DialogSubmit);
+    send(
+        &mut app,
+        DevicesMsg::RemakeDone(Err(BackendError("offline".into()))),
+    );
+    let _ = app.update(Msg::CloseDialog);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.devices.risk_offer(), Some(RiskOffer::Backup));
+    let _ = app.update(Msg::OpenDialog(ask()));
+    let _ = app.update(Msg::DialogSubmit);
+    send(&mut app, DevicesMsg::RemakeDone(Ok("CODE-1".into())));
+    assert_eq!(app.devices.new_way.code.as_deref(), Some("CODE-1"));
+    assert_eq!(app.devices.risk_offer(), None);
+}
+
+/// R2: the key of the backup was not touched, so no new code is offered for it, and the warning
+/// stays when the device is approved and the rest is made up for.
+#[test]
+fn a_loss_from_an_unapproved_device_keeps_the_warning() {
+    use crate::devices::RiskOffer;
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Found(Ok(vec![])));
+    let done = report(KeyRemoval::NotApproved, LostBackup::Known);
+    send(&mut app, DevicesMsg::Reported(Ok(done)));
+    send(&mut app, DevicesMsg::Listed(Ok(vec![session(1)])));
+    send(&mut app, DevicesMsg::Done);
+    assert!(app.dialog.is_none(), "no new code for the same key");
+    send(&mut app, DevicesMsg::PendingLoaded(Ok(vec![])));
+    assert_eq!(app.devices.risk_offer(), Some(RiskOffer::Key));
+}
+
+/// R3: "Cancel" came too late, the new key was made. The next failure is not taken for cancelled.
+#[test]
+fn a_late_cancel_does_not_hide_the_next_failure() {
+    use crate::app::Confirm;
+    let ask = || Dialog::Confirm(Confirm::DeleteBackup, crate::app::Form::default());
+    let mut app = app();
+    send(&mut app, DevicesMsg::NewKey);
+    send(&mut app, DevicesMsg::Cancel);
+    send(&mut app, DevicesMsg::NewKeyDone(Ok(LostBackup::Replaced)));
+    assert!(!app.devices.cancelled);
+    // Whatever left it on: a deletion starts without it.
+    app.devices.cancelled = true;
+    let _ = app.update(Msg::OpenDialog(ask()));
+    let _ = app.update(Msg::DialogSubmit);
+    let _ = app.update(Msg::DialogDone(Err(denied())));
+    assert!(matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if f.error.is_some()));
+}
