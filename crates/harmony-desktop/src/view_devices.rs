@@ -162,6 +162,14 @@ fn result<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a
             theme::t().text
         }));
     }
+    let offer = offer && app.devices.offers_new_key();
+    if report.key == crate::backend::KeyRemoval::Unsupported && app.may_start_fresh() {
+        col = col.push(choice(
+            "Start fresh to be safe",
+            idle.then_some(M::StartFresh),
+            theme::danger,
+        ));
+    }
     if offer {
         col = col.push(choice(
             "Make a new backup key",
@@ -309,6 +317,9 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
         return out;
     };
     let new_key = || {
+        if !app.devices.offers_new_key() {
+            return Vec::new();
+        }
         let mut buttons = vec![small(
             "Make a new backup key",
             (!app.devices.replacing).then_some(msg(M::NewKey)),
@@ -332,7 +343,11 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
     }
     if info.waits_for_key {
         out.push(notice(
-            "The new key for your backup has not arrived on this device yet. Open Harmony on another of your devices. If you have none left, make a new one.",
+            if app.devices.offers_new_key() {
+                "The new key for your backup has not arrived on this device yet. Open Harmony on another of your devices. If you have none left, make a new one."
+            } else {
+                "The new key for your backup has not arrived on this device yet. Open Harmony on another of your devices."
+            },
             new_key(),
             true,
         ));
@@ -429,6 +444,17 @@ pub fn old_backups(app: &App) -> Option<El<'_>> {
         }
     }
     Some(col.into())
+}
+
+/// Settings, Sessions: for after a loss, from a device that may read.
+pub fn start_fresh(app: &App) -> Option<El<'_>> {
+    app.may_start_fresh().then(|| {
+        small(
+            "Start fresh to be safe",
+            Some(msg(M::StartFresh)),
+            theme::secondary,
+        )
+    })
 }
 
 /// Settings, Sessions: devices that are signed out but whose keys still count.

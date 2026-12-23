@@ -12,7 +12,7 @@ use iced::Task;
 
 use crate::app::{App, Confirm, Dialog, Form, Msg, SettingsTab};
 use crate::backend::{
-    ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport, Millis,
+    Approval, ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport, Millis,
     OldBackup, OldRead, OldWay, Restored, SessionInfo, SignedOutBy,
 };
 use crate::state::{day_number, format_day};
@@ -123,6 +123,10 @@ pub enum DevicesMsg {
     OpenOld,
     OldOpened(Res<Restored>),
     SignInAgain,
+    /// "Start fresh to be safe": asks first.
+    StartFresh,
+    FreshDone(Res<()>),
+    RemakeDone(Res<String>),
     /// "Sign out" of this device; asks first while keys of others are still to be taken away.
     SignOutHere,
 }
@@ -155,6 +159,11 @@ impl DevicesUi {
                 self.names.insert(id.clone(), s.device.clone());
             }
         }
+    }
+
+    /// Whether a new backup key can help at all.
+    pub fn offers_new_key(&self) -> bool {
+        !self.backup.as_ref().is_some_and(|b| b.no_revocations)
     }
 
     pub fn name_of(&self, session: &str) -> String {
@@ -285,6 +294,12 @@ pub(crate) fn is_devices_event(ev: &Event) -> bool {
 }
 
 impl App {
+    /// Starting fresh from the dialogs here is for a device that may read already; one that
+    /// waits for approval has it on its own screen.
+    pub(crate) fn may_start_fresh(&self) -> bool {
+        self.approval.state == Approval::Approved
+    }
+
     /// What the reminder goes by, asked at sign-in.
     pub(crate) fn load_backup_info(&self) -> Task<Msg> {
         Task::batch([
@@ -419,6 +434,21 @@ impl App {
     pub(crate) fn cancel_confirmation(&mut self) {
         self.devices.cancelled = true;
         self.backend.cancel_confirmation();
+    }
+
+    /// A confirmed step failed: the question stays with the error, unless it was cancelled.
+    fn confirm_failed(&mut self, e: BackendError) {
+        if std::mem::take(&mut self.devices.cancelled) {
+            self.dialog = None;
+            return;
+        }
+        match &mut self.dialog {
+            Some(Dialog::Confirm(_, f)) => {
+                f.busy = false;
+                f.error = Some(e.0);
+            }
+            _ => self.toast(e.0),
+        }
     }
 
     fn sign_out_failed(&mut self, e: BackendError) {
@@ -699,6 +729,38 @@ impl App {
                 }
                 self.dialog = Some(Dialog::Confirm(Confirm::SignOutPending, Form::default()));
             }
+            M::StartFresh => {
+                if self.devices.sign_out.as_ref().is_some_and(|f| f.busy) {
+                    return Task::none();
+                }
+                self.close_sign_out();
+                self.dialog = Some(Dialog::Confirm(Confirm::StartFresh, Form::default()));
+            }
+            M::FreshDone(Ok(())) => {
+                self.devices.cancelled = false;
+                self.dialog = None;
+                self.toast_as(ToastKind::Success, "You started fresh.");
+                // What the lost device may know of the backup is still good for it.
+                if self.devices.at_risk {
+                    self.dialog = Some(Dialog::Confirm(Confirm::RemakeBackup, Form::default()));
+                }
+                return Task::batch([
+                    self.list_again(),
+                    self.load_pending_sign_outs(),
+                    self.load_backup_info(),
+                ]);
+            }
+            M::FreshDone(Err(e)) => self.confirm_failed(e),
+            M::RemakeDone(Ok(code)) => {
+                self.devices.cancelled = false;
+                self.devices.new_way = NewWay {
+                    code: Some(code),
+                    ..NewWay::default()
+                };
+                self.open_new_way();
+                return Task::batch([self.set_at_risk(false), self.load_backup_info()]);
+            }
+            M::RemakeDone(Err(e)) => self.confirm_failed(e),
             M::SignInAgain => {
                 self.devices.signed_out = None;
                 self.devices.listening = false;
@@ -765,6 +827,28 @@ impl App {
                     self.devices.new_way.code = Some("7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".into());
                 }
                 self.dialog = Some(Dialog::NewWay);
+            }
+            "fresh-ask" | "remake-backup" | "sessions-fresh" => {
+                let task = settings(self, SettingsTab::Sessions);
+                let what = match what {
+                    "fresh-ask" => Some(Confirm::StartFresh),
+                    "remake-backup" => Some(Confirm::RemakeBackup),
+                    _ => None,
+                };
+                self.dialog = what.map(|w| Dialog::Confirm(w, Form::default()));
+                return task;
+            }
+            "devices-result-old" => {
+                let mut flow = step(Step::Result);
+                flow.report = Some(LostReport {
+                    key: KeyRemoval::Unsupported,
+                    sessions: vec!["sid-2".into()],
+                    backup: LostBackup::Known,
+                });
+                let task = settings(self, SettingsTab::Sessions);
+                self.devices.sign_out = Some(flow);
+                self.dialog = Some(Dialog::SignOutDevice);
+                return task;
             }
             "old-backup" => return settings(self, SettingsTab::Security),
             "devices-pending" => {

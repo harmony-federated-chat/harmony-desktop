@@ -571,6 +571,10 @@ pub enum Confirm {
     /// Signing out here while the keys of signed-out devices still count.
     SignOutPending,
     DeleteBackup,
+    /// Starting fresh from a device that may read already.
+    StartFresh,
+    /// The offer of a new backup after it, while a lost device may know the key.
+    RemakeBackup,
     /// Deleting the open thread, with all its messages.
     DeleteThread,
 }

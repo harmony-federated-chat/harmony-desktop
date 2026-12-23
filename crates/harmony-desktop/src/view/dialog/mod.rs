@@ -82,6 +82,14 @@ pub(crate) fn dialog_input<'a>(
 
 /// The Cancel and OK buttons of a dialog.
 pub(crate) fn dialog_buttons<'a>(accent: Color) -> impl Fn(&'a str, bool) -> Row<'a, Msg> {
+    named_buttons(accent, "Cancel")
+}
+
+/// The same with another word for the way out.
+pub(crate) fn named_buttons<'a>(
+    accent: Color,
+    cancel: &'a str,
+) -> impl Fn(&'a str, bool) -> Row<'a, Msg> {
     move |label: &'a str, busy: bool| {
         let mut ok = button(text(if busy { "Working..." } else { label }).font(SEMI))
             .padding([8, 18])
@@ -91,7 +99,7 @@ pub(crate) fn dialog_buttons<'a>(accent: Color) -> impl Fn(&'a str, bool) -> Row
         }
         row![
             space::horizontal(),
-            button(text("Cancel"))
+            button(text(cancel))
                 .padding([8, 14])
                 .on_press(Msg::CloseDialog)
                 .style(theme::flat(false, 8.0)),

@@ -50,13 +50,14 @@ pub(super) fn signed_out(by: sdk::SignedOutBy) -> ui::SignedOutBy {
     }
 }
 
-pub(super) fn backup_info(s: sdk::VaultStatus) -> ui::BackupInfo {
+pub(super) fn backup_info(s: sdk::VaultStatus, no_revocations: bool) -> ui::BackupInfo {
     ui::BackupInfo {
         exists: s.exists,
         holds_key: s.this_device_holds_key,
         recovery_code: s.has_recovery_code,
         needs_new_way: s.needs_new_way,
         waits_for_key: s.waits_for_key,
+        no_revocations,
         foreign: s.foreign,
         old: (s.old.into_iter())
             .map(|o| ui::OldBackup {

@@ -870,7 +870,10 @@ impl Backend for RealBackend {
     fn backup_info(&self) -> Fut<'_, BackupInfo> {
         Box::pin(async move {
             let live = self.live()?;
-            Ok(devices::backup_info(sdk(live.client.vault_status().await)?))
+            let status = sdk(live.client.vault_status().await)?;
+            // If it cannot be told, the new key is offered and says so itself.
+            let none = matches!(live.client.takes_revocations().await, Ok(false));
+            Ok(devices::backup_info(status, none))
         })
     }
 
@@ -1802,6 +1805,16 @@ impl Backend for RealBackend {
                     used: l.session_record.is_some(),
                 })
                 .collect())
+        })
+    }
+
+    fn remake_backup(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live
+                .client
+                .remake_backup(&self.cancellable_step_up())
+                .await)
         })
     }
 

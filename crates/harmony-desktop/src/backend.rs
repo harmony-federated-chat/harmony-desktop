@@ -1040,6 +1040,8 @@ pub struct BackupInfo {
     pub needs_new_way: bool,
     /// The new backup key has not arrived on this device.
     pub waits_for_key: bool,
+    /// The server cannot take a key away, so a new backup key helps nothing.
+    pub no_revocations: bool,
     /// The backup on the server is not that of the key that counts.
     pub foreign: bool,
     /// The backups whose key was replaced.
@@ -1832,6 +1834,11 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Deletes the key backup. A sensitive action: the user confirms in the browser.
+    /// Reads the backup, deletes it and the older ones, and makes a new one. The new recovery
+    /// code, shown once.
+    fn remake_backup(&self) -> Fut<'_, String> {
+        Box::pin(async { Err(BackendError("Not supported.".into())) })
+    }
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

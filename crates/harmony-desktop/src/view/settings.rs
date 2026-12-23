@@ -141,6 +141,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     )))
                     .style(theme::danger),
             );
+            col = col.extend(crate::view_devices::start_fresh(app));
             match &s.sessions {
                 None => col = col.push(muted("Loading...")),
                 Some(list) => {

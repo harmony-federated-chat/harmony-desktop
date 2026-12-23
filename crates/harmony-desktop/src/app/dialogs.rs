@@ -327,6 +327,20 @@ impl App {
                         self.dialog = None;
                         self.update(Msg::SignOut)
                     }
+                    Confirm::StartFresh => {
+                        self.devices.cancelled = false;
+                        self.call(
+                            |b| Box::pin(async move { b.start_fresh().await }),
+                            |r| crate::devices::DevicesMsg::FreshDone(r).into(),
+                        )
+                    }
+                    Confirm::RemakeBackup => {
+                        self.devices.cancelled = false;
+                        self.call(
+                            |b| Box::pin(async move { b.remake_backup().await }),
+                            |r| crate::devices::DevicesMsg::RemakeDone(r).into(),
+                        )
+                    }
                     Confirm::DeleteThread => {
                         self.dialog = None;
                         self.update(crate::threads::ThreadMsg::DeleteNow.into())
@@ -363,7 +377,10 @@ impl App {
     fn waits_for_browser(&self) -> bool {
         matches!(
             &self.dialog,
-            Some(Dialog::Confirm(Confirm::DeleteBackup, f)) if f.busy
+            Some(Dialog::Confirm(
+                Confirm::DeleteBackup | Confirm::StartFresh | Confirm::RemakeBackup,
+                f
+            )) if f.busy
         )
     }
 

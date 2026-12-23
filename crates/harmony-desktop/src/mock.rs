@@ -1579,6 +1579,17 @@ impl Backend for MockBackend {
         })
     }
 
+    fn remake_backup(&self) -> Fut<'_, String> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            s.backup = true;
+            s.recovery_code = true;
+            s.needs_new_way = false;
+            Ok("9KD4T-2WQXA-M7HNP-3RB6C-V8EJY".to_owned())
+        })
+    }
+
     fn delete_key_backup(&self) -> Fut<'_, ()> {
         Box::pin(async move {
             self.latency().await;

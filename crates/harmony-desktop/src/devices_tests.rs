@@ -530,3 +530,91 @@ fn deleting_the_backup_can_be_cancelled() {
     let _ = app.update(Msg::DialogDone(Err(denied())));
     assert!(app.dialog.is_none() && app.toast.is_none());
 }
+
+#[test]
+fn a_new_backup_key_is_not_offered_where_the_server_takes_none_away() {
+    let mut app = app();
+    assert!(app.devices.offers_new_key());
+    send(
+        &mut app,
+        DevicesMsg::BackupLoaded(Ok(BackupInfo {
+            no_revocations: true,
+            ..info(false)
+        })),
+    );
+    assert!(!app.devices.offers_new_key());
+}
+
+/// An app that was asked to confirm a fresh start and confirmed it.
+fn starting_fresh(at_risk: bool) -> App {
+    use crate::app::Confirm;
+    let mut app = asking();
+    send(&mut app, DevicesMsg::AtRiskLoaded(Ok(at_risk)));
+    send(&mut app, DevicesMsg::StartFresh);
+    assert!(app.devices.sign_out.is_none());
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Confirm(Confirm::StartFresh, _))
+    ));
+    let _ = app.update(Msg::DialogSubmit);
+    assert!(matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if f.busy));
+    app
+}
+
+#[test]
+fn starting_fresh_asks_first_and_that_is_all_without_a_risk() {
+    let mut app = starting_fresh(false);
+    send(&mut app, DevicesMsg::FreshDone(Ok(())));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.toast.as_ref().unwrap().0, "You started fresh.");
+}
+
+#[test]
+fn a_failed_fresh_start_stays_with_its_error() {
+    let mut app = starting_fresh(true);
+    send(&mut app, DevicesMsg::FreshDone(Err(denied())));
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if !f.busy && f.error.is_some())
+    );
+    assert!(app.devices.at_risk);
+}
+
+#[test]
+fn after_a_fresh_start_a_backup_at_risk_can_be_made_anew() {
+    use crate::app::Confirm;
+    let mut app = starting_fresh(true);
+    send(&mut app, DevicesMsg::FreshDone(Ok(())));
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Confirm(Confirm::RemakeBackup, _))
+    ));
+    let _ = app.update(Msg::DialogSubmit);
+    send(
+        &mut app,
+        DevicesMsg::RemakeDone(Err(BackendError("offline".into()))),
+    );
+    assert!(matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if f.error.is_some()));
+    let _ = app.update(Msg::DialogSubmit);
+    send(&mut app, DevicesMsg::RemakeDone(Ok("CODE-1".into())));
+    assert!(matches!(app.dialog, Some(Dialog::NewWay)));
+    assert_eq!(app.devices.new_way.code.as_deref(), Some("CODE-1"));
+    assert!(!app.devices.at_risk);
+}
+
+#[test]
+fn the_new_backup_can_be_put_off_and_its_wait_cancelled() {
+    let (mut app, backend) = app_and_backend();
+    send(&mut app, DevicesMsg::AtRiskLoaded(Ok(true)));
+    send(&mut app, DevicesMsg::StartFresh);
+    let _ = app.update(Msg::DialogSubmit);
+    send(&mut app, DevicesMsg::FreshDone(Ok(())));
+    let _ = app.update(Msg::CloseDialog);
+    assert!(app.dialog.is_none() && app.devices.at_risk, "Later");
+    app.toast = None;
+    send(&mut app, DevicesMsg::StartFresh);
+    let _ = app.update(Msg::DialogSubmit);
+    let _ = app.update(Msg::CloseDialog);
+    assert_eq!(backend.cancelled(), 1);
+    send(&mut app, DevicesMsg::FreshDone(Err(denied())));
+    assert!(app.dialog.is_none() && app.toast.is_none());
+}
