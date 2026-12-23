@@ -194,6 +194,8 @@ impl App {
                     && l.code_step == CodeStep::Opened
                     && !l.busy
                 {
+                    self.devices.listening = false;
+                    self.devices.signed_out = None;
                     l.busy = true;
                     l.via_code = true;
                     l.error = None;

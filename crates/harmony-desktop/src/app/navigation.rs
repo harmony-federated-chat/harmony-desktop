@@ -41,6 +41,7 @@ impl App {
     }
 
     pub(super) fn start_main(&mut self, me: User) -> Task<Msg> {
+        self.sign_ins += 1;
         self.chat = Some(Chat::new(me));
         self.retries = crate::refresh::Retries::default();
         self.pins_loaded = false;

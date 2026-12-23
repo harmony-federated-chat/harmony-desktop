@@ -710,6 +710,8 @@ pub struct App {
     /// A test hook (`HARMONY_DESKTOP_OPEN_MEMBER_ROLES=<user id>`): open that member's profile
     /// in the open community once, with the role checklist.
     pub(crate) demo_member_roles: Option<UserId>,
+    /// How often somebody signed in since the app started.
+    pub(crate) sign_ins: u64,
     pub devices: crate::devices::DevicesUi,
     pub approval: crate::approval::ApprovalUi,
     pub accent: usize,
@@ -740,11 +742,14 @@ pub struct App {
 }
 
 /// Identifies the event subscription; one per backend instance.
-struct EventSource(Arc<dyn Backend>);
+/// The events of one session: the second value counts the sign-ins, so that a new session is
+/// listened to anew however it was signed in.
+struct EventSource(Arc<dyn Backend>, u64);
 
 impl Hash for EventSource {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (Arc::as_ptr(&self.0).cast::<()>() as usize).hash(state);
+        self.1.hash(state);
     }
 }
 
@@ -824,6 +829,7 @@ impl App {
             demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
                 .ok()
                 .map(UserId::new),
+            sign_ins: 0,
             devices: crate::devices::DevicesUi::default(),
             approval: crate::approval::ApprovalUi::default(),
             accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
@@ -954,14 +960,28 @@ impl App {
                 _ => None,
             }));
         }
-        // After the session ended: the statement of who signed this device out comes later.
-        if self.chat.is_some() || self.devices.listening {
-            subs.push(Subscription::run_with(
-                EventSource(Arc::clone(&self.backend)),
-                |src| src.0.events().map(Msg::Event).boxed(),
-            ));
+        if let Some(source) = self.event_source() {
+            subs.push(Subscription::run_with(source, |src| {
+                src.0.events().map(Msg::Event).boxed()
+            }));
         }
         Subscription::batch(subs)
+    }
+
+    fn event_source(&self) -> Option<EventSource> {
+        // After the session ended: the statement of who signed this device out comes later.
+        (self.chat.is_some() || self.devices.listening)
+            .then(|| EventSource(Arc::clone(&self.backend), self.sign_ins))
+    }
+
+    /// What tells the event stream of one session from that of another.
+    #[cfg(test)]
+    pub(crate) fn event_stream_id(&self) -> Option<u64> {
+        self.event_source().map(|s| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            s.hash(&mut hasher);
+            hasher.finish()
+        })
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {

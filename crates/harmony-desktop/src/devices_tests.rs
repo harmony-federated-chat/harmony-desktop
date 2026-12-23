@@ -284,6 +284,38 @@ fn a_signed_out_device_keeps_listening_and_says_who_did_it() {
     assert!(matches!(&app.screen, Screen::Login(l) if l.busy));
 }
 
+/// The app listens to the events of the new session, however it was signed in.
+#[test]
+fn every_way_of_signing_in_again_brings_a_new_event_stream() {
+    use crate::app::CodeStep;
+    use crate::automation::AutomationMsg;
+    let me = crate::mock::seed_user;
+    for way in ["browser", "code", "approved elsewhere"] {
+        let mut app = app();
+        let before = app.event_stream_id();
+        assert!(before.is_some());
+        let _ = app.update(Msg::Event(Event::SessionEnded("Sign in again.".into())));
+        assert_eq!(app.event_stream_id(), before, "it goes on listening");
+        match way {
+            "browser" => drop(app.update(Msg::SignIn)),
+            "code" => {
+                if let Screen::Login(l) = &mut app.screen {
+                    l.code_step = CodeStep::Opened;
+                }
+                let _ = app.update(Msg::LoginCodeContinue);
+            }
+            _ => drop(app.update(Msg::Automation(AutomationMsg::DeviceStart))),
+        }
+        let _ = app.update(match way {
+            "approved elsewhere" => Msg::Automation(AutomationMsg::DeviceDone(Ok(me()))),
+            _ => Msg::LoggedIn(Ok(me())),
+        });
+        assert!(app.chat.is_some());
+        let after = app.event_stream_id();
+        assert!(after.is_some() && after != before, "{way}");
+    }
+}
+
 #[test]
 fn a_start_with_a_session_signed_out_elsewhere_says_so() {
     let mut app = app();
