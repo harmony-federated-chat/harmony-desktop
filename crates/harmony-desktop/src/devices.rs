@@ -12,8 +12,8 @@ use iced::Task;
 
 use crate::app::{App, Confirm, Dialog, Form, Msg, SettingsTab};
 use crate::backend::{
-    Approval, ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport, Millis,
-    OldBackup, OldRead, OldWay, Restored, SessionInfo, SignedOutBy,
+    Approval, ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport,
+    Millis, OldBackup, OldRead, OldWay, Restored, SessionInfo, SignedOutBy,
 };
 use crate::state::{day_number, format_day};
 use crate::theme::ToastKind;
@@ -794,7 +794,7 @@ impl App {
                     self.load_backup_info(),
                 ]);
             }
-            M::FreshDone(Err(e)) => self.confirm_failed(e),
+            M::FreshDone(Err(e)) | M::RemakeDone(Err(e)) => self.confirm_failed(e),
             M::RemakeDone(Ok(code)) => {
                 self.devices.cancelled = false;
                 self.devices.new_way = NewWay {
@@ -804,7 +804,6 @@ impl App {
                 self.open_new_way();
                 return Task::batch([self.set_at_risk(false), self.load_backup_info()]);
             }
-            M::RemakeDone(Err(e)) => self.confirm_failed(e),
             M::LoggedOut(key) => {
                 let back = self.update(Msg::SignedOut);
                 // Nobody tries again once the keys here are deleted.

@@ -517,12 +517,12 @@ fn a_new_backup_key_can_be_cancelled_in_settings() {
 fn deleting_the_backup_can_be_cancelled() {
     use crate::app::Confirm;
     let (mut app, backend) = app_and_backend();
-    let ask = Dialog::Confirm(Confirm::DeleteBackup, Default::default());
+    let ask = Dialog::Confirm(Confirm::DeleteBackup, crate::app::Form::default());
     let _ = app.update(Msg::OpenDialog(ask));
     let _ = app.update(Msg::CloseDialog);
     assert!(app.dialog.is_none(), "nothing was waited for");
     assert_eq!(backend.cancelled(), 0);
-    let ask = Dialog::Confirm(Confirm::DeleteBackup, Default::default());
+    let ask = Dialog::Confirm(Confirm::DeleteBackup, crate::app::Form::default());
     let _ = app.update(Msg::OpenDialog(ask));
     let _ = app.update(Msg::DialogSubmit);
     let _ = app.update(Msg::CloseDialog);
@@ -574,9 +574,7 @@ fn starting_fresh_asks_first_and_that_is_all_without_a_risk() {
 fn a_failed_fresh_start_stays_with_its_error() {
     let mut app = starting_fresh(true);
     send(&mut app, DevicesMsg::FreshDone(Err(denied())));
-    assert!(
-        matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if !f.busy && f.error.is_some())
-    );
+    assert!(matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if !f.busy && f.error.is_some()));
     assert!(app.devices.at_risk);
 }
 
@@ -658,7 +656,10 @@ fn a_name_comes_when_the_list_is_loaded() {
     let mut app = app();
     send(&mut app, DevicesMsg::Ask(session(2)));
     send(&mut app, DevicesMsg::Lost);
-    send(&mut app, DevicesMsg::Found(Ok(vec![approved("sid-3", false)])));
+    send(
+        &mut app,
+        DevicesMsg::Found(Ok(vec![approved("sid-3", false)])),
+    );
     assert_ne!(flow(&app).yours[0].name, UNKNOWN_DEVICE);
     let list = block_on(MockBackend::new().list_sessions()).unwrap();
     let want = list[2].device.clone();

@@ -487,22 +487,19 @@ impl RealBackend {
             SignedOutNote::Ask { trace, since } => (trace, since),
         };
         let asked = tokio::time::timeout(WHO_WAIT, trace.signed_out_by()).await;
-        match asked.ok()?.ok()? {
-            Some(by) => {
-                let by = devices::signed_out(by);
-                self.profile.note_signed_out(&SignedOutNote::By {
-                    name: by.name.clone(),
-                    at: by.at,
-                });
-                Some(by)
+        if let Some(by) = asked.ok()?.ok()? {
+            let by = devices::signed_out(by);
+            self.profile.note_signed_out(&SignedOutNote::By {
+                name: by.name.clone(),
+                at: by.at,
+            });
+            Some(by)
+        } else {
+            // It would have come by now: the session just ended.
+            if crate::backend::now_ms() - since > 60_000 {
+                self.profile.drop_note();
             }
-            None => {
-                // It would have come by now: the session just ended.
-                if crate::backend::now_ms() - since > 60_000 {
-                    self.profile.drop_note();
-                }
-                None
-            }
+            None
         }
     }
 
@@ -763,13 +760,12 @@ impl Backend for RealBackend {
                 // microphone, camera and screen are released whatever the host does.
                 self.voice.end_for_sign_out(&live).await;
                 // Takes this device's key away too; without that, the session is still ended.
-                match Box::pin(live.client.sign_out()).await {
-                    Ok(removal) => key = devices::key(removal),
-                    Err(_) => {
-                        key = KeyRemoval::Pending;
-                        if let Ok(client) = Self::sessions_client(&live) {
-                            let _ = client.logout().await;
-                        }
+                if let Ok(removal) = Box::pin(live.client.sign_out()).await {
+                    key = devices::key(removal);
+                } else {
+                    key = KeyRemoval::Pending;
+                    if let Ok(client) = Self::sessions_client(&live) {
+                        let _ = client.logout().await;
                     }
                 }
                 live.end();
@@ -892,7 +888,12 @@ impl Backend for RealBackend {
     }
 
     fn backup_at_risk(&self) -> Fut<'_, bool> {
-        Box::pin(async move { Ok(devices::at_risk(self.profile.dir(), &self.live()?.saved.fid)) })
+        Box::pin(async move {
+            Ok(devices::at_risk(
+                self.profile.dir(),
+                &self.live()?.saved.fid,
+            ))
+        })
     }
 
     fn set_backup_at_risk(&self, on: bool) -> Fut<'_, ()> {
@@ -1792,7 +1793,13 @@ impl Backend for RealBackend {
     }
 
     fn start_fresh(&self) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.start_fresh(&self.cancellable_step_up()).await) })
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .start_fresh(&self.cancellable_step_up())
+                .await)
+        })
     }
 
     fn admin_login_links(&self) -> Fut<'_, Vec<crate::backend::AdminLinkInfo>> {
@@ -1817,15 +1824,18 @@ impl Backend for RealBackend {
     fn remake_backup(&self) -> Fut<'_, String> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(live
-                .client
-                .remake_backup(&self.cancellable_step_up())
-                .await)
+            sdk(live.client.remake_backup(&self.cancellable_step_up()).await)
         })
     }
 
     fn delete_key_backup(&self) -> Fut<'_, ()> {
-        Box::pin(async move { sdk(self.live()?.client.delete_vault(&self.cancellable_step_up()).await) })
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .delete_vault(&self.cancellable_step_up())
+                .await)
+        })
     }
 
     fn load_rail(&self) -> Fut<'_, Vec<RailEntry>> {

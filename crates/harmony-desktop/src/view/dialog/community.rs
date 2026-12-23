@@ -429,9 +429,11 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     "The thread and all its messages are deleted for everyone. This can't be undone.",
                     "Delete thread",
                 ),
-                crate::app::Confirm::StartFresh => {
-                    ("Start fresh?", crate::approval::FRESH_WARNING, "Start fresh")
-                }
+                crate::app::Confirm::StartFresh => (
+                    "Start fresh?",
+                    crate::approval::FRESH_WARNING,
+                    "Start fresh",
+                ),
                 crate::app::Confirm::RemakeBackup => (
                     "Make a new backup?",
                     "The lost device may know the key of your backup. With it, or with your old recovery code, somebody could let a new device in. Harmony reads the backup, deletes it and makes a new one. Your older backups are deleted too, with any messages that are only in them.",

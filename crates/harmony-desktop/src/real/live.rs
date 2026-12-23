@@ -1027,7 +1027,9 @@ impl Live {
             E::SignOutsPending { sessions } => vec![Event::SignOutsPending(sessions)],
             E::BackupChanged(status) => {
                 let none = matches!(self.client.takes_revocations().await, Ok(false));
-                vec![Event::BackupChanged(super::devices::backup_info(status, none))]
+                vec![Event::BackupChanged(super::devices::backup_info(
+                    status, none,
+                ))]
             }
             E::ApprovalNeeded => vec![Event::ApprovalChanged(crate::backend::Approval::Waiting)],
             E::NewSignIn(s) => vec![Event::NewSignIn(super::map::sign_in(s))],
