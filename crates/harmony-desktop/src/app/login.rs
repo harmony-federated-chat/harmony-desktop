@@ -241,7 +241,7 @@ impl App {
             Msg::SignOut => {
                 return self.call(
                     |b| Box::pin(async move { b.logout().await }),
-                    |_| Msg::SignedOut,
+                    |r| crate::devices::DevicesMsg::LoggedOut(r).into(),
                 );
             }
             Msg::SignedOut => {

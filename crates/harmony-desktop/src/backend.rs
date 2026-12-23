@@ -1583,7 +1583,8 @@ pub trait Backend: Send + Sync + 'static {
     fn login_status(&self) -> Fut<'_, LoginStatus>;
     /// Starts OIDC login in the system browser and resolves once it completes.
     fn start_login(&self, server: Option<String>) -> Fut<'_, User>;
-    fn logout(&self) -> Fut<'_, ()>;
+    /// Signs this device out. What became of its key.
+    fn logout(&self) -> Fut<'_, KeyRemoval>;
     /// Stops waiting for the user's confirmation in the browser ("Cancel"): the request that
     /// waits for it fails. One that was sent already goes on.
     fn cancel_confirmation(&self) {}

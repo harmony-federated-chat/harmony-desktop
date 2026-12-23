@@ -21,6 +21,8 @@ use crate::theme::ToastKind;
 type Res<T> = Result<T, BackendError>;
 
 pub const UNKNOWN_DEVICE: &str = "A device that is no longer signed in";
+/// A device whose name is in the list that is still being read.
+pub const LOADING_DEVICE: &str = "A device (loading its name)";
 
 /// The line of a signed-out device in the list while its key still counts.
 pub const PENDING_TEXT: &str = "Signed out. Its key is still being taken away.";
@@ -75,6 +77,8 @@ pub struct DevicesUi {
     pub pending: Vec<String>,
     /// Names of devices seen in the list, for those that left it.
     pub names: HashMap<String, String>,
+    /// The list is being read for the sign-out dialog.
+    pub listing: bool,
     /// The backup may be open to a lost device, until it has a new key.
     pub at_risk: bool,
     pub reminder_put_off: bool,
@@ -127,6 +131,8 @@ pub enum DevicesMsg {
     StartFresh,
     FreshDone(Res<()>),
     RemakeDone(Res<String>),
+    /// This device signed out: what became of its key.
+    LoggedOut(Res<KeyRemoval>),
     /// "Sign out" of this device; asks first while keys of others are still to be taken away.
     SignOutHere,
 }
@@ -167,9 +173,45 @@ impl DevicesUi {
     }
 
     pub fn name_of(&self, session: &str) -> String {
+        let unknown = if self.listing {
+            LOADING_DEVICE
+        } else {
+            UNKNOWN_DEVICE
+        };
         self.names
             .get(session)
-            .map_or_else(|| UNKNOWN_DEVICE.to_owned(), Clone::clone)
+            .map_or_else(|| unknown.to_owned(), Clone::clone)
+    }
+
+    /// Whether the dialog does not know yet which device it asks about: it was not active when
+    /// the dialog was opened, and may be by now.
+    pub fn target_unknown(&self) -> bool {
+        self.listing
+            && self
+                .sign_out
+                .as_ref()
+                .is_some_and(|f| f.target.session_id.is_none())
+    }
+
+    /// The list arrived, or cannot be had: the dialog goes by what there is now.
+    pub fn listed(&mut self, sessions: Option<&[SessionInfo]>) {
+        self.listing = false;
+        if let Some(sessions) = sessions {
+            self.note_names(sessions);
+        }
+        let Some(flow) = &mut self.sign_out else {
+            return;
+        };
+        if flow.target.session_id.is_none()
+            && !flow.busy
+            && let Some(s) = sessions.and_then(|l| l.iter().find(|s| s.id == flow.target.id))
+        {
+            flow.target = s.clone();
+        }
+        for y in &mut flow.yours {
+            y.name = (self.names.get(&y.session))
+                .map_or_else(|| UNKNOWN_DEVICE.to_owned(), Clone::clone);
+        }
     }
 }
 
@@ -475,6 +517,7 @@ impl App {
                     error: None,
                 });
                 self.dialog = Some(Dialog::SignOutDevice);
+                self.devices.listing = true;
                 // Read again: the names of what was approved come from it.
                 return self.list_again();
             }
@@ -488,6 +531,7 @@ impl App {
                 None if self.devices.replacing => self.cancel_confirmation(),
                 _ => {}
             },
+            M::Just | M::Lost if self.devices.target_unknown() => {}
             M::Just => return self.just_sign_out(),
             M::JustDone(Ok(key)) => {
                 self.close_sign_out();
@@ -761,6 +805,22 @@ impl App {
                 return Task::batch([self.set_at_risk(false), self.load_backup_info()]);
             }
             M::RemakeDone(Err(e)) => self.confirm_failed(e),
+            M::LoggedOut(key) => {
+                let back = self.update(Msg::SignedOut);
+                // Nobody tries again once the keys here are deleted.
+                match key {
+                    Ok(KeyRemoval::Pending | KeyRemoval::NotApproved) => self.toast_as(
+                        ToastKind::Warning,
+                        "Signed out, but this device's key still counts.",
+                    ),
+                    Ok(KeyRemoval::Unsupported) => self.toast_as(
+                        ToastKind::Warning,
+                        "Signed out. Your server cannot take away this device's key yet.",
+                    ),
+                    Ok(KeyRemoval::Revoked | KeyRemoval::NoKey) | Err(_) => {}
+                }
+                return back;
+            }
             M::SignInAgain => {
                 self.devices.signed_out = None;
                 self.devices.listening = false;
@@ -849,6 +909,9 @@ impl App {
                 self.devices.sign_out = Some(flow);
                 self.dialog = Some(Dialog::SignOutDevice);
                 return task;
+            }
+            "logged-out-key" => {
+                return self.update(DevicesMsg::LoggedOut(Ok(KeyRemoval::Pending)).into());
             }
             "old-backup" => return settings(self, SettingsTab::Security),
             "devices-pending" => {

@@ -83,15 +83,16 @@ pub(super) fn old_way(w: &Wrapper) -> ui::OldWay {
     }
 }
 
-pub(super) fn at_risk(profile: &Path) -> bool {
-    profile.join(AT_RISK).exists()
+pub(super) fn at_risk(profile: &Path, account: &str) -> bool {
+    std::fs::read_to_string(profile.join(AT_RISK)).is_ok_and(|a| a == account)
 }
 
-/// Without the file the warning lasts as long as the app runs.
-pub(super) fn set_at_risk(profile: &Path, on: bool) {
+/// The file stays when the profile is signed out, so it names the account it is about. Without
+/// the file the warning lasts as long as the app runs.
+pub(super) fn set_at_risk(profile: &Path, account: &str, on: bool) {
     let path = profile.join(AT_RISK);
     let done = if on {
-        std::fs::write(&path, b"")
+        std::fs::write(&path, account)
     } else {
         std::fs::remove_file(&path)
     };
@@ -99,5 +100,21 @@ pub(super) fn set_at_risk(profile: &Path, on: bool) {
         && e.kind() != std::io::ErrorKind::NotFound
     {
         eprintln!("harmony-desktop: cannot update {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another account that signs in with the same profile has its own backup.
+    #[test]
+    fn the_warning_belongs_to_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        set_at_risk(dir.path(), "a@example.org", true);
+        assert!(at_risk(dir.path(), "a@example.org"));
+        assert!(!at_risk(dir.path(), "b@example.org"));
+        set_at_risk(dir.path(), "a@example.org", false);
+        assert!(!at_risk(dir.path(), "a@example.org"));
     }
 }

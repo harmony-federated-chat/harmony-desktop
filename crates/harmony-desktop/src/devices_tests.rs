@@ -81,6 +81,7 @@ fn asking() -> App {
         .names
         .insert("sid-3".into(), "Harmony Web on Android".into());
     send(&mut app, DevicesMsg::Ask(session(2)));
+    app.devices.listed(None);
     app
 }
 
@@ -617,4 +618,65 @@ fn the_new_backup_can_be_put_off_and_its_wait_cancelled() {
     assert_eq!(backend.cancelled(), 1);
     send(&mut app, DevicesMsg::FreshDone(Err(denied())));
     assert!(app.dialog.is_none() && app.toast.is_none());
+}
+
+/// A session the list had not activated yet when the dialog was opened.
+fn asking_early() -> App {
+    let mut app = app();
+    let target = SessionInfo {
+        session_id: None,
+        ..session(2)
+    };
+    send(&mut app, DevicesMsg::Ask(target));
+    app
+}
+
+#[test]
+fn the_target_is_taken_from_the_fresh_list() {
+    let mut app = asking_early();
+    send(&mut app, DevicesMsg::Just);
+    send(&mut app, DevicesMsg::Lost);
+    assert!(!flow(&app).busy, "the list says which device it is");
+    let list = block_on(MockBackend::new().list_sessions()).unwrap();
+    let _ = app.update(Msg::SessionsLoaded(Ok(list)));
+    assert_eq!(flow(&app).target.session_id, session(2).session_id);
+    send(&mut app, DevicesMsg::Lost);
+    assert!(flow(&app).busy);
+}
+
+#[test]
+fn a_list_that_cannot_be_loaded_does_not_hold_the_question() {
+    let mut app = asking_early();
+    let _ = app.update(Msg::SessionsLoaded(Err(BackendError("offline".into()))));
+    send(&mut app, DevicesMsg::Just);
+    assert!(flow(&app).busy);
+}
+
+/// A name that is not there yet is not that of a device that left.
+#[test]
+fn a_name_comes_when_the_list_is_loaded() {
+    let mut app = app();
+    send(&mut app, DevicesMsg::Ask(session(2)));
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Found(Ok(vec![approved("sid-3", false)])));
+    assert_ne!(flow(&app).yours[0].name, UNKNOWN_DEVICE);
+    let list = block_on(MockBackend::new().list_sessions()).unwrap();
+    let want = list[2].device.clone();
+    let _ = app.update(Msg::SessionsLoaded(Ok(list)));
+    assert_eq!(flow(&app).yours[0].name, want);
+}
+
+#[test]
+fn signing_out_says_that_the_key_still_counts() {
+    for (key, said) in [
+        (KeyRemoval::Revoked, false),
+        (KeyRemoval::NoKey, false),
+        (KeyRemoval::Pending, true),
+        (KeyRemoval::Unsupported, true),
+    ] {
+        let mut app = app();
+        send(&mut app, DevicesMsg::LoggedOut(Ok(key)));
+        assert!(matches!(app.screen, Screen::Login(_)));
+        assert_eq!(app.toast.is_some(), said, "{key:?}");
+    }
 }

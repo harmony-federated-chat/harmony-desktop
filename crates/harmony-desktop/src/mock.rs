@@ -779,11 +779,11 @@ impl Backend for MockBackend {
         self.lock().cancelled += 1;
     }
 
-    fn logout(&self) -> Fut<'_, ()> {
+    fn logout(&self) -> Fut<'_, KeyRemoval> {
         Box::pin(async move {
             self.latency().await;
             self.lock().signed_in = false;
-            Ok(())
+            Ok(KeyRemoval::Revoked)
         })
     }
 

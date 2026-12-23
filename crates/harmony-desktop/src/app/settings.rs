@@ -73,12 +73,15 @@ impl App {
                 _ => {}
             },
             Msg::SessionsLoaded(Ok(list)) => {
-                self.devices.note_names(&list);
+                self.devices.listed(Some(&list));
                 if let Some(s) = &mut self.settings {
                     s.sessions = Some(list);
                 }
             }
-            Msg::SessionsLoaded(Err(e)) => self.toast(format!("Could not load sessions: {e}")),
+            Msg::SessionsLoaded(Err(e)) => {
+                self.devices.listed(None);
+                self.toast(format!("Could not load sessions: {e}"));
+            }
             Msg::SetPresence(p) => {
                 if let Some(chat) = &mut self.chat {
                     let me = chat.me.id.clone();

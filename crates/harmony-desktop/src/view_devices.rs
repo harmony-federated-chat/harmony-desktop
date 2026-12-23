@@ -67,7 +67,7 @@ pub fn sign_out(app: &App) -> El<'_> {
 
 fn ask<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a, Msg> {
     let accent = theme::accent(app.accent);
-    let idle = !flow.busy;
+    let idle = !flow.busy && !app.devices.target_unknown();
     col.push(text("Do you still have this device?"))
         .push(muted(
             "If it is lost, you may be asked to sign in again, to make sure it is you.",

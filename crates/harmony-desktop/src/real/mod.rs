@@ -752,24 +752,30 @@ impl Backend for RealBackend {
         self.confirm_stop.send_replace(true);
     }
 
-    fn logout(&self) -> Fut<'_, ()> {
+    fn logout(&self) -> Fut<'_, KeyRemoval> {
         Box::pin(async move {
             // Nothing picked here may end up in another account.
             lock(&self.uploads).clear();
             let live = lock(&self.live).take();
+            let mut key = KeyRemoval::NoKey;
             if let Some(live) = live {
                 // The call first (the session is still valid), with a short wait: the
                 // microphone, camera and screen are released whatever the host does.
                 self.voice.end_for_sign_out(&live).await;
                 // Takes this device's key away too; without that, the session is still ended.
-                if Box::pin(live.client.sign_out()).await.is_err()
-                    && let Ok(client) = Self::sessions_client(&live)
-                {
-                    let _ = client.logout().await;
+                match Box::pin(live.client.sign_out()).await {
+                    Ok(removal) => key = devices::key(removal),
+                    Err(_) => {
+                        key = KeyRemoval::Pending;
+                        if let Ok(client) = Self::sessions_client(&live) {
+                            let _ = client.logout().await;
+                        }
+                    }
                 }
                 live.end();
             }
-            self.profile.delete().map_err(BackendError)
+            self.profile.delete().map_err(BackendError)?;
+            Ok(key)
         })
     }
 
@@ -886,12 +892,12 @@ impl Backend for RealBackend {
     }
 
     fn backup_at_risk(&self) -> Fut<'_, bool> {
-        Box::pin(async move { Ok(devices::at_risk(self.profile.dir())) })
+        Box::pin(async move { Ok(devices::at_risk(self.profile.dir(), &self.live()?.saved.fid)) })
     }
 
     fn set_backup_at_risk(&self, on: bool) -> Fut<'_, ()> {
         Box::pin(async move {
-            devices::set_at_risk(self.profile.dir(), on);
+            devices::set_at_risk(self.profile.dir(), &self.live()?.saved.fid, on);
             Ok(())
         })
     }
