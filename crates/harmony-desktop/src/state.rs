@@ -2053,9 +2053,14 @@ impl Chat {
             Event::MessageEdited {
                 channel,
                 id,
+                author,
                 content,
             } => {
-                self.edit_local(&channel, &id, content);
+                let shown = (self.timelines.get(&channel).and_then(|t| t.get(&id)))
+                    .or_else(|| self.threads.message(&id));
+                if shown.is_none_or(|m| m.author == author) {
+                    self.edit_local(&channel, &id, content);
+                }
                 vec![]
             }
             Event::MessageDeleted { channel, id } => {

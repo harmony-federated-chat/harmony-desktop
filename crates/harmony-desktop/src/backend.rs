@@ -1406,6 +1406,8 @@ pub enum Event {
     MessageEdited {
         channel: ChannelId,
         id: MessageId,
+        /// Who signed the edit: it changes no message of anybody else.
+        author: UserId,
         content: String,
     },
     MessageDeleted {

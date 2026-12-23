@@ -1272,11 +1272,13 @@ impl Live {
             E::MessageUpdated {
                 channel_id,
                 message_id,
+                author,
                 edit,
             } => edit
                 .map(|body| Event::MessageEdited {
                     channel: ChannelId::new(channel_id),
                     id: MessageId::new(message_id),
+                    author: UserId::new(author),
                     content: body.text,
                 })
                 .into_iter()

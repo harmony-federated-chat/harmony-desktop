@@ -1401,6 +1401,7 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
         Event::MessageEdited {
             channel: "c1".into(),
             id: "2".into(),
+            author: uid("ada"),
             content: "new".into(),
         },
         T0,
@@ -1421,6 +1422,23 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
     assert!(!fx.iter().any(|f| matches!(f, Effect::CatchUp { .. })));
 }
 
+/// A host can name anybody as the author of a message when it announces an edit.
+#[test]
+fn an_edit_by_somebody_else_changes_nothing() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.on_event(Event::MessageNew(msg("m1", "ada", T0)), T0);
+    let edit = |author: &str| Event::MessageEdited {
+        channel: "c1".into(),
+        id: "m1".into(),
+        author: uid(author),
+        content: format!("by {author}"),
+    };
+    c.on_event(edit("ada"), T0);
+    c.on_event(edit("mallory"), T0);
+    assert_eq!(shown(&c)[0].1, "by ada");
+}
+
 #[test]
 fn a_change_to_a_message_not_yet_listed_lists_once_more() {
     let mut c = after_a_break();
@@ -1428,6 +1446,7 @@ fn a_change_to_a_message_not_yet_listed_lists_once_more() {
         Event::MessageEdited {
             channel: "c1".into(),
             id: "4".into(),
+            author: uid("ada"),
             content: "new".into(),
         },
         T0,
@@ -3043,6 +3062,7 @@ fn live_reactions_edits_and_deletes_reach_the_open_thread() {
         Event::MessageEdited {
             channel: "c1".into(),
             id: "m6".into(),
+            author: uid("ada"),
             content: "new".into(),
         },
         T0,
@@ -3381,6 +3401,7 @@ fn an_edit_before_the_second_break_does_not_beat_the_newer_page() {
         Event::MessageEdited {
             channel: "c1".into(),
             id: "2".into(),
+            author: uid("ada"),
             content: "seen live".into(),
         },
         T0,
