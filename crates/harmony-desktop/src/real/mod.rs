@@ -726,6 +726,7 @@ impl RealBackend {
         )
         .map_err(BackendError)?;
         self.profile.save(&saved).map_err(BackendError)?;
+        self.profile.drop_keys();
         Ok(saved)
     }
 

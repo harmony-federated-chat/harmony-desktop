@@ -348,6 +348,28 @@ async fn the_keys_go_after_the_second_answer() {
     assert!(laptop.backend.profile.load().unwrap().is_none());
 }
 
+/// T2: the user signs in again right after the first answer. The keys of the session before go then.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_deletes_the_keys_of_the_session_before() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let laptop = w.sign_in(w.start("laptop"), "The laptop").await;
+    let id = laptop.id();
+    laptop.backend.logout_keep_profile();
+    w.revoke(&id).await;
+    let start = w.start("laptop");
+    start.login_status().await.unwrap_err();
+    assert!(w.has_keys("laptop"));
+    let again = w.sign_in(start, "The laptop").await;
+    let keys = w.root.path().join("laptop/keys");
+    let files: Vec<String> = (std::fs::read_dir(keys).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(files.iter().any(|f| f.contains(&again.id())), "{files:?}");
+    assert!(!files.iter().any(|f| f.contains(&id)), "{files:?}");
+}
+
 /// Q1: the session was ended while the app was closed. The second answer may come at a later
 /// start.
 #[tokio::test(flavor = "multi_thread")]

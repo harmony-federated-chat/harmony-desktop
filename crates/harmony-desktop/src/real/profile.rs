@@ -361,6 +361,16 @@ impl Profile {
         let _ = std::fs::remove_file(self.dir.join(SIGNED_OUT_FILE));
     }
 
+    /// Deletes the encryption state of the sessions before; the new one has none yet.
+    pub fn drop_keys(&self) {
+        match std::fs::remove_dir_all(self.keys_dir()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("harmony-desktop: warning: {}: {e}", self.dir.display());
+            }
+            _ => {}
+        }
+    }
+
     /// Forgets the session and the encryption state of the device.
     pub fn delete(&self) -> Result<(), String> {
         let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
