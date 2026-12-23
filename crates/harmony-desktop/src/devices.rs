@@ -67,15 +67,6 @@ pub struct NewWay {
     pub error: Option<String>,
 }
 
-/// What helps while the backup may be open to a lost device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RiskOffer {
-    /// "Make a new backup key".
-    Key,
-    /// A whole new backup: the server cannot take the old key away.
-    Backup,
-}
-
 #[derive(Default)]
 pub struct DevicesUi {
     pub sign_out: Option<SignOutUi>,
@@ -176,13 +167,13 @@ impl DevicesUi {
         }
     }
 
-    /// What the warning about the backup offers while it may be open to a lost device.
-    pub fn risk_offer(&self) -> Option<RiskOffer> {
+    /// The warning while the backup may be open to a lost device.
+    pub fn risk_notice(&self) -> Option<&'static str> {
         self.at_risk.then(|| {
             if self.offers_new_key() {
-                RiskOffer::Key
+                "Your backup may still be open to the lost device."
             } else {
-                RiskOffer::Backup
+                "Your backup may still be open to the lost device. This server can't take the old backup key away yet. Once it is updated, you can make a new backup here."
             }
         })
     }
@@ -806,7 +797,7 @@ impl App {
                 self.dialog = None;
                 self.toast_as(ToastKind::Success, "You started fresh.");
                 // What the lost device may know of the backup is still good for it.
-                if self.devices.at_risk {
+                if self.devices.at_risk && self.devices.offers_new_key() {
                     self.dialog = Some(Dialog::Confirm(Confirm::RemakeBackup, Form::default()));
                 }
                 return Task::batch([

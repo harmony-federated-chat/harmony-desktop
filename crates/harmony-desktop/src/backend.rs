@@ -1835,7 +1835,8 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Makes a new backup whose key is the only one that counts. The new recovery code, shown
-    /// once. A sensitive action: the user confirms in the browser, at an old server perhaps twice.
+    /// once. A sensitive action: the user confirms in the browser. Fails
+    /// at a server that cannot take the old key away.
     fn remake_backup(&self) -> Fut<'_, String> {
         Box::pin(async { Err(BackendError("Not supported.".into())) })
     }

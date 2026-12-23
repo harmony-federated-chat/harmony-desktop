@@ -12,7 +12,7 @@ use iced::{Alignment, Length};
 
 use crate::app::{App, Confirm, Dialog, Form, Login, Msg};
 use crate::devices::{
-    DevicesMsg as M, PENDING_TEXT, RiskOffer, SignOutUi, Step, backup_after_loss, date, key_text,
+    DevicesMsg as M, PENDING_TEXT, SignOutUi, Step, backup_after_loss, date, key_text,
     old_backup_lines, report_label, signed_out_text, still_signed_in,
 };
 use crate::theme;
@@ -351,22 +351,8 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
             new_key(),
             true,
         ));
-    } else if let Some(offer) = app.devices.risk_offer() {
-        out.push(notice(
-            "Your backup may still be open to the lost device.",
-            match offer {
-                RiskOffer::Key => new_key(),
-                RiskOffer::Backup => vec![small(
-                    "Make a new backup",
-                    Some(Msg::OpenDialog(Dialog::Confirm(
-                        Confirm::RemakeBackup,
-                        Form::default(),
-                    ))),
-                    theme::secondary,
-                )],
-            },
-            true,
-        ));
+    } else if let Some(warning) = app.devices.risk_notice() {
+        out.push(notice(warning, new_key(), true));
     }
     if info.foreign {
         out.push(notice(
