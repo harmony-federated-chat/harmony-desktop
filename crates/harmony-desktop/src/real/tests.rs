@@ -71,6 +71,12 @@ impl CertResolver for Directory {
             .map_or(Lookup::NotFound, |r| r.approvals(fid, session))
     }
 
+    fn forget_approvals(&self, fid: &Fid) {
+        if let Some(r) = self.1.get() {
+            r.forget_approvals(fid);
+        }
+    }
+
     fn session_certs(&self, fid: &Fid, session: &CoreSessionId) -> Lookup<SessionCerts> {
         match self
             .0
@@ -288,7 +294,9 @@ struct Desktop {
 
 impl Desktop {
     async fn sign_in(&mut self) -> User {
-        let me = self.backend.sign_in_with(self.saved.clone()).await.unwrap();
+        let me = Box::pin(self.backend.sign_in_with(self.saved.clone()))
+            .await
+            .unwrap();
         self.events = Some(self.backend.events());
         me
     }
