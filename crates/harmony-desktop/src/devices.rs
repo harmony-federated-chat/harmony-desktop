@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use iced::Task;
 
-use crate::app::{App, Dialog, Form, Msg, SettingsTab};
+use crate::app::{App, Confirm, Dialog, Form, Msg, SettingsTab};
 use crate::backend::{
     ApprovedDevice, BackendError, BackupInfo, Event, KeyRemoval, LostBackup, LostReport, Millis,
     OldBackup, OldRead, OldWay, Restored, SessionInfo, SignedOutBy,
@@ -118,6 +118,8 @@ pub enum DevicesMsg {
     OpenOld,
     OldOpened(Res<Restored>),
     SignInAgain,
+    /// "Sign out" of this device; asks first while keys of others are still to be taken away.
+    SignOutHere,
 }
 
 impl From<DevicesMsg> for Msg {
@@ -166,7 +168,7 @@ pub fn key_text(key: KeyRemoval, lost: bool) -> Option<&'static str> {
         }
         KeyRemoval::Unsupported => Some("Your server cannot take away this device's key yet."),
         KeyRemoval::NotApproved => Some(
-            "This device isn't approved yet, so it cannot take away the other device's key. Do it from an approved device.",
+            "This device isn't approved yet, so the other device's key still counts. It is taken away once this device is approved.",
         ),
         KeyRemoval::Revoked | KeyRemoval::NoKey => None,
     }
@@ -182,6 +184,17 @@ pub fn report_label(flow: &SignOutUi) -> String {
         1 => "Sign out the lost and the unticked device".to_owned(),
         n => format!("Sign out the lost device and {n} unticked ones"),
     }
+}
+
+/// The unticked devices that a loss did not sign out, though the question said so.
+pub fn still_signed_in(flow: &SignOutUi) -> Vec<&str> {
+    let Some(report) = &flow.report else {
+        return Vec::new();
+    };
+    (flow.yours.iter())
+        .filter(|y| !flow.keep.contains(&y.session) && !report.sessions.contains(&y.session))
+        .map(|y| y.name.as_str())
+        .collect()
 }
 
 /// What a loss leaves to say about the backup, and whether a new backup key helps.
@@ -644,6 +657,12 @@ impl App {
                     }
                     Err(e) => self.toast(e.0),
                 }
+            }
+            M::SignOutHere => {
+                if self.devices.pending.is_empty() {
+                    return self.update(Msg::SignOut);
+                }
+                self.dialog = Some(Dialog::Confirm(Confirm::SignOutPending, Form::default()));
             }
             M::SignInAgain => {
                 self.devices.signed_out = None;

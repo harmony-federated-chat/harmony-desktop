@@ -323,6 +323,10 @@ impl App {
                             }))
                         },
                     ),
+                    Confirm::SignOutPending => {
+                        self.dialog = None;
+                        self.update(Msg::SignOut)
+                    }
                     Confirm::DeleteThread => {
                         self.dialog = None;
                         self.update(crate::threads::ThreadMsg::DeleteNow.into())

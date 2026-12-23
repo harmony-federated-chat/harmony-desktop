@@ -419,6 +419,11 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     "Every other device loses access to your account. To make sure it is you, your browser opens and asks you to sign in again.",
                     "Continue in browser",
                 ),
+                crate::app::Confirm::SignOutPending => (
+                    "Sign out now?",
+                    "A device you signed out still has a key that counts, and this device is still trying to take it away. If you sign out now, that stops. You can wait a moment, or approve another device first: it looks for such keys too.",
+                    "Sign out anyway",
+                ),
                 crate::app::Confirm::DeleteThread => (
                     "Delete this thread?",
                     "The thread and all its messages are deleted for everyone. This can't be undone.",

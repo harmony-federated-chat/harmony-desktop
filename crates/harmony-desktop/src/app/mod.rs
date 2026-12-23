@@ -568,6 +568,8 @@ pub enum Confirm {
     /// Deleting a message (Shift+click on Delete skips the question).
     DeleteMessage(MessageId),
     SignOutOthers,
+    /// Signing out here while the keys of signed-out devices still count.
+    SignOutPending,
     DeleteBackup,
     /// Deleting the open thread, with all its messages.
     DeleteThread,

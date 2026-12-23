@@ -48,7 +48,8 @@ impl App {
         self.screen = Screen::Main;
         self.approval = crate::approval::ApprovalUi::default();
         self.devices = crate::devices::DevicesUi::default();
-        let backup = self.load_backup_info();
+        // Also what is still pending: signing out warns of it.
+        let backup = Task::batch([self.load_backup_info(), self.load_pending_sign_outs()]);
         let approval = self.load_approval();
         let lists = self.call(
             |b| {

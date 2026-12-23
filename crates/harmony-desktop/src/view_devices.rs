@@ -13,7 +13,7 @@ use iced::{Alignment, Length};
 use crate::app::{App, Confirm, Dialog, Form, Login, Msg};
 use crate::devices::{
     DevicesMsg as M, PENDING_TEXT, SignOutUi, Step, backup_after_loss, date, key_text,
-    old_backup_lines, report_label, signed_out_text,
+    old_backup_lines, report_label, signed_out_text, still_signed_in,
 };
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, modal, muted};
@@ -138,6 +138,15 @@ fn result<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a
     } else {
         format!("{count} devices are signed out.")
     }));
+    for name in still_signed_in(flow) {
+        col = col.push(
+            text(format!(
+                "{name} is still signed in. Sign it out from the list."
+            ))
+            .size(13)
+            .color(theme::t().danger),
+        );
+    }
     if let Some(key) = key_text(report.key, true) {
         col = col.push(text(key).size(13).color(theme::t().danger));
     }

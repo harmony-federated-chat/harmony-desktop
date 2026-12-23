@@ -51,7 +51,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         button(text("Sign out").color(theme::t().danger))
             .width(Length::Fill)
             .padding([8, 12])
-            .on_press(Msg::SignOut)
+            .on_press(Msg::Devices(crate::devices::DevicesMsg::SignOutHere))
             .style(theme::flat(false, 6.0)),
     )
     .spacing(4)

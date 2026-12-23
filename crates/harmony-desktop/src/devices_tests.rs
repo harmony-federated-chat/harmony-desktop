@@ -351,6 +351,46 @@ fn a_start_with_a_session_signed_out_elsewhere_says_so() {
     assert_eq!(app.devices.signed_out, Some(by));
 }
 
+/// The dialog said that the unticked ones are signed out too: it says so if one is not.
+#[test]
+fn an_unticked_device_that_stayed_signed_in_is_named() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    let found = vec![approved("sid-3", false), approved("sid-4", false)];
+    send(&mut app, DevicesMsg::Found(Ok(found)));
+    send(&mut app, DevicesMsg::Keep("sid-4".into(), true));
+    send(&mut app, DevicesMsg::Report);
+    let done = report(KeyRemoval::Unsupported, LostBackup::None);
+    send(&mut app, DevicesMsg::Reported(Ok(done)));
+    assert_eq!(still_signed_in(flow(&app)), ["Harmony Web on Android"]);
+    let flow = app.devices.sign_out.as_mut().unwrap();
+    (flow.report.as_mut().unwrap().sessions).push("sid-3".into());
+    assert!(still_signed_in(flow).is_empty());
+}
+
+/// Nobody goes on with what this device still has to take away.
+#[test]
+fn signing_out_warns_while_a_removal_is_pending() {
+    use crate::app::Confirm;
+    let mut app = app();
+    send(&mut app, DevicesMsg::SignOutHere);
+    assert!(app.dialog.is_none(), "nothing to ask");
+    send(
+        &mut app,
+        DevicesMsg::PendingLoaded(Ok(vec!["sid-2".into()])),
+    );
+    send(&mut app, DevicesMsg::SignOutHere);
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Confirm(Confirm::SignOutPending, _))
+    ));
+    let _ = app.update(Msg::Escape);
+    assert!(app.dialog.is_none() && app.chat.is_some());
+    send(&mut app, DevicesMsg::SignOutHere);
+    let _ = app.update(Msg::DialogSubmit);
+    assert!(app.dialog.is_none());
+}
+
 #[test]
 fn the_texts_are_those_of_the_web() {
     assert_eq!(key_text(KeyRemoval::Revoked, true), None);
