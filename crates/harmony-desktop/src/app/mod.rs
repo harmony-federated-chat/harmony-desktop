@@ -101,6 +101,8 @@ pub enum DialogOk {
 pub enum Msg {
     // startup, sign-in and sign-out
     LoginChecked(Res<LoginStatus>),
+    /// Closes the app.
+    Quit,
     ServerInput(String),
     ToggleServerField,
     /// Copies the messages that were not sent when the session ended.
@@ -644,6 +646,8 @@ pub enum CodeStep {
 pub enum Screen {
     Boot,
     Login(Login),
+    /// A second app on the same data folder.
+    AlreadyRunning,
     Main,
 }
 
@@ -1004,6 +1008,7 @@ impl App {
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LoginChecked(..)
+            | Msg::Quit
             | Msg::ServerInput(..)
             | Msg::ToggleServerField
             | Msg::CopyUnsent

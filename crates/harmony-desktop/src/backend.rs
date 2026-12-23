@@ -1378,6 +1378,8 @@ pub enum LoginStatus {
     SignedOut,
     /// The saved session is over because another device signed this one out.
     EndedBy(SignedOutBy),
+    /// Another program has this device's encryption state open: this one only closes.
+    AlreadyRunning,
     SignedIn(User),
 }
 

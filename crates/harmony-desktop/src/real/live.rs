@@ -285,11 +285,12 @@ impl Live {
     }
 
     pub fn end(&self) {
-        self.keys.stop();
         self.shutdown();
     }
 
     pub fn shutdown(&self) {
+        // Also gives up the file, for a next client of this process.
+        self.keys.stop();
         self.client.close();
         for t in lock(&self.tasks).drain(..) {
             t.abort();

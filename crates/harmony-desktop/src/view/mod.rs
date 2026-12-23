@@ -63,6 +63,7 @@ pub fn view(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let body: El<'_> = match &app.screen {
         Screen::Boot => center(text("Starting Harmony...").color(theme::t().text_muted)).into(),
+        Screen::AlreadyRunning => already_running(accent),
         Screen::Login(l) => match &app.automation.device {
             Some(d) => crate::view_automation::device_sign_in(d, accent),
             None => crate::view_devices::signed_out(app, l).unwrap_or_else(|| login(l, accent)),

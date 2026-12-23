@@ -20,6 +20,25 @@ pub(super) fn lockup<'a>() -> El<'a> {
     svg(svg::Handle::from_memory(art)).width(240).into()
 }
 
+/// A second app on the same data folder: only one may write the encryption state.
+pub(super) fn already_running<'a>(accent: Color) -> El<'a> {
+    let close = button(center(text("Close").font(SEMI)))
+        .width(Length::Fill)
+        .height(42)
+        .on_press(Msg::Quit)
+        .style(theme::primary(accent));
+    let form = column![
+        lockup(),
+        text("Harmony is already running").size(18).font(SEMI),
+        muted("Use the window that is open."),
+        space::vertical().height(8),
+        close,
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center);
+    center(container(form.width(340)).padding(32).style(theme::card)).into()
+}
+
 pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     let mut form = column![
         lockup(),

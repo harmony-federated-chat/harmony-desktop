@@ -133,6 +133,9 @@ fn describe(err: &ChatError) -> BackendError {
     })
 }
 
+/// The error of a sign-in while another program has the encryption state open.
+const ALREADY_RUNNING: &str = "Harmony is already running.";
+
 /// Why the saved session could not be taken up again.
 fn resume_failed(e: BackendError) -> BackendError {
     if e.0.contains("Sign in again") {
@@ -391,6 +394,21 @@ impl RealBackend {
     /// the account's state.
     pub async fn sign_in_with(&self, saved: SavedSession) -> Result<User> {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
+        let keys_dir = self.profile.ensure_keys_dir().map_err(BackendError)?;
+        // First of all: a second app learns here that another one has the state.
+        let store = match self.profile.seal_key() {
+            Some(key) => {
+                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
+            }
+            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
+        }
+        .map_err(|e| {
+            if e.0.contains(FileStore::IN_USE) {
+                BackendError(ALREADY_RUNNING.into())
+            } else {
+                BackendError(format!("the key storage: {e}"))
+            }
+        })?;
         let creds = saved.credentials().map_err(BackendError)?;
         let url = reqwest::Url::parse(&saved.server)
             .map_err(|e| BackendError(format!("server address: {e}")))?;
@@ -411,14 +429,6 @@ impl RealBackend {
             (None, Some(r)) => Arc::new(r.clone()),
             (None, None) => unreachable!("one of the resolvers exists"),
         };
-        let keys_dir = self.profile.ensure_keys_dir().map_err(BackendError)?;
-        let store = match self.profile.seal_key() {
-            Some(key) => {
-                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
-            }
-            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
-        }
-        .map_err(|e| BackendError(format!("the key storage: {e}")))?;
         let keys = store.stopper();
         // The certificate is renewed before it expires, so the session never needs the browser
         // again while the app runs (and for as long as it is started within a certificate's life).
@@ -776,6 +786,7 @@ impl Backend for RealBackend {
             };
             match self.sign_in_with(saved.clone()).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
+                Err(e) if e.0 == ALREADY_RUNNING => Ok(LoginStatus::AlreadyRunning),
                 Err(e) => match Box::pin(self.who_signed_out(&saved)).await {
                     Some(by) => Ok(LoginStatus::EndedBy(by)),
                     None => Err(self.may_have_ended(&saved, e).await),
@@ -3201,6 +3212,29 @@ mod fault_tests {
         assert!(lock(&backend.uploads).get(&first).is_none());
         let sent = lock(&backend.uploads).get(&second).map(|u| u.bytes);
         assert_eq!(sent.as_deref().map(Vec::as_slice), Some(&b"public"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_second_app_on_the_same_data_is_told_that_harmony_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        let saved = profile::SavedSession {
+            server: "http://localhost:9".into(),
+            fid: "ada@localhost".into(),
+            session_id: "d1".into(),
+            hsat: "hsat_secret".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        };
+        profile.save(&saved).unwrap();
+        // The first app's client has the key storage.
+        let keys = profile.ensure_keys_dir().unwrap();
+        let first = FileStore::open_device(&keys, &saved.fid, &saved.session_id).unwrap();
+        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        assert_eq!(second.login_status().await, Ok(LoginStatus::AlreadyRunning));
+        // Nothing of the first app's was taken away.
+        assert!(profile.load().unwrap().is_some());
+        drop(first);
     }
 
     #[test]

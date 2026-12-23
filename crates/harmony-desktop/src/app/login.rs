@@ -64,6 +64,10 @@ impl App {
                 self.screen = Screen::Login(self.new_login(None));
                 self.devices.signed_out = Some(by);
             }
+            Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)) => {
+                self.screen = Screen::AlreadyRunning;
+            }
+            Msg::Quit => return iced::exit(),
             Msg::LoginChecked(Err(e)) => {
                 self.screen = Screen::Login(self.new_login(Some(e.0)));
             }
@@ -332,6 +336,14 @@ mod invite_tests {
         let _ = app.update(Msg::LoggedIn(Ok(me)));
         assert_eq!(app.pending_join.as_deref(), Some(link));
         assert!(matches!(app.screen, Screen::Main));
+    }
+
+    #[test]
+    fn a_second_app_says_that_harmony_runs_and_only_closes() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)));
+        assert!(matches!(app.screen, Screen::AlreadyRunning));
+        assert!(app.update(Msg::Quit).units() > 0);
     }
 
     #[test]
