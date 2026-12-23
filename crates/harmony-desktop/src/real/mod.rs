@@ -7,6 +7,7 @@
 
 mod account;
 mod automation;
+mod devices;
 mod expressions;
 #[cfg(test)]
 mod fedstack;
@@ -54,6 +55,9 @@ use crate::backend::{
     RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest,
     SignupLinkInfo, User, UserId,
 };
+use crate::backend::{
+    ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
+};
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
@@ -87,6 +91,10 @@ fn describe(err: &ChatError) -> BackendError {
             "Your sign-in on this device has expired. Sign in again to continue.".to_owned()
         }
         ChatError::ChannelOpened => crate::backend::CHANNEL_OPENED.to_owned(),
+        ChatError::BackupReplaced => "This recovery code is from before a device was lost, so it approves nothing any more. Approve this device from another one, or start fresh and then restore with the same code.".to_owned(),
+        ChatError::BackupKeyMissing => "The new backup key has not arrived on this device yet.".to_owned(),
+        ChatError::BackupForeign => "The backup on the server is not the right one. Delete it under Settings, Security.".to_owned(),
+        ChatError::RootAlready => "Sign out and in again, then start fresh.".to_owned(),
         ChatError::Api {
             code: ChatErrorCode::MissingPermission,
             ..
@@ -570,6 +578,24 @@ impl RealBackend {
         self.enrol(server, &outcome.hsat, &fid).await
     }
 
+    /// Who signed out the device of a session that does not resume, asked before its keys are
+    /// deleted. A statement that says so ends the profile.
+    async fn who_signed_out(&self, saved: &SavedSession) -> Option<SignedOutBy> {
+        let keys_dir = self.profile.keys_dir();
+        let store = match self.profile.seal_key() {
+            Some(key) => {
+                FileStore::open_device_sealed(&keys_dir, &saved.fid, &saved.session_id, key)
+            }
+            None => FileStore::open_device(&keys_dir, &saved.fid, &saved.session_id),
+        }
+        .ok()?;
+        let by = sdk::signed_out_by(&saved.server, store).await.ok()??;
+        if let Err(e) = self.profile.delete() {
+            eprintln!("harmony-desktop: warning: {e}");
+        }
+        Some(devices::signed_out(by))
+    }
+
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
     /// profile.
     async fn enrol(
@@ -636,9 +662,12 @@ impl Backend for RealBackend {
             let Some(saved) = self.profile.load().map_err(BackendError)? else {
                 return Ok(LoginStatus::SignedOut);
             };
-            match self.sign_in_with(saved).await {
+            match self.sign_in_with(saved.clone()).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
-                Err(e) => Err(resume_failed(e)),
+                Err(e) => match Box::pin(self.who_signed_out(&saved)).await {
+                    Some(by) => Ok(LoginStatus::EndedBy(by)),
+                    None => Err(resume_failed(e)),
+                },
             }
         })
     }
@@ -669,7 +698,10 @@ impl Backend for RealBackend {
                 // The call first (the session is still valid), with a short wait: the
                 // microphone, camera and screen are released whatever the host does.
                 self.voice.end_for_sign_out(&live).await;
-                if let Ok(client) = Self::sessions_client(&live) {
+                // Takes this device's key away too; without that, the session is still ended.
+                if Box::pin(live.client.sign_out()).await.is_err()
+                    && let Ok(client) = Self::sessions_client(&live)
+                {
                     let _ = client.logout().await;
                 }
                 live.shutdown();
@@ -690,9 +722,13 @@ impl Backend for RealBackend {
                 .map(|r| SessionInfo {
                     id: SessionId::new(r.id),
                     device: r.client_hint.unwrap_or_else(|| "Unknown device".to_owned()),
-                    location: r.session_id.unwrap_or_else(|| "not activated".to_owned()),
+                    location: r
+                        .session_id
+                        .clone()
+                        .unwrap_or_else(|| "not activated".to_owned()),
                     last_active: map::millis(r.last_seen_at.saturating_mul(1000)),
                     current: r.current,
+                    session_id: r.session_id,
                 })
                 .collect())
         })
@@ -711,10 +747,86 @@ impl Backend for RealBackend {
     fn revoke_other_sessions(&self) -> Fut<'_, usize> {
         Box::pin(async move {
             let live = self.live()?;
-            Self::sessions_client(&live)?
-                .revoke_others(&Self::step_up())
-                .await
-                .map_err(|e| BackendError(e.to_string()))
+            let done = sdk(live.client.sign_out_others(&Self::step_up()).await)?;
+            if let Some(text) = crate::devices::key_text(devices::key(done.key), false) {
+                live.notice(text);
+            }
+            Ok(done.count)
+        })
+    }
+
+    fn sign_out_device(&self, session: String) -> Fut<'_, KeyRemoval> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(devices::key(sdk(live
+                .client
+                .sign_out_device(&session)
+                .await)?))
+        })
+    }
+
+    fn pending_sign_outs(&self) -> Fut<'_, Vec<String>> {
+        Box::pin(async move { sdk(self.live()?.client.pending_sign_outs().await) })
+    }
+
+    fn approved_through(&self, sessions: Vec<String>) -> Fut<'_, Vec<ApprovedDevice>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let found = sdk(live.client.approved_through(&sessions).await)?;
+            Ok(found
+                .into_iter()
+                .map(|d| ApprovedDevice {
+                    session_id: d.session_id,
+                    approved_at: map::millis(d.approved_at),
+                    current: d.current,
+                })
+                .collect())
+        })
+    }
+
+    fn report_lost(&self, sessions: Vec<String>, keep: Vec<String>) -> Fut<'_, LostReport> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(devices::report(sdk(live
+                .client
+                .report_lost(&sessions, &keep, &Self::step_up())
+                .await)?))
+        })
+    }
+
+    fn replace_backup_key(&self) -> Fut<'_, LostBackup> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(devices::backup(sdk(live
+                .client
+                .replace_backup_key(&Self::step_up())
+                .await)?))
+        })
+    }
+
+    fn backup_info(&self) -> Fut<'_, BackupInfo> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(devices::backup_info(sdk(live.client.vault_status().await)?))
+        })
+    }
+
+    fn old_backup_ways(&self) -> Fut<'_, Vec<OldWay>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let ways = sdk(live.client.old_vault_wrappers().await)?;
+            Ok(ways.iter().map(devices::old_way).collect())
+        })
+    }
+
+    fn backup_at_risk(&self) -> Fut<'_, bool> {
+        Box::pin(async move { Ok(devices::at_risk(self.profile.dir())) })
+    }
+
+    fn set_backup_at_risk(&self, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            devices::set_at_risk(self.profile.dir(), on);
+            Ok(())
         })
     }
 

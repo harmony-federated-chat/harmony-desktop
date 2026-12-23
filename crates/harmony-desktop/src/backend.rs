@@ -969,6 +969,110 @@ pub struct SessionInfo {
     pub location: String,
     pub last_active: Millis,
     pub current: bool,
+    /// The session's ID, which signing it out and reporting it lost take; `None` for one that
+    /// never became active (it has no key either).
+    pub session_id: Option<String>,
+}
+
+/// What became of the key of a signed-out device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRemoval {
+    /// Nobody believes it any more.
+    Revoked,
+    /// It had no approved key.
+    NoKey,
+    /// Signed out, but the key still counts; tried again at every connection.
+    Pending,
+    /// The server is too old to take the key away.
+    Unsupported,
+    /// This device is not approved and may not take keys away.
+    NotApproved,
+}
+
+/// Where the key backup stands after a device was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostBackup {
+    /// There is no backup.
+    None,
+    /// The lost device knows the backup key, which still counts.
+    Known,
+    /// A new key; nothing left to do.
+    Replaced,
+    /// A new key, and a new way into the backup is needed.
+    NeedsNewWay,
+    /// This device could not look or lacks the current key, so it was left alone.
+    Unchecked,
+}
+
+/// What reporting a device lost did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostReport {
+    pub key: KeyRemoval,
+    /// The sessions that were signed out.
+    pub sessions: Vec<String>,
+    pub backup: LostBackup,
+}
+
+/// A device that was approved through a lost one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovedDevice {
+    pub session_id: String,
+    pub approved_at: Millis,
+    pub current: bool,
+}
+
+/// Which device signed this one out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedOutBy {
+    /// Its name, if this device saw it in the list of sessions before.
+    pub name: Option<String>,
+    pub at: Millis,
+}
+
+/// The key backup, as the reminder and Settings, Security show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupInfo {
+    /// There is a backup in use (old ones may exist without it).
+    pub exists: bool,
+    pub holds_key: bool,
+    pub recovery_code: bool,
+    /// After a loss: nothing the user has opens the new backup.
+    pub needs_new_way: bool,
+    /// The new backup key has not arrived on this device.
+    pub waits_for_key: bool,
+    /// The backup on the server is not that of the key that counts.
+    pub foreign: bool,
+    /// The backups whose key was replaced.
+    pub old: Vec<OldBackup>,
+}
+
+/// How much of a replaced backup this device has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldRead {
+    Unread,
+    Read,
+    Partly,
+}
+
+/// A key backup whose key was replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldBackup {
+    /// When its key was replaced.
+    pub frozen_at: Millis,
+    pub records: u64,
+    pub recovery_code: bool,
+    pub passkey: bool,
+    /// When it is deleted; `None` while it stays.
+    pub goes_at: Option<Millis>,
+    /// `None`: this device lacks the old key.
+    pub read: Option<OldRead>,
+}
+
+/// A way into a replaced backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldWay {
+    pub passkey: bool,
+    pub added_at: Millis,
 }
 
 /// Whether this device may read the account's messages (device approval, harmony-chat §4.2.7).
@@ -1259,6 +1363,8 @@ pub struct SignInRequest {
 #[allow(clippy::large_enum_variant)]
 pub enum LoginStatus {
     SignedOut,
+    /// The saved session is over because another device signed this one out.
+    EndedBy(SignedOutBy),
     SignedIn(User),
 }
 
@@ -1392,6 +1498,12 @@ pub enum Event {
     Notice(String),
     /// The session is over (revoked, or its token no longer works): sign in again.
     SessionEnded(String),
+    /// Another device signed this one out (some seconds after [`Event::SessionEnded`]).
+    SignedOut(SignedOutBy),
+    /// The sessions that are signed out but whose keys still count.
+    SignOutsPending(Vec<String>),
+    /// The key backup changed here or through another device.
+    BackupChanged(BackupInfo),
     /// Another device of this account signed in.
     NewSignIn(SignInNotice),
     /// A device of this account was approved (this one, or another).
@@ -1472,6 +1584,44 @@ pub trait Backend: Send + Sync + 'static {
     fn logout(&self) -> Fut<'_, ()>;
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
+
+    // Signed-out and lost devices (defaults: not available, for backends without a server)
+    /// Signs another device out and takes its key away. `session` is its
+    /// [`SessionInfo::session_id`].
+    fn sign_out_device(&self, _session: String) -> Fut<'_, KeyRemoval> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Sessions that are signed out but whose keys still count.
+    fn pending_sign_outs(&self) -> Fut<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// What was approved through these (lost) sessions.
+    fn approved_through(&self, _sessions: Vec<String>) -> Fut<'_, Vec<ApprovedDevice>> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Signs the lost devices out, and those approved through them that are not in `keep`. A
+    /// sensitive action: the user confirms in the browser.
+    fn report_lost(&self, _sessions: Vec<String>, _keep: Vec<String>) -> Fut<'_, LostReport> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Gives the key backup a new key. A sensitive action.
+    fn replace_backup_key(&self) -> Fut<'_, LostBackup> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn backup_info(&self) -> Fut<'_, BackupInfo> {
+        Box::pin(async { Ok(BackupInfo::default()) })
+    }
+    /// What opens the replaced backups.
+    fn old_backup_ways(&self) -> Fut<'_, Vec<OldWay>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether the backup may be open to a lost device, as remembered on this computer.
+    fn backup_at_risk(&self) -> Fut<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    fn set_backup_at_risk(&self, _on: bool) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     // Account (defaults: not available, for backends without a server)
     /// Signs out every other device. A sensitive action: the user confirms in the browser.

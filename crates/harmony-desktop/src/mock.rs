@@ -19,6 +19,9 @@ use crate::backend::{
     CreationCheck, KeyCreated, Restored, SignInCode, SignInRequest, SignupLinkInfo,
 };
 use crate::backend::{
+    ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldBackup, OldRead, OldWay,
+};
+use crate::backend::{
     AroundPage, ChannelKind, ModPerms, RailEntry, ThreadEdit, ThreadId, ThreadInfo,
 };
 use crate::backend::{
@@ -77,6 +80,11 @@ struct State {
     sessions: Vec<SessionInfo>,
     backup: bool,
     recovery_code: bool,
+    /// After a loss: nothing opens the new backup yet.
+    needs_new_way: bool,
+    /// Sessions whose keys still count.
+    pending: Vec<String>,
+    at_risk: bool,
     personas: Vec<PersonaInfo>,
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
     approval: crate::backend::Approval,
@@ -538,6 +546,40 @@ fn check_image(path: &std::path::Path) -> Result<(), BackendError> {
 const MOCK_CODE: &str = "471902";
 
 /// `HARMONY_MOCK_WAITING=1`: this device waits for approval (the waiting screen).
+/// The sessions the mock starts with.
+pub fn demo_sessions() -> Vec<SessionInfo> {
+    seed_sessions(now_ms())
+}
+
+fn seed_sessions(now: Millis) -> Vec<SessionInfo> {
+    vec![
+        SessionInfo {
+            id: SessionId::new("s1"),
+            device: "Harmony Desktop on Linux".into(),
+            location: "Berlin, DE".into(),
+            last_active: now,
+            current: true,
+            session_id: Some("sid-1".into()),
+        },
+        SessionInfo {
+            id: SessionId::new("s2"),
+            device: "Firefox on Windows".into(),
+            location: "Hamburg, DE".into(),
+            last_active: now - 5 * HOUR,
+            current: false,
+            session_id: Some("sid-2".into()),
+        },
+        SessionInfo {
+            id: SessionId::new("s3"),
+            device: "Harmony Web on Android".into(),
+            location: "Berlin, DE".into(),
+            last_active: now - 3 * 24 * HOUR,
+            current: false,
+            session_id: Some("sid-3".into()),
+        },
+    ]
+}
+
 fn mock_approval() -> crate::backend::Approval {
     if std::env::var("HARMONY_MOCK_WAITING").is_ok_and(|v| v == "1") {
         crate::backend::Approval::Waiting
@@ -749,6 +791,141 @@ impl Backend for MockBackend {
                 return err("You cannot revoke the session you are using.");
             }
             s.sessions.retain(|x| x.id != id);
+            Ok(())
+        })
+    }
+
+    fn sign_out_device(&self, session: String) -> Fut<'_, KeyRemoval> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            s.sessions
+                .retain(|x| x.session_id.as_deref() != Some(&session));
+            Ok(KeyRemoval::Revoked)
+        })
+    }
+
+    fn pending_sign_outs(&self) -> Fut<'_, Vec<String>> {
+        Box::pin(async move {
+            // Screenshots: one sign-out that is still pending.
+            if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "devices-pending") {
+                return Ok(vec!["sid-old".into()]);
+            }
+            Ok(self.lock().pending.clone())
+        })
+    }
+
+    /// The third device was approved from the second.
+    fn approved_through(&self, sessions: Vec<String>) -> Fut<'_, Vec<ApprovedDevice>> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let listed = |id: &str| {
+                s.sessions
+                    .iter()
+                    .any(|x| x.session_id.as_deref() == Some(id))
+            };
+            Ok((sessions.iter().any(|x| x == "sid-2") && listed("sid-3"))
+                .then(|| ApprovedDevice {
+                    session_id: "sid-3".into(),
+                    approved_at: now_ms() - 3 * 24 * HOUR,
+                    current: false,
+                })
+                .into_iter()
+                .collect())
+        })
+    }
+
+    fn report_lost(&self, sessions: Vec<String>, keep: Vec<String>) -> Fut<'_, LostReport> {
+        Box::pin(async move {
+            let through = self.approved_through(sessions.clone()).await?;
+            let mut gone = sessions;
+            gone.extend(
+                (through.into_iter())
+                    .map(|d| d.session_id)
+                    .filter(|id| !keep.contains(id)),
+            );
+            let mut s = self.lock();
+            s.sessions
+                .retain(|x| !x.session_id.as_ref().is_some_and(|id| gone.contains(id)));
+            let backup = if s.backup {
+                s.needs_new_way = s.recovery_code;
+                if s.recovery_code {
+                    LostBackup::NeedsNewWay
+                } else {
+                    LostBackup::Replaced
+                }
+            } else {
+                LostBackup::None
+            };
+            Ok(LostReport {
+                key: KeyRemoval::Revoked,
+                sessions: gone,
+                backup,
+            })
+        })
+    }
+
+    fn replace_backup_key(&self) -> Fut<'_, LostBackup> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(LostBackup::Replaced)
+        })
+    }
+
+    fn backup_info(&self) -> Fut<'_, BackupInfo> {
+        Box::pin(async move {
+            let s = self.lock();
+            let mut info = BackupInfo {
+                exists: s.backup,
+                holds_key: true,
+                recovery_code: s.recovery_code,
+                needs_new_way: s.needs_new_way,
+                ..BackupInfo::default()
+            };
+            // Screenshots: a backup that was replaced after a loss.
+            let open = std::env::var("HARMONY_MOCK_OPEN").unwrap_or_default();
+            if open == "backup-reminder" {
+                info.needs_new_way = true;
+            }
+            if open == "old-backup" {
+                info.exists = true;
+                info.needs_new_way = true;
+                info.old = vec![OldBackup {
+                    frozen_at: now_ms() - 2 * 24 * HOUR,
+                    records: 214,
+                    recovery_code: true,
+                    passkey: true,
+                    goes_at: Some(now_ms() + 28 * 24 * HOUR),
+                    read: Some(OldRead::Partly),
+                }];
+            }
+            Ok(info)
+        })
+    }
+
+    fn old_backup_ways(&self) -> Fut<'_, Vec<OldWay>> {
+        Box::pin(async move {
+            Ok(
+                if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "old-backup") {
+                    vec![OldWay {
+                        passkey: false,
+                        added_at: now_ms() - 40 * 24 * HOUR,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            )
+        })
+    }
+
+    fn backup_at_risk(&self) -> Fut<'_, bool> {
+        Box::pin(async move { Ok(self.lock().at_risk) })
+    }
+
+    fn set_backup_at_risk(&self, on: bool) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().at_risk = on;
             Ok(())
         })
     }
@@ -1272,6 +1449,7 @@ impl Backend for MockBackend {
             let mut s = self.lock();
             s.backup = true;
             s.recovery_code = true;
+            s.needs_new_way = false;
             Ok("7H2KQ-9XM4D-PT8WA-C3N6R-E5VYB".to_owned())
         })
     }
@@ -3063,33 +3241,14 @@ fn seed(now: Millis) -> State {
         messages: HashMap::new(),
         backup: false,
         recovery_code: false,
+        needs_new_way: false,
+        pending: Vec::new(),
+        at_risk: false,
         personas: vec![],
         approval: mock_approval(),
         sign_ins: mock_sign_ins(now),
         code_to_show: (mock_approval() == crate::backend::Approval::Waiting).then_some(MOCK_CODE),
-        sessions: vec![
-            SessionInfo {
-                id: SessionId::new("s1"),
-                device: "Harmony Desktop on Linux".into(),
-                location: "Berlin, DE".into(),
-                last_active: now,
-                current: true,
-            },
-            SessionInfo {
-                id: SessionId::new("s2"),
-                device: "Firefox on Windows".into(),
-                location: "Hamburg, DE".into(),
-                last_active: now - 5 * HOUR,
-                current: false,
-            },
-            SessionInfo {
-                id: SessionId::new("s3"),
-                device: "Harmony Web on Android".into(),
-                location: "Berlin, DE".into(),
-                last_active: now - 3 * 24 * HOUR,
-                current: false,
-            },
-        ],
+        sessions: seed_sessions(now),
         invites: HashMap::new(),
         chan_perms: HashMap::new(),
         scheduled: vec![],

@@ -128,7 +128,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             let mut col = column![
                 text("Sessions").size(22).font(SERIF),
                 muted(
-                    "Devices that are signed in to your account. Revoke any you do not recognise."
+                    "Devices that are signed in to your account. Sign out any you do not recognise."
                 ),
             ]
             .spacing(10);
@@ -165,9 +165,9 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             r.push(text("This device").size(12).color(theme::t().success))
                         } else {
                             r.push(
-                                button(text("Revoke").size(13))
+                                button(text("Sign out").size(13))
                                     .padding([6, 12])
-                                    .on_press(Msg::Revoke(x.id.clone()))
+                                    .on_press(crate::devices::DevicesMsg::Ask(x.clone()).into())
                                     .style(theme::danger),
                             )
                         };
@@ -180,6 +180,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     }
                 }
             }
+            col = col.extend(crate::view_devices::pending(app));
             col = col.push(crate::view_approval::admin_links(app));
             col.into()
         }
@@ -195,6 +196,9 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             match &s.security {
                 None => col = col.push(muted("Loading...")),
                 Some(info) => {
+                    col = col.extend(crate::view_devices::backup_notices(app));
+                    let waits = (app.devices.backup.as_ref()).is_some_and(|b| b.waits_for_key);
+                    let old = (app.devices.backup.as_ref()).is_some_and(|b| !b.old.is_empty());
                     col = col.push(
                         container(
                             column![
@@ -202,6 +206,8 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                     "A recovery code exists."
                                 } else if info.backup_exists {
                                     "A key backup exists on the server."
+                                } else if old {
+                                    "Only an older backup is on the server."
                                 } else {
                                     "No backup on the server. Your other devices are your backup."
                                 })
@@ -224,12 +230,16 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             .size(13),
                         )
                         .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
+                        .on_press_maybe(
+                            (!waits)
+                                .then(|| Msg::OpenDialog(Dialog::Recovery(None, Form::default()))),
+                        )
                         .style(theme::secondary),
                     );
                     if info.backup_exists {
                         col = col.push(restore_section(&app.account.restore, accent));
                     }
+                    col = col.extend(crate::view_devices::old_backups(app));
                     col = col.push(text("Services").font(BOLD));
                     col = col.push(muted(
                         "Where your account is offered for each service. Others look this up to reach you.",
@@ -324,7 +334,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             .on_press(Msg::OpenDialog(Dialog::NewPersona(None, Form::default())))
                             .style(theme::secondary),
                     );
-                    if info.backup_exists {
+                    if info.backup_exists || old {
                         col = col.push(
                             button(text("Delete the key backup").size(13))
                                 .padding([6, 12])

@@ -2207,6 +2207,9 @@ impl Chat {
             Event::Notice(_)
             | Event::ReadersChanged
             | Event::SessionEnded(_)
+            | Event::SignedOut(_)
+            | Event::SignOutsPending(_)
+            | Event::BackupChanged(_)
             | Event::NewSignIn(_)
             | Event::SignInApproved(_)
             | Event::OwnVerificationCode(_)

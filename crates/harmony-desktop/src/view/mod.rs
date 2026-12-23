@@ -65,7 +65,7 @@ pub fn view(app: &App) -> El<'_> {
         Screen::Boot => center(text("Starting Harmony...").color(theme::t().text_muted)).into(),
         Screen::Login(l) => match &app.automation.device {
             Some(d) => crate::view_automation::device_sign_in(d, accent),
-            None => login(l, accent),
+            None => crate::view_devices::signed_out(app, l).unwrap_or_else(|| login(l, accent)),
         },
         Screen::Main => match &app.chat {
             Some(chat) if app.settings.is_some() => settings(app, chat),
@@ -350,9 +350,17 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     } else {
         content = content.push(main_area(app, chat, accent));
     }
-    let body: El<'a> = match crate::view_approval::banner(app) {
-        Some(banner) => column![banner, content.height(Length::Fill)].into(),
-        None => content.into(),
+    let banners: Vec<El<'a>> = [
+        crate::view_approval::banner(app),
+        crate::view_devices::reminder(app),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let body: El<'a> = if banners.is_empty() {
+        content.into()
+    } else {
+        column(banners).push(content.height(Length::Fill)).into()
     };
     container(body).style(theme::bg(theme::t().bg_main)).into()
 }

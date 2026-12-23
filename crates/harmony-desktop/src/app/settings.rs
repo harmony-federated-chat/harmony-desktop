@@ -47,17 +47,23 @@ impl App {
                         return self.load_bots();
                     }
                     if tab == SettingsTab::Security {
-                        return self.call(
+                        let info = self.call(
                             move |b| Box::pin(async move { b.security_info().await }),
                             Msg::SecurityLoaded,
                         );
+                        return Task::batch([info, self.load_backup_settings()]);
                     }
-                    if tab == SettingsTab::Sessions && s.sessions.is_none() {
+                    if tab == SettingsTab::Sessions {
+                        // Read again each time: devices come and go.
                         let sessions = self.call(
                             move |b| Box::pin(async move { b.list_sessions().await }),
                             Msg::SessionsLoaded,
                         );
-                        return Task::batch([sessions, self.load_admin_links()]);
+                        return Task::batch([
+                            sessions,
+                            self.load_admin_links(),
+                            self.load_pending_sign_outs(),
+                        ]);
                     }
                 }
             }
@@ -66,26 +72,13 @@ impl App {
                 (Err(e), _) => self.toast(format!("Could not load the key backup state: {e}")),
                 _ => {}
             },
-            Msg::SessionsLoaded(r) => match (r, &mut self.settings) {
-                (Ok(list), Some(s)) => s.sessions = Some(list),
-                (Err(e), _) => self.toast(format!("Could not load sessions: {e}")),
-                _ => {}
-            },
-            Msg::Revoke(id) => {
-                let id2 = id.clone();
-                return self.call(
-                    move |b| Box::pin(async move { b.revoke_session(id).await }),
-                    move |r| Msg::Revoked(id2.clone(), r),
-                );
-            }
-            Msg::Revoked(id, r) => match r {
-                Ok(()) => {
-                    if let Some(list) = self.settings.as_mut().and_then(|s| s.sessions.as_mut()) {
-                        list.retain(|x| x.id != id);
-                    }
+            Msg::SessionsLoaded(Ok(list)) => {
+                self.devices.note_names(&list);
+                if let Some(s) = &mut self.settings {
+                    s.sessions = Some(list);
                 }
-                Err(e) => self.toast(e.0),
-            },
+            }
+            Msg::SessionsLoaded(Err(e)) => self.toast(format!("Could not load sessions: {e}")),
             Msg::SetPresence(p) => {
                 if let Some(chat) = &mut self.chat {
                     let me = chat.me.id.clone();

@@ -134,7 +134,10 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
                         .style(theme::secondary),
                     button(text("I saved it"))
                         .padding([8, 18])
-                        .on_press(Msg::CloseDialog)
+                        .on_press_maybe(
+                            code.is_some()
+                                .then_some(Msg::Devices(crate::devices::DevicesMsg::CodeSaved))
+                        )
                         .style(theme::primary(accent))
                 ]
                 .spacing(8),

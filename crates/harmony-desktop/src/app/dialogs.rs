@@ -526,6 +526,8 @@ impl App {
                     }
                 }
             }
+            // A working dialog or a shown code is left as it is.
+            Msg::CloseDialog | Msg::OpenDialog(..) if self.dialog_locked() => {}
             Msg::OpenDialog(d) => {
                 if self.chat.is_none() {
                     return Task::none();

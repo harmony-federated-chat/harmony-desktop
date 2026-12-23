@@ -46,6 +46,8 @@ impl App {
         self.pins_loaded = false;
         self.screen = Screen::Main;
         self.approval = crate::approval::ApprovalUi::default();
+        self.devices = crate::devices::DevicesUi::default();
+        let backup = self.load_backup_info();
         let approval = self.load_approval();
         let lists = self.call(
             |b| {
@@ -89,7 +91,14 @@ impl App {
             |b| Box::pin(async move { b.load_status().await }),
             |r| Msg::Status(crate::status::StatusMsg::Loaded(r)),
         );
-        Task::batch([lists, approval, requests, status, self.load_notifications()])
+        Task::batch([
+            lists,
+            approval,
+            backup,
+            requests,
+            status,
+            self.load_notifications(),
+        ])
     }
 
     /// Changes the pins of a community with `edit`, shows the result right away and sends it
@@ -226,6 +235,12 @@ impl App {
                             let _ = chat.send("Not sent yet", None, vec![], now_ms());
                         }
                     }
+                    // Signed-out and lost devices, and the backup after a loss.
+                    Ok(
+                        what @ ("devices-ask" | "devices-yours" | "devices-result" | "new-way"
+                        | "new-way-code" | "old-backup" | "signed-out-by"
+                        | "devices-pending" | "backup-reminder"),
+                    ) => hook = self.demo_devices(what),
                     // The second community's server does not answer.
                     Ok("unreachable") => {
                         if let Some(chat) = &mut self.chat

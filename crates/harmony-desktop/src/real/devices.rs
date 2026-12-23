@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Signed-out and lost devices and the key backup: the library's types as the app's, and what
+//! this computer remembers of a backup that may be open to a lost device.
+
+use std::path::Path;
+
+use harmony_client::chat as sdk;
+use harmony_e2ee::OldVaultRead;
+use harmony_e2ee::vault::{Wrapper, WrapperKind};
+
+use super::map;
+use crate::backend as ui;
+
+const AT_RISK: &str = "backup-at-risk";
+
+pub(super) fn key(k: sdk::KeyRemoval) -> ui::KeyRemoval {
+    match k {
+        sdk::KeyRemoval::Revoked => ui::KeyRemoval::Revoked,
+        sdk::KeyRemoval::NoKey => ui::KeyRemoval::NoKey,
+        sdk::KeyRemoval::Pending => ui::KeyRemoval::Pending,
+        sdk::KeyRemoval::Unsupported => ui::KeyRemoval::Unsupported,
+        sdk::KeyRemoval::NotApproved => ui::KeyRemoval::NotApproved,
+    }
+}
+
+pub(super) fn backup(b: sdk::LostBackup) -> ui::LostBackup {
+    match b {
+        sdk::LostBackup::None => ui::LostBackup::None,
+        sdk::LostBackup::Known => ui::LostBackup::Known,
+        sdk::LostBackup::Replaced => ui::LostBackup::Replaced,
+        sdk::LostBackup::NeedsNewWay => ui::LostBackup::NeedsNewWay,
+        sdk::LostBackup::Unchecked => ui::LostBackup::Unchecked,
+    }
+}
+
+pub(super) fn report(r: sdk::LostReport) -> ui::LostReport {
+    ui::LostReport {
+        key: key(r.key),
+        sessions: r.sessions,
+        backup: backup(r.backup),
+    }
+}
+
+pub(super) fn signed_out(by: sdk::SignedOutBy) -> ui::SignedOutBy {
+    ui::SignedOutBy {
+        name: by.name,
+        at: map::millis(by.at),
+    }
+}
+
+pub(super) fn backup_info(s: sdk::VaultStatus) -> ui::BackupInfo {
+    ui::BackupInfo {
+        exists: s.exists,
+        holds_key: s.this_device_holds_key,
+        recovery_code: s.has_recovery_code,
+        needs_new_way: s.needs_new_way,
+        waits_for_key: s.waits_for_key,
+        foreign: s.foreign,
+        old: (s.old.into_iter())
+            .map(|o| ui::OldBackup {
+                frozen_at: map::millis(o.frozen_at),
+                records: o.record_count,
+                recovery_code: o.has_recovery_code,
+                passkey: o.has_passkey,
+                goes_at: o.goes_at.map(map::millis),
+                read: o.read.map(|r| match r {
+                    OldVaultRead::Unread => ui::OldRead::Unread,
+                    OldVaultRead::Read => ui::OldRead::Read,
+                    OldVaultRead::Partly => ui::OldRead::Partly,
+                }),
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn old_way(w: &Wrapper) -> ui::OldWay {
+    ui::OldWay {
+        passkey: w.kind == WrapperKind::Prf,
+        added_at: map::millis(w.created_at),
+    }
+}
+
+pub(super) fn at_risk(profile: &Path) -> bool {
+    profile.join(AT_RISK).exists()
+}
+
+/// Without the file the warning lasts as long as the app runs.
+pub(super) fn set_at_risk(profile: &Path, on: bool) {
+    let path = profile.join(AT_RISK);
+    let done = if on {
+        std::fs::write(&path, b"")
+    } else {
+        std::fs::remove_file(&path)
+    };
+    if let Err(e) = done
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("harmony-desktop: cannot update {}: {e}", path.display());
+    }
+}

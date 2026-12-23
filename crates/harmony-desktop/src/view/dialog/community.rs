@@ -430,8 +430,14 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     "Continue in browser",
                 ),
             };
+            // The replaced backups go with it.
+            let old = matches!(what, crate::app::Confirm::DeleteBackup)
+                && (app.devices.backup.as_ref()).is_some_and(|b| !b.old.is_empty());
             modal(
                 column![text(title).size(20).font(SERIF), muted(body)]
+                    .extend(old.then(|| {
+                        muted("Your older backups are deleted too, with any messages that are only in them.").into()
+                    }))
                     .extend(
                         f.busy
                             .then(|| muted("Waiting for you in the browser...").into()),

@@ -60,6 +60,10 @@ impl App {
             Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
                 self.screen = Screen::Login(self.new_login(None));
             }
+            Msg::LoginChecked(Ok(LoginStatus::EndedBy(by))) => {
+                self.screen = Screen::Login(self.new_login(None));
+                self.devices.signed_out = Some(by);
+            }
             Msg::LoginChecked(Err(e)) => {
                 self.screen = Screen::Login(self.new_login(Some(e.0)));
             }
@@ -209,6 +213,9 @@ impl App {
             }
             Msg::SignIn => {
                 if let Screen::Login(l) = &mut self.screen {
+                    // Listening to the ended session stops before the next one begins.
+                    self.devices.listening = false;
+                    self.devices.signed_out = None;
                     l.busy = true;
                     l.error = None;
                     l.pending = l
@@ -236,6 +243,7 @@ impl App {
                 );
             }
             Msg::SignedOut => {
+                self.devices = crate::devices::DevicesUi::default();
                 let back = self.end_call_ui();
                 self.voice.records.clear();
                 self.voice.records_asked.clear();

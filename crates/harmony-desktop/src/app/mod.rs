@@ -22,7 +22,7 @@ use crate::backend::{
     Attachment, Backend, BackendError, ChannelId, Community, CommunityDetail, CommunityId,
     DmChannel, DmInvite, Event, FolderId, Invite, InviteInfo, Joined, LoginStatus,
     Message as ChatMessage, MessageId, MessagePage, Millis, Presence, RailEntry, SecurityInfo,
-    SessionId, SessionInfo, User, UserId, now_ms,
+    SessionInfo, User, UserId, now_ms,
 };
 use crate::files::Files;
 use crate::images::{Decoded, ImageCache};
@@ -332,8 +332,7 @@ pub enum Msg {
     Approval(crate::approval::ApprovalMsg),
     SessionsLoaded(Res<Vec<SessionInfo>>),
     SecurityLoaded(Res<SecurityInfo>),
-    Revoke(SessionId),
-    Revoked(SessionId, Res<()>),
+    Devices(crate::devices::DevicesMsg),
     SetPresence(Presence),
     SetAccent(usize),
     SetThemeMode(crate::theme::ThemeMode),
@@ -490,6 +489,10 @@ pub enum Dialog {
     FolderName(FolderId, Form),
     /// The recovery code, shown once (`None` while it is being made).
     Recovery(Option<String>, Form),
+    /// "Sign out" at another device ([`crate::devices`]).
+    SignOutDevice,
+    /// The new way into the backup after a loss.
+    NewWay,
     /// A new persona (`a` is its ID, `b` its display name); afterwards its secret, shown once.
     NewPersona(Option<String>, Form),
     /// Asks before a persona is deleted.
@@ -707,6 +710,7 @@ pub struct App {
     /// A test hook (`HARMONY_DESKTOP_OPEN_MEMBER_ROLES=<user id>`): open that member's profile
     /// in the open community once, with the role checklist.
     pub(crate) demo_member_roles: Option<UserId>,
+    pub devices: crate::devices::DevicesUi,
     pub approval: crate::approval::ApprovalUi,
     pub accent: usize,
     pub theme_mode: crate::theme::ThemeMode,
@@ -820,6 +824,7 @@ impl App {
             demo_member_roles: std::env::var("HARMONY_DESKTOP_OPEN_MEMBER_ROLES")
                 .ok()
                 .map(UserId::new),
+            devices: crate::devices::DevicesUi::default(),
             approval: crate::approval::ApprovalUi::default(),
             accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
             // A test hook (`HARMONY_DESKTOP_THEME`) wins over the saved choice.
@@ -949,7 +954,8 @@ impl App {
                 _ => None,
             }));
         }
-        if self.chat.is_some() {
+        // After the session ended: the statement of who signed this device out comes later.
+        if self.chat.is_some() || self.devices.listening {
             subs.push(Subscription::run_with(
                 EventSource(Arc::clone(&self.backend)),
                 |src| src.0.events().map(Msg::Event).boxed(),
@@ -1117,11 +1123,10 @@ impl App {
             | Msg::Approval(..)
             | Msg::SessionsLoaded(..)
             | Msg::SecurityLoaded(..)
-            | Msg::Revoke(..)
-            | Msg::Revoked(..)
             | Msg::SetPresence(..)
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
+            Msg::Devices(m) => self.update_devices(m),
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),
             Msg::UserMenu(m) => self.update_user_menu(m),
@@ -1196,7 +1201,9 @@ impl App {
                         .is_some_and(|c| c.channel_menu.take().is_some())
                 {
                 } else if self.dialog.is_some() {
-                    self.dialog = None;
+                    if !self.dialog_locked() {
+                        self.dialog = None;
+                    }
                 } else if self.moderation.take().is_some() {
                 } else if self.settings.is_some() {
                     self.settings = None;

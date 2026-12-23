@@ -208,6 +208,12 @@ impl App {
                 }
             }
             Msg::Event(Event::SessionEnded(why)) => {
+                // Said twice: the first one is on screen already.
+                if self.chat.is_none() && self.devices.listening {
+                    return Task::none();
+                }
+                self.devices.reset();
+                self.devices.listening = true;
                 let unsent = self.chat.take().map(|c| c.unsent()).unwrap_or_default();
                 self.settings = None;
                 self.dialog = None;
@@ -217,6 +223,9 @@ impl App {
                 self.screen = Screen::Login(login);
                 return back;
             }
+            Msg::Event(ev) if crate::devices::is_devices_event(&ev) => self.devices_event(ev),
+            // Nothing else matters on the sign-in screen.
+            Msg::Event(_) if self.chat.is_none() => {}
             Msg::Event(ev) => {
                 let now = now_ms();
                 let mut extra = Task::none();

@@ -959,6 +959,11 @@ impl Live {
             E::NotificationSettingsUpdated(c) => {
                 vec![Event::NotificationSettingsUpdated(map::notif_change(&c))]
             }
+            E::SignedOut(by) => vec![Event::SignedOut(super::devices::signed_out(by))],
+            E::SignOutsPending { sessions } => vec![Event::SignOutsPending(sessions)],
+            E::BackupChanged(status) => {
+                vec![Event::BackupChanged(super::devices::backup_info(status))]
+            }
             E::ApprovalNeeded => vec![Event::ApprovalChanged(crate::backend::Approval::Waiting)],
             E::NewSignIn(s) => vec![Event::NewSignIn(super::map::sign_in(s))],
             E::VerificationCode { session_id, code } if session_id == self.saved.session_id => {

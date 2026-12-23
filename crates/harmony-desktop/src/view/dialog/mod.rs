@@ -49,6 +49,8 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::MoveAccount(..) | Dialog::PasskeyOffer | Dialog::Recovery(..) => {
             account::dialog(app, chat, d)
         }
+        Dialog::SignOutDevice => crate::view_devices::sign_out(app),
+        Dialog::NewWay => crate::view_devices::new_way(app),
         Dialog::Image(..) | Dialog::Switcher { .. } => viewer::dialog(app, chat, d),
         Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
         Dialog::StartThread(..) | Dialog::NewPost(..) => thread::dialog(app, chat, d),

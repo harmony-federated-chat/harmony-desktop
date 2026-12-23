@@ -1,0 +1,353 @@
+// SPDX-FileCopyrightText: 2026 Harmony contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::sync::Arc;
+
+use super::*;
+use crate::app::{Dialog, Screen};
+use crate::backend::{Backend, LoginStatus, OldRead};
+use crate::mock::MockBackend;
+use crate::state::Chat;
+
+const DAY: Millis = 24 * 3_600_000;
+
+/// The mock waits with tokio's timer.
+fn block_on<T>(f: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+fn app() -> App {
+    let (mut app, _) = App::boot(
+        Arc::new(MockBackend::new()),
+        Arc::new(crate::picker::FixedPicker::default()),
+    );
+    app.chat = Some(Chat::new(crate::mock::seed_user()));
+    app.screen = Screen::Main;
+    app
+}
+
+fn session(n: u8) -> SessionInfo {
+    block_on(MockBackend::new().list_sessions()).unwrap()[usize::from(n) - 1].clone()
+}
+
+fn send(app: &mut App, m: DevicesMsg) {
+    let _ = app.update(Msg::Devices(m));
+}
+
+fn flow(app: &App) -> &SignOutUi {
+    app.devices.sign_out.as_ref().expect("the dialog")
+}
+
+fn approved(session: &str, current: bool) -> ApprovedDevice {
+    ApprovedDevice {
+        session_id: session.into(),
+        approved_at: 0,
+        current,
+    }
+}
+
+fn report(key: KeyRemoval, backup: LostBackup) -> LostReport {
+    LostReport {
+        key,
+        sessions: vec!["sid-2".into()],
+        backup,
+    }
+}
+
+fn info(needs_new_way: bool) -> BackupInfo {
+    BackupInfo {
+        exists: true,
+        needs_new_way,
+        ..BackupInfo::default()
+    }
+}
+
+/// An app whose dialog asks about the second device, with the list loaded.
+fn asking() -> App {
+    let mut app = app();
+    app.devices
+        .names
+        .insert("sid-3".into(), "Harmony Web on Android".into());
+    send(&mut app, DevicesMsg::Ask(session(2)));
+    app
+}
+
+#[test]
+fn signing_out_asks_first_and_cancel_closes() {
+    let mut app = asking();
+    assert_eq!(flow(&app).step, Step::Ask);
+    assert!(matches!(app.dialog, Some(Dialog::SignOutDevice)));
+    send(&mut app, DevicesMsg::Cancel);
+    assert!(app.devices.sign_out.is_none() && app.dialog.is_none());
+}
+
+#[test]
+fn just_signing_out_says_what_happened_to_the_key() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Just);
+    assert!(flow(&app).busy);
+    send(&mut app, DevicesMsg::JustDone(Ok(KeyRemoval::Pending)));
+    assert!(app.devices.sign_out.is_none() && app.dialog.is_none());
+    assert_eq!(app.toast.as_ref().unwrap().0, PENDING_TEXT);
+}
+
+#[test]
+fn a_failed_sign_out_stays_with_its_error() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Just);
+    send(
+        &mut app,
+        DevicesMsg::JustDone(Err(BackendError("offline".into()))),
+    );
+    assert_eq!(flow(&app).error.as_deref(), Some("offline"));
+    assert!(!flow(&app).busy);
+}
+
+#[test]
+fn a_lost_device_asks_about_what_it_approved_and_keeps_only_the_ticked() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(
+        &mut app,
+        DevicesMsg::Found(Ok(vec![
+            approved("sid-3", false),
+            approved("sid-1", true),
+            approved("gone", false),
+        ])),
+    );
+    assert_eq!(flow(&app).step, Step::Yours);
+    let names: Vec<_> = flow(&app).yours.iter().map(|y| y.name.as_str()).collect();
+    assert_eq!(names, ["Harmony Web on Android", UNKNOWN_DEVICE]);
+    assert_eq!(
+        report_label(flow(&app)),
+        "Sign out the lost device and 2 unticked ones"
+    );
+    send(&mut app, DevicesMsg::Keep("sid-3".into(), true));
+    assert_eq!(
+        report_label(flow(&app)),
+        "Sign out the lost and the unticked device"
+    );
+    assert!(flow(&app).keep.contains("sid-3"));
+    send(&mut app, DevicesMsg::Report);
+    assert!(flow(&app).busy);
+}
+
+#[test]
+fn nothing_approved_through_it_skips_the_question() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(
+        &mut app,
+        DevicesMsg::Found(Ok(vec![approved("sid-1", true)])),
+    );
+    assert_eq!(flow(&app).step, Step::Ask);
+    assert!(flow(&app).busy, "reporting already");
+}
+
+#[test]
+fn a_cancelled_confirmation_leaves_the_question_as_it_was() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(
+        &mut app,
+        DevicesMsg::Found(Ok(vec![approved("sid-3", false)])),
+    );
+    send(&mut app, DevicesMsg::Report);
+    send(
+        &mut app,
+        DevicesMsg::Reported(Err(BackendError("not confirmed".into()))),
+    );
+    assert_eq!(flow(&app).step, Step::Yours);
+    assert_eq!(flow(&app).error.as_deref(), Some("not confirmed"));
+}
+
+#[test]
+fn the_result_shows_only_once_it_can_be_closed() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Found(Ok(vec![])));
+    let done = report(KeyRemoval::Revoked, LostBackup::NeedsNewWay);
+    send(&mut app, DevicesMsg::Reported(Ok(done)));
+    assert_ne!(flow(&app).step, Step::Result);
+    // Escape, the scrim and Ctrl+K do nothing while it works.
+    let _ = app.update(Msg::Escape);
+    let _ = app.update(Msg::CloseDialog);
+    assert!(matches!(app.dialog, Some(Dialog::SignOutDevice)));
+    send(&mut app, DevicesMsg::Listed(Err(BackendError("x".into()))));
+    assert_eq!(flow(&app).step, Step::Result);
+    assert!(!flow(&app).busy);
+    send(&mut app, DevicesMsg::Done);
+    assert!(app.devices.sign_out.is_none());
+    assert!(matches!(app.dialog, Some(Dialog::NewWay)), "the next step");
+}
+
+#[test]
+fn a_backup_that_may_be_open_is_remembered_until_it_has_a_new_key() {
+    let mut app = asking();
+    send(&mut app, DevicesMsg::Lost);
+    send(&mut app, DevicesMsg::Found(Ok(vec![])));
+    let done = report(KeyRemoval::Revoked, LostBackup::Unchecked);
+    send(&mut app, DevicesMsg::Reported(Ok(done)));
+    assert!(app.devices.at_risk);
+    send(&mut app, DevicesMsg::Listed(Ok(vec![session(1)])));
+    send(&mut app, DevicesMsg::NewKey);
+    send(&mut app, DevicesMsg::NewKeyDone(Ok(LostBackup::Unchecked)));
+    assert!(app.devices.at_risk, "it could not be changed");
+    send(&mut app, DevicesMsg::NewKey);
+    send(
+        &mut app,
+        DevicesMsg::NewKeyDone(Ok(LostBackup::NeedsNewWay)),
+    );
+    assert!(!app.devices.at_risk);
+    assert!(matches!(app.dialog, Some(Dialog::NewWay)));
+}
+
+#[test]
+fn a_new_code_does_not_close_until_it_is_saved() {
+    let mut app = app();
+    send(&mut app, DevicesMsg::BackupLoaded(Ok(info(true))));
+    assert!(app.devices.remind());
+    send(&mut app, DevicesMsg::OpenNewWay);
+    send(&mut app, DevicesMsg::MakeCode);
+    send(&mut app, DevicesMsg::CodeMade(Ok("ABCDE".into())));
+    let _ = app.update(Msg::Escape);
+    let _ = app.update(Msg::CloseDialog);
+    let _ = app.update(Msg::OpenDialog(Dialog::Switcher {
+        query: String::new(),
+        selected: 0,
+    }));
+    send(&mut app, DevicesMsg::Later);
+    assert!(matches!(app.dialog, Some(Dialog::NewWay)));
+    assert_eq!(app.devices.new_way.code.as_deref(), Some("ABCDE"));
+    send(&mut app, DevicesMsg::CodeSaved);
+    assert!(app.dialog.is_none());
+    assert!(app.devices.new_way.code.is_none());
+}
+
+#[test]
+fn the_code_of_settings_does_not_close_until_it_is_saved_either() {
+    let mut app = app();
+    app.dialog = Some(Dialog::Recovery(
+        Some("ABCDE".into()),
+        crate::app::Form::default(),
+    ));
+    let _ = app.update(Msg::Escape);
+    let _ = app.update(Msg::CloseDialog);
+    assert!(app.dialog.is_some());
+    send(&mut app, DevicesMsg::CodeSaved);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn later_hides_the_reminder_but_not_the_need() {
+    let mut app = app();
+    send(&mut app, DevicesMsg::BackupLoaded(Ok(info(true))));
+    send(&mut app, DevicesMsg::OpenNewWay);
+    send(&mut app, DevicesMsg::Later);
+    assert!(app.dialog.is_none());
+    assert!(
+        app.devices.remind(),
+        "Later in the dialog is not Later of the banner"
+    );
+    send(&mut app, DevicesMsg::PutOff);
+    assert!(!app.devices.remind());
+    assert!(app.devices.backup.as_ref().unwrap().needs_new_way);
+    // Done on another device.
+    let _ = app.update(Msg::Event(Event::BackupChanged(info(false))));
+    assert!(!app.devices.backup.as_ref().unwrap().needs_new_way);
+}
+
+#[test]
+fn a_signed_out_device_keeps_listening_and_says_who_did_it() {
+    let mut app = app();
+    let _ = app.update(Msg::Event(Event::SessionEnded("Sign in again.".into())));
+    assert!(matches!(app.screen, Screen::Login(_)));
+    assert!(app.devices.listening && app.devices.signed_out.is_none());
+    // A second end of the same session does not replace the screen.
+    if let Screen::Login(l) = &mut app.screen {
+        l.unsent = vec!["kept".into()];
+    }
+    let _ = app.update(Msg::Event(Event::SessionEnded("Again.".into())));
+    assert!(matches!(&app.screen, Screen::Login(l) if l.unsent == ["kept"]));
+    let by = SignedOutBy {
+        name: Some("Laptop".into()),
+        at: 0,
+    };
+    let _ = app.update(Msg::Event(Event::SignedOut(by.clone())));
+    assert_eq!(app.devices.signed_out, Some(by));
+    send(&mut app, DevicesMsg::SignInAgain);
+    assert!(!app.devices.listening && app.devices.signed_out.is_none());
+    assert!(matches!(&app.screen, Screen::Login(l) if l.busy));
+}
+
+#[test]
+fn a_start_with_a_session_signed_out_elsewhere_says_so() {
+    let mut app = app();
+    app.chat = None;
+    let by = SignedOutBy { name: None, at: 0 };
+    let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::EndedBy(by.clone()))));
+    assert!(matches!(app.screen, Screen::Login(_)));
+    assert_eq!(app.devices.signed_out, Some(by));
+}
+
+#[test]
+fn the_texts_are_those_of_the_web() {
+    assert_eq!(key_text(KeyRemoval::Revoked, true), None);
+    assert_eq!(key_text(KeyRemoval::Pending, false), Some(PENDING_TEXT));
+    assert!(
+        key_text(KeyRemoval::Unsupported, true)
+            .unwrap()
+            .contains("Start fresh")
+    );
+    let open = "Your backup may still be open to the lost device.";
+    let after = |key, backup| backup_after_loss(&report(key, backup));
+    assert_eq!(
+        after(KeyRemoval::Revoked, LostBackup::Unchecked),
+        (open, true)
+    );
+    assert_eq!(after(KeyRemoval::Revoked, LostBackup::Known), (open, true));
+    assert_eq!(
+        after(KeyRemoval::Unsupported, LostBackup::Known),
+        (open, false)
+    );
+    assert_eq!(after(KeyRemoval::Revoked, LostBackup::None), ("", false));
+    let by = SignedOutBy {
+        name: Some("Laptop".into()),
+        at: 357 * DAY,
+    };
+    assert_eq!(
+        signed_out_text(&by, 0),
+        "This device was signed out by Laptop on 24 December. If that wasn't you, start fresh."
+    );
+    let old = OldBackup {
+        frozen_at: 0,
+        records: 1,
+        recovery_code: true,
+        passkey: false,
+        goes_at: Some(31 * DAY),
+        read: Some(OldRead::Partly),
+    };
+    assert_eq!(
+        old_backup_lines(&old, 0),
+        [
+            "Messages from before 1 January 1970 (1 key).",
+            "Opens with your old recovery code.",
+            "This device could only read part of it.",
+            "The old backup is deleted on 1 February 1970.",
+        ]
+    );
+}
+
+#[test]
+fn the_mock_reports_what_was_not_kept() {
+    let b = MockBackend::new();
+    let through = block_on(b.approved_through(vec!["sid-2".into()])).unwrap();
+    assert_eq!(through.len(), 1);
+    let done = block_on(b.report_lost(vec!["sid-2".into()], vec![])).unwrap();
+    assert_eq!(done.sessions, ["sid-2", "sid-3"]);
+    assert_eq!(block_on(b.list_sessions()).unwrap().len(), 1);
+}
