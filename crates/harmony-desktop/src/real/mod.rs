@@ -2723,10 +2723,14 @@ impl Backend for RealBackend {
             let picked = msg.attachments.clone();
             let draft = map::draft(msg, attachments);
             live.check_outgoing(&channel.0, &draft.text).await?;
-            let sent = sdk(live
+            let sent = match live
                 .client
                 .send_thread_message(&channel.0, &thread.0, &draft)
-                .await)?;
+                .await
+            {
+                Ok(sent) => sent,
+                Err(e) => return Err(refusal(&live, &channel.0, &e).await),
+            };
             lock(&self.uploads).sent(&picked);
             Ok(live.ui_message(&sent).await)
         })
