@@ -292,6 +292,34 @@ pub fn overwrites_json(list: &[Overwrite]) -> serde_json::Value {
         .into()
 }
 
+/// The line in a chat in which nothing can be sent: why, and what can be done.
+pub fn held_line(fid: &str, mine: bool, reason: harmony_e2ee::HoldReason) -> String {
+    use harmony_e2ee::HoldReason;
+    let why = match reason {
+        HoldReason::NotInDm => format!(
+            "{fid} can read this direct message without being part of it. Sending works again \
+             when they are removed; if it stays, do not use this chat"
+        ),
+        HoldReason::NotMember => format!(
+            "{fid} can read it, but the server says they are not a member. Sending works again \
+             when they are removed; if it stays, tell an admin of the community"
+        ),
+        HoldReason::Unchecked => format!(
+            "{fid}'s server does not answer, so their device cannot be checked. Sending works \
+             again when it does"
+        ),
+        _ if mine => format!(
+            "A sign-in on your account ({fid}) that you did not approve can read it. Approve or \
+             remove it in the settings"
+        ),
+        _ => format!(
+            "{fid} has a device here that they did not approve. Sending works again when {fid} \
+             approves or removes it"
+        ),
+    };
+    format!("Nothing can be sent here. {why}.")
+}
+
 /// Why nothing is sent in an encrypted chat, or in the call there (`in_call`), because of a device
 /// of `fid` (`mine`: of this account). The library goes on by itself when it is resolved.
 pub fn refused_text(
@@ -1342,6 +1370,19 @@ mod tests {
         assert_eq!(say(false, Unchecked, false), unchecked);
         let silent = " Your call sends no sound or picture until then.";
         assert_eq!(say(false, Unchecked, true), format!("{unchecked}{silent}"));
+    }
+
+    #[test]
+    fn the_line_of_a_held_chat_says_why_and_what_can_be_done() {
+        use harmony_e2ee::HoldReason::{NotInDm, NotMember, Unapproved, Unchecked};
+        let line = |mine, reason| held_line("eve@x.org", mine, reason);
+        for reason in [Unapproved, NotInDm, NotMember, Unchecked] {
+            assert!(line(false, reason).starts_with("Nothing can be sent here."));
+            assert!(line(false, reason).contains("eve@x.org"));
+        }
+        assert!(line(false, Unapproved).contains("approves or removes"));
+        assert!(line(true, Unapproved).contains("in the settings"));
+        assert!(line(false, NotMember).contains("admin"));
     }
 
     #[test]

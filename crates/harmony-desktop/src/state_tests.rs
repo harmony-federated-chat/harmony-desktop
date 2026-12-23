@@ -2063,6 +2063,20 @@ fn a_persona_shows_only_in_the_community_that_presents_it() {
 }
 
 #[test]
+fn an_opened_chat_asks_whether_it_is_held() {
+    let mut c = chat();
+    let dm = c.dms[0].id.clone();
+    assert!(c.select_dm(&dm).contains(&Effect::LoadHeld(dm.clone())));
+    let channel = ChannelId::new("c1");
+    let fx = c.select_channel(&CommunityId::new("g1"), &channel);
+    assert!(fx.contains(&Effect::LoadHeld(channel.clone())));
+    c.note_held(channel.clone(), Some("why".into()));
+    assert_eq!(c.held.get(&channel).map(String::as_str), Some("why"));
+    c.note_held(channel.clone(), None);
+    assert!(c.held.is_empty());
+}
+
+#[test]
 fn a_dm_asks_who_came_and_left_when_opened_and_when_it_changes() {
     let mut c = chat();
     let dm = c.dms[0].id.clone();

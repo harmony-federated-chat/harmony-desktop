@@ -1053,13 +1053,15 @@ impl Live {
             }
             // Nothing is sent in the group meanwhile; the library goes on by itself.
             E::DeviceRefused {
-                fid, reason, call, ..
-            } => vec![Event::Notice(super::map::refused_text(
-                &fid,
-                fid == me,
+                fid,
                 reason,
-                call.is_some(),
-            ))],
+                call,
+                channel_ids,
+                ..
+            } => vec![Event::Refused {
+                channels: channel_ids.into_iter().map(ChannelId::new).collect(),
+                text: super::map::refused_text(&fid, fid == me, reason, call.is_some()),
+            }],
             E::ParticipantsChanged { channel_id } => {
                 vec![Event::PeopleChanged(ChannelId::new(channel_id))]
             }

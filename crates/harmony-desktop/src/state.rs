@@ -572,6 +572,7 @@ pub enum Effect {
     },
     /// List how the people of a DM changed.
     LoadPeople(ChannelId),
+    LoadHeld(ChannelId),
     /// List the pinned messages of a channel (spec §2.17).
     LoadPins(ChannelId),
     /// Load the notification settings again (§2.21.3).
@@ -643,6 +644,8 @@ pub struct Chat {
     slow_until: HashMap<ChannelId, Millis>,
     /// How the people of the DMs looked at changed, the oldest first.
     pub people_changes: HashMap<ChannelId, Vec<crate::calls::PeopleChange>>,
+    /// The chats in which nothing can be sent, with the line that says why.
+    pub held: HashMap<ChannelId, String>,
     /// The pinned messages of the channels looked at, newest pin first.
     pins: HashMap<ChannelId, Vec<Pin>>,
     /// Threads and forum posts of the channels looked at, and the open thread.
@@ -684,6 +687,7 @@ impl Chat {
             down: std::collections::BTreeSet::new(),
             slow_until: HashMap::new(),
             people_changes: HashMap::new(),
+            held: HashMap::new(),
             pins: HashMap::new(),
             threads: crate::threads::Threads::default(),
             notif: crate::notif::Settings::default(),
@@ -1315,6 +1319,27 @@ impl Chat {
         }
     }
 
+    pub fn note_held(&mut self, channel: ChannelId, line: Option<String>) {
+        match line {
+            Some(line) => self.held.insert(channel, line),
+            None => self.held.remove(&channel),
+        };
+    }
+
+    /// What a notice calls these chats: the first by name, and how many more.
+    pub fn chat_names(&self, channels: &[ChannelId]) -> Option<String> {
+        let first = channels.first()?;
+        let name = match (self.channel(first), self.dm(first)) {
+            (Some(c), _) => format!("#{}", c.name),
+            (None, Some(d)) => d.title(),
+            (None, None) => return None,
+        };
+        Some(match channels.len() - 1 {
+            0 => name,
+            more => format!("{name} and {more} more"),
+        })
+    }
+
     pub fn dm(&self, id: &ChannelId) -> Option<&DmChannel> {
         self.dms.iter().find(|d| &d.id == id)
     }
@@ -1594,6 +1619,7 @@ impl Chat {
                 channel: channel.clone(),
             });
             fx.push(Effect::LoadPins(channel.clone()));
+            fx.push(Effect::LoadHeld(channel.clone()));
             if self.dm(channel).is_some() {
                 fx.push(Effect::LoadPeople(channel.clone()));
             }
@@ -2236,6 +2262,7 @@ impl Chat {
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
             Event::Notice(_)
+            | Event::Refused { .. }
             | Event::ReadersChanged
             | Event::SessionEnded(_)
             | Event::SignedOut(_)

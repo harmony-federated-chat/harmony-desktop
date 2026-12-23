@@ -226,6 +226,7 @@ pub enum Msg {
     /// Read receipts of a channel (harmony-chat §2.10.1), and the user's own sharing settings.
     ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
     PeopleChangesLoaded(ChannelId, Res<Vec<crate::calls::PeopleChange>>),
+    HeldLoaded(ChannelId, Res<Option<String>>),
     ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
     SetReceipts(bool),
     /// The DM's own choice: `None` follows the setting.
@@ -1085,9 +1086,14 @@ impl App {
             | Msg::RailAction(..)
             | Msg::RailLoaded(..)
             | Msg::RailSaved(..) => self.update_rail(msg),
+            // A hold begins and ends without the user doing anything.
+            Msg::Tick if self.now / 1000 % 3 == 0 => {
+                Task::batch([self.load_shown_holds(), self.update_timeline(msg)])
+            }
             Msg::Page { .. }
             | Msg::ReceiptsLoaded(..)
             | Msg::PeopleChangesLoaded(..)
+            | Msg::HeldLoaded(..)
             | Msg::ReceiptSettingsLoaded(..)
             | Msg::SetReceipts(..)
             | Msg::SetDmReceipts(..)

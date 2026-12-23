@@ -146,6 +146,21 @@ fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
     r.map_err(|e| describe(&e))
 }
 
+/// The line of a held channel.
+async fn held_line(live: &Live, channel: &str) -> Option<String> {
+    let held = live.client.held(channel).await.ok().flatten()?;
+    let mine = held.device.fid == live.saved.fid;
+    Some(map::held_line(&held.device.fid, mine, held.reason))
+}
+
+/// Why a message did not go out: in a held chat what its line says, not the technical error.
+async fn refusal(live: &Live, channel: &str, error: &ChatError) -> BackendError {
+    match held_line(live, channel).await {
+        Some(text) => BackendError(text),
+        None => describe(error),
+    }
+}
+
 #[derive(Clone)]
 struct Upload {
     /// What its attachment carries until it is sent (see [`Attachment::is_stored`]).
@@ -2171,7 +2186,10 @@ impl Backend for RealBackend {
                 .await?;
             let draft = map::draft(msg.clone(), attachments);
             live.check_outgoing(&msg.channel.0, &draft.text).await?;
-            let sent = sdk(live.client.send_message(&msg.channel.0, &draft).await)?;
+            let sent = match live.client.send_message(&msg.channel.0, &draft).await {
+                Ok(sent) => sent,
+                Err(e) => return Err(refusal(&live, &msg.channel.0, &e).await),
+            };
             lock(&self.uploads).sent(&msg.attachments);
             Ok(live.ui_message(&sent).await)
         })
@@ -2319,6 +2337,10 @@ impl Backend for RealBackend {
         })
     }
 
+    fn held(&self, channel: ChannelId) -> Fut<'_, Option<String>> {
+        Box::pin(async move { Ok(held_line(&self.live()?.clone(), &channel.0).await) })
+    }
+
     fn people_changes(&self, channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {
         Box::pin(async move {
             let changes = sdk(self.live()?.client.participant_changes(&channel.0).await)?;
@@ -2365,11 +2387,14 @@ impl Backend for RealBackend {
 
     fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()> {
         Box::pin(async move {
-            sdk(self
-                .live()?
-                .client
+            let live = self.live()?;
+            match (live.client)
                 .edit_message(&channel.0, &id.0, &content)
-                .await)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(e) => Err(refusal(&live, &channel.0, &e).await),
+            }
         })
     }
 

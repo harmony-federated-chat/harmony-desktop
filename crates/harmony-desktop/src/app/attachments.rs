@@ -107,6 +107,27 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Asks whether something keeps this device from sending in `channel`.
+    fn load_held(&self, channel: ChannelId) -> Task<Msg> {
+        let ch = channel.clone();
+        self.call(
+            move |b| Box::pin(async move { b.held(ch).await }),
+            move |r| Msg::HeldLoaded(channel.clone(), r),
+        )
+    }
+
+    /// [`Self::load_held`] for the chats on screen.
+    pub(super) fn load_shown_holds(&self) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let lanes = self.extras.list.iter().filter_map(|x| x.channel());
+        Task::batch(
+            (chat.current_channel().into_iter().chain(lanes))
+                .map(|channel| self.load_held(channel.clone())),
+        )
+    }
+
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
         let held = |fx: &Effect| self.chat.as_ref().is_some_and(|c| c.holds_back(fx));
@@ -195,6 +216,7 @@ impl App {
                             move |r| Msg::PeopleChangesLoaded(channel.clone(), r),
                         )
                     }
+                    Effect::LoadHeld(channel) => self.load_held(channel),
                     Effect::LoadPins(channel) => {
                         let ch = channel.clone();
                         self.call(

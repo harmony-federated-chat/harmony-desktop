@@ -242,6 +242,9 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         return crate::view_threads::composer_note();
     }
     let mut col = Column::new().spacing(6).padding([6, 10]);
+    if let Some(line) = chat.held.get(channel) {
+        col = col.push(crate::view::held_bar(line, accent));
+    }
     let names = chat.typing_names(channel, app.now);
     col = col.push(
         container(

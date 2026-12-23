@@ -15,6 +15,15 @@ use crate::theme::{self};
 
 use super::*;
 
+/// Why nothing can be sent here, above the input field.
+pub(crate) fn held_bar<'a>(line: &'a str, accent: Color) -> El<'a> {
+    container(text(line).size(13).color(theme::t().text_muted))
+        .padding([6, 12])
+        .width(Length::Fill)
+        .style(theme::reply_bar(accent))
+        .into()
+}
+
 pub(super) fn composer<'a>(
     app: &'a App,
     chat: &'a Chat,
@@ -38,6 +47,9 @@ pub(super) fn composer<'a>(
         .into();
     }
     let mut col = Column::new().spacing(6).padding([0, 16]);
+    if let Some(line) = chat.held.get(channel) {
+        col = col.push(held_bar(line, accent));
+    }
     let names = chat.typing_names(channel, app.now);
     col = col.push(
         container(

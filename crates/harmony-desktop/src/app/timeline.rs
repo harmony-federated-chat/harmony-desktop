@@ -155,6 +155,12 @@ impl App {
                 }
             }
             Msg::PeopleChangesLoaded(_, Err(e)) => eprintln!("changes not loaded: {}", e.0),
+            Msg::HeldLoaded(channel, Ok(line)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.note_held(channel, line);
+                }
+            }
+            Msg::HeldLoaded(_, Err(e)) => eprintln!("hold not loaded: {}", e.0),
             Msg::ReceiptSettingsLoaded(Ok(settings)) => {
                 if let Some(chat) = &mut self.chat {
                     chat.set_receipt_settings(settings);
@@ -197,6 +203,12 @@ impl App {
             }
             Msg::Event(Event::Notice(text)) => {
                 self.toast_as(crate::theme::ToastKind::Warning, text);
+            }
+            Msg::Event(Event::Refused { channels, text }) => {
+                let named = self.chat.as_ref().and_then(|c| c.chat_names(&channels));
+                let text = named.map_or_else(|| text.clone(), |n| format!("{n}: {text}"));
+                self.toast_as(crate::theme::ToastKind::Warning, text);
+                return self.load_shown_holds();
             }
             Msg::Event(Event::ReportsChanged(c)) => {
                 if self.moderation.as_ref().is_some_and(|m| m.community == c) {

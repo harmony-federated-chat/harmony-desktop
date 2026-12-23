@@ -1512,6 +1512,11 @@ pub enum Event {
     ReportsChanged(CommunityId),
     /// The people of a group DM changed: list the changes again.
     PeopleChanged(ChannelId),
+    /// Something keeps these chats from sending: the notice about it, which names no chat.
+    Refused {
+        channels: Vec<ChannelId>,
+        text: String,
+    },
     /// The pins of a channel changed: list them again.
     PinsChanged(ChannelId),
     /// Voice changed (a participant, the speaking set, a picture, the connection): read
@@ -1775,6 +1780,10 @@ pub trait Backend: Send + Sync + 'static {
     /// How the people of a group DM changed, the oldest first.
     fn people_changes(&self, _channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {
         Box::pin(async { Ok(vec![]) })
+    }
+    /// Why nothing can be sent in the channel or DM, if so: the line to show in it.
+    fn held(&self, _channel: ChannelId) -> Fut<'_, Option<String>> {
+        Box::pin(async { Ok(None) })
     }
     /// The pinned messages of a channel or DM, newest pin first.
     fn pins(&self, _channel: ChannelId) -> Fut<'_, Vec<Pin>> {
