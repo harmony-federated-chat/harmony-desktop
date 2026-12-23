@@ -1449,7 +1449,14 @@ fn the_mark_for_a_device_comes_and_goes() {
         assert!(fx.is_empty());
     }
     assert_eq!(shown(&c), before);
-    for device in [Some(DeviceMark::Unapproved), None] {
+    // An edit adds a mark, and takes none away: the message itself may have it.
+    for (device, then) in [
+        (None, None),
+        (Some(DeviceMark::Unchecked), Some(DeviceMark::Unchecked)),
+        (Some(DeviceMark::Unapproved), Some(DeviceMark::Unapproved)),
+        (Some(DeviceMark::Unchecked), Some(DeviceMark::Unapproved)),
+        (None, Some(DeviceMark::Unapproved)),
+    ] {
         c.on_event(
             Event::MessageEdited {
                 channel: "c1".into(),
@@ -1460,7 +1467,7 @@ fn the_mark_for_a_device_comes_and_goes() {
             },
             T0,
         );
-        assert_eq!(mark(&c), device);
+        assert_eq!(mark(&c), then);
     }
 }
 
@@ -2281,6 +2288,20 @@ fn pins_follow_permissions_events_and_deleted_messages() {
     assert!(!c.is_pinned(&ChannelId::new("c1"), &MessageId::new("m3")));
     assert!(!c.is_pinned(&ChannelId::new("c2"), &MessageId::new("m2")));
     assert_eq!(c.pins(&ChannelId::new("c1")).len(), 2);
+    // What is said about its device changes there too.
+    c.on_event(
+        Event::MessageChecked {
+            channel: ChannelId::new("c1"),
+            id: MessageId::new("m1"),
+            device: Some(DeviceMark::Unapproved),
+        },
+        T0,
+    );
+    let marks = |c: &Chat| -> Vec<_> {
+        let pins = c.pins(&ChannelId::new("c1"));
+        pins.iter().map(|p| p.message.device).collect()
+    };
+    assert_eq!(marks(&c), [Some(DeviceMark::Unapproved), None]);
     // A deleted message is not pinned any more.
     c.on_event(
         Event::MessageDeleted {

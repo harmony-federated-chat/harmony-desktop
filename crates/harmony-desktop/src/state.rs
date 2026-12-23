@@ -1962,6 +1962,11 @@ impl Chat {
         if let Some(t) = self.timelines.get_mut(channel) {
             t.mark_device(id, device);
         }
+        if let Some(pins) = self.pins.get_mut(channel) {
+            for p in pins.iter_mut().filter(|p| &p.message.id == id) {
+                p.message.device = device;
+            }
+        }
     }
 
     /// The channel a message belongs to: the open thread's, else the one looked at.
@@ -2102,8 +2107,11 @@ impl Chat {
                 let shown = (self.timelines.get(&channel).and_then(|t| t.get(&id)))
                     .or_else(|| self.threads.message(&id));
                 if shown.is_none_or(|m| m.author == author) {
+                    let before = shown.and_then(|m| m.device);
                     self.edit_local(&channel, &id, content);
-                    self.check_local(&channel, &id, device);
+                    if device.is_some() && before != Some(DeviceMark::Unapproved) {
+                        self.check_local(&channel, &id, device);
+                    }
                 }
                 vec![]
             }

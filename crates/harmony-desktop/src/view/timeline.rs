@@ -298,6 +298,15 @@ pub(crate) fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a>
         .into()
 }
 
+/// What is said about the device of a message, wherever its text is shown.
+pub fn device_note<'a>(mark: DeviceMark) -> El<'a> {
+    let (note, color) = match mark {
+        DeviceMark::Unapproved => ("Sent from a device that isn't approved", theme::t().warning),
+        DeviceMark::Unchecked => ("Couldn't check this device yet", theme::t().text_muted),
+    };
+    text(note).size(12).color(color).into()
+}
+
 pub(super) fn message<'a>(
     app: &'a App,
     chat: &'a Chat,
@@ -445,23 +454,7 @@ pub(super) fn message<'a>(
                 .color(theme::t().warning),
         );
     }
-    match m.device {
-        Some(DeviceMark::Unapproved) => {
-            body = body.push(
-                text("Sent from a device that isn't approved")
-                    .size(12)
-                    .color(theme::t().warning),
-            );
-        }
-        Some(DeviceMark::Unchecked) => {
-            body = body.push(
-                text("Couldn't check this device yet")
-                    .size(12)
-                    .color(theme::t().text_muted),
-            );
-        }
-        None => {}
-    }
+    body = body.push(m.device.map(device_note));
     if let Delivery::Failed(reason) = &m.delivery {
         body = body.push(
             row![

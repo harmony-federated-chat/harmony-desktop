@@ -1420,7 +1420,8 @@ pub enum Event {
         /// Who signed the edit: it changes no message of anybody else.
         author: UserId,
         content: String,
-        /// What the message says about its device from now on.
+        /// A mark that the edit adds. Without one the message keeps its own, until
+        /// [`Event::MessageChecked`].
         device: Option<DeviceMark>,
     },
     /// Only the mark for the device of a message changes: it is no new message.
