@@ -186,9 +186,10 @@ fn below(r: &Rights, kind: Kind, id: &str) -> bool {
         Kind::Role => r.role_positions.get(id).is_none_or(|p| *p < r.position),
         Kind::Member if id == r.me => true,
         Kind::Member if id == r.owner_id => false,
-        Kind::Member => r.member_roles.get(id).is_none_or(|roles| {
-            roles.iter().filter_map(position).max().unwrap_or(0) < r.position
-        }),
+        Kind::Member => r
+            .member_roles
+            .get(id)
+            .is_none_or(|roles| roles.iter().filter_map(position).max().unwrap_or(0) < r.position),
     }
 }
 
@@ -199,7 +200,8 @@ pub fn may_change(r: &Rights, everyone: &str, was: &[Overwrite], next: &[Overwri
         return true;
     }
     let mine = held(r, everyone, was);
-    let bits = |list, o: &Overwrite| find(list, o.kind, &o.id).map_or((0, 0), |o| (o.allow, o.deny));
+    let bits =
+        |list, o: &Overwrite| find(list, o.kind, &o.id).map_or((0, 0), |o| (o.allow, o.deny));
     was.iter().chain(next).all(|o| {
         let (was_allow, was_deny) = bits(was, o);
         let (allow, deny) = bits(next, o);
@@ -664,7 +666,10 @@ mod tests {
         assert!(may(&[], &[ow(Kind::Role, "low", SEND, 0)]));
         // Denied in this channel: no longer held, so it cannot be given back.
         let was = [ow(Kind::Member, "me@x", 0, SEND)];
-        assert!(!may(&was, &[was[0].clone(), ow(Kind::Role, "low", SEND, 0)]));
+        assert!(!may(
+            &was,
+            &[was[0].clone(), ow(Kind::Role, "low", SEND, 0)]
+        ));
         // What is untouched does not matter.
         let other = ow(Kind::Role, "high", HISTORY, 0);
         let next = [other.clone(), ow(Kind::Role, "low", SEND, 0)];

@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Security
+- A file name is shown with its real ending (no invisible or direction-changing characters). "Open" only opens kinds of file that show something; for programs, scripts and unknown kinds it shows the folder. On Windows saved files are marked as downloaded.
+- Pictures with more than 40 megapixels are not decoded.
+- A sign-in on another device is refused at once while another app uses the same data, and a sign-in saved while an old one ends is not deleted.
+
+### Changed
+- The permissions dialog greys out the choices the server would refuse, and a refusal of the server is shown as a sentence.
+- "Cancel" while the app waits for a confirmation in the browser; signing out resets the account and administration pages.
+- A message request names the server of the conversation when it is not the sender's.
+
+### Fixed
+- Administration: after a user failed to load, a login link for the one on the screen is shown.
+
+
+### Security
 
 - A second Harmony on the same data says that Harmony is already running, so that two cannot overwrite each other's encryption keys, and a sign-in in it changes nothing. Enter or Escape closes it.
 - Signing out deletes the keys on this computer at once, also when the server does not answer. When a session was ended elsewhere, the app says so and deletes them only after the server has said it twice, some time apart.

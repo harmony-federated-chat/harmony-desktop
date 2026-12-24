@@ -13,8 +13,7 @@ use iced::{Alignment, Length};
 use crate::app::{App, Msg};
 use crate::chanperms::{
     CHANNEL_SCOPE, ChanPermsMsg as C, Editor, Kind, Pick, Tri, can_view, member_viewers,
-    set_can_view, set_private, set_tri, subjects,
-    tri,
+    set_can_view, set_private, set_tri, subjects, tri,
 };
 use crate::roles::GROUPS;
 use crate::theme;
@@ -54,9 +53,7 @@ pub fn dialog<'a>(app: &'a App, e: &'a Editor) -> El<'a> {
             column![
                 toggler(e.synced())
                     .label("Synced with category")
-                    .on_toggle_maybe(
-                        e.may_sync(!e.synced()).then_some(|v| msg(C::Synced(v))),
-                    ),
+                    .on_toggle_maybe(e.may_sync(!e.synced()).then_some(|v| msg(C::Synced(v))),),
                 muted(note),
             ]
             .spacing(4),

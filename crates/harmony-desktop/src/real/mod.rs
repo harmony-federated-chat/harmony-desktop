@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, api_error_text, FileStore, MessageDraft,
-    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
+    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
+    MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource, api_error_text,
 };
 use harmony_client::login::{
     EndVerdict, LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open,
@@ -733,8 +733,8 @@ impl RealBackend {
 
     /// Whether key files other than those of `claimed` are locked.
     fn other_keys_in_use(&self, claimed: Option<&SavedSession>) -> bool {
-        let ours = claimed
-            .map(|s| FileStore::path_for(&self.profile.keys_dir(), &s.fid, &s.session_id));
+        let ours =
+            claimed.map(|s| FileStore::path_for(&self.profile.keys_dir(), &s.fid, &s.session_id));
         self.profile.keys_in_use(ours.as_deref())
     }
 
@@ -918,7 +918,10 @@ impl Backend for RealBackend {
     fn revoke_other_sessions(&self) -> Fut<'_, usize> {
         Box::pin(async move {
             let live = self.live()?;
-            let done = sdk(live.client.sign_out_others(&self.cancellable_step_up()).await)?;
+            let done = sdk(live
+                .client
+                .sign_out_others(&self.cancellable_step_up())
+                .await)?;
             if let Some(text) = crate::devices::key_text(devices::key(done.key), false) {
                 live.notice(text);
             }
@@ -1162,7 +1165,11 @@ impl Backend for RealBackend {
     fn update_profile(&self, name: String, email: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .update_profile(&self.cancellable_step_up(), Some(name.trim()), Some(email.trim()))
+                .update_profile(
+                    &self.cancellable_step_up(),
+                    Some(name.trim()),
+                    Some(email.trim()),
+                )
                 .await
                 .map(drop)
                 .map_err(account::bad)
@@ -1452,7 +1459,12 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let u = self
                 .account()?
-                .update_user(&self.cancellable_step_up(), &id, Some(name.trim()), Some(email.trim()))
+                .update_user(
+                    &self.cancellable_step_up(),
+                    &id,
+                    Some(name.trim()),
+                    Some(email.trim()),
+                )
                 .await
                 .map_err(account::bad)?;
             Ok(account::user(u))

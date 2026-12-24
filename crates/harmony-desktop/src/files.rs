@@ -51,7 +51,10 @@ pub fn may_attach(attached: usize, uploading: usize, size: u64) -> Result<(), St
 pub enum Preview {
     Loading,
     /// Decoded for the timeline, and the file itself for the full view.
-    Ready { thumb: Handle, full: Handle },
+    Ready {
+        thumb: Handle,
+        full: Handle,
+    },
     Failed(String),
 }
 
@@ -244,6 +247,7 @@ pub fn safe_file_name(name: &str) -> String {
 }
 
 /// Marks a saved file as coming from the internet, so that Windows warns before it runs.
+#[cfg_attr(not(windows), allow(clippy::unused_async))]
 pub async fn mark_downloaded(path: &Path) {
     #[cfg(windows)]
     {
@@ -446,8 +450,18 @@ mod tests {
             assert_eq!(open_target(&path), path);
         }
         for name in [
-            "a.exe", "a.pdf.EXE", "a.bat", "a.lnk", "a.js", "a.desktop", "a.sh", "a.msi",
-            "a.docm", "a.html", "a.unknown", "README",
+            "a.exe",
+            "a.pdf.EXE",
+            "a.bat",
+            "a.lnk",
+            "a.js",
+            "a.desktop",
+            "a.sh",
+            "a.msi",
+            "a.docm",
+            "a.html",
+            "a.unknown",
+            "README",
         ] {
             let path = Path::new("/d").join(name);
             assert!(!may_open(&path), "{name}");
