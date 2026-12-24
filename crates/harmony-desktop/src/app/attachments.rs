@@ -391,10 +391,13 @@ impl App {
                         Box::pin(async move {
                             let bytes = b.download_attachment(a).await?;
                             match target {
-                                Some(path) => tokio::fs::write(&path, &bytes)
-                                    .await
-                                    .map(|()| path)
-                                    .map_err(|e| format!("Cannot save the file: {e}")),
+                                Some(path) => match tokio::fs::write(&path, &bytes).await {
+                                    Ok(()) => {
+                                        files::mark_downloaded(&path).await;
+                                        Ok(path)
+                                    }
+                                    Err(e) => Err(format!("Cannot save the file: {e}")),
+                                },
                                 None => {
                                     files::write_new(&files::downloads_dir(), &name, &bytes).await
                                 }

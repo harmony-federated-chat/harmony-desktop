@@ -658,7 +658,7 @@ pub fn content(content: &sdk::MessageContent) -> (String, Delivery) {
 pub fn attachment(a: &harmony_e2ee::attachment::AttachmentRef) -> Attachment {
     Attachment {
         id: a.id.clone(),
-        name: a.name.clone(),
+        name: crate::files::shown_name(&a.name),
         size: a.size,
         mime: a.mime.clone(),
     }

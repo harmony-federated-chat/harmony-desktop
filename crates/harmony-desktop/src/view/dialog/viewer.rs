@@ -34,7 +34,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             };
             let save: El<'a> = match app.files.save(&a.id) {
                 Some(Save::Saved(p)) => row![
-                    button(text("Open"))
+                    button(text(crate::view::attachments::open_label(p)))
                         .padding([6, 14])
                         .on_press(Msg::OpenFile(p.clone()))
                         .style(theme::primary(accent)),

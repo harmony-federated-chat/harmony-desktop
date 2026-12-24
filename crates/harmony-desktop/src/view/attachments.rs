@@ -94,6 +94,15 @@ pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
     }
 }
 
+/// What the button for a saved file does.
+pub(super) fn open_label(path: &std::path::Path) -> &'static str {
+    if crate::files::may_open(path) {
+        "Open"
+    } else {
+        "Show in folder"
+    }
+}
+
 /// A file with Save (to the Downloads folder) and, once saved, Open.
 pub(super) fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> El<'a> {
     let mut r = row![
@@ -118,7 +127,7 @@ pub(super) fn file_chip<'a>(app: &'a App, a: &'a Attachment, accent: Color) -> E
             Some(Save::Saved(path)) => {
                 r = r
                     .push(
-                        button(text("Open").size(12))
+                        button(text(open_label(path)).size(12))
                             .padding([2, 8])
                             .on_press(Msg::OpenFile(path.clone()))
                             .style(theme::primary(accent)),

@@ -148,19 +148,92 @@ impl Files {
     }
 }
 
+/// A name as it is shown: without the characters that are invisible or turn the text's
+/// direction, which can make `x.exe` look like a PDF.
+pub fn shown_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !is_invisible(*c))
+        .map(|c| if c.is_control() { '_' } else { c })
+        .collect()
+}
+
+/// Format and filler characters: nothing to see, but they change how the rest reads.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Kinds of file that only show something. Everything else may run a program, so it is not
+/// opened directly.
+const OPENABLE: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "avif", "heic", "mp3", "ogg", "oga",
+    "opus", "wav", "flac", "m4a", "aac", "mp4", "m4v", "mov", "webm", "mkv", "avi", "pdf", "txt",
+    "md", "log", "csv", "json", "yaml", "yml", "toml", "odt", "ods", "odp", "docx", "xlsx", "pptx",
+    "epub", "zip", "7z", "gz", "tar", "tgz", "rar", "xz", "zst",
+];
+
+/// Whether "Open" may hand this file to the system.
+pub fn may_open(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| OPENABLE.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The file itself, or its folder when it may not be opened.
+fn open_target(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(dir) if !may_open(path) => dir.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Names that stand for a device on Windows, with any ending.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()))
+}
+
 /// A file name that is safe to create in a folder: no directories, no hidden or empty names.
 pub fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let cleaned: String = base
+    let cleaned: String = shown_name(base)
         .chars()
-        .map(|c| if c.is_control() { '_' } else { c })
+        .map(|c| if ":<>\"|?*".contains(c) { '_' } else { c })
         .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').to_owned();
+    // Windows drops dots and spaces at the end, which would change the type.
+    let cleaned = cleaned
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_owned();
     if cleaned.is_empty() {
         "file".to_owned()
+    } else if is_reserved(&cleaned) {
+        format!("_{cleaned}")
     } else {
         cleaned
     }
+}
+
+/// Marks a saved file as coming from the internet, so that Windows warns before it runs.
+pub async fn mark_downloaded(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        // Not every file system has such streams.
+        let _ = tokio::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// `dir/name`, or `dir/name (2)` and so on, so that nothing is overwritten.
@@ -187,9 +260,10 @@ pub fn downloads_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Starts the system's opener for a saved file. Never waits for it.
+/// Starts the system's opener for a saved file, or for its folder (see [`may_open`]). Never
+/// waits for it.
 pub fn open_file(path: &Path) -> Result<(), String> {
-    open::that_detached(path).map_err(|e| format!("Cannot open the file ({e})."))
+    open::that_detached(open_target(path)).map_err(|e| format!("Cannot open the file ({e})."))
 }
 
 /// Opens a link with the system's browser (or handler of the scheme). Never waits for it.
@@ -206,6 +280,7 @@ pub async fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, 
     tokio::fs::write(&path, bytes)
         .await
         .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+    mark_downloaded(&path).await;
     Ok(path)
 }
 
@@ -311,6 +386,41 @@ mod tests {
         assert_eq!(safe_file_name(".bashrc"), "bashrc");
         assert_eq!(safe_file_name("  "), "file");
         assert_eq!(safe_file_name("a\nb.txt"), "a_b.txt");
+    }
+
+    #[test]
+    fn invisible_characters_cannot_hide_the_real_ending() {
+        assert_eq!(shown_name("Invoice_\u{202e}fdp.exe"), "Invoice_fdp.exe");
+        assert_eq!(shown_name("a\u{2066}b\u{200b}c\u{feff}.txt"), "abc.txt");
+        assert_eq!(shown_name("a\nb.txt"), "a_b.txt");
+        assert_eq!(safe_file_name("Invoice_\u{202e}fdp.exe"), "Invoice_fdp.exe");
+    }
+
+    #[test]
+    fn names_windows_reads_differently_are_changed() {
+        assert_eq!(safe_file_name("a.txt:b"), "a.txt_b");
+        assert_eq!(safe_file_name("a.exe. . "), "a.exe");
+        assert_eq!(safe_file_name("CON"), "_CON");
+        assert_eq!(safe_file_name("nul.tar.gz"), "_nul.tar.gz");
+        assert_eq!(safe_file_name("lpt1.txt"), "_lpt1.txt");
+        assert_eq!(safe_file_name("console.txt"), "console.txt");
+    }
+
+    #[test]
+    fn only_harmless_types_are_opened() {
+        for name in ["a.png", "a.PDF", "b.tar.gz", "c.mp4", "d.txt"] {
+            let path = Path::new("/d").join(name);
+            assert!(may_open(&path), "{name}");
+            assert_eq!(open_target(&path), path);
+        }
+        for name in [
+            "a.exe", "a.pdf.EXE", "a.bat", "a.lnk", "a.js", "a.desktop", "a.sh", "a.msi",
+            "a.docm", "a.html", "a.unknown", "README",
+        ] {
+            let path = Path::new("/d").join(name);
+            assert!(!may_open(&path), "{name}");
+            assert_eq!(open_target(&path), Path::new("/d"), "{name}: its folder");
+        }
     }
 
     #[test]
