@@ -265,6 +265,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         home_selected,
         (home_unread > 0 && !home_selected).then_some(0),
         home_unread,
+        crate::write::request_waiting(&app.dm_requests),
         Msg::GoHome,
         theme::rail_tile(),
     ));
@@ -513,6 +514,7 @@ pub(super) fn rail_button<'a>(
     selected: bool,
     dot: Option<u8>,
     badge: u32,
+    waiting: bool,
     on_press: Msg,
     base: Color,
 ) -> El<'a> {
@@ -561,6 +563,35 @@ pub(super) fn rail_button<'a>(
                 .align_x(Alignment::End)
                 .align_y(Alignment::End),
         );
+    } else if waiting {
+        // A quiet dot: a message request waits.
+        stacked = stacked.push(
+            container(
+                container(space::horizontal())
+                    .width(10)
+                    .height(10)
+                    .style(theme::round(theme::t().cta, 5.0)),
+            )
+            .width(72)
+            .height(48)
+            .padding(Padding {
+                top: 2.0,
+                right: 12.0,
+                ..Padding::ZERO
+            })
+            .align_x(Alignment::End),
+        );
     }
-    container(stacked).width(72).height(48).into()
+    let tile = container(stacked).width(72).height(48);
+    if !waiting {
+        return tile.into();
+    }
+    tooltip(
+        tile,
+        container(text("Direct messages, a message request waits").size(12))
+            .padding([4, 8])
+            .style(theme::round(theme::t().bg_panel, 6.0)),
+        tooltip::Position::Right,
+    )
+    .into()
 }

@@ -532,6 +532,7 @@ mod retry_tests {
             unread: 0,
             last_activity: 0,
             status: crate::backend::DmStatus::Open,
+            pending: vec![],
             my_persona: None,
         }]);
         let channel = ChannelId::new("d1");
@@ -622,6 +623,7 @@ mod retry_tests {
             unread: 0,
             last_activity: 0,
             status: crate::backend::DmStatus::Open,
+            pending: vec![],
             my_persona: None,
         }])));
         let left: Vec<&str> = app.dm_requests.iter().map(|r| r.id.as_str()).collect();

@@ -588,6 +588,12 @@ pub fn dm_as(
         } else {
             crate::backend::DmStatus::Open
         },
+        pending: channel
+            .pending()
+            .iter()
+            .filter(|f| f.as_str() != me)
+            .map(UserId::new)
+            .collect(),
         my_persona: channel
             .personas
             .get(me)
@@ -1285,6 +1291,17 @@ mod tests {
         assert_eq!(d.my_persona.as_deref(), Some("work"));
         assert_eq!(d.participants[0].name, "Bobby");
         assert_eq!(d.participants[0].persona.as_ref().unwrap().root_name, "bob");
+    }
+
+    #[test]
+    fn a_dm_keeps_who_has_yet_to_accept_without_me() {
+        let c: sdk::Channel = serde_json::from_value(serde_json::json!({
+            "id": "d1", "type": "group_dm", "recipients": ["ada@x.org", "bob@y.org"],
+            "pending_recipients": ["ada@x.org", "bob@y.org"]
+        }))
+        .unwrap();
+        let d = dm(&c, "ada@x.org", &People::default(), &Counts::new());
+        assert_eq!(d.pending, [UserId::new("bob@y.org")]);
     }
 
     #[test]

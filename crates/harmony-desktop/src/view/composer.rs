@@ -24,6 +24,15 @@ pub(crate) fn held_bar<'a>(line: &'a str, accent: Color) -> El<'a> {
         .into()
 }
 
+/// "... sees this as a request until they accept", above the message field.
+pub(crate) fn request_note<'a>(chat: &Chat, channel: &ChannelId) -> Option<El<'a>> {
+    chat.request_note(channel).map(|note| {
+        container(text(note).size(12).color(theme::t().text_muted))
+            .padding([4, 16])
+            .into()
+    })
+}
+
 pub(super) fn composer<'a>(
     app: &'a App,
     chat: &'a Chat,
@@ -34,7 +43,7 @@ pub(super) fn composer<'a>(
         && let Some(d) = chat.dm(c)
         && d.status.locked()
     {
-        return container(
+        let waiting = container(
             text(format!(
                 "Request sent. Waiting for {} to accept before you can send more.",
                 d.title()
@@ -43,10 +52,14 @@ pub(super) fn composer<'a>(
             .color(theme::t().text_muted),
         )
         .padding([14, 16])
-        .width(Length::Fill)
-        .into();
+        .width(Length::Fill);
+        return Column::new()
+            .extend(request_note(chat, channel))
+            .push(waiting)
+            .into();
     }
     let mut col = Column::new().spacing(6).padding([0, 16]);
+    col = col.extend(request_note(chat, channel));
     if let Some(line) = chat.held.get(channel) {
         col = col.push(held_bar(line, accent));
     }

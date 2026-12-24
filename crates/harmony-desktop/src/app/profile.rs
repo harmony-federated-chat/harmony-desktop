@@ -13,6 +13,10 @@ use crate::state::Nav;
 
 use super::*;
 
+fn could_not_start(BackendError(e): BackendError) -> BackendError {
+    BackendError(crate::write::start_problem(&e))
+}
+
 impl App {
     /// The form of the open dialog that chooses a picture.
     pub(super) fn picture_form(&mut self) -> Option<&mut Form> {
@@ -63,7 +67,14 @@ impl App {
                 self.dialog = None;
                 self.call(
                     move |b| Box::pin(async move { b.open_dm_as(users, persona).await }),
-                    Msg::DmOpened,
+                    |r| Msg::DmOpened(r.map_err(could_not_start)),
+                )
+            }
+            PersonaFor::Group(users, name) => {
+                self.dialog = None;
+                self.call(
+                    move |b| Box::pin(async move { b.open_group_dm(users, name, persona).await }),
+                    |r| Msg::DmOpened(r.map_err(could_not_start)),
                 )
             }
             PersonaFor::Community(g) => {
@@ -298,6 +309,7 @@ mod persona_tests {
                 unread: 0,
                 last_activity: 0,
                 status: crate::backend::DmStatus::Open,
+                pending: vec![],
                 my_persona: Some("gone".into()),
             });
         let _ = app.update(Msg::PersonasFor(

@@ -17,8 +17,44 @@ use crate::theme::{self};
 
 use super::*;
 
+/// What an account without conversations and communities can do first.
+fn first_screen(app: &App) -> El<'_> {
+    let big = |label: &'static str, msg: Msg| {
+        button(center(text(label).font(SEMI)))
+            .width(260)
+            .height(42)
+            .on_press(msg)
+    };
+    let mut col = column![
+        muted("You have no conversations or communities yet."),
+        big(
+            "Join with an invite",
+            Msg::OpenDialog(Dialog::Join(Form::default()))
+        )
+        .style(theme::primary(theme::accent(app.accent))),
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center);
+    if app.account.home_creation.as_ref().is_none_or(|c| c.allowed) {
+        col = col.push(
+            big(
+                "Create a community",
+                Msg::OpenDialog(Dialog::Create(Form::default())),
+            )
+            .style(theme::secondary),
+        );
+    }
+    col = col.push(
+        big("Write to somebody", super::navigation::write_to_somebody()).style(theme::secondary),
+    );
+    container(center(col)).width(Length::Fill).into()
+}
+
 pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let Some(channel) = chat.current_channel().filter(|c| !c.0.is_empty()) else {
+        if chat.nothing_yet() {
+            return first_screen(app);
+        }
         return container(center(
             column![
                 text("Pick a conversation").size(20).font(SERIF),

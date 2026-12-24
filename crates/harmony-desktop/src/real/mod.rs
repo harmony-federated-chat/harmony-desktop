@@ -2222,10 +2222,25 @@ impl Backend for RealBackend {
     }
 
     fn open_dm_as(&self, users: Vec<UserId>, persona: Option<String>) -> Fut<'_, DmChannel> {
+        // One person, or several without a name: `open_group_dm` covers both.
+        self.open_group_dm(users, None, persona)
+    }
+
+    fn open_group_dm(
+        &self,
+        users: Vec<UserId>,
+        name: Option<String>,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
         Box::pin(async move {
             let live = self.live()?;
             let Some(pid) = persona else {
-                return self.open_dm(users).await;
+                let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
+                if recipients.len() < 2 {
+                    return self.open_dm(users).await;
+                }
+                let channel = sdk(live.client.create_dm(&recipients, name.as_deref()).await)?;
+                return live.dm_from(&channel).await;
             };
             let signer = live.persona_signer(&pid).await?;
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
@@ -2240,7 +2255,10 @@ impl Backend for RealBackend {
                     }
                     sdk(live.client.start_dm_with(peer, Some(&signer), None).await)?
                 }
-                _ => sdk(live.client.create_dm_as(&recipients, None, &signer).await)?,
+                _ => sdk(live
+                    .client
+                    .create_dm_as(&recipients, name.as_deref(), &signer)
+                    .await)?,
             };
             let mine = channel
                 .personas
@@ -2253,6 +2271,29 @@ impl Backend for RealBackend {
             let mut dm = live.dm_from(&channel).await?;
             dm.my_persona = Some(pid);
             Ok(dm)
+        })
+    }
+
+    fn lookup_account(&self, user: UserId) -> Fut<'_, crate::write::Lookup> {
+        use crate::write::Lookup;
+        Box::pin(async move {
+            Ok(match self.live()?.client.get_profile(&user.0).await {
+                Ok(p)
+                    if crate::write::account_exists(
+                        p.display_name.as_deref(),
+                        p.created_at,
+                        p.avatar.as_deref(),
+                        p.bio.as_deref(),
+                    ) =>
+                {
+                    Lookup::Found
+                }
+                Ok(_)
+                | Err(ChatError::Api {
+                    status: 400 | 404, ..
+                }) => Lookup::Missing,
+                Err(_) => Lookup::Unreachable,
+            })
         })
     }
 
@@ -2276,6 +2317,7 @@ impl Backend for RealBackend {
                         unread: 0,
                         last_activity: crate::backend::now_ms(),
                         status: crate::backend::DmStatus::Draft,
+                        pending: vec![],
                         my_persona: None,
                     });
                 }

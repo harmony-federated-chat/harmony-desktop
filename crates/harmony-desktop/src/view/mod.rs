@@ -33,7 +33,9 @@ pub(crate) mod settings;
 pub(crate) mod timeline;
 
 pub(crate) use attachments::message_files;
-pub(crate) use composer::{composer_box, composer_pad, held_bar, mention_list, thread_editor};
+pub(crate) use composer::{
+    composer_box, composer_pad, held_bar, mention_list, request_note, thread_editor,
+};
 
 use composer::*;
 use dialog::*;

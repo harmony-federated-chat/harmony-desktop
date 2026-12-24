@@ -609,6 +609,7 @@ mod app_tests {
             unread: 0,
             last_activity: 0,
             status: crate::backend::DmStatus::Open,
+            pending: vec![],
             my_persona: None,
         }
     }

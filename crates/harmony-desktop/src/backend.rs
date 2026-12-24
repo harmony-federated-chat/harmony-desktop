@@ -700,6 +700,8 @@ pub struct DmChannel {
     /// Whether this is a conversation, a draft with someone new or a request waiting for an
     /// answer (harmony-chat §3.3.1).
     pub status: DmStatus,
+    /// Who has not accepted the request yet, as far as this app was told.
+    pub pending: Vec<UserId>,
     /// The persona (its ID) the signed-in user presents in this DM.
     pub my_persona: Option<String>,
 }
@@ -2028,12 +2030,14 @@ pub trait Backend: Send + Sync + 'static {
                 // A draft has no channel yet: its first message carries the persona.
                 if dm.status == DmStatus::Draft {
                     return Ok(DmChannel {
+                        pending: vec![],
                         my_persona: Some(p),
                         ..dm
                     });
                 }
                 self.set_dm_persona(dm.id.clone(), Some(p.clone())).await?;
                 return Ok(DmChannel {
+                    pending: vec![],
                     my_persona: Some(p),
                     ..dm
                 });
@@ -2260,6 +2264,19 @@ pub trait Backend: Send + Sync + 'static {
     /// Opens the DM with `users`. With one person who is not in a DM with the user yet, this is
     /// a draft ([`DmStatus::Draft`]): nothing is created until the first message.
     fn open_dm(&self, users: Vec<UserId>) -> Fut<'_, DmChannel>;
+    /// Whether there is an account at this address (before writing to it).
+    fn lookup_account(&self, _user: UserId) -> Fut<'_, crate::write::Lookup> {
+        Box::pin(async { Ok(crate::write::Lookup::Found) })
+    }
+    /// Starts a group conversation with several people, with a name if one was given.
+    fn open_group_dm(
+        &self,
+        users: Vec<UserId>,
+        _name: Option<String>,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
+        self.open_dm_as(users, persona)
+    }
     /// Sends the first message to someone new (as `persona` if given): the DM starts as a message request and the
     /// message is sealed into it (harmony-chat §3.3.1). Returns the waiting conversation.
     fn send_first_message(

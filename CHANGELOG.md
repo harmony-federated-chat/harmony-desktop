@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- An account without conversations and communities starts with "Join with an invite", "Create a community" and "Write to somebody"; "Write to somebody" also stands above the conversations and takes an address (`name@server`), several of them for a group with an optional name, and Ctrl+K offers "Write to" an address.
+- The messages icon carries a dot while a message request waits, and the sender reads in the conversation that it is a request until accepted.
 - You can leave a community, from the menu of its icon or its settings, and block or unblock people from their profile and the member menu; blocked people are listed under "Who can message me".
 - Messages of people you block are hidden behind a line with "Show", give no unread mark, mention or typing, their calls do not ring, and a conversation with only the two of you leaves the list until you unblock.
 - Being removed from the community on the screen takes you to the start page and says whether you were kicked or banned.

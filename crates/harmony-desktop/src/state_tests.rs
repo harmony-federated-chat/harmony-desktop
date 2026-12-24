@@ -114,6 +114,7 @@ fn chat() -> Chat {
         unread: 0,
         last_activity: T0,
         status: crate::backend::DmStatus::Open,
+        pending: vec![],
         my_persona: None,
     }]);
     chat
@@ -1025,6 +1026,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         unread: 1,
         last_activity: T0,
         status: crate::backend::DmStatus::Open,
+        pending: vec![],
         my_persona: None,
     });
     c.set_dms(dms);
@@ -2268,6 +2270,7 @@ fn a_persona_shows_in_the_dm_that_presents_it() {
         name: None,
         unread: 0,
         last_activity: T0,
+        pending: vec![],
         my_persona: None,
         status: crate::backend::DmStatus::Open,
     };
@@ -2320,6 +2323,7 @@ fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
             unread: 0,
             last_activity: T0,
             status,
+            pending: vec![],
             my_persona: None,
         });
         let fx = c.select_dm(&ChannelId::new("d-req"));
@@ -3804,4 +3808,49 @@ fn a_conversation_with_only_a_blocked_person_is_not_listed_and_is_left() {
         1,
         "its messages stay"
     );
+}
+
+#[test]
+fn an_account_with_nothing_is_told_apart_once_its_conversations_are_read() {
+    let mut c = Chat::new(user("me"));
+    assert!(!c.nothing_yet(), "not read yet");
+    c.set_dms(vec![]);
+    assert!(c.nothing_yet());
+    assert!(!chat().nothing_yet());
+}
+
+#[test]
+fn the_request_note_stands_in_a_conversation_until_everybody_accepted() {
+    let mut c = Chat::new(user("me"));
+    let mut dm = crate::app::test_dm("d", &["ada", "bob"]);
+    dm.pending = vec![UserId::new("bob")];
+    c.set_dms(vec![dm.clone()]);
+    assert_eq!(
+        c.request_note(&ChannelId::new("d")).unwrap(),
+        "bob sees this as a request until they accept"
+    );
+    dm.pending = vec![];
+    c.set_dms(vec![dm]);
+    assert_eq!(c.request_note(&ChannelId::new("d")), None);
+}
+
+#[test]
+fn a_typed_address_means_the_person_one_knows() {
+    let mut c = chat();
+    let mut ada = user("ada");
+    ada.handle = "Ada@x.org".into();
+    c.add_dm(crate::app::test_dm_of("d", vec![ada]));
+    assert_eq!(c.typed_target("ada@x.org"), Some(UserId::new("ada")));
+    assert_eq!(c.typed_target("zed@x.org"), Some(UserId::new("zed@x.org")));
+    assert_eq!(c.typed_target("ada"), None);
+    assert_eq!(c.write_suggestions(&[], "ada").len(), 1);
+}
+
+#[test]
+fn the_quick_search_offers_to_write_to_an_address_first() {
+    let c = chat();
+    let hits = c.switcher_results(" Zed@x.org ");
+    assert_eq!(hits[0].label, "Write to zed@x.org");
+    assert_eq!(hits[0].write.as_deref(), Some("zed@x.org"));
+    assert!(c.switcher_results("c3").iter().all(|h| h.write.is_none()));
 }

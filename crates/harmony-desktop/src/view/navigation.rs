@@ -41,6 +41,11 @@ pub(super) fn section_title<'a>(s: &str) -> El<'a> {
         .into()
 }
 
+/// Opens the "Write to somebody" dialog.
+pub(super) fn write_to_somebody() -> Msg {
+    Msg::OpenDialog(Dialog::Write(crate::write::WriteForm::default()))
+}
+
 pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
     let mut col = Column::new().spacing(2).padding([0, 8]);
     if !app.dm_requests.is_empty() {
@@ -63,6 +68,13 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
                 .style(theme::secondary),
         );
     }
+    col = col.push(
+        button(text("Write to somebody").size(14))
+            .width(Length::Fill)
+            .padding([8, 10])
+            .on_press(write_to_somebody())
+            .style(theme::secondary),
+    );
     col = col.push(container(section_title("Direct messages")).padding([6, 8]));
     for d in chat.listed_dms() {
         let selected = chat.nav == Nav::Dm(d.id.clone());

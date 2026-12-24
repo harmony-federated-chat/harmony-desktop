@@ -226,7 +226,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     if let Some(d) = chat.dm(channel)
         && d.status.locked()
     {
-        return container(
+        let waiting = container(
             text(format!(
                 "Request sent. Waiting for {} to accept before you can send more.",
                 d.title()
@@ -235,13 +235,17 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
             .color(theme::t().text_muted),
         )
         .padding([14, 16])
-        .width(Length::Fill)
-        .into();
+        .width(Length::Fill);
+        return Column::new()
+            .extend(crate::view::request_note(chat, channel))
+            .push(waiting)
+            .into();
     }
     if !chat.can_post_in(channel) {
         return crate::view_threads::composer_note();
     }
     let mut col = Column::new().spacing(6).padding([6, 10]);
+    col = col.extend(crate::view::request_note(chat, channel));
     if let Some(line) = chat.held.get(channel) {
         col = col.push(crate::view::held_bar(line, accent));
     }

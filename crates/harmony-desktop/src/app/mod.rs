@@ -51,6 +51,8 @@ mod status;
 mod timeline;
 pub use timeline::JumpMsg;
 mod voice;
+mod write;
+pub use write::WriteMsg;
 
 pub const TIMELINE: &str = "timeline";
 pub const PAGE_SIZE: usize = 40;
@@ -190,6 +192,7 @@ pub enum Msg {
     DmsLoaded(Res<Vec<DmChannel>>),
     Jump(Nav),
     OpenDm(UserId),
+    Write(WriteMsg),
     DmOpened(Res<DmChannel>),
     /// The main composer's first message to someone new went out: the conversation replaces the draft.
     FirstMessageSent(Res<DmChannel>),
@@ -489,6 +492,8 @@ pub enum Dialog {
         query: String,
         selected: usize,
     },
+    /// "Write to somebody".
+    Write(crate::write::WriteForm),
     /// An image at full size.
     Image(Attachment),
     /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
@@ -583,6 +588,8 @@ pub enum PersonaFor {
     Create(String, Option<String>),
     /// Opening a DM with these people.
     OpenDm(Vec<UserId>),
+    /// Starting a group conversation with these people, with this name.
+    Group(Vec<UserId>, Option<String>),
     /// Changing the persona of a community.
     Community(CommunityId),
     /// Changing the persona of a DM.
@@ -1108,6 +1115,7 @@ impl App {
             | Msg::FirstMessageSent(..)
             | Msg::NavBack
             | Msg::NavForward => self.update_navigation(msg),
+            Msg::Write(msg) => self.update_write(msg),
             Msg::DmInvitesLoaded(..)
             | Msg::DmInviteNew
             | Msg::RequestsLoaded(..)
@@ -1331,4 +1339,35 @@ pub fn initials(name: &str) -> String {
         .chain(second)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn test_dm(id: &str, with: &[&str]) -> DmChannel {
+    let me = crate::mock::seed_user();
+    let users = with
+        .iter()
+        .map(|n| crate::backend::User {
+            id: UserId::new(*n),
+            name: (*n).into(),
+            handle: format!("{n}@x.org"),
+            ..me.clone()
+        })
+        .collect();
+    test_dm_of(id, users)
+}
+
+#[cfg(test)]
+pub(crate) fn test_dm_of(id: &str, participants: Vec<crate::backend::User>) -> DmChannel {
+    DmChannel {
+        host: None,
+        id: ChannelId::new(id),
+        group: participants.len() > 1,
+        participants,
+        name: None,
+        unread: 0,
+        last_activity: 0,
+        status: crate::backend::DmStatus::Open,
+        pending: vec![],
+        my_persona: None,
+    }
 }

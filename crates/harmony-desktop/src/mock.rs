@@ -656,6 +656,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Open,
+                pending: vec![],
                 my_persona: None,
             };
             s.dms.push(dm.clone());
@@ -1840,6 +1841,7 @@ impl Backend for MockBackend {
                     unread: 0,
                     last_activity: now_ms(),
                     status: crate::backend::DmStatus::Draft,
+                    pending: vec![],
                     my_persona: None,
                 });
             }
@@ -1852,9 +1854,45 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Open,
+                pending: vec![],
                 my_persona: None,
             };
             s.dms.push(dm.clone());
+            Ok(dm)
+        })
+    }
+
+    fn lookup_account(&self, user: UserId) -> Fut<'_, crate::write::Lookup> {
+        use crate::write::Lookup;
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            Ok(
+                if s.users.iter().any(|u| u.id == user || u.handle == user.0) {
+                    Lookup::Found
+                } else if user.0.ends_with("@down.example") {
+                    Lookup::Unreachable
+                } else {
+                    Lookup::Missing
+                },
+            )
+        })
+    }
+
+    fn open_group_dm(
+        &self,
+        users: Vec<UserId>,
+        name: Option<String>,
+        persona: Option<String>,
+    ) -> Fut<'_, DmChannel> {
+        Box::pin(async move {
+            let mut dm = self.open_dm_as(users.clone(), persona).await?;
+            dm.name = name;
+            dm.pending = users;
+            let mut s = self.lock();
+            if let Some(d) = s.dms.iter_mut().find(|d| d.id == dm.id) {
+                d.clone_from(&dm);
+            }
             Ok(dm)
         })
     }
@@ -1878,6 +1916,7 @@ impl Backend for MockBackend {
                 unread: 0,
                 last_activity: now_ms(),
                 status: crate::backend::DmStatus::Waiting,
+                pending: vec![to.clone()],
                 my_persona: persona,
             };
             let me = s.me.id.clone();
@@ -3501,6 +3540,7 @@ fn seed(now: Millis) -> State {
         unread,
         last_activity: now - ago,
         status: crate::backend::DmStatus::Open,
+        pending: vec![],
         my_persona: None,
     };
     s.dms = vec![

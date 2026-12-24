@@ -16,6 +16,7 @@ mod dm;
 mod persona;
 mod thread;
 mod viewer;
+mod write;
 
 use super::*;
 
@@ -37,6 +38,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         | Dialog::CommunitySettings(..)
         | Dialog::Report { .. }
         | Dialog::Confirm(..) => community::dialog(app, chat, d),
+        Dialog::Write(f) => write::dialog(app, chat, f),
         Dialog::DmRequests | Dialog::DmPrivacy(..) | Dialog::DmInvites(..) => {
             dm::dialog(app, chat, d)
         }

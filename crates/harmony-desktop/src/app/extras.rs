@@ -566,6 +566,7 @@ mod tests {
             unread: 0,
             last_activity: 0,
             status: DmStatus::Open,
+            pending: vec![],
             my_persona: None,
         }
     }

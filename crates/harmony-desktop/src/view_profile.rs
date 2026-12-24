@@ -304,7 +304,7 @@ pub fn choose<'a>(
     let (title, label) = match purpose {
         PersonaFor::Join(_) => ("Join as", "Join"),
         PersonaFor::Create(..) => ("Create as", "Create"),
-        PersonaFor::OpenDm(_) => ("Message as", "Open"),
+        PersonaFor::OpenDm(_) | PersonaFor::Group(..) => ("Message as", "Open"),
         PersonaFor::Community(_) | PersonaFor::Dm(_) => ("Show as", "Use"),
     };
     let option = |pid: Option<&'a str>, name: String, sub: String| {

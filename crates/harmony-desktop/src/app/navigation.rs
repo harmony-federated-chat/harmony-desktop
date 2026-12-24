@@ -229,10 +229,26 @@ impl App {
                     );
                 }
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`, `chat-lanes`,
-                // `create-community`, `security`, `settings`, `channel-menu`, `category-menu` or `status`.
+                // `create-community`, `security`, `settings`, `channel-menu`, `category-menu`, `status`,
+                // `first-screen` or `write`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    // An account without conversations and communities.
+                    Ok("first-screen") => {
+                        self.dm_requests.clear();
+                        if let Some(chat) = &mut self.chat {
+                            chat.set_communities(vec![]);
+                            chat.set_dms(vec![]);
+                            let _ = chat.navigate(&Nav::Home);
+                        }
+                    }
+                    Ok("write") => {
+                        let mut form = crate::write::WriteForm::new("zed@harmony.example");
+                        form.chosen = vec![UserId::new("u-farid")];
+                        form.error = Some("There is no account zed@harmony.example.".into());
+                        self.dialog = Some(Dialog::Write(form));
+                    }
                     // The session ended with a message not sent.
                     Ok("signed-out") => {
                         hook = Task::done(Msg::Event(crate::backend::Event::SessionEnded(
@@ -928,7 +944,17 @@ impl App {
                     let was = chat.nav.clone();
                     chat.set_dms(dms);
                     // The list of blocks may have been read first.
-                    return self.after_blocks(Some(&was));
+                    // The start page offers "Create a community" only where that is allowed.
+                    let ask = chat.nothing_yet() && self.account.home_creation.is_none();
+                    let blocks = self.after_blocks(Some(&was));
+                    if ask {
+                        let check = self.call(
+                            |b| Box::pin(async move { b.creation_check(None).await }),
+                            |r| crate::account::AccountMsg::HomeCreation(r).into(),
+                        );
+                        return Task::batch([blocks, check]);
+                    }
+                    return blocks;
                 }
             }
             Msg::DmsLoaded(Err(e)) => self.load_failed(
@@ -1007,6 +1033,7 @@ mod history_tests {
             unread: 0,
             last_activity: 0,
             status: DmStatus::Open,
+            pending: vec![],
             my_persona: None,
         }
     }

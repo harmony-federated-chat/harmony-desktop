@@ -104,7 +104,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 list = list.push(
                     button(
                         row![
-                            text(chat.nav_glyph(&h.target)).color(theme::t().text_faint),
+                            text(if h.write.is_some() {
+                                "@"
+                            } else {
+                                chat.nav_glyph(&h.target)
+                            })
+                            .color(theme::t().text_faint),
                             text(h.label.clone()).width(Length::Fill),
                             text(h.context.clone())
                                 .size(12)
@@ -114,7 +119,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     )
                     .width(Length::Fill)
                     .padding([7, 10])
-                    .on_press(Msg::Jump(h.target.clone()))
+                    .on_press(match &h.write {
+                        Some(a) => {
+                            Msg::OpenDialog(Dialog::Write(crate::write::WriteForm::new(a.clone())))
+                        }
+                        None => Msg::Jump(h.target.clone()),
+                    })
                     .style(theme::flat(i == *selected, 6.0)),
                 );
             }

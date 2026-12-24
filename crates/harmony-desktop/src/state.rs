@@ -639,6 +639,8 @@ pub struct SwitcherHit {
     pub label: String,
     pub context: String,
     pub target: Nav,
+    /// Not a place: "Write to" this address.
+    pub write: Option<String>,
 }
 
 /// The server part of an address: `ada@b.test:8443` is `b.test:8443`.
@@ -2773,6 +2775,50 @@ impl Chat {
         vec![]
     }
 
+    // -- writing to somebody --
+
+    /// Neither a conversation nor a community, once the conversations were read.
+    pub fn nothing_yet(&self) -> bool {
+        self.dms_loaded && self.communities.is_empty() && self.listed_dms().next().is_none()
+    }
+
+    /// Who the typed address means: somebody already known, else the account at that address.
+    pub fn typed_target(&self, typed: &str) -> Option<UserId> {
+        let address = crate::write::parse_address(typed)?;
+        let is = |u: &&User| u.handle.eq_ignore_ascii_case(&address);
+        let known = std::iter::once(&self.me)
+            .chain(self.users.values())
+            .find(is);
+        Some(known.map_or_else(|| UserId::new(address.as_str()), |u| u.id.clone()))
+    }
+
+    /// Whether this person is already known, so that there is nothing to look up.
+    pub fn knows(&self, user: &UserId) -> bool {
+        self.users.contains_key(user)
+    }
+
+    pub fn write_suggestions(&self, chosen: &[UserId], query: &str) -> Vec<User> {
+        crate::write::suggestions(
+            self.users.values(),
+            &self.me.id,
+            &self.blocked,
+            chosen,
+            query,
+        )
+    }
+
+    /// What the sender of a request reads in the conversation until it is accepted.
+    pub fn request_note(&self, channel: &ChannelId) -> Option<String> {
+        let dm = self.dm(channel)?;
+        let names: Vec<String> = dm
+            .participants
+            .iter()
+            .filter(|u| dm.pending.contains(&u.id))
+            .map(|u| u.name.clone())
+            .collect();
+        crate::write::request_note(&names)
+    }
+
     // -- quick switcher --
 
     /// The recently visited channels and DMs that still exist, newest first, without the one
@@ -2794,6 +2840,7 @@ impl Chat {
                     label,
                     context,
                     target,
+                    write: None,
                 })
             })
             .collect()
@@ -2809,6 +2856,14 @@ impl Chat {
         }
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         let mut out = vec![];
+        if let Some(address) = crate::write::parse_address(query) {
+            out.push(SwitcherHit {
+                label: format!("Write to {address}"),
+                context: String::new(),
+                target: Nav::Home,
+                write: Some(address),
+            });
+        }
         for c in &self.communities {
             let Some(d) = self.details.get(&c.id) else {
                 continue;
@@ -2824,6 +2879,7 @@ impl Chat {
                         label: ch.name.clone(),
                         context: c.name.clone(),
                         target: Nav::Channel(c.id.clone(), ch.id.clone()),
+                        write: None,
                     });
                 }
             }
@@ -2835,6 +2891,7 @@ impl Chat {
                     label: title,
                     context: "Direct message".to_owned(),
                     target: Nav::Dm(d.id.clone()),
+                    write: None,
                 });
             }
         }

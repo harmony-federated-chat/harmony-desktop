@@ -396,7 +396,12 @@ impl App {
             Some(Dialog::ModConfirm(..)) => self.submit_mod_confirm(),
             Some(Dialog::Switcher { query, selected }) => {
                 let hits = chat.switcher_results(query);
-                let target = hits.get(*selected).map(|h| h.target.clone());
+                let hit = hits.get(*selected);
+                if let Some(address) = hit.and_then(|h| h.write.clone()) {
+                    let form = crate::write::WriteForm::new(address);
+                    return self.update(Msg::OpenDialog(Dialog::Write(form)));
+                }
+                let target = hit.map(|h| h.target.clone());
                 self.dialog = None;
                 let beside = target.as_ref().is_some_and(|t| self.dm_beside(t));
                 match (target, &mut self.chat) {
@@ -630,6 +635,7 @@ impl App {
                 let focus = matches!(
                     d,
                     Dialog::Switcher { .. }
+                        | Dialog::Write(_)
                         | Dialog::Create(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
