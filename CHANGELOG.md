@@ -22,7 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Administration: after a user failed to load, a login link for the one on the screen is shown.
 
-
 ### Security
 
 - A second Harmony on the same data says that Harmony is already running, so that two cannot overwrite each other's encryption keys, and a sign-in in it changes nothing. Enter or Escape closes it.
