@@ -7,7 +7,7 @@
 use iced::Task;
 
 use super::*;
-use crate::chanperms::{ChanPermsMsg as C, Editor, Kind, Pick};
+use crate::chanperms::{ChanPermsMsg as C, Editor, Kind, Pick, Rights};
 use crate::state::Effect;
 
 impl App {
@@ -46,10 +46,17 @@ impl App {
             members,
         );
         self.dialog = Some(Dialog::ChannelPerms(Box::new(editor)));
-        self.call(
-            move |b| Box::pin(async move { b.channel_perms(community, id).await }),
-            |r| Msg::ChanPerms(C::Loaded(r)),
-        )
+        let g = community.clone();
+        Task::batch([
+            self.call(
+                move |b| Box::pin(async move { b.channel_perms(community, id).await }),
+                |r| Msg::ChanPerms(C::Loaded(r)),
+            ),
+            self.call(
+                move |b| Box::pin(async move { b.roles(g).await }),
+                |r| Msg::ChanPerms(C::Rights(r)),
+            ),
+        ])
     }
 
     pub(super) fn update_chan_perms(&mut self, msg: C) -> Task<Msg> {
@@ -59,6 +66,31 @@ impl App {
         match msg {
             C::Loaded(Ok(p)) => e.load(p),
             C::Loaded(Err(err)) => e.error = Some(format!("Could not load the permissions: {err}")),
+            // Without the roles nothing is locked, and the host refuses what it must.
+            C::Rights(Err(_)) => {}
+            C::Rights(Ok(set)) => {
+                if let Some(chat) = &self.chat
+                    && set.community == e.community
+                    && let Some(d) = chat.detail(&e.community)
+                {
+                    e.rights = Some(Rights {
+                        owner: set.owner,
+                        me: chat.me.id.0.clone(),
+                        owner_id: d.owner.as_ref().map(|o| o.0.clone()).unwrap_or_default(),
+                        base: set.permissions,
+                        position: set.position,
+                        role_positions: (set.roles.iter())
+                            .map(|r| (r.id.0.clone(), r.position))
+                            .collect(),
+                        member_roles: (d.members.iter())
+                            .map(|m| {
+                                let roles = m.roles.iter().map(|r| r.0.clone()).collect();
+                                (m.user.0.clone(), roles)
+                            })
+                            .collect(),
+                    });
+                }
+            }
             C::Private(on) => e.set_private(on),
             C::RoleView(role, on) => e.set_role_view(&role, on),
             C::RemoveMember(fid) => e.set_member_view(&fid, false),
@@ -192,6 +224,20 @@ mod tests {
         assert!(!editor(&app).busy && editor(&app).error.as_deref() == Some("no"));
         let _ = app.update(Msg::ChanPerms(C::Saved(Ok(()))));
         assert!(app.dialog.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_dialog_learns_where_the_user_stands() {
+        let (mut app, g, ch) = signed_in().await;
+        let set = app.backend.roles(g.clone()).await.unwrap();
+        let _ = app.update(Msg::OpenChanPerms(g, ch.0, "x".into(), false));
+        let _ = app.update(Msg::ChanPerms(C::Rights(Ok(set.clone()))));
+        let rights = editor(&app).rights.clone().expect("rights");
+        assert_eq!(
+            (rights.owner, rights.position, rights.base),
+            (set.owner, set.position, set.permissions)
+        );
+        assert!(!rights.member_roles.is_empty());
     }
 
     #[tokio::test]

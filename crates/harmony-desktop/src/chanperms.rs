@@ -6,7 +6,9 @@
 //! permission. Pure logic; the dialog's widgets are in [`crate::view`], its messages in
 //! [`crate::app`].
 
-use crate::backend::CommunityId;
+use std::collections::HashMap;
+
+use crate::backend::{ADMINISTRATOR, CommunityId};
 
 /// The permission that lets someone see a channel and be in its MLS group (spec §2.5.1).
 pub const VIEW_CHANNEL: u64 = 1;
@@ -134,6 +136,79 @@ pub fn subjects(list: &[Overwrite]) -> Vec<(Kind, String)> {
     v
 }
 
+/// Where the signed-in member stands: what the host goes by when it takes a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rights {
+    pub owner: bool,
+    pub me: String,
+    pub owner_id: String,
+    /// The member's permissions in the community.
+    pub base: u64,
+    /// The position of their highest role.
+    pub position: i32,
+    pub role_positions: HashMap<String, i32>,
+    /// The roles of each member, by FID.
+    pub member_roles: HashMap<String, Vec<String>>,
+}
+
+const SEND_MESSAGES: u64 = 1 << 1;
+/// `EMBED_LINKS`, `ATTACH_FILES` and `MENTION_EVERYONE`, which go with sending.
+const WITH_SENDING: u64 = (1 << 4) | (1 << 5) | (1 << 6);
+
+/// The permissions the member holds in a channel with these overwrites (spec §2.5.4). All bits
+/// for the owner and administrators.
+fn held(r: &Rights, everyone: &str, list: &[Overwrite]) -> u64 {
+    if r.owner || r.base & ADMINISTRATOR != 0 {
+        return u64::MAX;
+    }
+    let apply = |p: u64, allow: u64, deny: u64| (p & !deny) | allow;
+    let one = |p, kind, id| find(list, kind, id).map_or(p, |o| apply(p, o.allow, o.deny));
+    let p = one(r.base, Kind::Role, everyone);
+    let mine = r.member_roles.get(&r.me);
+    let (allow, deny) = list
+        .iter()
+        .filter(|o| o.kind == Kind::Role && mine.is_some_and(|m| m.contains(&o.id)))
+        .fold((0, 0), |(a, d), o| (a | o.allow, d | o.deny));
+    let p = one(apply(p, allow, deny), Kind::Member, &r.me);
+    if p & VIEW_CHANNEL == 0 {
+        p & !CHANNEL_SCOPE
+    } else if p & SEND_MESSAGES == 0 {
+        p & !WITH_SENDING
+    } else {
+        p
+    }
+}
+
+/// Whether a role or member is below the signed-in member's highest role.
+fn below(r: &Rights, kind: Kind, id: &str) -> bool {
+    let position = |role: &String| r.role_positions.get(role).copied();
+    match kind {
+        Kind::Role => r.role_positions.get(id).is_none_or(|p| *p < r.position),
+        Kind::Member if id == r.me => true,
+        Kind::Member if id == r.owner_id => false,
+        Kind::Member => r.member_roles.get(id).is_none_or(|roles| {
+            roles.iter().filter_map(position).max().unwrap_or(0) < r.position
+        }),
+    }
+}
+
+/// Whether the host takes the change from `was` to `next` (spec §2.5.3): only bits held in the
+/// channel change, and denying, or taking an allowance away, is for those below.
+pub fn may_change(r: &Rights, everyone: &str, was: &[Overwrite], next: &[Overwrite]) -> bool {
+    if r.owner {
+        return true;
+    }
+    let mine = held(r, everyone, was);
+    let bits = |list, o: &Overwrite| find(list, o.kind, &o.id).map_or((0, 0), |o| (o.allow, o.deny));
+    was.iter().chain(next).all(|o| {
+        let (was_allow, was_deny) = bits(was, o);
+        let (allow, deny) = bits(next, o);
+        let changed = (was_allow ^ allow) | (was_deny ^ deny);
+        let takes = (deny & !was_deny) | (was_allow & !allow);
+        changed & !mine == 0 && (takes == 0 || below(r, o.kind, &o.id))
+    })
+}
+
 /// What a member picked from the list is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
@@ -147,6 +222,8 @@ pub enum Pick {
 #[derive(Debug, Clone)]
 pub enum ChanPermsMsg {
     Loaded(Result<ChannelPerms, crate::backend::BackendError>),
+    /// The community's roles and where the user stands among them.
+    Rights(Result<crate::backend::RoleSet, crate::backend::BackendError>),
     Private(bool),
     RoleView(String, bool),
     RemoveMember(String),
@@ -190,6 +267,8 @@ pub struct Editor {
     pub filter: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// `None` while unknown: then nothing is locked, and the host refuses what it must.
+    pub rights: Option<Rights>,
 }
 
 impl Editor {
@@ -218,6 +297,7 @@ impl Editor {
             filter: String::new(),
             busy: false,
             error: None,
+            rights: None,
         }
     }
 
@@ -262,6 +342,33 @@ impl Editor {
         }
         self.set_synced(false);
         f(&mut self.list);
+    }
+
+    /// Whether the overwrites may become what `change` makes of them.
+    pub fn may(&self, change: impl FnOnce(&mut Vec<Overwrite>)) -> bool {
+        let mut next = self.effective().to_vec();
+        change(&mut next);
+        self.takes(&next)
+    }
+
+    /// Whether the sync with the category may be turned on or off.
+    pub fn may_sync(&self, on: bool) -> bool {
+        self.loaded
+            .as_ref()
+            .is_none_or(|p| self.takes(if on { &p.parent } else { &p.overwrites }))
+    }
+
+    /// Going by what is in force on the host, not by what was changed here since.
+    fn takes(&self, next: &[Overwrite]) -> bool {
+        let (Some(p), Some(r)) = (&self.loaded, &self.rights) else {
+            return true;
+        };
+        let was = if p.inherit && p.has_parent {
+            &p.parent
+        } else {
+            &p.overwrites
+        };
+        may_change(r, &self.everyone, was, next)
     }
 
     pub fn private(&self) -> bool {
@@ -526,5 +633,96 @@ mod tests {
         assert_eq!(e.label(Kind::Role, "R1"), "Mods");
         assert_eq!(e.label(Kind::Member, "bob@x.org"), "Bob");
         assert_eq!(e.label(Kind::Member, "zed@x.org"), "zed@x.org");
+    }
+
+    const HISTORY: u64 = 1 << 2;
+
+    /// A moderator: may see and send, their role is at 5; "low" is below, "high" above.
+    fn rights() -> Rights {
+        Rights {
+            owner: false,
+            me: "me@x".into(),
+            owner_id: "boss@x".into(),
+            base: VIEW_CHANNEL | SEND,
+            position: 5,
+            role_positions: [("g", 0), ("low", 1), ("mods", 5), ("high", 9)]
+                .map(|(r, p)| (r.to_owned(), p))
+                .into(),
+            member_roles: [("me@x", "mods"), ("new@x", "low"), ("peer@x", "mods")]
+                .map(|(m, r)| (m.to_owned(), vec![r.to_owned()]))
+                .into(),
+        }
+    }
+
+    fn may(was: &[Overwrite], next: &[Overwrite]) -> bool {
+        may_change(&rights(), "g", was, next)
+    }
+
+    #[test]
+    fn only_bits_held_in_the_channel_can_be_changed() {
+        assert!(!may(&[], &[ow(Kind::Role, "low", HISTORY, 0)]));
+        assert!(may(&[], &[ow(Kind::Role, "low", SEND, 0)]));
+        // Denied in this channel: no longer held, so it cannot be given back.
+        let was = [ow(Kind::Member, "me@x", 0, SEND)];
+        assert!(!may(&was, &[was[0].clone(), ow(Kind::Role, "low", SEND, 0)]));
+        // What is untouched does not matter.
+        let other = ow(Kind::Role, "high", HISTORY, 0);
+        let next = [other.clone(), ow(Kind::Role, "low", SEND, 0)];
+        assert!(may(std::slice::from_ref(&other), &next));
+    }
+
+    #[test]
+    fn an_allowance_is_for_anybody_but_denying_only_for_those_below() {
+        for (kind, id) in [
+            (Kind::Role, "mods"),
+            (Kind::Role, "high"),
+            (Kind::Member, "boss@x"),
+            (Kind::Member, "peer@x"),
+        ] {
+            assert!(may(&[], &[ow(kind, id, SEND, 0)]), "{id}");
+            assert!(!may(&[ow(kind, id, SEND, 0)], &[]), "{id}: taken away");
+            assert!(!may(&[], &[ow(kind, id, 0, SEND)]), "{id}: denied");
+        }
+        for (kind, id) in [
+            (Kind::Role, "low"),
+            (Kind::Role, "g"),
+            (Kind::Member, "new@x"),
+            (Kind::Member, "me@x"),
+        ] {
+            assert!(may(&[], &[ow(kind, id, 0, SEND)]), "{id}: denied");
+            assert!(may(&[ow(kind, id, SEND, 0)], &[]), "{id}: taken away");
+        }
+    }
+
+    #[test]
+    fn the_owner_may_do_everything() {
+        let r = Rights {
+            owner: true,
+            ..rights()
+        };
+        let next = [ow(Kind::Role, "high", 0, HISTORY)];
+        assert!(may_change(&r, "g", &[], &next));
+    }
+
+    #[test]
+    fn the_dialog_locks_what_the_host_would_refuse() {
+        let mut e = Editor::new(
+            CommunityId("g".into()),
+            "c".into(),
+            "c".into(),
+            false,
+            vec![],
+            vec![],
+        );
+        e.load(ChannelPerms {
+            overwrites: vec![ow(Kind::Role, "high", VIEW_CHANNEL, 0)],
+            ..ChannelPerms::default()
+        });
+        // Not known yet: nothing is locked.
+        assert!(e.may(|l| set_tri(l, Kind::Role, "low", HISTORY, Tri::Allow)));
+        e.rights = Some(rights());
+        assert!(!e.may(|l| set_tri(l, Kind::Role, "low", HISTORY, Tri::Allow)));
+        assert!(!e.may(|l| set_can_view(l, Kind::Role, "high", false)));
+        assert!(e.may(|l| set_can_view(l, Kind::Role, "low", true)));
     }
 }

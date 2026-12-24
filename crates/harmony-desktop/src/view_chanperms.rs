@@ -12,7 +12,8 @@ use iced::{Alignment, Length};
 
 use crate::app::{App, Msg};
 use crate::chanperms::{
-    CHANNEL_SCOPE, ChanPermsMsg as C, Editor, Kind, Pick, Tri, can_view, member_viewers, subjects,
+    CHANNEL_SCOPE, ChanPermsMsg as C, Editor, Kind, Pick, Tri, can_view, member_viewers,
+    set_can_view, set_private, set_tri, subjects,
     tri,
 };
 use crate::roles::GROUPS;
@@ -53,7 +54,9 @@ pub fn dialog<'a>(app: &'a App, e: &'a Editor) -> El<'a> {
             column![
                 toggler(e.synced())
                     .label("Synced with category")
-                    .on_toggle(|v| msg(C::Synced(v))),
+                    .on_toggle_maybe(
+                        e.may_sync(!e.synced()).then_some(|v| msg(C::Synced(v))),
+                    ),
                 muted(note),
             ]
             .spacing(4),
@@ -65,7 +68,10 @@ pub fn dialog<'a>(app: &'a App, e: &'a Editor) -> El<'a> {
             toggler(e.private())
                 .label(format!("Private {what}"))
                 .font(SEMI)
-                .on_toggle(|v| msg(C::Private(v))),
+                .on_toggle_maybe(
+                    e.may(|l| set_private(l, &e.everyone, !e.private()))
+                        .then_some(|v| msg(C::Private(v))),
+                ),
             muted(format!(
                 "Only the roles and people chosen below can see this {what}. Admins always can."
             )),
@@ -92,6 +98,11 @@ pub fn dialog<'a>(app: &'a App, e: &'a Editor) -> El<'a> {
     );
     if e.advanced {
         col = col.push(advanced(e, accent));
+    }
+    if e.rights.as_ref().is_some_and(|r| !r.owner) {
+        col = col.push(muted(
+            "Greyed out choices are ones you may not make: you can only change what you may do here yourself, and only deny or take away from roles and people below your highest role.",
+        ));
     }
     col = col.extend(error(e));
     let body = scrollable(col.padding(iced::Padding::ZERO.right(12)))
@@ -153,18 +164,25 @@ fn who_can_see<'a>(e: &'a Editor, accent: iced::Color) -> El<'a> {
         col = col.push(
             checkbox(can_view(list, Kind::Role, &id))
                 .label(name.as_str())
-                .on_toggle(move |v| msg(C::RoleView(id.clone(), v))),
+                .on_toggle_maybe(
+                    e.may(|l| set_can_view(l, Kind::Role, &id, !can_view(list, Kind::Role, &id)))
+                        .then(|| {
+                            let id = id.clone();
+                            move |v| msg(C::RoleView(id.clone(), v))
+                        }),
+                ),
         );
     }
     for fid in member_viewers(list) {
         let label = e.label(Kind::Member, fid);
         let fid = fid.to_owned();
+        let allowed = e.may(|l| set_can_view(l, Kind::Member, &fid, false));
         col = col.push(
             row![
                 text(label).size(14),
                 button(text("Remove").size(12))
                     .padding([2, 8])
-                    .on_press(msg(C::RemoveMember(fid)))
+                    .on_press_maybe(allowed.then(|| msg(C::RemoveMember(fid))))
                     .style(theme::flat(false, 4.0)),
             ]
             .spacing(8)
@@ -267,7 +285,10 @@ fn advanced<'a>(e: &'a Editor, accent: iced::Color) -> El<'a> {
                 text(e.label(*kind, id)).size(14).font(BOLD),
                 button(text("Reset all").size(12))
                     .padding([2, 8])
-                    .on_press(msg(C::ClearSubject))
+                    .on_press_maybe(
+                        e.may(|l| l.retain(|o| !(o.kind == *kind && o.id == *id)))
+                            .then(|| msg(C::ClearSubject)),
+                    )
                     .style(theme::flat(false, 4.0)),
             ]
             .spacing(8)
@@ -278,12 +299,11 @@ fn advanced<'a>(e: &'a Editor, accent: iced::Color) -> El<'a> {
             .flat_map(|g| g.perms)
             .filter(|p| p.bit & CHANNEL_SCOPE != 0)
         {
-            col = col.push(perm_row(
-                p.label,
-                p.help,
-                p.bit,
-                tri(list, *kind, id, p.bit),
-            ));
+            let now = tri(list, *kind, id, p.bit);
+            // The choice that is made already stays.
+            let open = [Tri::Allow, Tri::Inherit, Tri::Deny]
+                .map(|to| to == now || e.may(|l| set_tri(l, *kind, id, p.bit, to)));
+            col = col.push(perm_row(p.label, p.help, p.bit, now, open));
         }
     } else {
         col = col.push(muted("Nothing picked yet."));
@@ -297,8 +317,8 @@ fn advanced<'a>(e: &'a Editor, accent: iced::Color) -> El<'a> {
 
 type SegStyle = Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>;
 
-fn perm_row<'a>(label: &'a str, help: &'a str, bit: u64, now: Tri) -> El<'a> {
-    let seg = |text_: &'static str, to: Tri| {
+fn perm_row<'a>(label: &'a str, help: &'a str, bit: u64, now: Tri, open: [bool; 3]) -> El<'a> {
+    let seg = |text_: &'static str, to: Tri, open: bool| {
         let on = now == to;
         let style: SegStyle = match (to, on) {
             (Tri::Allow, true) => Box::new(theme::primary(theme::t().accent)),
@@ -307,7 +327,7 @@ fn perm_row<'a>(label: &'a str, help: &'a str, bit: u64, now: Tri) -> El<'a> {
         };
         button(text(text_).size(12))
             .padding([3, 9])
-            .on_press(msg(C::SetPerm(bit, to)))
+            .on_press_maybe(open.then(|| msg(C::SetPerm(bit, to))))
             .style(style)
     };
     row![
@@ -315,9 +335,9 @@ fn perm_row<'a>(label: &'a str, help: &'a str, bit: u64, now: Tri) -> El<'a> {
             .spacing(1)
             .width(Length::Fill),
         row![
-            seg("Allow", Tri::Allow),
-            seg("Inherit", Tri::Inherit),
-            seg("Deny", Tri::Deny)
+            seg("Allow", Tri::Allow, open[0]),
+            seg("Inherit", Tri::Inherit, open[1]),
+            seg("Deny", Tri::Deny, open[2])
         ]
         .spacing(2),
     ]
