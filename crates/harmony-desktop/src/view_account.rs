@@ -281,7 +281,13 @@ pub fn account_extras(app: &App) -> El<'_> {
         .spacing(8),
     ));
     if let Some(n) = &a.notice {
-        col = col.push(text(n.as_str()).size(13).color(theme::t().text_muted));
+        let mut line = row![text(n.as_str()).size(13).color(theme::t().text_muted)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if crate::account::confirm_waits(Some(n)) {
+            line = line.push(small("Cancel", AccountMsg::CancelConfirmation));
+        }
+        col = col.push(line);
     }
     col.into()
 }
@@ -336,8 +342,16 @@ pub fn admin_page(app: &App) -> El<'_> {
         muted("People, sign-in links and server settings. Only server administrators see this."),
     ]
     .spacing(12);
-    if let Some(n) = &ad.notice {
-        col = col.push(text(n.as_str()).size(13).color(theme::t().text_muted));
+    // Any request may wait for the browser; until it is answered no other is taken.
+    if ad.notice.is_some() || ad.busy {
+        let n = ad.notice.as_deref().unwrap_or("Working...");
+        let mut line = row![text(n).size(13).color(theme::t().text_muted)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if ad.busy {
+            line = line.push(small("Cancel", AccountMsg::CancelConfirmation));
+        }
+        col = col.push(line);
     }
 
     // Users
@@ -526,7 +540,7 @@ pub fn admin_page(app: &App) -> El<'_> {
                 |s| AccountMsg::NewUser(2, s),
                 accent
             ),
-            button(text(if ad.busy { "Creating..." } else { "Create" }).size(13))
+            button(text("Create").size(13))
                 .padding([6, 14])
                 .on_press_maybe((!ad.busy).then_some(AccountMsg::CreateUser.into()))
                 .style(theme::primary(accent)),

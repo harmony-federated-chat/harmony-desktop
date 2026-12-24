@@ -249,6 +249,12 @@ impl App {
                 );
             }
             Msg::SignedOut => {
+                // Nothing waits for the browser on behalf of the account that left.
+                self.backend.cancel_confirmation();
+                self.account = crate::account::AccountState {
+                    epoch: self.account.epoch + 1,
+                    ..Default::default()
+                };
                 self.devices = crate::devices::DevicesUi::default();
                 let back = self.end_call_ui();
                 self.voice.records.clear();

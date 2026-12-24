@@ -87,6 +87,8 @@ pub struct MoveState {
 /// The state of the account pages.
 #[derive(Default)]
 pub struct AccountState {
+    /// Counts the sign-ins, so that answers to an earlier one are dropped.
+    pub epoch: u64,
     pub mv: MoveState,
     pub info: Option<AccountInfo>,
     /// The fields of the profile form: display name, email.
@@ -114,6 +116,11 @@ pub struct RestoreState {
     pub busy: bool,
     /// What the last try said: how many keys came back, or why it failed.
     pub result: Option<Result<Restored, String>>,
+}
+
+/// Whether the notice says that the browser is waited for.
+pub fn confirm_waits(notice: Option<&str>) -> bool {
+    notice.is_some_and(|n| n.starts_with("Confirm in your browser"))
 }
 
 /// What the create dialog says about who hosts the community and what that means. `host` is
@@ -215,6 +222,12 @@ pub enum AccountMsg {
     UserLinkMade(String, String, Res<AccessLink>),
     /// The answer of an administration request: the next one may be sent.
     AdminDone(Box<AccountMsg>),
+    /// The answer to a request, with the sign-in it was asked in: a later one drops it.
+    Answer(u64, Box<AccountMsg>),
+    /// "Cancel" while the browser is waited for.
+    CancelConfirmation,
+    /// The user of this ID could not be loaded.
+    DetailFailed(String, BackendError),
     RemoveUserPasskey(String, String),
     RevokeSessions(String, Option<String>),
     /// A change of the selected user is done: reload them.
@@ -254,13 +267,30 @@ impl From<AccountMsg> for Msg {
 
 impl App {
     /// Loads what the account pages need when settings open.
+    /// A request of the account pages: its answer is dropped after a sign-out.
+    fn account_call<T: Send + 'static>(
+        &self,
+        request: impl FnOnce(
+            std::sync::Arc<dyn crate::backend::Backend>,
+        ) -> iced::futures::future::BoxFuture<'static, Res<T>>
+        + Send
+        + 'static,
+        answer: impl Fn(Res<T>) -> Msg + Send + 'static,
+    ) -> Task<Msg> {
+        let epoch = self.account.epoch;
+        self.call(request, move |r| match answer(r) {
+            Msg::Account(m) => AccountMsg::Answer(epoch, Box::new(m)).into(),
+            other => other,
+        })
+    }
+
     pub(crate) fn load_account(&self) -> Task<Msg> {
         Task::batch([
-            self.call(
+            self.account_call(
                 |b| Box::pin(async move { b.account_info().await }),
                 |r| AccountMsg::InfoLoaded(r).into(),
             ),
-            self.call(
+            self.account_call(
                 |b| Box::pin(async move { b.creation_check(None).await }),
                 |r| AccountMsg::HomeCreation(r).into(),
             ),
@@ -271,15 +301,15 @@ impl App {
     pub(crate) fn load_admin(&self) -> Task<Msg> {
         let search = self.account.admin.search.clone();
         Task::batch([
-            self.call(
+            self.account_call(
                 move |b| Box::pin(async move { b.admin_users(search).await }),
                 |r| AccountMsg::UsersLoaded(r).into(),
             ),
-            self.call(
+            self.account_call(
                 |b| Box::pin(async move { b.admin_signup_links().await }),
                 |r| AccountMsg::SignupLinksLoaded(r).into(),
             ),
-            self.call(
+            self.account_call(
                 |b| Box::pin(async move { b.admin_settings().await }),
                 |r| AccountMsg::SettingsLoaded(r).into(),
             ),
@@ -287,9 +317,15 @@ impl App {
     }
 
     fn load_detail(&self, id: String) -> Task<Msg> {
-        self.call(
-            move |b| Box::pin(async move { b.admin_user(id).await }),
-            |r| AccountMsg::DetailLoaded(r).into(),
+        self.account_call(
+            {
+                let id = id.clone();
+                move |b| Box::pin(async move { b.admin_user(id).await })
+            },
+            move |r| match r {
+                Ok(detail) => AccountMsg::DetailLoaded(Ok(detail)).into(),
+                Err(e) => AccountMsg::DetailFailed(id.clone(), e).into(),
+            },
         )
     }
 
@@ -319,6 +355,19 @@ impl App {
             return Task::none();
         }
         match msg {
+            M::Answer(epoch, answer) => {
+                if epoch == self.account.epoch {
+                    return self.update_account(*answer);
+                }
+            }
+            M::CancelConfirmation => self.backend.cancel_confirmation(),
+            M::DetailFailed(id, e) => {
+                let ad = &mut self.account.admin;
+                ad.notice = Some(e.to_string());
+                if ad.picked.as_deref() == Some(id.as_str()) {
+                    ad.picked = ad.selected.as_ref().map(|d| d.user.id.clone());
+                }
+            }
             M::AdminDone(answer) => {
                 self.account.admin.busy = false;
                 return self.update_account(*answer);
@@ -351,7 +400,7 @@ impl App {
                     return Task::none();
                 }
                 let h = host.clone();
-                return self.call(
+                return self.account_call(
                     move |b| Box::pin(async move { b.creation_check(Some(host)).await }),
                     move |r| AccountMsg::CreationChecked(h.clone(), r).into(),
                 );
@@ -373,7 +422,7 @@ impl App {
                 }
                 r.busy = true;
                 r.result = None;
-                return self.call(
+                return self.account_call(
                     move |b| Box::pin(async move { b.restore_from_recovery_code(code).await }),
                     |r| AccountMsg::Restored(r).into(),
                 );
@@ -412,7 +461,7 @@ impl App {
                     .is_some_and(|i| !i.email.eq_ignore_ascii_case(email.trim()));
                 self.account.notice = new_address
                     .then(|| "Confirm in your browser to save the new email address.".into());
-                return self.call(
+                return self.account_call(
                     move |b| Box::pin(async move { b.update_profile(name, email).await }),
                     |r| AccountMsg::ProfileSaved(r).into(),
                 );
@@ -437,7 +486,7 @@ impl App {
                 self.account.confirming_device = false;
                 self.account.busy = true;
                 self.account.notice = Some("Confirm in your browser to make the code.".into());
-                return self.call(
+                return self.account_call(
                     |b| Box::pin(async move { b.new_device_link().await }),
                     |r| AccountMsg::LinkMade(r).into(),
                 );
@@ -460,7 +509,7 @@ impl App {
                     && !shown.link.code.is_empty()
                 {
                     let code = shown.link.code;
-                    return self.call(
+                    return self.account_call(
                         move |b| Box::pin(async move { b.cancel_new_device_link(code).await }),
                         |r| AccountMsg::OwnCancelled(r).into(),
                     );
@@ -484,14 +533,14 @@ impl App {
             M::RemovePasskey(id) => {
                 self.account.armed = None;
                 self.account.notice = Some("Confirm in your browser to remove the passkey.".into());
-                return self.call(
+                return self.account_call(
                     move |b| Box::pin(async move { b.remove_my_passkey(id).await }),
                     |r| AccountMsg::OwnDone(r).into(),
                 );
             }
             M::ManagePasskeys => {
                 self.account.notice = Some("Opening your identity provider in the browser.".into());
-                return self.call(
+                return self.account_call(
                     |b| Box::pin(async move { b.manage_passkeys().await }),
                     |r| AccountMsg::OwnDone(r).into(),
                 );
@@ -502,7 +551,7 @@ impl App {
                 }
                 self.account.busy = true;
                 self.account.notice = Some("Confirm in your browser to export your data.".into());
-                return self.call(
+                return self.account_call(
                     |b| Box::pin(async move { b.export_my_data().await }),
                     |r| AccountMsg::Exported(r).into(),
                 );
@@ -522,7 +571,7 @@ impl App {
                 self.account.busy = true;
                 self.account.notice =
                     Some("Confirm in your browser to delete your account.".into());
-                return self.call(
+                return self.account_call(
                     |b| Box::pin(async move { b.delete_my_account().await }),
                     |r| AccountMsg::AccountDeleted(r).into(),
                 );
@@ -561,7 +610,7 @@ impl App {
                 }
                 mv.busy = true;
                 mv.error = None;
-                return self.call(
+                return self.account_call(
                     move |b| {
                         Box::pin(async move {
                             if finish {
@@ -595,7 +644,7 @@ impl App {
             // ---- administration
             M::Search(q) => {
                 self.account.admin.search.clone_from(&q);
-                return self.call(
+                return self.account_call(
                     move |b| Box::pin(async move { b.admin_users(q).await }),
                     |r| AccountMsg::UsersLoaded(r).into(),
                 );
@@ -833,7 +882,7 @@ impl App {
                         self.account.admin.notice = Some(format!("Could not make a link: {e}"));
                     }
                 }
-                return self.call(
+                return self.account_call(
                     |b| Box::pin(async move { b.admin_signup_links().await }),
                     |r| AccountMsg::SignupLinksLoaded(r).into(),
                 );
@@ -899,7 +948,7 @@ impl App {
         answer: impl Fn(Res<T>) -> AccountMsg + Send + Sync + 'static,
     ) -> Task<Msg> {
         self.account.admin.busy = true;
-        self.call(request, move |r| {
+        self.account_call(request, move |r| {
             AccountMsg::AdminDone(Box::new(answer(r))).into()
         })
     }
@@ -1216,6 +1265,59 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::MoveInput("alice@old.example".into()));
         let _ = app.update_account(AccountMsg::MoveSubmit);
         assert!(app.account.mv.busy);
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_the_browser() {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            backend.clone(),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update_account(AccountMsg::ExportData);
+        assert!(app.account.busy && confirm_waits(app.account.notice.as_deref()));
+        let _ = app.update_account(AccountMsg::CancelConfirmation);
+        assert_eq!(backend.cancelled(), 1);
+        // The wait ends with a refusal, which leaves the page usable.
+        let e = BackendError("cancelled".into());
+        let _ = app.update_account(AccountMsg::Exported(Err(e)));
+        assert!(!app.account.busy && !confirm_waits(app.account.notice.as_deref()));
+    }
+
+    #[test]
+    fn signing_out_resets_the_account_and_drops_late_answers() {
+        let mut app = app();
+        app.account.admin.selected = Some(selected());
+        app.account.admin.busy = true;
+        app.account.busy = true;
+        let epoch = app.account.epoch;
+        let _ = app.update(crate::app::Msg::SignedOut);
+        assert!(app.account.admin.selected.is_none());
+        assert!(!app.account.admin.busy && !app.account.busy);
+        // The next administrator waits for their own request; the old answer changes nothing.
+        app.account.admin.busy = true;
+        let late = AccountMsg::AdminDone(Box::new(AccountMsg::UserLinkMade(
+            "u1".into(),
+            "Bea".into(),
+            Ok(link()),
+        )));
+        let _ = app.update_account(AccountMsg::Answer(epoch, Box::new(late)));
+        assert!(app.account.admin.busy && app.account.admin.link.is_none());
+        assert_ne!(app.account.epoch, epoch);
+    }
+
+    #[test]
+    fn a_user_that_failed_to_load_leaves_the_one_on_the_screen_picked() {
+        let mut app = app();
+        app.account.admin.selected = Some(selected());
+        let _ = app.update_account(AccountMsg::Select("u2".into()));
+        let e = BackendError("gone".into());
+        let _ = app.update_account(AccountMsg::DetailFailed("u2".into(), e.clone()));
+        assert!(app.account.admin.shows("u1"));
+        // A newer choice is not undone by an older failure.
+        let _ = app.update_account(AccountMsg::Select("u3".into()));
+        let _ = app.update_account(AccountMsg::DetailFailed("u2".into(), e));
+        assert_eq!(app.account.admin.picked.as_deref(), Some("u3"));
     }
 }
 

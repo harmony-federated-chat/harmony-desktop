@@ -916,7 +916,7 @@ impl Backend for RealBackend {
     fn revoke_other_sessions(&self) -> Fut<'_, usize> {
         Box::pin(async move {
             let live = self.live()?;
-            let done = sdk(live.client.sign_out_others(&Self::step_up()).await)?;
+            let done = sdk(live.client.sign_out_others(&self.cancellable_step_up()).await)?;
             if let Some(text) = crate::devices::key_text(devices::key(done.key), false) {
                 live.notice(text);
             }
@@ -1160,7 +1160,7 @@ impl Backend for RealBackend {
     fn update_profile(&self, name: String, email: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .update_profile(&Self::step_up(), Some(name.trim()), Some(email.trim()))
+                .update_profile(&self.cancellable_step_up(), Some(name.trim()), Some(email.trim()))
                 .await
                 .map(drop)
                 .map_err(account::bad)
@@ -1171,7 +1171,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .login_link(&Self::step_up(), Some(15))
+                .login_link(&self.cancellable_step_up(), Some(15))
                 .await
                 .map_err(account::bad)?;
             let mut link = account::link(link);
@@ -1261,7 +1261,7 @@ impl Backend for RealBackend {
     fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .remove_passkey(&Self::step_up(), &id)
+                .remove_passkey(&self.cancellable_step_up(), &id)
                 .await
                 .map_err(account::bad)
         })
@@ -1272,7 +1272,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let client = Self::migration_client(&live)?;
             let bytes = client
-                .export(Some(&Self::step_up()))
+                .export(Some(&self.cancellable_step_up()))
                 .await
                 .map_err(account::bad)?;
             let fid = live
@@ -1292,7 +1292,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             Self::migration_client(&live)?
-                .delete_account(Some(&Self::step_up()))
+                .delete_account(Some(&self.cancellable_step_up()))
                 .await
                 .map_err(account::bad)
         })
@@ -1317,7 +1317,7 @@ impl Backend for RealBackend {
             let client = Self::migration_client(&live)?;
             // A copy of the data first: it is also the step-up confirmation in the browser.
             let bytes = client
-                .export(Some(&Self::step_up()))
+                .export(Some(&self.cancellable_step_up()))
                 .await
                 .map_err(account::bad)?;
             let name = harmony_client::migration::new_export_name(&me);
@@ -1450,7 +1450,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let u = self
                 .account()?
-                .update_user(&Self::step_up(), &id, Some(name.trim()), Some(email.trim()))
+                .update_user(&self.cancellable_step_up(), &id, Some(name.trim()), Some(email.trim()))
                 .await
                 .map_err(account::bad)?;
             Ok(account::user(u))
@@ -1461,7 +1461,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let client = self.account()?;
             let u = if disabled {
-                client.disable_user(&Self::step_up(), &id).await
+                client.disable_user(&self.cancellable_step_up(), &id).await
             } else {
                 client.enable_user(&id).await
             };
@@ -1472,7 +1472,7 @@ impl Backend for RealBackend {
     fn admin_set_admin(&self, id: String, admin: bool) -> Fut<'_, AdminUser> {
         Box::pin(async move {
             self.account()?
-                .set_user_admin(&Self::step_up(), &id, admin)
+                .set_user_admin(&self.cancellable_step_up(), &id, admin)
                 .await
                 .map(account::user)
                 .map_err(account::bad)
@@ -1482,7 +1482,7 @@ impl Backend for RealBackend {
     fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .delete_user(&Self::step_up(), &id)
+                .delete_user(&self.cancellable_step_up(), &id)
                 .await
                 .map_err(account::bad)
         })
@@ -1492,7 +1492,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .user_login_link(&Self::step_up(), &id, Some(60))
+                .user_login_link(&self.cancellable_step_up(), &id, Some(60))
                 .await
                 .map_err(account::bad)?;
             Ok(account::link(link))
@@ -1502,7 +1502,7 @@ impl Backend for RealBackend {
     fn admin_remove_passkey(&self, id: String, passkey: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .remove_user_passkey(&Self::step_up(), &id, &passkey)
+                .remove_user_passkey(&self.cancellable_step_up(), &id, &passkey)
                 .await
                 .map_err(account::bad)
         })
@@ -1511,7 +1511,7 @@ impl Backend for RealBackend {
     fn admin_revoke_sessions(&self, id: String, session: Option<String>) -> Fut<'_, ()> {
         Box::pin(async move {
             let client = self.account()?;
-            let prompt = Self::step_up();
+            let prompt = self.cancellable_step_up();
             match session {
                 Some(session) => client.revoke_user_session(&prompt, &id, &session).await,
                 None => client.revoke_user_sessions(&prompt, &id).await.map(drop),
@@ -1868,7 +1868,7 @@ impl Backend for RealBackend {
             sdk(self
                 .live()?
                 .client
-                .approve_device(&session, &Self::step_up())
+                .approve_device(&session, &self.cancellable_step_up())
                 .await)
         })
     }
