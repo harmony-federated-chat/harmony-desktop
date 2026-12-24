@@ -2325,6 +2325,24 @@ impl Backend for RealBackend {
         })
     }
 
+    fn find_sent(&self, channel: ChannelId, client_id: MessageId) -> Fut<'_, Option<Message>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let query = MessageQuery {
+                limit: Some(100),
+                ..MessageQuery::default()
+            };
+            let page = sdk(live.client.list_messages(&channel.0, &query).await)?;
+            for m in &page.items {
+                if matches!(live.echo_of(m), Some(Event::MessageEcho { client_id: id, .. }) if id == client_id)
+                {
+                    return Ok(Some(live.ui_message(m).await));
+                }
+            }
+            Ok(None)
+        })
+    }
+
     fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message> {
         Box::pin(async move {
             let live = self.live()?;

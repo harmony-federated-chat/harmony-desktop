@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A message request names the server of the conversation when it is not the sender's.
 
 ### Fixed
-- A thread message or forum post sent again after a lost answer is not posted twice, and a thread message that was not sent comes back into the input field.
+- A thread message or forum post sent again after a lost answer is not posted twice, and a thread message that was not sent comes back into the input field. The same text written later is sent as a new message.
+- A message that was stored although its answer was lost does not come back into the input field when its channel is no longer private.
 - Waiting for the system keychain or for another running Harmony ends after a while with a message.
 - Administration: after a user failed to load, a login link for the one on the screen is shown.
 - "Synced with category" can be turned off again, and a request goes from the list once its conversation is open.

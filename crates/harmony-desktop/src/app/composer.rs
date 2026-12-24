@@ -220,14 +220,42 @@ impl App {
                 client_id,
                 result,
             } => {
-                let opened = is_opened(&result);
                 if let Some(chat) = &mut self.chat {
                     match &result {
                         Ok(_) => chat.note_sent(&channel, now_ms()),
                         Err(e) => chat.note_refused(&channel, &e.0, now_ms()),
                     }
+                    // An earlier try may have stored it, with the answer lost.
+                    if is_opened(&result) {
+                        let (ch, id) = (channel.clone(), client_id.clone());
+                        return self.call(
+                            move |b| Box::pin(async move { b.find_sent(ch, id).await }),
+                            move |found| Msg::OpenedSend {
+                                channel: channel.clone(),
+                                client_id: client_id.clone(),
+                                found,
+                            },
+                        );
+                    }
                     let fx = chat.send_result(&channel, &client_id, result);
-                    if opened {
+                    return self.run_effects(fx);
+                }
+            }
+            Msg::OpenedSend {
+                channel,
+                client_id,
+                found,
+            } => {
+                if let Some(chat) = &mut self.chat {
+                    let result = match found {
+                        Ok(Some(sent)) => Ok(sent),
+                        _ => Err(crate::backend::BackendError(
+                            crate::backend::CHANNEL_OPENED.into(),
+                        )),
+                    };
+                    let lost = result.is_err();
+                    let fx = chat.send_result(&channel, &client_id, result);
+                    if lost {
                         self.give_back(&channel, &client_id);
                     }
                     return self.run_effects(fx);

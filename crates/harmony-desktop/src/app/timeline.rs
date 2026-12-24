@@ -245,6 +245,9 @@ impl App {
             // Nothing else matters on the sign-in screen.
             Msg::Event(_) if self.chat.is_none() => {}
             Msg::Event(ev) => {
+                if let Event::MessageEcho { client_id, .. } = &ev {
+                    self.thread_echo(client_id);
+                }
                 let now = now_ms();
                 let mut extra = Task::none();
                 // A connection is up: what failed is tried again right away.

@@ -285,6 +285,13 @@ pub enum Msg {
         client_id: MessageId,
         result: Res<ChatMessage>,
     },
+    /// The message `client_id` was refused because its channel opened; `found` is it on the
+    /// server, stored by an earlier try.
+    OpenedSend {
+        channel: ChannelId,
+        client_id: MessageId,
+        found: Res<Option<ChatMessage>>,
+    },
     EditDone {
         channel: ChannelId,
         id: MessageId,
@@ -1151,6 +1158,7 @@ impl App {
             Msg::Composer(..)
             | Msg::Submit
             | Msg::SendDone { .. }
+            | Msg::OpenedSend { .. }
             | Msg::EditDone { .. }
             | Msg::Retry(..)
             | Msg::Format(..)

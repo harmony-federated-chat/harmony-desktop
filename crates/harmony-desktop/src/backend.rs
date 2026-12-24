@@ -2253,6 +2253,10 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Fut<'_, AroundPage>;
     /// Returns the stored message (with its server id).
     fn send_message(&self, msg: OutgoingMessage) -> Fut<'_, Message>;
+    /// The message sent as `client_id`, if it is among the newest of the channel.
+    fn find_sent(&self, _channel: ChannelId, _client_id: MessageId) -> Fut<'_, Option<Message>> {
+        Box::pin(async { Ok(None) })
+    }
     fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()>;
     fn delete_message(&self, channel: ChannelId, id: MessageId) -> Fut<'_, ()>;
     fn set_reaction(

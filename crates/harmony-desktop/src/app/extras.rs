@@ -674,6 +674,38 @@ mod tests {
         assert_eq!(extra_navs(&app), vec![nav("b"), nav("c")]);
     }
 
+    /// M11: stored, the answer lost, and the channel opened before the second try.
+    #[test]
+    fn a_message_stored_before_its_channel_opened_is_not_given_back() {
+        let mut app = app();
+        let channel = app.chat.as_ref().unwrap().current_channel().cloned();
+        let channel = channel.unwrap();
+        app.composer = text_editor::Content::with_text("for us only");
+        let _ = app.update(Msg::Submit);
+        let timeline = |app: &App| {
+            let chat = app.chat.as_ref().unwrap();
+            chat.timeline(&channel).unwrap().messages.clone()
+        };
+        let mut stored = timeline(&app).pop().unwrap();
+        let client_id = std::mem::replace(&mut stored.id, MessageId::new("stored"));
+        let _ = app.update(Msg::SendDone {
+            channel: channel.clone(),
+            client_id: client_id.clone(),
+            result: Err(crate::backend::BackendError(
+                crate::backend::CHANNEL_OPENED.into(),
+            )),
+        });
+        let _ = app.update(Msg::OpenedSend {
+            channel: channel.clone(),
+            client_id: client_id.clone(),
+            found: Ok(Some(stored)),
+        });
+        assert_eq!(app.composer.text().trim(), "");
+        let messages = timeline(&app);
+        assert!(messages.iter().any(|m| m.id.0 == "stored"));
+        assert!(!messages.iter().any(|m| m.id == client_id));
+    }
+
     /// Nothing was sent because the channel is no longer private: the user is told, and has the
     /// text back to send it knowingly.
     #[test]
@@ -705,6 +737,13 @@ mod tests {
             channel: channel.clone(),
             client_id: sent.id.clone(),
             result: Err(opened()),
+        });
+        // First it is looked up: an earlier try may have stored it.
+        assert_eq!(app.composer.text().trim(), "");
+        let _ = app.update(Msg::OpenedSend {
+            channel: channel.clone(),
+            client_id: sent.id.clone(),
+            found: Ok(None),
         });
         assert_eq!(app.composer.text().trim(), "for us only");
         assert_ne!(last(&app).map(|m| m.id), Some(sent.id));

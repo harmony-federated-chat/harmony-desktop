@@ -365,10 +365,21 @@ pub struct ThreadUi {
     /// The last message that was not sent: sending the same again keeps its name, so that a
     /// lost answer does not post it twice.
     pub failed: Option<(ThreadId, OutgoingMessage)>,
+    /// The name of the last own message that showed up: it was sent, whatever the answer says.
+    pub arrived: Option<MessageId>,
     /// Files still being read for the thread composer.
     pub uploading: usize,
     /// The pointer is over the panel, so a dropped file belongs to the thread.
     pub hover: bool,
+}
+
+impl ThreadUi {
+    /// The box was emptied: what is typed next is another message.
+    fn forget_emptied(&mut self) {
+        if self.draft.text().trim().is_empty() && self.attachments.is_empty() {
+            self.failed = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -565,6 +576,7 @@ impl App {
             T::Compose(action) => {
                 let clicked = matches!(action, iced::widget::text_editor::Action::Click(_));
                 self.thread_ui.draft.perform(action);
+                self.thread_ui.forget_emptied();
                 self.thread_ui.mention =
                     crate::compose_keys::mention_popup(chat, &self.thread_ui.draft);
                 if clicked {
@@ -612,6 +624,7 @@ impl App {
                     },
                 );
             }
+            T::SendFailed(_, out, _) if self.thread_ui.arrived.as_ref() == Some(&out.client_id) => {}
             T::SendFailed(thread, out, why) => {
                 // Given back, unless something else was begun meanwhile.
                 if chat.threads.open.as_ref().is_some_and(|o| o.id == thread)
@@ -658,6 +671,7 @@ impl App {
                     let removed = self.thread_ui.attachments.remove(i);
                     self.backend.forget_upload(&removed);
                 }
+                self.thread_ui.forget_emptied();
             }
             T::Sent(result) => match result {
                 Ok(m) => {
@@ -767,6 +781,26 @@ impl App {
                 move |r| T::Positions(pid.clone(), r).into(),
             ),
         ])
+    }
+
+    /// The own message `name` showed up. If it was given up as not sent, it was sent after all,
+    /// and its text leaves the box unless it was changed.
+    pub(crate) fn thread_echo(&mut self, name: &MessageId) {
+        self.thread_ui.arrived = Some(name.clone());
+        let Some((thread, out)) = self.thread_ui.failed.take_if(|f| f.1.client_id == *name) else {
+            return;
+        };
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        if chat.threads.open.as_ref().is_some_and(|o| o.id == thread)
+            && self.thread_ui.draft.text().trim() == chat.mention_text(&out.content).trim()
+            && (self.thread_ui.attachments.iter().map(|a| &a.id))
+                .eq(out.attachments.iter().map(|a| &a.id))
+        {
+            self.thread_ui.draft = iced::widget::text_editor::Content::new();
+            self.thread_ui.attachments.clear();
+        }
     }
 
     /// What the thread composer holds, as a message to send.
@@ -1298,6 +1332,56 @@ mod tests {
             other.client_id, out.client_id,
             "another text, another message"
         );
+    }
+
+    /// The own message shows up after all, or the box is emptied: the same text typed later is a
+    /// new message.
+    #[test]
+    fn a_name_is_forgotten_with_its_message() {
+        let mut app = app_in_main();
+        let lost = |app: &mut App| {
+            type_into(app, "ok");
+            let (thread, out) = app.thread_outgoing().unwrap();
+            let _ = app.update(ThreadMsg::Send.into());
+            let name = out.client_id.clone();
+            let failed = ThreadMsg::SendFailed(thread, Box::new(out), "lost".into());
+            let _ = app.update(failed.into());
+            name
+        };
+        let echo = |app: &mut App, client_id| {
+            let _ = app.update(Msg::Event(crate::backend::Event::MessageEcho {
+                channel: ch(),
+                client_id,
+            }));
+        };
+        let name = lost(&mut app);
+        echo(&mut app, name);
+        assert!(app.thread_ui.failed.is_none());
+        assert_eq!(app.thread_ui.draft.text().trim(), "", "nothing left to send");
+
+        // Changed text stays.
+        let name = lost(&mut app);
+        app.thread_ui.draft = iced::widget::text_editor::Content::with_text("ok, more");
+        echo(&mut app, name);
+        assert_eq!(app.thread_ui.draft.text().trim(), "ok, more");
+
+        // It may show up before the answer is given up.
+        app.thread_ui.draft = iced::widget::text_editor::Content::new();
+        type_into(&mut app, "ok");
+        let (thread, out) = app.thread_outgoing().unwrap();
+        let _ = app.update(ThreadMsg::Send.into());
+        echo(&mut app, out.client_id.clone());
+        let failed = ThreadMsg::SendFailed(thread, Box::new(out), "lost".into());
+        let _ = app.update(failed.into());
+        assert!(app.thread_ui.failed.is_none());
+        assert_eq!(app.thread_ui.draft.text().trim(), "");
+
+        lost(&mut app);
+        use iced::widget::text_editor::{Action, Edit};
+        for action in [Action::SelectAll, Action::Edit(Edit::Delete)] {
+            let _ = app.update(ThreadMsg::Compose(action).into());
+        }
+        assert!(app.thread_ui.failed.is_none());
     }
 
     #[test]

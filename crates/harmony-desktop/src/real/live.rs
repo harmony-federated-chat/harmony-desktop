@@ -201,12 +201,8 @@ impl Live {
         let over = match event {
             SessionEvent::CertRenewed(cert) => {
                 // Not into a session that was saved after this one.
-                let saved = self
-                    .profile
-                    .renew_cert(&self.saved.session_id, cert.to_pem());
-                if let Err(e) = saved {
-                    eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
-                }
+                let id = self.saved.session_id.clone();
+                store_cert(self.profile.clone(), id, cert.to_pem(), CERT_AGAIN);
                 return;
             }
             SessionEvent::Expired => "Your certificate expired and could not be renewed.",
@@ -1576,5 +1572,55 @@ mod repeat_tests {
         })
         .await;
         assert_eq!(out, 4);
+    }
+}
+
+/// How long after a failure the storing of a renewed certificate is tried again.
+const CERT_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stores a renewed certificate in the profile.
+/// The profile's lock is given up on before its holder may be done with the keychain, so a
+/// failure is tried again, on a thread of its own.
+fn store_cert(profile: Profile, session_id: String, cert_pem: String, again: std::time::Duration) {
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            match profile.renew_cert(&session_id, cert_pem.clone()) {
+                Ok(()) => return,
+                Err(e) => eprintln!("harmony-desktop: cannot store the renewed certificate: {e}"),
+            }
+            std::thread::sleep(again);
+        }
+    });
+}
+
+#[cfg(test)]
+mod store_cert_tests {
+    use super::*;
+
+    /// The profile may be busy for longer than it is waited for.
+    #[test]
+    fn a_renewed_certificate_is_stored_once_the_profile_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile::new(root.path(), "alice");
+        let saved = SavedSession {
+            server: "https://localhost".into(),
+            fid: "ada@localhost".into(),
+            session_id: "s1".into(),
+            hsat: "hsat".into(),
+            key_pem: "k".into(),
+            cert_pem: "old".into(),
+        };
+        profile.save(&saved).unwrap();
+        let lock = profile.exclusive().unwrap();
+        let limit = std::time::Duration::from_millis(50);
+        store_cert(profile.clone(), "s1".into(), "new".into(), limit);
+        // Longer than the lock is waited for.
+        std::thread::sleep(std::time::Duration::from_secs(11));
+        drop(lock);
+        let since = std::time::Instant::now();
+        while profile.load().unwrap().unwrap().cert_pem != "new" {
+            assert!(since.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
