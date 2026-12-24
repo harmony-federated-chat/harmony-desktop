@@ -79,6 +79,8 @@ pub enum DialogOk {
     /// Joined with an invite: a community, or the DM of a personal link.
     Joined(Joined),
     Channel(CommunityId),
+    /// This account left the community.
+    Left(CommunityId),
     Invite(Invite),
     /// Finished; the text is shown as a notice.
     Note(String),
@@ -450,6 +452,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Whether to leave a community.
+    Leave(CommunityId, Form),
     /// Logging out would lose the messages, or may.
     SignOutRisk(crate::wayout::LogoutRisk),
     /// Who read up to a message, with the times (read receipts).

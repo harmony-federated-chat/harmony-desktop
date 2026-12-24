@@ -320,6 +320,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     )))
                     .style(theme::secondary),
             );
+            col = col.push(
+                button(text("Leave community...").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::OpenDialog(Dialog::Leave(g.clone(), Form::default())))
+                    .style(theme::secondary),
+            );
             if chat.detail(g).is_some_and(|d| d.perms.owner) {
                 col = col
                     .push(text("Danger zone").font(BOLD).color(theme::t().danger))
@@ -344,6 +350,25 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 ]);
             }
             modal(col.spacing(12).into())
+        }
+        Dialog::Leave(g, f) => {
+            let detail = chat.detail(g);
+            let name = detail.map_or("this community", |d| d.community.name.as_str());
+            let owner = detail.is_some_and(|d| d.perms.owner);
+            let (title, body, label) = crate::wayout::leave_words(name, owner);
+            let mut col = column![text(title).size(20).font(SERIF), muted(body)]
+                .extend(err(f).map(Element::from));
+            col = col.push(match label {
+                Some(label) => buttons(label, f.busy),
+                None => row![
+                    space::horizontal(),
+                    button(text("Close"))
+                        .padding([8, 14])
+                        .on_press(Msg::CloseDialog)
+                        .style(theme::secondary),
+                ],
+            });
+            modal(col.spacing(14).into())
         }
         Dialog::DeleteCommunity(_, name, f) => {
             let matches = f.a == *name;

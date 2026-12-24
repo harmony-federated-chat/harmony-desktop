@@ -9,7 +9,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Length, Padding, border};
 
-use crate::app::{App, Dialog, Msg, RailAction, initials};
+use crate::app::{App, Dialog, Form, Msg, RailAction, initials};
 use crate::backend::{Community, Folder};
 use crate::rail::{FOLDER_COLORS, MAX_FOLDERS, RailItem};
 use crate::state::{Chat, Nav};
@@ -445,6 +445,10 @@ pub(super) fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
                     Msg::RailAction(RailAction::RemoveFromFolder(c.clone())),
                 ));
             }
+            col = col.push(menu_item(
+                "Leave community...",
+                Msg::OpenDialog(Dialog::Leave(c.clone(), Form::default())),
+            ));
         }
         RailItem::Folder(f) => {
             col = col.push(menu_item(

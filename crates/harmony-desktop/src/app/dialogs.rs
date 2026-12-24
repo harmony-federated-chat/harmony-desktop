@@ -196,6 +196,21 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|_| DialogOk::Channel(g2.clone()))),
                 )
             }
+            Some(Dialog::Leave(g, f)) if !f.busy => {
+                // The owner has nothing to confirm.
+                if chat.detail(g).is_some_and(|d| d.perms.owner) {
+                    return Task::none();
+                }
+                f.busy = true;
+                let g = g.clone();
+                self.call(
+                    {
+                        let g = g.clone();
+                        move |b| Box::pin(async move { b.leave_community(g).await })
+                    },
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Left(g.clone()))),
+                )
+            }
             Some(Dialog::DeleteCommunity(g, name, f)) if !f.busy => {
                 if f.a != *name {
                     f.error = Some("Type the community's name exactly to delete it.".into());
@@ -476,6 +491,14 @@ impl App {
                 }
                 Task::none()
             }
+            Ok(DialogOk::Left(g)) => {
+                self.dialog = None;
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let fx = chat.remove_community(&g);
+                Task::batch([self.after_navigation(fx), self.save_rail()])
+            }
             Ok(DialogOk::CommunityDeleted(g, name)) => {
                 self.dialog = None;
                 let Some(chat) = &mut self.chat else {
@@ -512,6 +535,7 @@ impl App {
                         | Dialog::RenameChannel(_, _, f)
                         | Dialog::DeleteChannel { form: f, .. }
                         | Dialog::DeleteCommunity(_, _, f)
+                        | Dialog::Leave(_, f)
                         | Dialog::Avatar(f)
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
@@ -600,6 +624,8 @@ impl App {
                         | Dialog::Bio(_)
                         | Dialog::EditPersona(..)
                 );
+                // A question without a field takes the keyboard from the message box behind it.
+                let asks = matches!(d, Dialog::Leave(..));
                 let recovery = matches!(d, Dialog::Recovery(None, _));
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
                 let dm_invites = matches!(d, Dialog::DmInvites(None, _));
@@ -610,7 +636,11 @@ impl App {
                     None
                 };
                 self.dialog = Some(d);
+                self.rail_menu = None;
                 let mut tasks = vec![];
+                if asks {
+                    tasks.push(operation::focus("no-field"));
+                }
                 if focus {
                     tasks.push(operation::focus("dialog-input"));
                 }

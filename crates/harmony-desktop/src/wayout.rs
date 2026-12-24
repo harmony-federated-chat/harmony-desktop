@@ -179,7 +179,7 @@ mod tests {
 mod app_tests {
     use std::sync::Arc;
 
-    use crate::app::{App, Msg, Screen};
+    use crate::app::{App, Dialog, DialogOk, Form, Msg, Screen};
     use crate::backend::{Backend, CommunityId, Event};
     use crate::mock::MockBackend;
 
@@ -244,5 +244,58 @@ mod app_tests {
         let (mut app, id) = self::app();
         let _ = app.update(removed(&id, "kicked"));
         assert!(app.toast.is_none());
+    }
+
+    fn owns(app: &mut App, id: &CommunityId, owner: bool) {
+        let chat = app.chat.as_mut().unwrap();
+        let mut d = chat.detail(id).unwrap().clone();
+        d.perms.owner = owner;
+        chat.set_detail(d);
+    }
+
+    fn leave(app: &mut App, id: &CommunityId) {
+        app.rail_menu = Some(crate::app::RailMenuState {
+            item: crate::rail::RailItem::Community(id.clone()),
+            y: 0.0,
+        });
+        let _ = app.update(Msg::OpenDialog(Dialog::Leave(id.clone(), Form::default())));
+    }
+
+    #[test]
+    fn leaving_asks_and_then_goes_home_without_a_word() {
+        let (mut app, id) = app();
+        owns(&mut app, &id, false);
+        open(&mut app, &id);
+        leave(&mut app, &id);
+        assert!(app.rail_menu.is_none());
+        let _ = app.update(Msg::Escape);
+        assert!(app.dialog.is_none());
+        leave(&mut app, &id);
+        let _ = app.update(Msg::DialogSubmit);
+        assert!(matches!(&app.dialog, Some(Dialog::Leave(_, f)) if f.busy));
+        let _ = app.update(Msg::DialogDone(Ok(DialogOk::Left(id.clone()))));
+        assert!(app.dialog.is_none() && app.toast.is_none());
+        let chat = app.chat.as_ref().unwrap();
+        assert!(!chat.communities.iter().any(|c| c.id == id));
+        assert_eq!(chat.nav, crate::state::Nav::Home);
+    }
+
+    #[test]
+    fn a_refused_leave_says_why_in_the_dialog() {
+        let (mut app, id) = app();
+        owns(&mut app, &id, false);
+        leave(&mut app, &id);
+        let _ = app.update(Msg::DialogSubmit);
+        let _ = app.update(Msg::DialogDone(Err(crate::backend::BackendError("no".into()))));
+        assert!(matches!(&app.dialog, Some(Dialog::Leave(_, f)) if !f.busy && f.error.is_some()));
+    }
+
+    #[test]
+    fn the_owner_cannot_leave() {
+        let (mut app, id) = app();
+        owns(&mut app, &id, true);
+        leave(&mut app, &id);
+        let _ = app.update(Msg::DialogSubmit);
+        assert!(matches!(&app.dialog, Some(Dialog::Leave(_, f)) if !f.busy));
     }
 }

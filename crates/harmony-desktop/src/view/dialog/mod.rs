@@ -30,6 +30,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         | Dialog::RenameChannel(..)
         | Dialog::DeleteChannel { .. }
         | Dialog::DeleteCommunity(..)
+        | Dialog::Leave(..)
         | Dialog::Invite(..)
         | Dialog::CommunityBanner(..)
         | Dialog::CommunitySettings(..)
