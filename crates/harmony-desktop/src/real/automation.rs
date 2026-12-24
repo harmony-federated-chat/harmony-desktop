@@ -78,7 +78,11 @@ impl RealBackend {
             };
             let created = self
                 .account()?
-                .create_bot(&self.cancellable_step_up(crate::backend::Page::Automation), &username, &name)
+                .create_bot(
+                    &self.cancellable_step_up(crate::backend::Page::Automation),
+                    &username,
+                    &name,
+                )
                 .await
                 .map_err(bad)?;
             Ok(BotCreated {
@@ -91,7 +95,10 @@ impl RealBackend {
     pub(super) fn delete_bot_impl(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .delete_bot(&self.cancellable_step_up(crate::backend::Page::Automation), &id)
+                .delete_bot(
+                    &self.cancellable_step_up(crate::backend::Page::Automation),
+                    &id,
+                )
                 .await
                 .map_err(bad)
         })
@@ -101,7 +108,11 @@ impl RealBackend {
         Box::pin(async move {
             let created = self
                 .account()?
-                .add_bot_key(&self.cancellable_step_up(crate::backend::Page::Automation), &id, &name)
+                .add_bot_key(
+                    &self.cancellable_step_up(crate::backend::Page::Automation),
+                    &id,
+                    &name,
+                )
                 .await
                 .map_err(bad)?;
             Ok(KeyCreated {
@@ -114,7 +125,11 @@ impl RealBackend {
     pub(super) fn delete_bot_key_impl(&self, id: String, key: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .delete_bot_key(&self.cancellable_step_up(crate::backend::Page::Automation), &id, &key)
+                .delete_bot_key(
+                    &self.cancellable_step_up(crate::backend::Page::Automation),
+                    &id,
+                    &key,
+                )
                 .await
                 .map_err(bad)
         })
@@ -135,7 +150,10 @@ impl RealBackend {
     pub(super) fn approve_sign_in_impl(&self, code: String) -> Fut<'_, ()> {
         Box::pin(async move {
             approver(self)?
-                .approve(&self.cancellable_step_up(crate::backend::Page::Automation), &code)
+                .approve(
+                    &self.cancellable_step_up(crate::backend::Page::Automation),
+                    &code,
+                )
                 .await
                 .map_err(bad)
         })

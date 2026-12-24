@@ -303,7 +303,10 @@ async fn a_sign_in_refused_after_enrolment_ends_its_device() {
     )
     .unwrap();
     drop(held);
-    assert_eq!(sign_in.await.unwrap(), Err(BackendError(ALREADY_RUNNING.into())));
+    assert_eq!(
+        sign_in.await.unwrap(),
+        Err(BackendError(ALREADY_RUNNING.into()))
+    );
     assert_eq!(profile.load().unwrap().unwrap().session_id, "theirs");
     assert!(sessions.list().await.is_err(), "its token is dead");
 }

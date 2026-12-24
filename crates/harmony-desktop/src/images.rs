@@ -215,8 +215,7 @@ pub(crate) mod limit_tests {
         if format == image::ImageFormat::Gif {
             img = img.to_rgba8().into();
         }
-        img.write_to(&mut out, format)
-            .unwrap();
+        img.write_to(&mut out, format).unwrap();
         out.into_inner()
     }
 

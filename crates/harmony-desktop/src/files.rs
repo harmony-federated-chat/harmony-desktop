@@ -631,8 +631,11 @@ mod tests {
         assert!(f.start_previews(&[m]).is_empty(), "not fetched twice");
         assert!(f.preview("huge").is_none());
         // On request a large image is fetched too.
-        assert!(f.start_one(&att("huge", "image/png", MAX_PREVIEW_BYTES + 1)) == Work::Fetch);
-        assert!(f.start_one(&att("huge", "image/png", 1)) == Work::Nothing);
+        assert_eq!(
+            f.start_one(&att("huge", "image/png", MAX_PREVIEW_BYTES + 1)),
+            Work::Fetch
+        );
+        assert_eq!(f.start_one(&att("huge", "image/png", 1)), Work::Nothing);
     }
 
     #[test]
@@ -690,7 +693,7 @@ mod tests {
 
     /// A fetched picture of `side` x `side` pixels, as far as the cache can tell.
     fn fetched(f: &mut Files, id: &str, side: u32) {
-        assert!(f.start_one(&att(id, "image/png", 1)) == Work::Fetch);
+        assert_eq!(f.start_one(&att(id, "image/png", 1)), Work::Fetch);
         let thumb = images::Decoded {
             width: side,
             height: side,
@@ -721,16 +724,16 @@ mod tests {
         fetched(&mut f, "b", 10);
         // "a" was shown after "b".
         for id in ["b", "a"] {
-            assert!(f.show(id) == Work::Nothing);
+            assert_eq!(f.show(id), Work::Nothing);
             f.hide(id);
         }
         // "c" comes into view before it has arrived.
-        assert!(f.show("c") == Work::Nothing);
+        assert_eq!(f.show("c"), Work::Nothing);
         fetched(&mut f, "c", 10);
         assert!(held(&f, "b") && !held(&f, "a") && !held(&f, "c"));
         // Shown again: decoded again from the file that is held, once.
-        assert!(f.show("b") == Work::Decode(b"b".to_vec(), false));
-        assert!(f.show("b") == Work::Nothing);
+        assert_eq!(f.show("b"), Work::Decode(b"b".to_vec(), false));
+        assert_eq!(f.show("b"), Work::Nothing);
         let thumb = images::Decoded {
             width: 10,
             height: 10,
@@ -772,12 +775,12 @@ mod tests {
         assert!(p.thumb.is_none() && p.large);
         let mut f = Files::default();
         let photo = att("big", "image/png", 1);
-        assert!(f.start_previews(&[msg(vec![photo.clone()])]).len() == 1);
+        assert_eq!(f.start_previews(&[msg(vec![photo.clone()])]).len(), 1);
         f.preview_done("big", Ok(p));
         assert!(matches!(f.preview("big"), Some(Preview::Large { .. })));
-        assert!(f.show("big") == Work::Nothing, "not without a click");
-        assert!(f.start_one(&photo) == Work::Decode(bytes.clone(), true));
-        assert!(f.start_one(&photo) == Work::Nothing);
+        assert_eq!(f.show("big"), Work::Nothing, "not without a click");
+        assert_eq!(f.start_one(&photo), Work::Decode(bytes.clone(), true));
+        assert_eq!(f.start_one(&photo), Work::Nothing);
         f.decoded("big", thumbnail(&bytes, true));
         assert!(matches!(f.preview("big"), Some(Preview::Ready { .. })));
         // Dropped later, it waits for a click again.
@@ -848,11 +851,7 @@ mod tests {
 
     #[test]
     fn saving_counts_up_from_the_name() {
-        let names = |name| {
-            numbered(Path::new("/d"), name)
-                .take(3)
-                .collect::<Vec<_>>()
-        };
+        let names = |name| numbered(Path::new("/d"), name).take(3).collect::<Vec<_>>();
         let d = |n: &str| Path::new("/d").join(n);
         assert_eq!(names("a.txt"), [d("a.txt"), d("a (2).txt"), d("a (3).txt")]);
         assert_eq!(names("noext")[1], d("noext (2)"));
@@ -907,7 +906,8 @@ mod tests {
     fn a_long_name_is_shortened_and_keeps_its_ending() {
         for stem in ["a".repeat(400), "\u{e9}".repeat(300)] {
             let name = safe_file_name(&format!("{stem}.pdf"));
-            assert!(name.len() <= 240 && name.ends_with(".pdf"), "{name}");
+            assert!(name.len() <= 240, "{name}");
+            assert_eq!(Path::new(&name).extension(), Some("pdf".as_ref()), "{name}");
         }
         assert!(safe_file_name(&format!("x.{}", "y".repeat(400))).len() <= 240);
         assert_eq!(safe_file_name("COM\u{b9}.txt"), "_COM\u{b9}.txt");

@@ -1282,7 +1282,9 @@ mod new_device_tests {
         );
         let _ = app.update_account(AccountMsg::ExportData);
         assert!(app.account.busy && confirm_waits(app.account.notice.as_deref()));
-        let _ = app.update_account(AccountMsg::CancelConfirmation(crate::backend::Page::Account));
+        let _ = app.update_account(AccountMsg::CancelConfirmation(
+            crate::backend::Page::Account,
+        ));
         assert_eq!(backend.cancelled(), 1);
         // The wait ends with a refusal, which leaves the page usable.
         let e = BackendError("cancelled".into());

@@ -11,12 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 - A file name is shown with its real ending (no invisible or direction-changing characters). "Open" only opens kinds of file that show something; for programs, scripts and unknown kinds it shows the folder. On Windows saved files are marked as downloaded.
-- Pictures with more than 40 megapixels are not decoded.
+- Pictures with more than 40 megapixels are not decoded without a click, also your own when you choose one. A photo you open may have up to 110 megapixels; in the timeline it waits behind "Show".
 - A sign-in on another device is refused at once while another app uses the same data, and a sign-in saved while an old one ends is not deleted.
 
 ### Changed
 - The permissions dialog greys out the choices the server would refuse, and a refusal of the server is shown as a sentence.
 - "Cancel" while the app waits for a confirmation in the browser; signing out resets the account and administration pages.
+- Previews of pictures use less memory: at most 128 MB stay decoded.
+- "Cancel" ends only the confirmations of the page it is on, and a session that ends by itself empties the account and administration pages.
+- Saving a file never overwrites another, very long names are shortened, and runs of blanks in a name are shown as one.
+- Signing in, signing out and a session that ends no longer delete the session or keys another running copy of the app uses.
 - A message request names the server of the conversation when it is not the sender's.
 
 ### Fixed

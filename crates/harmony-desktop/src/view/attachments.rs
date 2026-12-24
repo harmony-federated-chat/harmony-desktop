@@ -93,8 +93,7 @@ fn image_preview<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
         .into(),
         // Not asked for (too large, or not yet) or on its way.
         other => {
-            let loading =
-                matches!(other, Some(Preview::Loading)) || app.files.is_decoding(&a.id);
+            let loading = matches!(other, Some(Preview::Loading)) || app.files.is_decoding(&a.id);
             container(
                 row![
                     text(a.name.as_str()).size(13),

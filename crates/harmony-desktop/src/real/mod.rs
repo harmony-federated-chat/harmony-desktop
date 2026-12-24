@@ -18,7 +18,6 @@ mod keychain;
 mod live;
 #[cfg(test)]
 mod lost_tests;
-mod stops;
 mod map;
 mod moderation;
 mod nudge;
@@ -27,6 +26,7 @@ mod rail;
 mod roles;
 #[cfg(test)]
 mod stack;
+mod stops;
 #[cfg(test)]
 mod tests;
 mod voice;
@@ -50,6 +50,7 @@ use iced::futures::StreamExt as _;
 use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
+use crate::backend::Page;
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, AroundPage, Attachment,
     AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
@@ -65,7 +66,6 @@ use crate::backend::{
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
-use crate::backend::Page;
 use profile::{Forgot, SignedOutNote};
 pub use profile::{Profile, SavedSession, data_home};
 
@@ -775,9 +775,10 @@ impl RealBackend {
             // Another app may have signed in while the server was asked.
             let ours = claim.as_ref().and(was.as_ref()).map(|s| self.key_file(s));
             let was = was.as_ref().map(|s| s.session_id.as_str());
-            match self.profile.replace(was, &saved, ours.as_deref())? {
-                true => Ok(saved),
-                false => Err(ALREADY_RUNNING.to_owned()),
+            if self.profile.replace(was, &saved, ours.as_deref())? {
+                Ok(saved)
+            } else {
+                Err(ALREADY_RUNNING.to_owned())
             }
         });
         let saved = match kept {
@@ -1505,7 +1506,9 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let client = self.account()?;
             let u = if disabled {
-                client.disable_user(&self.cancellable_step_up(Page::Admin), &id).await
+                client
+                    .disable_user(&self.cancellable_step_up(Page::Admin), &id)
+                    .await
             } else {
                 client.enable_user(&id).await
             };
@@ -1972,7 +1975,10 @@ impl Backend for RealBackend {
     fn remake_backup(&self) -> Fut<'_, String> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(live.client.remake_backup(&self.cancellable_step_up(Page::Devices)).await)
+            sdk(live
+                .client
+                .remake_backup(&self.cancellable_step_up(Page::Devices))
+                .await)
         })
     }
 
@@ -3448,9 +3454,15 @@ mod fault_tests {
         // Its lock counts, unlike that of the session the sign-in has claimed.
         let theirs = running(&profile, "theirs");
         let old = keys_of(&profile, "old");
-        assert_eq!(profile.replace(Some("theirs"), &session("mine"), Some(&old)), Ok(false));
+        assert_eq!(
+            profile.replace(Some("theirs"), &session("mine"), Some(&old)),
+            Ok(false)
+        );
         drop(theirs);
-        assert_eq!(profile.replace(Some("theirs"), &session("mine"), None), Ok(true));
+        assert_eq!(
+            profile.replace(Some("theirs"), &session("mine"), None),
+            Ok(true)
+        );
         assert_eq!(saved_id(&profile).as_deref(), Some("mine"));
     }
 
@@ -3480,7 +3492,10 @@ mod fault_tests {
         profile.save(&session("theirs")).unwrap();
         let theirs = running(&profile, "theirs");
         let second = RealBackend::new(profile.clone(), "http://localhost:9");
-        assert_eq!(second.logout().await.err(), Some(BackendError(ALREADY_RUNNING.into())));
+        assert_eq!(
+            second.logout().await.err(),
+            Some(BackendError(ALREADY_RUNNING.into()))
+        );
         assert!(saved_id(&profile).is_some() && keys_of(&profile, "theirs").exists());
         drop(theirs);
     }

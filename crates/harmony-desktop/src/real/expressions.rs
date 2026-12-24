@@ -79,7 +79,12 @@ pub const STICKER_SIDE: u32 = 512;
 /// A still picture that is over `limit` bytes or `side` pixels, shrunk to fit and made a PNG.
 /// Animated pictures (GIF, animated WebP) and anything that can't be decoded stay as they are;
 /// the caller's checks then say what is wrong.
-fn fit(bytes: Vec<u8>, mime: &'static str, side: u32, limit: usize) -> std::result::Result<(Vec<u8>, &'static str), String> {
+fn fit(
+    bytes: Vec<u8>,
+    mime: &'static str,
+    side: u32,
+    limit: usize,
+) -> std::result::Result<(Vec<u8>, &'static str), String> {
     use image::{GenericImageView, ImageFormat, imageops::FilterType};
     if mime == "image/gif" || (mime == "image/webp" && is_animated_webp(&bytes)) {
         return Ok((bytes, mime));

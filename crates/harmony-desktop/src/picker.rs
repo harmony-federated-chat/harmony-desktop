@@ -459,8 +459,11 @@ mod tests {
     async fn a_chosen_picture_with_too_many_pixels_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("big.png");
-        std::fs::write(&path, crate::images::limit_tests::encoded(7000, 6000, image::ImageFormat::Png))
-            .unwrap();
+        std::fs::write(
+            &path,
+            crate::images::limit_tests::encoded(7000, 6000, image::ImageFormat::Png),
+        )
+        .unwrap();
         for result in [
             load_image(path.clone()).await,
             crate::expressions::load_picture(path, 1024 * 1024).await,
