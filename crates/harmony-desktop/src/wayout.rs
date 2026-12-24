@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use iced::Task;
 
 use crate::app::{App, Dialog, Form, Msg, Res};
-use crate::backend::{BackupInfo, DmChannel, Message, UserId};
-use crate::state::Chat;
+use crate::backend::{BackupInfo, ChannelId, DmChannel, Message, MessageId, UserId};
+use crate::state::{Chat, Nav};
 
 /// What logging out would lose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +120,8 @@ pub enum BlockMsg {
     Ask(UserId),
     Unblock(UserId),
     Unblocked(UserId, Res<()>),
+    /// "Show" on a hidden message, or on the line of several.
+    Show(ChannelId, Vec<MessageId>),
     /// The list, with the count of changes made here when it was asked for.
     Loaded(u64, Res<Vec<UserId>>),
 }
@@ -142,6 +144,31 @@ impl App {
         )
     }
 
+    /// The list of blocks changed: lanes of conversations that are hidden now close, and the
+    /// rings are those that still count.
+    /// `was`: where the user was before the change.
+    pub(crate) fn after_blocks(&mut self, was: Option<&Nav>) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let gone: Vec<u32> = self
+            .extras
+            .list
+            .iter()
+            .filter(|x| matches!(&x.nav, Nav::Dm(c) if chat.is_blocked_dm(c)))
+            .map(|x| x.id)
+            .collect();
+        for id in gone {
+            self.close_extra(id);
+        }
+        self.voice_refresh();
+        // The open conversation may have been left for the start page.
+        if self.chat.as_ref().map(|c| &c.nav) != was {
+            return self.after_navigation(vec![]);
+        }
+        Task::none()
+    }
+
     pub(crate) fn update_blocks(&mut self, msg: BlockMsg) -> Task<Msg> {
         match msg {
             BlockMsg::Ask(user) => {
@@ -161,14 +188,23 @@ impl App {
                 );
             }
             BlockMsg::Unblocked(user, Ok(())) => {
+                let was = self.chat.as_ref().map(|c| c.nav.clone());
                 if let Some(chat) = &mut self.chat {
                     chat.set_block(&user, false);
+                    return self.after_blocks(was.as_ref());
                 }
             }
             BlockMsg::Unblocked(_, Err(e)) => self.toast(e.0),
             BlockMsg::Loaded(rev, Ok(list)) => {
+                let was = self.chat.as_ref().map(|c| c.nav.clone());
                 if let Some(chat) = &mut self.chat {
                     chat.take_blocks(rev, list);
+                    return self.after_blocks(was.as_ref());
+                }
+            }
+            BlockMsg::Show(channel, ids) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.show_blocked(&channel, ids);
                 }
             }
             // The list from before stays; blocking again is harmless.
@@ -409,5 +445,29 @@ mod app_tests {
         assert!(app.chat.as_ref().unwrap().is_blocked(&ada));
         let _ = app.update(Msg::Block(BlockMsg::Unblocked(ada.clone(), Ok(()))));
         assert!(!app.chat.as_ref().unwrap().is_blocked(&ada));
+    }
+
+    #[tokio::test]
+    async fn a_call_from_somebody_blocked_does_not_ring() {
+        let b = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            Arc::clone(&b) as Arc<dyn Backend>,
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = crate::state::Chat::new(crate::mock::seed_user());
+        chat.set_dms(b.list_dms().await.unwrap());
+        app.chat = Some(chat);
+        app.screen = Screen::Main;
+        let rec = Arc::new(crate::callnotify::Recording::default());
+        app.notifier = rec.clone();
+        b.ring("dm-ada", "u-ada", false);
+        let _ = app.update(Msg::Event(Event::VoiceChanged));
+        assert_eq!(app.voice.snap.rings.len(), 1);
+        // Blocked while it rings: the card, the sound and the notification go.
+        app.dialog = Some(Dialog::Block(UserId::new("u-ada"), Form::default()));
+        let _ = app.update(Msg::DialogDone(Ok(DialogOk::Blocked(UserId::new("u-ada")))));
+        assert!(app.voice.snap.rings.is_empty() && !b.ring_sound_on());
+        let _ = app.update(Msg::Event(Event::VoiceChanged));
+        assert!(app.voice.snap.rings.is_empty());
     }
 }

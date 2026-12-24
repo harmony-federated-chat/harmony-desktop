@@ -233,7 +233,8 @@ impl Threads {
 
     /// A message of a thread arrived (or was sent here). Returns the message to mark read on
     /// the host, if the thread is open or it is our own (else the next list load shows it unread).
-    pub fn on_message(&mut self, m: Message, me: &UserId) -> Option<Mark> {
+    /// `quiet`: from a blocked person, so a thread that was read stays read.
+    pub fn on_message(&mut self, m: Message, me: &UserId, quiet: bool) -> Option<Mark> {
         let id = m.thread.clone()?;
         let is_open = self.open.as_ref().is_some_and(|o| o.id == id);
         if let Some(open) = self.open.as_mut().filter(|o| o.id == id) {
@@ -244,6 +245,7 @@ impl Threads {
         }
         let mine = &m.author == me;
         let info = self.info_mut(&id)?;
+        let stays_read = quiet && !info.is_unread();
         if info.last_message.as_ref() != Some(&m.id) {
             info.message_count += 1;
         }
@@ -252,6 +254,8 @@ impl Threads {
         if mine || is_open {
             info.last_read = Some(m.id.clone());
             info.mention_count = 0;
+        } else if stays_read {
+            info.last_read = Some(m.id.clone());
         }
         (is_open || mine).then_some((m.channel, id, m.id))
     }
@@ -677,7 +681,7 @@ impl App {
             T::Sent(result) => match result {
                 Ok(m) => {
                     let me = chat.me.id.clone();
-                    let mark = chat.threads.on_message(m, &me);
+                    let mark = chat.threads.on_message(m, &me, false);
                     let read = self.run_effects(
                         mark.into_iter()
                             .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
@@ -953,7 +957,10 @@ mod tests {
         let mut set = Threads::default();
         set.set_list(&ch(), vec![info("a", 10)]);
         let me = UserId::new("u-me");
-        assert!(set.on_message(msg("m1", "a", "u-ada", 50), &me).is_none());
+        assert!(
+            set.on_message(msg("m1", "a", "u-ada", 50), &me, false)
+                .is_none()
+        );
         let t = set.get(&ch(), &ThreadId::new("a")).unwrap();
         assert_eq!(t.message_count, 1);
         assert_eq!(t.last_activity, 50);
@@ -969,17 +976,32 @@ mod tests {
         set.set_list(&ch(), vec![info("a", 10)]);
         set.open(&ch(), &ThreadId::new("a"));
         let me = UserId::new("u-me");
-        let mark = set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        let mark = set.on_message(msg("m1", "a", "u-ada", 50), &me, false);
         assert_eq!(mark, Some((ch(), ThreadId::new("a"), MessageId::new("m1"))));
         assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
         assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
         // The same message again (the answer of a send, then the event) counts once.
-        set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        set.on_message(msg("m1", "a", "u-ada", 50), &me, false);
         assert_eq!(set.open.as_ref().unwrap().messages.len(), 1);
         assert_eq!(
             set.get(&ch(), &ThreadId::new("a")).unwrap().message_count,
             1
         );
+    }
+
+    #[test]
+    fn a_blocked_reply_leaves_a_read_thread_without_a_dot() {
+        let me = UserId::new("u-me");
+        let mut set = Threads::default();
+        set.upsert_event(ThreadInfo {
+            last_message: Some(MessageId::new("m0")),
+            last_read: Some(MessageId::new("m0")),
+            ..info("a", 10)
+        });
+        set.on_message(msg("m1", "a", "u-ada", 50), &me, true);
+        assert_eq!(set.unread_in(&ch()), 0);
+        set.on_message(msg("m2", "a", "u-ada", 60), &me, false);
+        assert_eq!(set.unread_in(&ch()), 1);
     }
 
     #[test]
@@ -989,7 +1011,7 @@ mod tests {
         let me = UserId::new("u-me");
         // The host must learn it too, or the next list load shows it unread again.
         assert_eq!(
-            set.on_message(msg("m1", "a", "u-me", 50), &me),
+            set.on_message(msg("m1", "a", "u-me", 50), &me, false),
             Some((ch(), ThreadId::new("a"), MessageId::new("m1")))
         );
         assert!(!set.get(&ch(), &ThreadId::new("a")).unwrap().is_unread());
@@ -1000,7 +1022,7 @@ mod tests {
         let mut set = Threads::default();
         let me = UserId::new("u-me");
         set.set_list(&ch(), vec![info("a", 10)]);
-        set.on_message(msg("m1", "a", "u-ada", 50), &me);
+        set.on_message(msg("m1", "a", "u-ada", 50), &me, false);
         set.set_read(&ThreadId::new("a"), Some(MessageId::new("m1")), 0);
         assert_eq!(set.unread_in(&ch()), 0);
     }

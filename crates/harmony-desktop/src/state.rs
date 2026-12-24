@@ -110,6 +110,11 @@ pub enum Item {
     Call {
         index: usize,
     },
+    /// Hidden messages of blocked people, `count` in a row from the message `first`.
+    Blocked {
+        first: usize,
+        count: usize,
+    },
 }
 
 /// Inserts day separators and decides which messages start a new author group.
@@ -126,18 +131,19 @@ pub fn group_timeline(
     calls: &[crate::calls::CallLine],
     offset_min: i32,
 ) -> Vec<Item> {
-    group_timeline_in(messages, calls, offset_min, false, false)
+    group_timeline_in(messages, calls, offset_min, false, false, &|_| false)
 }
 
 /// [`group_timeline`] for a window of the history: with older (newer) messages not loaded, the
 /// call lines before the first (after the last) loaded message are left out; they come with the
-/// page that loads that part.
+/// page that loads that part. Messages that are `hidden` become [`Item::Blocked`] lines.
 pub fn group_timeline_in(
     messages: &[Message],
     calls: &[crate::calls::CallLine],
     offset_min: i32,
     has_older: bool,
     has_newer: bool,
+    hidden: &dyn Fn(&Message) -> bool,
 ) -> Vec<Item> {
     let first = messages.first().filter(|_| has_older);
     let last = messages.last().filter(|_| has_newer);
@@ -173,6 +179,19 @@ pub fn group_timeline_in(
         if new_day {
             items.push(Item::Day(day));
             last_day = Some(day);
+        }
+        if hidden(m) {
+            match items.last_mut() {
+                Some(Item::Blocked { count, .. }) => *count += 1,
+                _ => items.push(Item::Blocked {
+                    first: index,
+                    count: 1,
+                }),
+            }
+            // What follows starts a new author group.
+            prev = None;
+            after_call = false;
+            continue;
         }
         let header = new_day
             || after_call
@@ -684,6 +703,8 @@ pub struct Chat {
     blocked: HashSet<UserId>,
     /// Counts the blocks and unblocks made here.
     blocks_rev: u64,
+    /// Hidden messages that were asked for with "Show", until their chat is left.
+    shown: HashSet<(ChannelId, MessageId)>,
 }
 
 impl Chat {
@@ -724,6 +745,7 @@ impl Chat {
             dms_loaded: false,
             blocked: HashSet::new(),
             blocks_rev: 0,
+            shown: HashSet::new(),
         }
     }
 
@@ -917,6 +939,7 @@ impl Chat {
     pub fn take_blocks(&mut self, rev: u64, list: Vec<UserId>) {
         if rev == self.blocks_rev {
             self.blocked = list.into_iter().collect();
+            self.leave_blocked_dm();
         }
     }
 
@@ -925,9 +948,56 @@ impl Chat {
         self.blocks_rev += 1;
         if on {
             self.blocked.insert(user.clone());
+            self.leave_blocked_dm();
         } else {
             self.blocked.remove(user);
         }
+    }
+
+    fn leave_blocked_dm(&mut self) {
+        if matches!(&self.nav, Nav::Dm(c) if self.is_blocked_dm(c)) {
+            self.go_home();
+        }
+    }
+
+    /// Whether the conversation is one of only the two of you with a blocked person.
+    pub fn is_blocked_dm(&self, channel: &ChannelId) -> bool {
+        self.dm(channel)
+            .is_some_and(|d| crate::wayout::is_blocked_dm(d, &self.blocked))
+    }
+
+    /// The conversations to list: not those with only a blocked person in them.
+    pub fn listed_dms(&self) -> impl Iterator<Item = &DmChannel> {
+        self.dms
+            .iter()
+            .filter(|d| !crate::wayout::is_blocked_dm(d, &self.blocked))
+    }
+
+    /// Whether the message is from a blocked person, shown or not.
+    pub fn by_blocked(&self, m: &Message) -> bool {
+        crate::wayout::is_blocked_message(m, &self.blocked, &self.me.id)
+    }
+
+    /// Whether the message shows as a line in its place.
+    pub fn hides(&self, m: &Message) -> bool {
+        self.by_blocked(m) && !self.is_shown(&m.channel, &m.id)
+    }
+
+    /// Whether "Show" was pressed for the message.
+    pub fn is_shown(&self, channel: &ChannelId, id: &MessageId) -> bool {
+        self.shown.contains(&(channel.clone(), id.clone()))
+    }
+
+    pub fn show_blocked(&mut self, channel: &ChannelId, ids: impl IntoIterator<Item = MessageId>) {
+        self.shown
+            .extend(ids.into_iter().map(|id| (channel.clone(), id)));
+    }
+
+    /// Hides again what was shown in chats that are not on screen.
+    fn forget_shown(&mut self) {
+        let mut shown = std::mem::take(&mut self.shown);
+        shown.retain(|(c, _)| self.is_viewing(c));
+        self.shown = shown;
     }
 
     /// Forgets a community that is gone, or that this account is no longer in. If it was open,
@@ -1469,7 +1539,7 @@ impl Chat {
     }
 
     pub fn dm_unread_total(&self, now: Millis) -> u32 {
-        self.dms.iter().map(|d| self.dm_badge(d, now)).sum()
+        self.listed_dms().map(|d| self.dm_badge(d, now)).sum()
     }
 
     pub fn community_muted(&self, g: &CommunityId, now: Millis) -> bool {
@@ -1484,6 +1554,7 @@ impl Chat {
 
     pub fn go_home(&mut self) {
         self.nav = Nav::Home;
+        self.forget_shown();
     }
 
     pub fn select_community(&mut self, id: &CommunityId) -> Vec<Effect> {
@@ -1523,6 +1594,10 @@ impl Chat {
     }
 
     pub fn select_dm(&mut self, channel: &ChannelId) -> Vec<Effect> {
+        if self.is_blocked_dm(channel) {
+            self.go_home();
+            return vec![];
+        }
         self.nav = Nav::Dm(channel.clone());
         if let Some(d) = self.dms.iter_mut().find(|d| &d.id == channel) {
             d.unread = 0;
@@ -1589,7 +1664,7 @@ impl Chat {
     pub fn nav_exists(&self, nav: &Nav) -> bool {
         match nav {
             Nav::Home => true,
-            Nav::Dm(c) => self.dm(c).is_some(),
+            Nav::Dm(c) => self.dm(c).is_some() && !self.is_blocked_dm(c),
             Nav::Channel(g, c) => {
                 self.communities.iter().any(|x| &x.id == g)
                     && (c.0.is_empty() || self.channel(c).is_some())
@@ -1638,6 +1713,7 @@ impl Chat {
     }
 
     fn after_open(&mut self, channel: &ChannelId) -> Vec<Effect> {
+        self.forget_shown();
         let tl = self.timelines.entry(channel.clone()).or_default();
         let mut fx = vec![];
         if tl.loaded {
@@ -2145,7 +2221,12 @@ impl Chat {
             .typing
             .seen
             .iter()
-            .filter(|((c, u), at)| c == channel && now - **at < TYPING_TTL_MS && *u != self.me.id)
+            .filter(|((c, u), at)| {
+                c == channel
+                    && now - **at < TYPING_TTL_MS
+                    && *u != self.me.id
+                    && !self.is_blocked(u)
+            })
             .map(|((_, u), at)| (u, *at))
             .collect();
         who.sort_by_key(|(_, at)| *at);
@@ -2636,10 +2717,11 @@ impl Chat {
 
     fn incoming(&mut self, m: Message) -> Vec<Effect> {
         // Thread messages stay out of the channel's timeline and its unread counts (§2.18.7).
+        let quiet = self.by_blocked(&m);
         if m.thread.is_some() {
             return self
                 .threads
-                .on_message(m, &self.me.id)
+                .on_message(m, &self.me.id, quiet)
                 .map(|(channel, thread, up_to)| Effect::MarkThreadRead {
                     channel,
                     thread,
@@ -2666,7 +2748,7 @@ impl Chat {
         if viewing {
             return vec![Effect::MarkRead { channel, up_to: id }];
         }
-        if mine {
+        if mine || quiet {
             return vec![];
         }
         if let Some(ch) = self.channel_mut(&channel) {
@@ -2734,7 +2816,7 @@ impl Chat {
                 }
             }
         }
-        for d in &self.dms {
+        for d in self.listed_dms() {
             let title = d.title();
             if hit(&title) {
                 out.push(SwitcherHit {

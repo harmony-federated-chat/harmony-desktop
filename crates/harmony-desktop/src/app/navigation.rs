@@ -19,7 +19,7 @@ use super::*;
 use crate::refresh::Part;
 
 impl App {
-    pub(super) fn after_navigation(&mut self, effects: Vec<Effect>) -> Task<Msg> {
+    pub(crate) fn after_navigation(&mut self, effects: Vec<Effect>) -> Task<Msg> {
         self.backend.focus(
             self.chat
                 .as_ref()
@@ -701,10 +701,8 @@ impl App {
                     let fx = chat.visit(|chat| {
                         chat.go_home();
                         // Open the most recent conversation, like a chat list would.
-                        chat.dms
-                            .first()
-                            .map(|d| d.id.clone())
-                            .map_or_else(Vec::new, |id| chat.select_dm(&id))
+                        let first = chat.listed_dms().next().map(|d| d.id.clone());
+                        first.map_or_else(Vec::new, |id| chat.select_dm(&id))
                     });
                     return self.after_navigation(fx);
                 }

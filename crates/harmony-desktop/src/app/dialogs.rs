@@ -512,10 +512,11 @@ impl App {
             }
             Ok(DialogOk::Blocked(user)) => {
                 self.dialog = None;
+                let was = self.chat.as_ref().map(|c| c.nav.clone());
                 if let Some(chat) = &mut self.chat {
                     chat.set_block(&user, true);
                 }
-                Task::none()
+                self.after_blocks(was.as_ref())
             }
             Ok(DialogOk::CommunityDeleted(g, name)) => {
                 self.dialog = None;

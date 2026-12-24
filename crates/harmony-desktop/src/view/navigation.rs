@@ -64,7 +64,7 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         );
     }
     col = col.push(container(section_title("Direct messages")).padding([6, 8]));
-    for d in &chat.dms {
+    for d in chat.listed_dms() {
         let selected = chat.nav == Nav::Dm(d.id.clone());
         let unread = chat.dm_badge(d, app.now);
         let first = d.participants.first();

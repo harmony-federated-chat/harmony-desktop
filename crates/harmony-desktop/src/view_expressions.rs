@@ -376,6 +376,13 @@ pub fn pins_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> E
 
 fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> {
     let m = &p.message;
+    if chat.hides(m) {
+        return container(crate::view::timeline::hidden_line(std::slice::from_ref(m)))
+            .padding(8)
+            .width(Length::Fill)
+            .style(theme::chip)
+            .into();
+    }
     let body: El<'a> = if let Some(s) = &m.sticker {
         picture(app, s, "sticker", 72.0)
     } else {

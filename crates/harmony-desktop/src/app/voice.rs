@@ -12,7 +12,7 @@ use crate::voice::{VoiceItem, VoiceMsg};
 
 impl App {
     /// Reads the backend's voice state again and tells it which layers to send.
-    pub(super) fn voice_refresh(&mut self) {
+    pub(crate) fn voice_refresh(&mut self) {
         if !self.backend.voice_available() {
             return;
         }
@@ -26,6 +26,10 @@ impl App {
             .map(|c| c.channel.clone())
             .collect();
         let mut snap = self.backend.voice_snapshot();
+        // A call from a blocked person does not ring. Until the list is known, it does.
+        if let Some(chat) = &self.chat {
+            snap.rings.retain(|r| !chat.is_blocked(&r.from));
+        }
         // A DM call is named for the conversation.
         if let (Some(ch), Some(chat)) = (&snap.channel, &self.chat) {
             if let Some(dm) = chat.dm(ch) {

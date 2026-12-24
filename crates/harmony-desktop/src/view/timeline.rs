@@ -238,8 +238,13 @@ pub(crate) fn timeline_in<'a>(
         app.tz_offset_min,
         tl.has_more,
         tl.has_newer,
+        &|m| chat.hides(m),
     ) {
         match item {
+            Item::Blocked { first, count } => {
+                let run = &tl.messages[first..first + count];
+                col = col.push(container(hidden_line(run)).padding([4, 20]));
+            }
             Item::Call { index } => {
                 col = col.push(crate::view_voice::call_line(
                     &call_lines[index],
@@ -289,6 +294,29 @@ pub(crate) fn timeline_in<'a>(
     .into()
 }
 
+/// The line in the place of hidden messages of one chat, with "Show".
+pub(crate) fn hidden_line<'a>(run: &[Message]) -> El<'a> {
+    let Some(first) = run.first() else {
+        return space::horizontal().into();
+    };
+    row![
+        muted(crate::wayout::blocked_line(run.len())).size(13),
+        button(text("Show").size(12))
+            .padding([2, 8])
+            .on_press(
+                crate::wayout::BlockMsg::Show(
+                    first.channel.clone(),
+                    run.iter().map(|m| m.id.clone()).collect(),
+                )
+                .into()
+            )
+            .style(theme::flat(false, 4.0)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 /// Wraps the author's name or avatar so a right click opens the menu on them.
 pub(crate) fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a> {
     iced::widget::mouse_area(content)
@@ -331,7 +359,24 @@ pub(super) fn message<'a>(
         });
 
     let mut body = Column::new().spacing(3).width(Length::Fill);
-    if let Some(r) = &m.reply_to {
+    if let Some(r) = &m.reply_to
+        && chat.is_blocked(&r.author)
+        && !chat.is_shown(&m.channel, &r.id)
+    {
+        body = body.push(
+            row![
+                text("↳").size(13).color(theme::t().text_faint),
+                muted(crate::wayout::blocked_line(1)).size(12),
+                button(text("Show").size(12))
+                    .padding([0, 6])
+                    .on_press(
+                        crate::wayout::BlockMsg::Show(m.channel.clone(), vec![r.id.clone()]).into()
+                    )
+                    .style(theme::flat(false, 4.0)),
+            ]
+            .spacing(6),
+        );
+    } else if let Some(r) = &m.reply_to {
         body = body.push(
             button(
                 row![

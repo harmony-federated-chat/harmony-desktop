@@ -74,8 +74,7 @@ impl App {
             return Vec::new();
         };
         let mut dms: Vec<_> = chat
-            .dms
-            .iter()
+            .listed_dms()
             .filter(|d| d.status != crate::backend::DmStatus::Draft)
             .filter(|d| {
                 let nav = Nav::Dm(d.id.clone());
@@ -88,7 +87,7 @@ impl App {
     /// A plain click on a conversation an extra lane already shows: unfold that lane, no copy.
     /// Whether opening `nav` means an extra lane: it is a DM and the main chat is a community channel.
     pub(crate) fn dm_beside(&self, nav: &Nav) -> bool {
-        matches!(nav, Nav::Dm(_))
+        matches!(nav, Nav::Dm(c) if !self.chat.as_ref().is_some_and(|x| x.is_blocked_dm(c)))
             && matches!(self.chat.as_ref().map(|c| &c.nav), Some(Nav::Channel(..)))
     }
 

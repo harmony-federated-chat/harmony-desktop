@@ -286,7 +286,17 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         msgs = msgs.push(muted("No messages yet."));
     }
     let readers = chat.thread_readers_under();
-    for m in &open.messages {
+    for (i, m) in open.messages.iter().enumerate() {
+        // Hidden messages of blocked people in a row are one line, shown with the first.
+        if chat.hides(m) {
+            if i == 0 || !chat.hides(&open.messages[i - 1]) {
+                let n = (open.messages[i..].iter())
+                    .take_while(|m| chat.hides(m))
+                    .count();
+                msgs = msgs.push(crate::view::timeline::hidden_line(&open.messages[i..i + n]));
+            }
+            continue;
+        }
         let ctx = crate::mdview::Ctx {
             chat,
             images: &app.images,

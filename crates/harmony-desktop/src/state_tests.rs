@@ -254,7 +254,7 @@ fn call_lines_outside_the_loaded_window_wait_for_their_page() {
         line("new", T0 + 5 * MIN),
     ];
     let shown = |older, newer| -> Vec<usize> {
-        group_timeline_in(&ms, &calls, 0, older, newer)
+        group_timeline_in(&ms, &calls, 0, older, newer, &|_| false)
             .into_iter()
             .filter_map(|i| match i {
                 Item::Call { index } => Some(index),
@@ -295,7 +295,7 @@ fn new_header_after_long_gap_reply_and_day_change() {
         .iter()
         .filter_map(|i| match i {
             Item::Message { header, .. } => Some(*header),
-            Item::Day(_) | Item::Call { .. } => None,
+            Item::Day(_) | Item::Call { .. } | Item::Blocked { .. } => None,
         })
         .collect();
     assert_eq!(headers, vec![true, true, true, true]);
@@ -3677,4 +3677,118 @@ fn an_older_page_for_an_unloaded_conversation_is_dropped() {
     t.unload();
     t.apply_older(page(&[("49", T0)]));
     assert!(t.messages.is_empty());
+}
+
+// ---- blocked people ----
+
+fn block(c: &mut Chat, who: &str) {
+    c.set_block(&uid(who), true);
+}
+
+#[test]
+fn hidden_messages_in_a_row_are_one_line_and_a_day_breaks_the_run() {
+    let messages = vec![
+        msg("1", "bob", T0),
+        msg("2", "ada", T0 + 1),
+        msg("3", "eve", T0 + 2),
+        msg("4", "ada", T0 + DAY),
+        msg("5", "bob", T0 + DAY + 1),
+    ];
+    let hidden = |m: &Message| m.author.0 != "bob";
+    let items = group_timeline_in(&messages, &[], 0, false, false, &hidden);
+    assert_eq!(
+        items[1..],
+        [
+            Item::Message {
+                index: 0,
+                header: true
+            },
+            Item::Blocked { first: 1, count: 2 },
+            Item::Day(day_number(T0 + DAY, 0)),
+            Item::Blocked { first: 3, count: 1 },
+            Item::Message {
+                index: 4,
+                header: true
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_blocked_persons_message_is_hidden_until_shown_and_until_the_chat_is_left() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    block(&mut c, "ada");
+    let m = msg("m1", "ada", T0);
+    assert!(c.hides(&m));
+    assert!(!c.hides(&msg("m2", "bob", T0)));
+    let webhook = Message {
+        webhook: Some(crate::backend::WebhookSource {
+            id: "w".into(),
+            name: "hook".into(),
+            avatar_url: None,
+        }),
+        ..msg("m3", "ada", T0)
+    };
+    assert!(!c.hides(&webhook));
+    c.show_blocked(&m.channel, [m.id.clone()]);
+    assert!(!c.hides(&m));
+    open(&mut c, "g1", "c1");
+    assert!(!c.hides(&m), "opening the same chat again keeps it");
+    open(&mut c, "g1", "c2");
+    open(&mut c, "g1", "c1");
+    assert!(c.hides(&m));
+}
+
+#[test]
+fn blocked_messages_give_no_unread_mark_mention_or_typing() {
+    let mut c = chat();
+    open(&mut c, "g1", "c2");
+    block(&mut c, "ada");
+    incoming(&mut c, "c1", "ada", "hi @me", "m1");
+    assert_eq!(c.community_badge(&"g1".into(), T0), (0, 0));
+    c.on_event(
+        Event::Typing {
+            channel: "c2".into(),
+            user: uid("ada"),
+        },
+        T0,
+    );
+    assert!(c.typing_names(&"c2".into(), T0).is_empty());
+    incoming(&mut c, "c1", "bob", "hi", "m2");
+    assert_eq!(c.community_badge(&"g1".into(), T0).0, 1);
+}
+
+#[test]
+fn a_conversation_with_only_a_blocked_person_is_not_listed_and_is_left() {
+    let mut c = chat();
+    let group = DmChannel {
+        id: ChannelId::new("group"),
+        participants: vec![user("ada"), user("bob")],
+        ..c.dm(&"d1".into()).unwrap().clone()
+    };
+    c.add_dm(group);
+    c.select_dm(&"d1".into());
+    incoming(&mut c, "d1", "ada", "hi", "m1");
+    block(&mut c, "ada");
+    assert_eq!(c.nav, Nav::Home, "blocked while it was open");
+    assert_eq!(
+        c.listed_dms().map(|d| d.id.0.as_str()).collect::<Vec<_>>(),
+        ["group"]
+    );
+    assert!(
+        c.switcher_results("ada")
+            .iter()
+            .all(|h| h.target != Nav::Dm("d1".into()))
+    );
+    assert!(!c.nav_exists(&Nav::Dm("d1".into())));
+    c.select_dm(&"d1".into());
+    assert_eq!(c.nav, Nav::Home);
+    c.set_block(&uid("ada"), false);
+    assert_eq!(c.listed_dms().count(), 2);
+    assert_eq!(
+        c.timeline(&"d1".into()).unwrap().messages.len(),
+        1,
+        "its messages stay"
+    );
 }
