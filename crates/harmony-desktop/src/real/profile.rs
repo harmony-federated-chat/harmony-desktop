@@ -803,7 +803,15 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(p.load().unwrap().is_some());
-        assert!(p.sealing.as_ref().unwrap().vault.get(&p.sealing.as_ref().unwrap().account).unwrap().is_some());
+        assert!(
+            p.sealing
+                .as_ref()
+                .unwrap()
+                .vault
+                .get(&p.sealing.as_ref().unwrap().account)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

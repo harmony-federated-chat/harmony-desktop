@@ -624,7 +624,8 @@ impl App {
                     },
                 );
             }
-            T::SendFailed(_, out, _) if self.thread_ui.arrived.as_ref() == Some(&out.client_id) => {}
+            T::SendFailed(_, out, _) if self.thread_ui.arrived.as_ref() == Some(&out.client_id) => {
+            }
             T::SendFailed(thread, out, why) => {
                 // Given back, unless something else was begun meanwhile.
                 if chat.threads.open.as_ref().is_some_and(|o| o.id == thread)
@@ -1357,7 +1358,11 @@ mod tests {
         let name = lost(&mut app);
         echo(&mut app, name);
         assert!(app.thread_ui.failed.is_none());
-        assert_eq!(app.thread_ui.draft.text().trim(), "", "nothing left to send");
+        assert_eq!(
+            app.thread_ui.draft.text().trim(),
+            "",
+            "nothing left to send"
+        );
 
         // Changed text stays.
         let name = lost(&mut app);
