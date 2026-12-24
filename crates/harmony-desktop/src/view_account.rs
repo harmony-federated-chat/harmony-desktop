@@ -280,11 +280,11 @@ pub fn account_extras(app: &App) -> El<'_> {
         ]
         .spacing(8),
     ));
-    if let Some(n) = &a.notice {
-        let mut line = row![text(n.as_str()).size(13).color(theme::t().text_muted)]
+    if let Some((n, cancel)) = crate::account::waits_line(a) {
+        let mut line = row![text(n).size(13).color(theme::t().text_muted)]
             .spacing(8)
             .align_y(Alignment::Center);
-        if crate::account::confirm_waits(Some(n)) {
+        if cancel {
             line = line.push(small("Cancel", AccountMsg::CancelConfirmation));
         }
         col = col.push(line);

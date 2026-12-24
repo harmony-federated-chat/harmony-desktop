@@ -43,6 +43,23 @@ impl App {
         Task::perform(f(Arc::clone(&self.backend)), map)
     }
 
+    /// Forgets what belongs to the account of before: every way a session ends goes
+    /// through here, and so does the next sign-in.
+    pub(super) fn reset_session(&mut self) {
+        // Nothing waits for the browser on behalf of the account that left.
+        self.backend.cancel_confirmation();
+        // A new epoch: late answers are dropped.
+        self.account = crate::account::AccountState {
+            epoch: self.account.epoch + 1,
+            ..Default::default()
+        };
+        self.voice.records.clear();
+        self.voice.records_asked.clear();
+        self.files = crate::files::Files::default();
+        self.settings = None;
+        self.dialog = None;
+    }
+
     pub(super) fn update_login(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
@@ -249,19 +266,10 @@ impl App {
                 );
             }
             Msg::SignedOut => {
-                // Nothing waits for the browser on behalf of the account that left.
-                self.backend.cancel_confirmation();
-                self.account = crate::account::AccountState {
-                    epoch: self.account.epoch + 1,
-                    ..Default::default()
-                };
+                self.reset_session();
                 self.devices = crate::devices::DevicesUi::default();
                 let back = self.end_call_ui();
-                self.voice.records.clear();
-                self.voice.records_asked.clear();
                 self.chat = None;
-                self.settings = None;
-                self.dialog = None;
                 self.screen = Screen::Login(self.new_login(None));
                 return back;
             }

@@ -234,8 +234,7 @@ impl App {
                 self.devices.reset();
                 self.devices.listening = true;
                 let unsent = self.chat.take().map(|c| c.unsent()).unwrap_or_default();
-                self.settings = None;
-                self.dialog = None;
+                self.reset_session();
                 let back = self.end_call_ui();
                 let mut login = self.new_login(Some(why));
                 login.unsent = unsent;

@@ -123,6 +123,12 @@ pub fn confirm_waits(notice: Option<&str>) -> bool {
     notice.is_some_and(|n| n.starts_with("Confirm in your browser"))
 }
 
+/// The line under the account page: its text, and whether it offers "Cancel".
+pub fn waits_line(a: &AccountState) -> Option<(&str, bool)> {
+    let n = a.notice.as_deref().or(a.busy.then_some("Working..."))?;
+    Some((n, a.busy || confirm_waits(Some(n))))
+}
+
 /// What the create dialog says about who hosts the community and what that means. `host` is
 /// empty while it is not known yet.
 pub fn hosting_notice(host: &str, is_home: bool) -> String {
@@ -1304,6 +1310,62 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::Answer(epoch, Box::new(late)));
         assert!(app.account.admin.busy && app.account.admin.link.is_none());
         assert_ne!(app.account.epoch, epoch);
+    }
+
+    fn me() -> crate::backend::User {
+        crate::backend::User {
+            id: crate::backend::UserId::new("b@chat.example.org"),
+            name: "B".into(),
+            handle: "b@chat.example.org".into(),
+            presence: crate::backend::Presence::Online,
+            status: crate::status::UserStatus::default(),
+            avatar: None,
+            bot: false,
+            persona: None,
+        }
+    }
+
+    /// Every way a session ends, and the next sign-in, empties the account pages.
+    #[test]
+    fn a_session_that_ends_by_itself_resets_the_account_too() {
+        use crate::app::Msg;
+        let ends: [fn() -> Msg; 2] = [
+            || Msg::Event(crate::backend::Event::SessionEnded("bye".into())),
+            || Msg::LoggedIn(Ok(me())),
+        ];
+        for end in ends {
+            let backend = Arc::new(MockBackend::new());
+            let (mut app, _) = App::boot(
+                backend.clone(),
+                Arc::new(crate::picker::FixedPicker::default()),
+            );
+            app.account.admin.selected = Some(selected());
+            app.account.admin.busy = true;
+            app.account.busy = true;
+            let epoch = app.account.epoch;
+            let _ = app.update(end());
+            assert_eq!(backend.cancelled(), 1);
+            assert!(app.account.admin.selected.is_none());
+            assert!(!app.account.admin.busy && !app.account.busy);
+            app.account.busy = true;
+            let late = AccountMsg::Exported(Ok("a.zip".into()));
+            let _ = app.update_account(AccountMsg::Answer(epoch, Box::new(late)));
+            assert!(app.account.busy && app.account.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn cancel_stays_while_the_page_waits_whatever_the_notice_says() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::ExportData);
+        let _ = app.update_account(AccountMsg::ManagePasskeys);
+        assert!(waits_line(&app.account).is_some_and(|l| l.1));
+        let _ = app.update_account(AccountMsg::OwnDone(Ok(())));
+        assert_eq!(waits_line(&app.account), Some(("Working...", true)));
+        app.account.busy = false;
+        assert_eq!(waits_line(&app.account), None);
+        app.account.notice = Some("Saved.".into());
+        assert_eq!(waits_line(&app.account), Some(("Saved.", false)));
     }
 
     #[test]
