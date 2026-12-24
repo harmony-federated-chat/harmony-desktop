@@ -22,7 +22,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
     match d {
         Dialog::Image(a) => {
             let picture: El<'a> = match app.files.preview(&a.id) {
-                Some(Preview::Ready(h)) => image(h.clone())
+                Some(Preview::Ready { full: h, .. }) => image(h.clone())
                     .content_fit(ContentFit::ScaleDown)
                     .width(Length::Shrink)
                     .height(Length::Shrink)

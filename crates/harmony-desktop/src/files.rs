@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::image::Handle;
 
 use crate::backend::{Attachment, Message};
+use crate::images::{self, Decoded};
 
 /// Attachments per message (spec §7).
 pub const MAX_ATTACHMENTS: usize = 10;
@@ -17,6 +18,8 @@ pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// Larger images are not fetched for a preview, only on request.
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+/// The longest side of a preview in the timeline, in pixels.
+const PREVIEW_SIDE: u32 = 1024;
 /// How many previews are fetched at the same time.
 pub const MAX_PREVIEWS_AT_ONCE: usize = 4;
 
@@ -47,7 +50,8 @@ pub fn may_attach(attached: usize, uploading: usize, size: u64) -> Result<(), St
 #[derive(Debug, Clone)]
 pub enum Preview {
     Loading,
-    Ready(Handle),
+    /// Decoded for the timeline, and the file itself for the full view.
+    Ready { thumb: Handle, full: Handle },
     Failed(String),
 }
 
@@ -109,7 +113,7 @@ impl Files {
     pub fn start_one(&mut self, a: &Attachment) -> bool {
         if matches!(
             self.previews.get(&a.id),
-            Some(Preview::Loading | Preview::Ready(_))
+            Some(Preview::Loading | Preview::Ready { .. })
         ) {
             return false;
         }
@@ -117,9 +121,12 @@ impl Files {
         true
     }
 
-    pub fn preview_done(&mut self, id: &str, result: Result<Vec<u8>, String>) {
+    pub fn preview_done(&mut self, id: &str, result: Result<Picture, String>) {
         let p = match result {
-            Ok(bytes) => Preview::Ready(Handle::from_bytes(bytes)),
+            Ok(Picture { thumb, bytes }) => Preview::Ready {
+                thumb: Handle::from_rgba(thumb.width, thumb.height, thumb.rgba),
+                full: Handle::from_bytes(bytes),
+            },
             Err(e) => Preview::Failed(e),
         };
         self.previews.insert(id.to_owned(), p);
@@ -146,6 +153,19 @@ impl Files {
         };
         self.saves.insert(id.to_owned(), s);
     }
+}
+
+/// A fetched preview: decoded for the timeline, and the file for the full view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub thumb: Decoded,
+    pub bytes: Vec<u8>,
+}
+
+/// Checks and decodes a fetched picture. Slow: not for the UI thread.
+pub fn picture(bytes: Vec<u8>) -> Result<Picture, String> {
+    let thumb = images::decode_within(&bytes, PREVIEW_SIDE)?;
+    Ok(Picture { thumb, bytes })
 }
 
 /// A name as it is shown: without the characters that are invisible or turn the text's
@@ -386,6 +406,18 @@ mod tests {
         assert_eq!(safe_file_name(".bashrc"), "bashrc");
         assert_eq!(safe_file_name("  "), "file");
         assert_eq!(safe_file_name("a\nb.txt"), "a_b.txt");
+    }
+
+    #[test]
+    fn a_preview_is_decoded_small_and_keeps_the_file_for_the_full_view() {
+        let img = image::RgbaImage::new(3000, 1500);
+        let mut out = std::io::Cursor::new(vec![]);
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let bytes = out.into_inner();
+        let p = picture(bytes.clone()).unwrap();
+        assert_eq!((p.thumb.width, p.thumb.height), (1024, 512));
+        assert_eq!(p.bytes, bytes);
+        assert!(picture(b"not an image".to_vec()).is_err());
     }
 
     #[test]

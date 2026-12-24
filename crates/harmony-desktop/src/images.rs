@@ -20,11 +20,32 @@ pub struct Decoded {
     pub rgba: Vec<u8>,
 }
 
-/// Decodes PNG, JPEG, GIF or WebP bytes and shrinks them to at most 512 pixels.
+/// Pictures with more pixels than this are not decoded: a small file can ask for gigabytes.
+pub const MAX_PIXELS: u64 = 40_000_000;
+
+/// Decodes PNG, JPEG, GIF, WebP or BMP bytes and shrinks them to at most 512 pixels.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-    let img = if img.width().max(img.height()) > MAX_SIDE {
-        img.thumbnail(MAX_SIDE, MAX_SIDE)
+    decode_within(bytes, MAX_SIDE)
+}
+
+/// The same with `side` as the longest side.
+pub fn decode_within(bytes: &[u8], side: u32) -> Result<Decoded, String> {
+    use image::{DynamicImage, ImageDecoder};
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("it is too large to show ({w} x {h} pixels)"));
+    }
+    // Photos say which way up they are.
+    let turn = decoder.orientation().map_err(|e| e.to_string())?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(turn);
+    let img = if img.width().max(img.height()) > side {
+        img.thumbnail(side, side)
     } else {
         img
     };
@@ -99,6 +120,18 @@ mod tests {
 
     fn ok() -> Result<Decoded, String> {
         decode(&png(4, 4))
+    }
+
+    #[test]
+    fn a_small_file_with_huge_dimensions_is_refused() {
+        // 42 megapixels of one colour: a few kilobytes as a file.
+        let img = image::GrayImage::new(7000, 6000);
+        let mut out = std::io::Cursor::new(vec![]);
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let bytes = out.into_inner();
+        assert!(bytes.len() < 1024 * 1024);
+        let e = decode(&bytes).unwrap_err();
+        assert!(e.contains("too large") && e.contains("7000 x 6000"), "{e}");
     }
 
     #[test]

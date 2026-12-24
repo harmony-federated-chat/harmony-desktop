@@ -285,7 +285,15 @@ impl App {
     pub(super) fn fetch_image(&self, a: Attachment) -> Task<Msg> {
         let id = a.id.clone();
         self.call(
-            move |b| Box::pin(async move { b.download_attachment(a).await }),
+            move |b| {
+                Box::pin(async move {
+                    let bytes = b.download_attachment(a).await?;
+                    tokio::task::spawn_blocking(move || files::picture(bytes))
+                        .await
+                        .map_err(|e| BackendError(e.to_string()))?
+                        .map_err(BackendError)
+                })
+            },
             move |r| Msg::PreviewLoaded(id.clone(), r),
         )
     }

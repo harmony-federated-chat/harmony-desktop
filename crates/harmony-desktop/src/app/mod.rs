@@ -260,7 +260,7 @@ pub enum Msg {
     },
     // attachments and images
     ImageLoaded(String, Result<Decoded, String>),
-    PreviewLoaded(String, Res<Vec<u8>>),
+    PreviewLoaded(String, Res<crate::files::Picture>),
     ViewImage(Attachment),
     SaveFile(Attachment),
     /// Where the save dialog put the file (`Ok(None)`: cancelled).

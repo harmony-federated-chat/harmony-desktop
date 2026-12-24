@@ -37,7 +37,7 @@ pub(crate) fn message_files<'a>(
 /// A picture in the timeline: a thumbnail that opens full size.
 pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
     match app.files.preview(&a.id) {
-        Some(Preview::Ready(handle)) => button(
+        Some(Preview::Ready { thumb: handle, .. }) => button(
             image(handle.clone())
                 .width(Length::Shrink)
                 .height(Length::Shrink)
