@@ -1164,6 +1164,8 @@ pub struct SecurityInfo {
     pub backup_exists: bool,
     /// A recovery code was made.
     pub recovery_code: bool,
+    /// Other approved devices, if it could be told.
+    pub other_devices: Option<usize>,
     /// The services this account offers (core §7.2), read-only.
     pub services: Vec<ServiceInfo>,
     /// The account's personas (core §8), besides the root identity.

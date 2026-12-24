@@ -1514,6 +1514,7 @@ impl Backend for MockBackend {
             Ok(SecurityInfo {
                 backup_exists: s.backup,
                 recovery_code: s.recovery_code,
+                other_devices: Some(s.other_devices),
                 services: vec![ServiceInfo {
                     service: "harmony-chat".into(),
                     url: "https://example.org".into(),

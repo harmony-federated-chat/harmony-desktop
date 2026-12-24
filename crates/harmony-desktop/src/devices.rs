@@ -93,6 +93,8 @@ pub struct DevicesUi {
     pub signed_out: Option<SignedOutBy>,
     /// The session ended: keep listening, the statement comes a little later.
     pub listening: bool,
+    /// What logging out would lose is being looked up.
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +111,9 @@ pub enum DevicesMsg {
     /// The list after a loss: the result shows now.
     Listed(Res<Vec<SessionInfo>>),
     Done,
+    /// What there is to fall back on after logging out: other approved devices and the backup.
+    SignOutChecked(Option<usize>, Option<BackupInfo>),
+    SignOutAnyway,
     NewKey,
     NewKeyDone(Res<LostBackup>),
     OpenNewWay,
@@ -416,6 +421,25 @@ impl App {
         if matches!(self.dialog, Some(Dialog::SignOutDevice)) {
             self.dialog = None;
         }
+    }
+
+    /// Looks up what logging out here would lose, and then asks or logs out.
+    pub(crate) fn check_sign_out(&mut self) -> Task<Msg> {
+        if std::mem::replace(&mut self.devices.checking, true) {
+            return Task::none();
+        }
+        self.call(
+            |b| {
+                Box::pin(async move {
+                    let others = b.approved_elsewhere().await.ok();
+                    Ok((others, b.backup_info().await.ok()))
+                })
+            },
+            |r: Res<(Option<usize>, Option<BackupInfo>)>| {
+                let (others, backup) = r.unwrap_or_default();
+                DevicesMsg::SignOutChecked(others, backup).into()
+            },
+        )
     }
 
     fn open_new_way(&mut self) {
@@ -782,9 +806,23 @@ impl App {
             }
             M::SignOutHere => {
                 if self.devices.pending.is_empty() {
-                    return self.update(Msg::SignOut);
+                    return self.check_sign_out();
                 }
                 self.dialog = Some(Dialog::Confirm(Confirm::SignOutPending, Form::default()));
+            }
+            M::SignOutChecked(others, backup) => {
+                if !std::mem::take(&mut self.devices.checking) {
+                    return Task::none();
+                }
+                let risk = crate::wayout::logout_risk(others, backup.as_ref());
+                if risk == crate::wayout::LogoutRisk::None {
+                    return self.update(Msg::SignOut);
+                }
+                self.dialog = Some(Dialog::SignOutRisk(risk));
+            }
+            M::SignOutAnyway => {
+                self.dialog = None;
+                return self.update(Msg::SignOut);
             }
             M::StartFresh => {
                 if self.devices.sign_out.as_ref().is_some_and(|f| f.busy) {

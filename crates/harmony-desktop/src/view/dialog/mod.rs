@@ -50,6 +50,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             account::dialog(app, chat, d)
         }
         Dialog::SignOutDevice => crate::view_devices::sign_out(app),
+        Dialog::SignOutRisk(risk) => crate::view_devices::sign_out_risk(app, *risk),
         Dialog::NewWay => crate::view_devices::new_way(app),
         Dialog::Image(..) | Dialog::Switcher { .. } => viewer::dialog(app, chat, d),
         Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),

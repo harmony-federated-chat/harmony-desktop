@@ -450,6 +450,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Logging out would lose the messages, or may.
+    SignOutRisk(crate::wayout::LogoutRisk),
     /// Who read up to a message, with the times (read receipts).
     Readers(MessageId),
     Create(Form),

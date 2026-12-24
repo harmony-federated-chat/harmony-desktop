@@ -334,7 +334,7 @@ impl App {
                     ),
                     Confirm::SignOutPending => {
                         self.dialog = None;
-                        self.update(Msg::SignOut)
+                        self.check_sign_out()
                     }
                     Confirm::StartFresh => {
                         self.devices.cancelled = false;

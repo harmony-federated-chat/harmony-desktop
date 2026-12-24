@@ -1714,6 +1714,7 @@ impl Backend for RealBackend {
             Ok(SecurityInfo {
                 backup_exists: status.exists,
                 recovery_code: status.has_recovery_code,
+                other_devices: live.client.approved_elsewhere().await.ok(),
                 services: services
                     .into_iter()
                     .map(|s| crate::backend::ServiceInfo {

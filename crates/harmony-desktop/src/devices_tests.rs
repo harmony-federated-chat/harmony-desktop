@@ -384,6 +384,9 @@ fn signing_out_warns_while_a_removal_is_pending() {
     let mut app = app();
     send(&mut app, DevicesMsg::SignOutHere);
     assert!(app.dialog.is_none(), "nothing to ask");
+    assert!(app.devices.checking, "but what would be lost is looked up");
+    send(&mut app, checked(Some(1), None));
+    assert!(app.dialog.is_none() && !app.devices.checking);
     send(
         &mut app,
         DevicesMsg::PendingLoaded(Ok(vec!["sid-2".into()])),
@@ -397,6 +400,43 @@ fn signing_out_warns_while_a_removal_is_pending() {
     assert!(app.dialog.is_none() && app.chat.is_some());
     send(&mut app, DevicesMsg::SignOutHere);
     let _ = app.update(Msg::DialogSubmit);
+    assert!(app.dialog.is_none() && app.devices.checking);
+}
+
+fn checked(others: Option<usize>, backup: Option<BackupInfo>) -> DevicesMsg {
+    DevicesMsg::SignOutChecked(others, backup)
+}
+
+#[test]
+fn signing_out_on_the_only_device_without_a_backup_asks() {
+    use crate::wayout::LogoutRisk;
+    let mut app = app();
+    send(&mut app, DevicesMsg::SignOutHere);
+    send(&mut app, checked(Some(0), Some(BackupInfo::default())));
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::SignOutRisk(LogoutRisk::Lose))
+    ));
+    // Enter does not log out, Esc closes.
+    let _ = app.update(Msg::DialogSubmit);
+    assert!(matches!(app.dialog, Some(Dialog::SignOutRisk(_))));
+    let _ = app.update(Msg::Escape);
+    assert!(app.dialog.is_none() && app.chat.is_some());
+
+    send(&mut app, DevicesMsg::SignOutHere);
+    send(&mut app, checked(None, None));
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::SignOutRisk(LogoutRisk::Unknown))
+    ));
+    send(&mut app, DevicesMsg::SignOutAnyway);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn an_answer_nobody_asked_for_signs_nobody_out() {
+    let mut app = app();
+    send(&mut app, checked(Some(0), Some(BackupInfo::default())));
     assert!(app.dialog.is_none());
 }
 

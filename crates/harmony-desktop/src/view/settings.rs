@@ -210,7 +210,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                                 } else if old {
                                     "Only an older backup is on the server."
                                 } else {
-                                    "No backup on the server. Your other devices are your backup."
+                                    crate::wayout::no_backup_text(info.other_devices)
                                 })
                                 .font(SEMI),
                                 muted("A recovery code lets you get your messages back if you lose every device. It is optional."),

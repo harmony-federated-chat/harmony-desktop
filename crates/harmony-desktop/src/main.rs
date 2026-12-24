@@ -95,6 +95,7 @@ mod view_threads;
 mod view_usermenu;
 mod view_voice;
 mod voice;
+mod wayout;
 
 use std::sync::Arc;
 
