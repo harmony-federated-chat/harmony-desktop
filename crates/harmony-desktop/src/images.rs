@@ -23,6 +23,9 @@ pub struct Decoded {
 /// Pictures with more pixels than this are not decoded: a small file can ask for gigabytes.
 pub const MAX_PIXELS: u64 = 40_000_000;
 
+/// A photo the user asked to see may have this many.
+pub const MAX_OPENED_PIXELS: u64 = 110_000_000;
+
 /// Decodes PNG, JPEG, GIF, WebP or BMP bytes and shrinks them to at most 512 pixels.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     decode_within(bytes, MAX_SIDE)
@@ -30,6 +33,22 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
 
 /// The same with `side` as the longest side.
 pub fn decode_within(bytes: &[u8], side: u32) -> Result<Decoded, String> {
+    decode_limited(bytes, side, MAX_PIXELS)
+}
+
+/// The size in pixels, read from the header only.
+pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    use image::ImageDecoder;
+    let decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    Ok(decoder.dimensions())
+}
+
+/// [`decode_within`] for pictures of at most `max` pixels.
+pub fn decode_limited(bytes: &[u8], side: u32, max: u64) -> Result<Decoded, String> {
     use image::{DynamicImage, ImageDecoder};
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -37,18 +56,21 @@ pub fn decode_within(bytes: &[u8], side: u32) -> Result<Decoded, String> {
         .into_decoder()
         .map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if u64::from(w) * u64::from(h) > max {
         return Err(format!("it is too large to show ({w} x {h} pixels)"));
     }
-    // Photos say which way up they are.
-    let turn = decoder.orientation().map_err(|e| e.to_string())?;
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    img.apply_orientation(turn);
-    let img = if img.width().max(img.height()) > side {
+    // Photos say which way up they are; a broken note about it is no reason to fail.
+    let turn = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    // Shrunk first: turning a large photo would copy it.
+    let mut img = if img.width().max(img.height()) > side {
         img.thumbnail(side, side)
     } else {
         img
     };
+    img.apply_orientation(turn);
     let rgba = img.to_rgba8();
     Ok(Decoded {
         width: rgba.width(),
@@ -179,5 +201,52 @@ mod tests {
         assert_eq!(d.rgba.len(), 512 * 256 * 4);
         let d = decode(&png(20, 10)).unwrap();
         assert_eq!((d.width, d.height), (20, 10));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod limit_tests {
+    use super::*;
+
+    pub(crate) fn encoded(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(vec![]);
+        let mut img = image::DynamicImage::ImageLuma8(image::GrayImage::new(w, h));
+        // The GIF encoder takes no grey.
+        if format == image::ImageFormat::Gif {
+            img = img.to_rgba8().into();
+        }
+        img.write_to(&mut out, format)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// A BMP whose header claims `w` x `h` pixels.
+    pub(crate) fn claims(w: u32, h: u32) -> Vec<u8> {
+        let mut bytes = encoded(4, 4, image::ImageFormat::Bmp);
+        bytes[18..22].copy_from_slice(&w.to_le_bytes());
+        bytes[22..26].copy_from_slice(&h.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn too_many_pixels_are_refused_in_every_format() {
+        use image::ImageFormat as F;
+        for format in [F::Png, F::Jpeg, F::Gif, F::WebP, F::Bmp] {
+            let bytes = encoded(200, 100, format);
+            assert_eq!(dimensions(&bytes).unwrap(), (200, 100), "{format:?}");
+            let e = decode_limited(&bytes, 64, 10_000).unwrap_err();
+            assert!(e.contains("too large"), "{format:?}: {e}");
+            assert_eq!(decode_limited(&bytes, 64, 20_000).unwrap().width, 64);
+        }
+    }
+
+    #[test]
+    fn a_turned_photo_is_shown_upright() {
+        // A JPEG with an EXIF part that says "turn a quarter right".
+        let mut jpeg = encoded(40, 20, image::ImageFormat::Jpeg);
+        let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let d = decode(&jpeg).unwrap();
+        assert_eq!((d.width, d.height), (20, 40));
     }
 }

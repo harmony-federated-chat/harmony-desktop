@@ -9,13 +9,25 @@ use std::sync::Arc;
 use iced::Task;
 
 use crate::backend::{Attachment, BackendError};
-use crate::files::{self};
+use crate::files::{self, Work};
 use crate::images::{self};
 use crate::picker::{self, PickError};
 use crate::state::Effect;
 
 use super::*;
 use crate::refresh::Part;
+
+fn decode_preview(id: String, bytes: Vec<u8>, opened: bool) -> Task<Msg> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || files::thumbnail(&bytes, opened))
+                .await
+                .map_err(|e| BackendError(e.to_string()))?
+                .map_err(BackendError)
+        },
+        move |r| Msg::PreviewDecoded(id.clone(), r),
+    )
+}
 
 impl App {
     /// Notes that `part` could not be loaded, to try it again; says so the first time.
@@ -272,7 +284,10 @@ impl App {
         let Some(chat) = &self.chat else {
             return Task::none();
         };
-        let Some(tl) = chat.current_channel().and_then(|c| chat.timeline(c)) else {
+        let Some(channel) = chat.current_channel() else {
+            return Task::none();
+        };
+        let Some(tl) = chat.timeline(channel) else {
             return Task::none();
         };
         // The open thread's messages count too.
@@ -280,17 +295,18 @@ impl App {
         if let Some(open) = &chat.threads.open {
             messages.extend(open.messages.iter().cloned());
         }
+        self.files.viewing(&channel.to_string());
         let wanted = self.files.start_previews(&messages);
-        Task::batch(wanted.into_iter().map(|a| self.fetch_image(a)))
+        Task::batch(wanted.into_iter().map(|a| self.fetch_image(a, false)))
     }
 
-    pub(super) fn fetch_image(&self, a: Attachment) -> Task<Msg> {
+    pub(super) fn fetch_image(&self, a: Attachment, opened: bool) -> Task<Msg> {
         let id = a.id.clone();
         self.call(
             move |b| {
                 Box::pin(async move {
                     let bytes = b.download_attachment(a).await?;
-                    tokio::task::spawn_blocking(move || files::picture(bytes))
+                    tokio::task::spawn_blocking(move || files::picture(bytes, opened))
                         .await
                         .map_err(|e| BackendError(e.to_string()))?
                         .map_err(BackendError)
@@ -298,6 +314,15 @@ impl App {
             },
             move |r| Msg::PreviewLoaded(id.clone(), r),
         )
+    }
+
+    /// Does what a preview needs: fetching it, or decoding the file that is held.
+    fn preview_work(&self, a: &Attachment, work: Work) -> Task<Msg> {
+        match work {
+            Work::Nothing => Task::none(),
+            Work::Fetch => self.fetch_image(a.clone(), true),
+            Work::Decode(bytes, opened) => decode_preview(a.id.clone(), bytes, opened),
+        }
     }
 
     /// Starts fetching the pictures in view that are not loaded yet.
@@ -350,13 +375,18 @@ impl App {
             Msg::PreviewLoaded(id, result) => {
                 self.files.preview_done(&id, result.map_err(|e| e.0));
             }
+            Msg::PreviewShown(id) => {
+                if let Work::Decode(bytes, opened) = self.files.show(&id) {
+                    return decode_preview(id, bytes, opened);
+                }
+            }
+            Msg::PreviewHidden(id) => self.files.hide(&id),
+            Msg::PreviewDecoded(id, result) => {
+                self.files.decoded(&id, result.map_err(|e| e.0));
+            }
             Msg::ViewImage(a) => {
-                let fetch = self.files.start_one(&a);
-                let task = if fetch {
-                    self.fetch_image(a.clone())
-                } else {
-                    Task::none()
-                };
+                let work = self.files.start_one(&a);
+                let task = self.preview_work(&a, work);
                 self.dialog = Some(Dialog::Image(a));
                 return task;
             }

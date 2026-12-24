@@ -3,7 +3,7 @@
 
 //! Images and files attached to a message.
 
-use iced::widget::{button, column, container, image, row, text};
+use iced::widget::{button, column, container, image, row, svg, text};
 use iced::{Alignment, Color, ContentFit, Length};
 
 use crate::app::{App, Msg};
@@ -36,6 +36,17 @@ pub(crate) fn message_files<'a>(
 
 /// A picture in the timeline: a thumbnail that opens full size.
 pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
+    // Says when the picture is in view, so that its preview is decoded and kept.
+    let id = a.id.clone();
+    iced::widget::sensor(image_preview(app, a))
+        .key(a.id.clone())
+        .on_show(move |_| Msg::PreviewShown(id.clone()))
+        .on_hide(Msg::PreviewHidden(a.id.clone()))
+        .anticipate(600)
+        .into()
+}
+
+fn image_preview<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
     match app.files.preview(&a.id) {
         Some(Preview::Ready { thumb: handle, .. }) => button(
             image(handle.clone())
@@ -43,6 +54,22 @@ pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
                 .height(Length::Shrink)
                 .content_fit(ContentFit::ScaleDown)
                 .border_radius(8.0),
+        )
+        .padding(0)
+        .on_press(Msg::ViewImage(a.clone()))
+        .style(theme::flat(false, 8.0))
+        .into(),
+        // Given up for memory: its room stays, so that the messages do not jump.
+        Some(Preview::Dropped { width, height, .. }) => button(
+            svg(svg::Handle::from_memory(
+                format!(
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'/>"
+                )
+                .into_bytes(),
+            ))
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .content_fit(ContentFit::ScaleDown),
         )
         .padding(0)
         .on_press(Msg::ViewImage(a.clone()))
@@ -66,7 +93,8 @@ pub(super) fn image_attachment<'a>(app: &'a App, a: &'a Attachment) -> El<'a> {
         .into(),
         // Not asked for (too large, or not yet) or on its way.
         other => {
-            let loading = matches!(other, Some(Preview::Loading));
+            let loading =
+                matches!(other, Some(Preview::Loading)) || app.files.is_decoding(&a.id);
             container(
                 row![
                     text(a.name.as_str()).size(13),

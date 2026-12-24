@@ -22,15 +22,17 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
     match d {
         Dialog::Image(a) => {
             let picture: El<'a> = match app.files.preview(&a.id) {
-                Some(Preview::Ready { full: h, .. }) => image(h.clone())
-                    .content_fit(ContentFit::ScaleDown)
-                    .width(Length::Shrink)
-                    .height(Length::Shrink)
-                    .into(),
                 Some(Preview::Failed(e)) => text(format!("Could not load the picture: {e}"))
                     .color(theme::t().danger)
                     .into(),
-                _ => muted("Loading...").into(),
+                p => match p.and_then(Preview::full) {
+                    Some(h) => image(h.clone())
+                        .content_fit(ContentFit::ScaleDown)
+                        .width(Length::Shrink)
+                        .height(Length::Shrink)
+                        .into(),
+                    None => muted("Loading...").into(),
+                },
             };
             let save: El<'a> = match app.files.save(&a.id) {
                 Some(Save::Saved(p)) => row![

@@ -4,7 +4,7 @@
 //! Attachments in view: which images to fetch for previews, what became of downloads, and
 //! the limits of the chat spec (§7). Pure state; the app does the fetching and writing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::image::Handle;
@@ -20,6 +20,8 @@ pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 /// The longest side of a preview in the timeline, in pixels.
 const PREVIEW_SIDE: u32 = 1024;
+/// Decoded previews are kept up to this many bytes of pixels.
+const PREVIEW_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// How many previews are fetched at the same time.
 pub const MAX_PREVIEWS_AT_ONCE: usize = 4;
 
@@ -54,8 +56,42 @@ pub enum Preview {
     Ready {
         thumb: Handle,
         full: Handle,
+        /// More pixels than are decoded without a click.
+        large: bool,
+    },
+    /// The decoded preview was given up for memory; the size keeps its place.
+    Dropped {
+        full: Handle,
+        width: u32,
+        height: u32,
+    },
+    /// Too many pixels to decode without a click.
+    Large {
+        full: Handle,
     },
     Failed(String),
+}
+
+impl Preview {
+    /// The file, for the full view.
+    pub fn full(&self) -> Option<&Handle> {
+        match self {
+            Self::Ready { full, .. } | Self::Dropped { full, .. } | Self::Large { full } => {
+                Some(full)
+            }
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+}
+
+/// What is left to do for a preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    Nothing,
+    /// Fetch the file; whether the user asked for it.
+    Fetch,
+    /// Decode the held file; whether the user asked for it.
+    Decode(Vec<u8>, bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +101,34 @@ pub enum Save {
     Failed(String),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Files {
     previews: HashMap<String, Preview>,
+    /// When each preview was last in view, counted by `clock`.
+    shown: HashMap<String, u64>,
+    clock: u64,
+    /// Previews in view, which are never dropped.
+    visible: HashSet<String>,
+    /// Held files that are being decoded.
+    decoding: HashSet<String>,
+    channel: String,
+    cache_bytes: usize,
     saves: HashMap<String, Save>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            previews: HashMap::new(),
+            shown: HashMap::new(),
+            clock: 0,
+            visible: HashSet::new(),
+            decoding: HashSet::new(),
+            channel: String::new(),
+            cache_bytes: PREVIEW_CACHE_BYTES,
+            saves: HashMap::new(),
+        }
+    }
 }
 
 impl Files {
@@ -113,26 +173,156 @@ impl Files {
     }
 
     /// Fetches one image on request, whatever its size. Returns whether to fetch it.
-    pub fn start_one(&mut self, a: &Attachment) -> bool {
-        if matches!(
-            self.previews.get(&a.id),
-            Some(Preview::Loading | Preview::Ready { .. })
-        ) {
-            return false;
+    /// The preview came into view. A dropped one is decoded again.
+    pub fn show(&mut self, id: &str) -> Work {
+        self.visible.insert(id.to_owned());
+        self.touch(id);
+        match self.previews.get(id) {
+            Some(Preview::Dropped { full, .. }) => self.decode(id, &full.clone(), false),
+            _ => Work::Nothing,
         }
-        self.previews.insert(a.id.clone(), Preview::Loading);
-        true
+    }
+
+    /// The preview left the view.
+    pub fn hide(&mut self, id: &str) {
+        self.visible.remove(id);
+        self.touch(id);
+    }
+
+    /// Another channel is open: what was in view is gone without saying so.
+    pub fn viewing(&mut self, channel: &str) {
+        if self.channel != channel {
+            channel.clone_into(&mut self.channel);
+            self.visible.clear();
+        }
+    }
+
+    pub fn is_decoding(&self, id: &str) -> bool {
+        self.decoding.contains(id)
+    }
+
+    fn touch(&mut self, id: &str) {
+        self.clock += 1;
+        self.shown.insert(id.to_owned(), self.clock);
+    }
+
+    fn decode(&mut self, id: &str, full: &Handle, opened: bool) -> Work {
+        match full {
+            Handle::Bytes(_, bytes) if self.decoding.insert(id.to_owned()) => {
+                Work::Decode(bytes.to_vec(), opened)
+            }
+            _ => Work::Nothing,
+        }
+    }
+
+    /// The user asks for one image, whatever its size.
+    pub fn start_one(&mut self, a: &Attachment) -> Work {
+        match self.previews.get(&a.id) {
+            Some(Preview::Loading | Preview::Ready { .. }) => Work::Nothing,
+            Some(Preview::Large { full } | Preview::Dropped { full, .. }) => {
+                let large = matches!(self.previews.get(&a.id), Some(Preview::Large { .. }));
+                self.decode(&a.id, &full.clone(), large)
+            }
+            Some(Preview::Failed(_)) | None => {
+                self.previews.insert(a.id.clone(), Preview::Loading);
+                Work::Fetch
+            }
+        }
     }
 
     pub fn preview_done(&mut self, id: &str, result: Result<Picture, String>) {
+        // Not waited for: from before a sign-out.
+        if !matches!(self.previews.get(id), Some(Preview::Loading)) {
+            return;
+        }
         let p = match result {
-            Ok(Picture { thumb, bytes }) => Preview::Ready {
-                thumb: Handle::from_rgba(thumb.width, thumb.height, thumb.rgba),
-                full: Handle::from_bytes(bytes),
+            Ok(Picture {
+                thumb,
+                bytes,
+                large,
+            }) => {
+                let full = Handle::from_bytes(bytes);
+                match thumb {
+                    Some(t) => Preview::Ready {
+                        thumb: Handle::from_rgba(t.width, t.height, t.rgba),
+                        full,
+                        large,
+                    },
+                    None => Preview::Large { full },
+                }
+            }
+            Err(e) => Preview::Failed(e),
+        };
+        self.previews.insert(id.to_owned(), p);
+        self.trim();
+    }
+
+    /// A held file was decoded.
+    pub fn decoded(&mut self, id: &str, result: Result<Decoded, String>) {
+        if !self.decoding.remove(id) {
+            return;
+        }
+        let Some(p) = self.previews.get(id) else {
+            return;
+        };
+        let large = matches!(p, Preview::Large { .. });
+        let Some(full) = p.full().cloned() else {
+            return;
+        };
+        let p = match result {
+            Ok(t) => Preview::Ready {
+                thumb: Handle::from_rgba(t.width, t.height, t.rgba),
+                full,
+                large,
             },
             Err(e) => Preview::Failed(e),
         };
         self.previews.insert(id.to_owned(), p);
+        self.trim();
+    }
+
+    /// Gives up decoded previews over the limit, those shown longest ago first.
+    fn trim(&mut self) {
+        let size = |p: &Preview| match p {
+            Preview::Ready {
+                thumb: Handle::Rgba { pixels, .. },
+                ..
+            } => pixels.len(),
+            _ => 0,
+        };
+        let mut total: usize = self.previews.values().map(size).sum();
+        if total <= self.cache_bytes {
+            return;
+        }
+        let mut old: Vec<(u64, String)> = self
+            .previews
+            .iter()
+            .filter(|(id, p)| size(p) > 0 && !self.visible.contains(*id))
+            .map(|(id, _)| (self.shown.get(id).copied().unwrap_or(0), id.clone()))
+            .collect();
+        old.sort();
+        for (_, id) in old {
+            if total <= self.cache_bytes {
+                break;
+            }
+            let Some(p) = self.previews.get_mut(&id) else {
+                continue;
+            };
+            total -= size(p);
+            if let Preview::Ready { thumb, full, large } = p {
+                let full = full.clone();
+                *p = match thumb {
+                    // Decoding it again needs another click.
+                    _ if *large => Preview::Large { full },
+                    Handle::Rgba { width, height, .. } => Preview::Dropped {
+                        full,
+                        width: *width,
+                        height: *height,
+                    },
+                    _ => continue,
+                };
+            }
+        }
     }
 
     /// Returns whether a download should start (not while one is running).
@@ -158,17 +348,42 @@ impl Files {
     }
 }
 
+/// Decodes a held file for the timeline; `opened`: the user asked for it, so it may have
+/// more pixels. Slow: not for the UI thread.
+pub fn thumbnail(bytes: &[u8], opened: bool) -> Result<Decoded, String> {
+    let max = if opened {
+        images::MAX_OPENED_PIXELS
+    } else {
+        images::MAX_PIXELS
+    };
+    images::decode_limited(bytes, PREVIEW_SIDE, max)
+}
+
 /// A fetched preview: decoded for the timeline, and the file for the full view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
-    pub thumb: Decoded,
+    /// None: too many pixels to decode without a click.
+    pub thumb: Option<Decoded>,
     pub bytes: Vec<u8>,
+    pub large: bool,
 }
 
 /// Checks and decodes a fetched picture. Slow: not for the UI thread.
-pub fn picture(bytes: Vec<u8>) -> Result<Picture, String> {
-    let thumb = images::decode_within(&bytes, PREVIEW_SIDE)?;
-    Ok(Picture { thumb, bytes })
+pub fn picture(bytes: Vec<u8>, opened: bool) -> Result<Picture, String> {
+    let (w, h) = images::dimensions(&bytes)?;
+    let pixels = u64::from(w) * u64::from(h);
+    let large = pixels > images::MAX_PIXELS;
+    let waits = large && !opened && pixels <= images::MAX_OPENED_PIXELS;
+    let thumb = if waits {
+        None
+    } else {
+        Some(thumbnail(&bytes, opened)?)
+    };
+    Ok(Picture {
+        thumb,
+        bytes,
+        large,
+    })
 }
 
 /// A name as it is shown: without the characters that are invisible or turn the text's
@@ -416,8 +631,8 @@ mod tests {
         assert!(f.start_previews(&[m]).is_empty(), "not fetched twice");
         assert!(f.preview("huge").is_none());
         // On request a large image is fetched too.
-        assert!(f.start_one(&att("huge", "image/png", MAX_PREVIEW_BYTES + 1)));
-        assert!(!f.start_one(&att("huge", "image/png", 1)));
+        assert!(f.start_one(&att("huge", "image/png", MAX_PREVIEW_BYTES + 1)) == Work::Fetch);
+        assert!(f.start_one(&att("huge", "image/png", 1)) == Work::Nothing);
     }
 
     #[test]
@@ -466,10 +681,124 @@ mod tests {
         let mut out = std::io::Cursor::new(vec![]);
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         let bytes = out.into_inner();
-        let p = picture(bytes.clone()).unwrap();
-        assert_eq!((p.thumb.width, p.thumb.height), (1024, 512));
+        let p = picture(bytes.clone(), false).unwrap();
+        let thumb = p.thumb.unwrap();
+        assert_eq!((thumb.width, thumb.height), (1024, 512));
         assert_eq!(p.bytes, bytes);
-        assert!(picture(b"not an image".to_vec()).is_err());
+        assert!(picture(b"not an image".to_vec(), false).is_err());
+    }
+
+    /// A fetched picture of `side` x `side` pixels, as far as the cache can tell.
+    fn fetched(f: &mut Files, id: &str, side: u32) {
+        assert!(f.start_one(&att(id, "image/png", 1)) == Work::Fetch);
+        let thumb = images::Decoded {
+            width: side,
+            height: side,
+            rgba: vec![0; (side * side * 4) as usize],
+        };
+        f.preview_done(
+            id,
+            Ok(Picture {
+                thumb: Some(thumb),
+                bytes: id.as_bytes().to_vec(),
+                large: false,
+            }),
+        );
+    }
+
+    fn held(f: &Files, id: &str) -> bool {
+        matches!(f.preview(id), Some(Preview::Dropped { width: 10, .. }))
+    }
+
+    #[test]
+    fn only_so_many_decoded_previews_are_kept() {
+        // Room for two of 10 x 10.
+        let mut f = Files {
+            cache_bytes: 900,
+            ..Files::default()
+        };
+        fetched(&mut f, "a", 10);
+        fetched(&mut f, "b", 10);
+        // "a" was shown after "b".
+        for id in ["b", "a"] {
+            assert!(f.show(id) == Work::Nothing);
+            f.hide(id);
+        }
+        // "c" comes into view before it has arrived.
+        assert!(f.show("c") == Work::Nothing);
+        fetched(&mut f, "c", 10);
+        assert!(held(&f, "b") && !held(&f, "a") && !held(&f, "c"));
+        // Shown again: decoded again from the file that is held, once.
+        assert!(f.show("b") == Work::Decode(b"b".to_vec(), false));
+        assert!(f.show("b") == Work::Nothing);
+        let thumb = images::Decoded {
+            width: 10,
+            height: 10,
+            rgba: vec![0; 400],
+        };
+        f.decoded("b", Ok(thumb));
+        assert!(matches!(f.preview("b"), Some(Preview::Ready { .. })));
+        assert!(held(&f, "a"), "the oldest one not in view went");
+        assert!(!held(&f, "b") && !held(&f, "c"));
+    }
+
+    #[test]
+    fn previews_in_view_are_not_dropped() {
+        let mut f = Files {
+            cache_bytes: 100,
+            ..Files::default()
+        };
+        fetched(&mut f, "a", 10);
+        assert!(held(&f, "a"));
+        assert!(matches!(f.show("a"), Work::Decode(..)));
+        let thumb = images::Decoded {
+            width: 10,
+            height: 10,
+            rgba: vec![0; 400],
+        };
+        f.decoded("a", Ok(thumb));
+        assert!(matches!(f.preview("a"), Some(Preview::Ready { .. })));
+        // Another channel: nothing of this one is in view any more.
+        f.viewing("elsewhere");
+        fetched(&mut f, "b", 10);
+        assert!(held(&f, "a"));
+    }
+
+    #[test]
+    fn a_photo_over_the_limit_waits_for_show() {
+        use image::ImageFormat::Png;
+        let bytes = images::limit_tests::encoded(7000, 6000, Png);
+        let p = picture(bytes.clone(), false).unwrap();
+        assert!(p.thumb.is_none() && p.large);
+        let mut f = Files::default();
+        let photo = att("big", "image/png", 1);
+        assert!(f.start_previews(&[msg(vec![photo.clone()])]).len() == 1);
+        f.preview_done("big", Ok(p));
+        assert!(matches!(f.preview("big"), Some(Preview::Large { .. })));
+        assert!(f.show("big") == Work::Nothing, "not without a click");
+        assert!(f.start_one(&photo) == Work::Decode(bytes.clone(), true));
+        assert!(f.start_one(&photo) == Work::Nothing);
+        f.decoded("big", thumbnail(&bytes, true));
+        assert!(matches!(f.preview("big"), Some(Preview::Ready { .. })));
+        // Dropped later, it waits for a click again.
+        f.hide("big");
+        f.cache_bytes = 0;
+        fetched(&mut f, "other", 10);
+        assert!(matches!(f.preview("big"), Some(Preview::Large { .. })));
+
+        // Over 110 megapixels not even a click decodes it.
+        let huge = images::limit_tests::claims(12_000, 10_000);
+        for opened in [false, true] {
+            let e = picture(huge.clone(), opened).unwrap_err();
+            assert!(e.contains("too large"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_preview_that_arrives_late_is_dropped() {
+        let mut f = Files::default();
+        f.preview_done("old", Err("gone".into()));
+        assert!(f.preview("old").is_none());
     }
 
     #[test]

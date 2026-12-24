@@ -261,6 +261,10 @@ pub enum Msg {
     // attachments and images
     ImageLoaded(String, Result<Decoded, String>),
     PreviewLoaded(String, Res<crate::files::Picture>),
+    /// A picture in the timeline came into view, or left it.
+    PreviewShown(String),
+    PreviewHidden(String),
+    PreviewDecoded(String, Res<crate::images::Decoded>),
     ViewImage(Attachment),
     SaveFile(Attachment),
     /// Where the save dialog put the file (`Ok(None)`: cancelled).
@@ -1129,6 +1133,9 @@ impl App {
             | Msg::CaughtUp { .. } => self.update_timeline(msg),
             Msg::ImageLoaded(..)
             | Msg::PreviewLoaded(..)
+            | Msg::PreviewShown(..)
+            | Msg::PreviewHidden(..)
+            | Msg::PreviewDecoded(..)
             | Msg::ViewImage(..)
             | Msg::SaveFile(..)
             | Msg::SavePathChosen(..)
