@@ -49,6 +49,8 @@ impl App {
                 .then_some(Effect::LoadCommunity(g)),
                 Part::Communities => Some(Effect::ListCommunities),
                 Part::Dms => Some(Effect::LoadDms),
+                // One that is not in view is loaded when it is opened.
+                Part::Page(c) => chat.retry_page(&c),
                 Part::Rail => {
                     tasks.push(self.call(
                         |b| Box::pin(async move { b.load_rail().await }),

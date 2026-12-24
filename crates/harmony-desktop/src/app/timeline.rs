@@ -135,12 +135,19 @@ impl App {
                 };
                 match result {
                     Ok(page) => {
+                        self.retries.ok(&Part::Page(channel.clone()));
                         let fx = chat.on_page(&channel, page, older);
                         return Task::batch([self.run_effects(fx), self.fetch_previews()]);
                     }
                     Err(e) => {
                         chat.older_failed(&channel);
-                        self.toast(format!("Could not load messages: {e}"));
+                        let what = format!("Could not load messages: {e}");
+                        if older {
+                            self.toast(what);
+                        } else {
+                            // Told once, and tried again: its server may be away.
+                            self.load_failed(Part::Page(channel), Some(what));
+                        }
                     }
                 }
             }
@@ -504,6 +511,7 @@ mod retry_tests {
             host: String::new(),
         }]);
         chat.set_dms(vec![crate::backend::DmChannel {
+            host: None,
             id: ChannelId::new("d1"),
             participants: vec![],
             name: None,
@@ -575,7 +583,7 @@ mod retry_tests {
                 name: "Eve".into(),
                 handle: "eve@e.test".into(),
                 presence: crate::backend::Presence::Offline,
-                status: Default::default(),
+                status: crate::status::UserStatus::default(),
                 avatar: None,
                 bot: false,
                 persona: None,
@@ -592,6 +600,7 @@ mod retry_tests {
             request("2", "d2"),
         ])));
         let _ = app.update(Msg::DmsLoaded(Ok(vec![crate::backend::DmChannel {
+            host: None,
             id: ChannelId::new("d1"),
             participants: Vec::new(),
             name: None,
@@ -602,5 +611,18 @@ mod retry_tests {
         }])));
         let left: Vec<&str> = app.dm_requests.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(left, ["2"]);
+    }
+
+    #[test]
+    fn a_conversation_that_could_not_be_loaded_is_tried_again() {
+        let mut app = app();
+        let channel = ChannelId::new("c1");
+        let _ = app.update(Msg::Page {
+            channel: channel.clone(),
+            older: false,
+            result: Err(BackendError("down".into())),
+        });
+        let due = app.retries.due(crate::backend::now_ms() + RETRY_FIRST);
+        assert!(due.contains(&Part::Page(channel)), "{due:?}");
     }
 }

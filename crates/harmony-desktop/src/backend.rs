@@ -689,6 +689,8 @@ pub struct DmChannel {
     pub id: ChannelId,
     /// Other participants (not including the current user).
     pub participants: Vec<User>,
+    /// The server that keeps it, once it was listed.
+    pub host: Option<String>,
     /// Name of a group DM, if it has one.
     pub name: Option<String>,
     pub unread: u32,

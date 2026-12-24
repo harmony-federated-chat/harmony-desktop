@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Administration: after a user failed to load, a login link for the one on the screen is shown.
+- "Synced with category" can be turned off again, and a request goes from the list once its conversation is open.
+- During a server outage, conversations stay listed by the server that keeps them, and one that could not be loaded is tried again.
 
 ### Security
 

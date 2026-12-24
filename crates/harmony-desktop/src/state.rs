@@ -984,9 +984,14 @@ impl Chat {
             .iter()
             .filter(|d| {
                 !dms.iter().any(|x| x.id == d.id)
-                    && d.participants
-                        .iter()
-                        .any(|u| self.down.contains(host_of(&u.handle)))
+                    && match &d.host {
+                        Some(host) => self.down.contains(host),
+                        // Without word of it, a server of one of its people is taken.
+                        None => d
+                            .participants
+                            .iter()
+                            .any(|u| self.down.contains(host_of(&u.handle))),
+                    }
             })
             .cloned()
             .collect();
@@ -2550,6 +2555,17 @@ impl Chat {
         }
         self.timelines.get(channel)?.refresh.as_ref()?;
         self.catch_up(channel.clone())
+    }
+
+    /// The first page again, if the channel is in view and still without it.
+    pub fn retry_page(&self, channel: &ChannelId) -> Option<Effect> {
+        let loaded = self.timelines.get(channel).is_some_and(|t| t.loaded);
+        (!loaded && self.is_viewing(channel) && self.exists(channel)).then(|| {
+            Effect::LoadMessages {
+                channel: channel.clone(),
+                before: None,
+            }
+        })
     }
 
     /// Whether a community or conversation list still has `channel`.

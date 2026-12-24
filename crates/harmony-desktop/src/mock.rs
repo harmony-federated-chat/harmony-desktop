@@ -644,6 +644,7 @@ impl Backend for MockBackend {
                 .requests
                 .remove(at.ok_or_else(|| BackendError("No such request.".into()))?);
             let dm = DmChannel {
+                host: None,
                 id: r.channel,
                 participants: vec![r.from],
                 name: None,
@@ -1771,6 +1772,7 @@ impl Backend for MockBackend {
             if let [only] = participants.as_slice() {
                 // Someone new: a draft, created by the first message (a request).
                 return Ok(DmChannel {
+                    host: None,
                     id: ChannelId::new(format!("{}{}", crate::backend::DRAFT_PREFIX, only.id.0)),
                     participants,
                     name: None,
@@ -1781,6 +1783,7 @@ impl Backend for MockBackend {
                 });
             }
             let dm = DmChannel {
+                host: None,
                 id: ChannelId::new(s.id("dm")),
                 participants,
                 name: None,
@@ -1805,6 +1808,7 @@ impl Backend for MockBackend {
             let mut s = self.lock();
             let who = s.user(&to.0);
             let dm = DmChannel {
+                host: None,
                 id: ChannelId::new(s.id("dm")),
                 participants: vec![who],
                 name: None,
@@ -3422,6 +3426,7 @@ fn seed(now: Millis) -> State {
 
     // DMs and a group DM.
     let dm = |id: &str, names: &[&str], name: Option<&str>, unread: u32, ago: Millis| DmChannel {
+        host: None,
         id: ChannelId::new(id),
         participants: names.iter().map(|n| find(n)).collect(),
         name: name.map(str::to_owned),

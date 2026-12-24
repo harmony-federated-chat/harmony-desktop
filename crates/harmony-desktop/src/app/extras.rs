@@ -558,6 +558,7 @@ mod tests {
 
     fn dm(id: &str) -> DmChannel {
         DmChannel {
+            host: None,
             id: ChannelId::new(id),
             participants: vec![],
             name: Some(id.into()),

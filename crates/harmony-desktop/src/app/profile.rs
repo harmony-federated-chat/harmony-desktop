@@ -290,6 +290,7 @@ mod persona_tests {
             .as_mut()
             .unwrap()
             .add_dm(crate::backend::DmChannel {
+                host: None,
                 id: ChannelId::new("d1"),
                 participants: vec![],
                 name: None,

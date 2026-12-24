@@ -173,6 +173,8 @@ pub enum Part {
     Dms,
     Rail,
     Pins,
+    /// The first page of a conversation.
+    Page(ChannelId),
 }
 
 /// The first pause before trying again; it doubles up to [`RETRY_MAX`].

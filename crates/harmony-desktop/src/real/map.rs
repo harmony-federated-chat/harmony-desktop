@@ -569,6 +569,7 @@ pub fn dm_as(
     personas: &Personas,
 ) -> DmChannel {
     DmChannel {
+        host: Some(channel.host.clone()).filter(|h| !h.is_empty()),
         id: ChannelId::new(&channel.id),
         participants: channel
             .recipients

@@ -106,6 +106,7 @@ fn chat() -> Chat {
         });
     }
     chat.set_dms(vec![DmChannel {
+        host: None,
         id: ChannelId::new("d1"),
         participants: vec![user("ada")],
         name: None,
@@ -1014,6 +1015,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
     let before = c.dms.len();
     let mut dms = c.dms.clone();
     dms.push(DmChannel {
+        host: None,
         id: ChannelId::new("dm-new"),
         participants: vec![user("newcomer")],
         name: None,
@@ -1366,6 +1368,18 @@ fn conversations_with_an_unanswering_server_stay_listed() {
     c.set_down(vec![]);
     c.set_dms(vec![]);
     assert!(c.dm(&"d1".into()).is_none());
+}
+
+#[test]
+fn a_conversation_stays_listed_by_the_server_that_keeps_it() {
+    let mut c = chat();
+    let mut dms = c.dms.clone();
+    // Kept on a third server: nobody in it is from there.
+    dms[0].host = Some("third.org".into());
+    c.set_dms(dms);
+    c.set_down(vec!["third.org".into()]);
+    c.set_dms(vec![]);
+    assert!(c.dm(&"d1".into()).is_some());
 }
 
 /// The open channel c1 with the messages 1 to 3, about to be listed again after a break.
@@ -2241,6 +2255,7 @@ fn a_dm_asks_who_came_and_left_when_opened_and_when_it_changes() {
 fn a_persona_shows_in_the_dm_that_presents_it() {
     let mut chat = chat();
     let dm = DmChannel {
+        host: None,
         id: ChannelId::new("d2"),
         participants: vec![as_persona(user("cy"), "play", "Cy the bard", "pic-play")],
         name: None,
@@ -2290,6 +2305,7 @@ fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
     ] {
         let mut c = chat();
         c.add_dm(DmChannel {
+            host: None,
             id: ChannelId::new("d-req"),
             participants: vec![user("newcomer")],
             name: None,

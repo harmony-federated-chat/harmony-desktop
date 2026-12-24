@@ -2184,6 +2184,7 @@ impl Backend for RealBackend {
                     // Someone new: nothing is created until the first message (a request).
                     let who = live.user_named(peer).await;
                     return Ok(DmChannel {
+                        host: None,
                         id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
                         participants: vec![who],
                         name: None,
