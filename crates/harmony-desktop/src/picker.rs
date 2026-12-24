@@ -52,6 +52,7 @@ pub trait FilePicker: Send + Sync {
 pub struct ChosenImage {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
+    pub preview: crate::images::Decoded,
 }
 
 /// Asks for a picture and checks it: at most [`MAX_IMAGE_BYTES`], and PNG, JPEG or WebP.
@@ -80,12 +81,30 @@ pub async fn load_image(path: PathBuf) -> Result<ChosenImage, PickError> {
         .map_err(|e| PickError::Invalid(format!("{name}: {e}")))?;
     match image::guess_format(&bytes) {
         Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {
-            Ok(ChosenImage { path, bytes })
+            checked(path, bytes).await
         }
         _ => Err(PickError::Invalid(format!(
             "{name} is not a PNG, JPEG or WebP picture."
         ))),
     }
+}
+
+/// A chosen picture with its preview. The user's own files go through the same check as
+/// others', and are decoded in a worker.
+pub async fn checked(path: PathBuf, bytes: Vec<u8>) -> Result<ChosenImage, PickError> {
+    let name = display_name(&path);
+    let invalid = move |e: String| PickError::Invalid(format!("{name} cannot be used: {e}"));
+    let (bytes, preview) = tokio::task::spawn_blocking(move || {
+        let preview = crate::images::decode(&bytes);
+        (bytes, preview)
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?;
+    Ok(ChosenImage {
+        path,
+        bytes,
+        preview: preview.map_err(invalid)?,
+    })
 }
 
 /// Files chosen to attach, split into those that may go and the reasons for the others.
@@ -275,12 +294,6 @@ impl FilePicker for PortalPicker {
 mod tests {
     use super::*;
 
-    /// A 1x1 PNG.
-    const PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0,
-        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89,
-    ];
-
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, bytes).unwrap();
@@ -296,11 +309,14 @@ mod tests {
     #[tokio::test]
     async fn picked_image_comes_back_with_its_bytes_for_the_preview() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = file(tmp.path(), "icon.png", PNG);
+        // A whole picture: it is decoded for the preview.
+        let png = crate::images::limit_tests::encoded(1, 1, image::ImageFormat::Png);
+        let p = file(tmp.path(), "icon.png", &png);
         let picker = FixedPicker::always(p.clone());
         let got = choose_image(&picker).await.unwrap().unwrap();
         assert_eq!(got.path, p);
-        assert_eq!(got.bytes, PNG);
+        assert_eq!(got.bytes, png);
+        assert_eq!((got.preview.width, got.preview.height), (1, 1));
     }
 
     #[tokio::test]
@@ -437,5 +453,19 @@ mod tests {
     async fn cancelled_save_dialog_saves_nothing() {
         let got = choose_save_path(&FixedPicker::default(), PathBuf::from("/d"), "a.txt").await;
         assert_eq!(got, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_chosen_picture_with_too_many_pixels_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.png");
+        std::fs::write(&path, crate::images::limit_tests::encoded(7000, 6000, image::ImageFormat::Png))
+            .unwrap();
+        for result in [
+            load_image(path.clone()).await,
+            crate::expressions::load_picture(path, 1024 * 1024).await,
+        ] {
+            assert!(matches!(result, Err(PickError::Invalid(e)) if e.contains("too large")));
+        }
     }
 }

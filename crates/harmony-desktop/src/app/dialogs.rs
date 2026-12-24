@@ -549,7 +549,10 @@ impl App {
                     match result {
                         Ok(Some(img)) => {
                             f.a = img.path.display().to_string();
-                            f.preview = Some(iced::widget::image::Handle::from_bytes(img.bytes));
+                            let d = img.preview;
+                            f.preview = Some(iced::widget::image::Handle::from_rgba(
+                                d.width, d.height, d.rgba,
+                            ));
                             f.typed_path = false;
                             f.error = None;
                         }

@@ -16,7 +16,6 @@ use crate::backend::{
     BackendError, ChannelId, CommunityId, CustomEmoji, Delivery, MAX_PINS, MessageId, Pin, Sticker,
 };
 use crate::emoji_data::UNICODE;
-use crate::images;
 use crate::moderation::{ModMsg, ModTab};
 use crate::picker::{ChosenImage, PickError};
 use crate::state::Effect;
@@ -601,10 +600,8 @@ impl App {
             }
             E::Chosen(result) => match result {
                 Ok(Some(img)) => {
-                    let handle = images::decode(&img.bytes).map_or_else(
-                        |_| iced_image::Handle::from_bytes(img.bytes.clone()),
-                        |d| iced_image::Handle::from_rgba(d.width, d.height, d.rgba),
-                    );
+                    let d = img.preview;
+                    let handle = iced_image::Handle::from_rgba(d.width, d.height, d.rgba);
                     if t.name.trim().is_empty()
                         && let Some(n) = img.path.file_name()
                     {
@@ -886,7 +883,7 @@ pub async fn load_picture(path: PathBuf, limit: u64) -> Result<ChosenImage, Pick
         .map_err(|e| PickError::Invalid(format!("{name}: {e}")))?;
     match image::guess_format(&bytes) {
         Ok(image::ImageFormat::Png | image::ImageFormat::Gif | image::ImageFormat::WebP) => {
-            Ok(ChosenImage { path, bytes })
+            crate::picker::checked(path, bytes).await
         }
         _ => Err(PickError::Invalid(format!(
             "{name} is not a PNG, GIF or WebP picture."
