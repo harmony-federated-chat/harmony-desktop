@@ -890,11 +890,11 @@ pub struct AroundPage {
     pub has_newer: bool,
 }
 
-/// A message to send. `client_id` is the id of the optimistic local copy.
 /// What the id of a message that waits to be sent starts with; the rest is its `client_ref`
 /// (16 random bytes, base64url).
 pub const LOCAL_ID: &str = "local-";
 
+/// A message to send. `client_id` is the id of the optimistic local copy.
 #[derive(Debug, Clone)]
 pub struct OutgoingMessage {
     pub channel: ChannelId,

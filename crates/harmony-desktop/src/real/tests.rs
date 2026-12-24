@@ -1396,6 +1396,90 @@ fn outgoing(channel: &ChannelId, text: &str, n: u32) -> OutgoingMessage {
     }
 }
 
+/// A sticker keeps the name of its waiting copy, and a page says which waiting copy a message of
+/// this account takes the place of: after a new connection no event does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_and_a_sticker_keep_the_names_of_waiting_copies() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let channel = general(
+        &alice
+            .backend
+            .community_detail(club.id.clone())
+            .await
+            .unwrap(),
+    );
+    let link = alice
+        .backend
+        .create_invite(club.id.clone())
+        .await
+        .unwrap()
+        .code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wave.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([20, 200, 20, 255]))
+        .save(&path)
+        .unwrap();
+    let sticker = alice
+        .backend
+        .create_sticker(club.id.clone(), "wave".into(), "Wave".into(), path)
+        .await
+        .unwrap();
+    let name = MessageId::new("local-AAECAwQFBgcICQoLDA0ODw");
+    let send = || {
+        alice
+            .backend
+            .send_sticker(channel.clone(), name.clone(), sticker.id.clone())
+    };
+    let first = send().await.unwrap();
+    assert_eq!(
+        send().await.unwrap().id,
+        first.id,
+        "the sticker is stored once"
+    );
+    let id = first.id.clone();
+    alice
+        .expect("the sticker", |e| {
+            matches!(e, Event::MessageNew(m) if m.id == id).then_some(())
+        })
+        .await;
+    alice
+        .backend
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
+    alice
+        .expect("the echo of the page", |e| {
+            matches!(e, Event::MessageEcho { client_id, .. } if *client_id == name).then_some(())
+        })
+        .await;
+    // For another account the names mean nothing.
+    bob.backend
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
+    alice
+        .backend
+        .send_message(outgoing(&channel, "after", 1))
+        .await
+        .unwrap();
+    let echoed = bob
+        .expect("the message", |e| match e {
+            Event::MessageEcho { .. } => Some(true),
+            Event::MessageNew(m) if m.content == "after" => Some(false),
+            _ => None,
+        })
+        .await;
+    assert!(!echoed, "bob was told of a waiting copy");
+}
+
 /// Reports with their evidence, the audit log, slow mode and the encrypted content rules, as a
 /// moderator and a member see them through the backend trait.
 #[tokio::test(flavor = "multi_thread")]

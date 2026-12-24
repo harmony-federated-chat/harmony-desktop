@@ -209,7 +209,6 @@ pub struct Timeline {
 /// How long a message stays highlighted after a jump to it.
 pub const HIGHLIGHT_MS: Millis = 3_000;
 
-/// What a jump to a message needs.
 /// A new id for a message that waits to be sent ([`LOCAL_ID`]).
 fn local_id() -> MessageId {
     use std::hash::BuildHasher;
@@ -222,6 +221,7 @@ fn local_id() -> MessageId {
     MessageId::new(format!("{LOCAL_ID}{}", B64::encode(&name)))
 }
 
+/// What a jump to a message needs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Jump {
     /// Already loaded: scroll to this relative offset (0 = top, 1 = bottom).

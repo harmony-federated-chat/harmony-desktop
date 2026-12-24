@@ -784,11 +784,13 @@ pub fn draft(
 }
 
 /// The name a message with this local id is sent under, so that trying again does not post it
-/// twice; none for a thread's, which has no local copy.
-fn client_ref_of(local: &crate::backend::MessageId) -> Option<String> {
+/// twice; none for a thread's, which has no local copy, and for an id that holds no name the
+/// host would take.
+pub(super) fn client_ref_of(local: &crate::backend::MessageId) -> Option<String> {
     local
         .0
         .strip_prefix(crate::backend::LOCAL_ID)
+        .filter(|name| harmony_e2ee::B64::decode(name).is_some_and(|b| b.len() == 16))
         .map(str::to_owned)
 }
 

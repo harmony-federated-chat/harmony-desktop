@@ -2217,6 +2217,10 @@ impl Backend for RealBackend {
             let page = sdk(live.client.list_messages(&channel.0, &query).await)?;
             let mut messages = Vec::with_capacity(page.items.len());
             for m in &page.items {
+                // After a new connection a message comes in a page, without an event.
+                if let Some(echo) = live.echo_of(m) {
+                    live.emit(echo);
+                }
                 messages.push(live.ui_message(m).await);
             }
             Ok(MessagePage {
@@ -2397,12 +2401,13 @@ impl Backend for RealBackend {
     fn send_sticker(
         &self,
         channel: ChannelId,
-        _client_id: MessageId,
+        client_id: MessageId,
         sticker: String,
     ) -> Fut<'_, Message> {
         Box::pin(async move {
             let live = self.live()?;
             let draft = MessageDraft {
+                client_ref: map::client_ref_of(&client_id),
                 sticker: Some(sticker),
                 ..MessageDraft::default()
             };

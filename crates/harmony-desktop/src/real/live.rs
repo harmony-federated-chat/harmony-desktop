@@ -321,7 +321,7 @@ impl Live {
         self.emit(Event::Notice(text.to_owned()));
     }
 
-    fn emit(&self, e: Event) {
+    pub(super) fn emit(&self, e: Event) {
         let _ = self.ui.send(e);
     }
 
@@ -1012,6 +1012,16 @@ impl Live {
     }
 
     #[allow(clippy::too_many_lines)]
+    /// For a message of this account: the copy that waited for it goes.
+    pub(super) fn echo_of(&self, m: &sdk::Message) -> Option<Event> {
+        (m.client_ref())
+            .filter(|_| m.author == self.saved.fid)
+            .map(|name| Event::MessageEcho {
+                channel: ChannelId::new(&m.channel_id),
+                client_id: MessageId::new(format!("{LOCAL_ID}{name}")),
+            })
+    }
+
     pub(super) async fn translate(&self, event: sdk::Event) -> Vec<Event> {
         use sdk::Event as E;
         let me = self.saved.fid.as_str();
@@ -1288,12 +1298,7 @@ impl Live {
             E::MessageCreated(m) => {
                 self.flag_incoming(&m).await;
                 // It may come before the answer to the sending, or instead of it.
-                let echo = (m.client_ref())
-                    .filter(|_| m.author == self.saved.fid)
-                    .map(|name| Event::MessageEcho {
-                        channel: ChannelId::new(&m.channel_id),
-                        client_id: MessageId::new(format!("{LOCAL_ID}{name}")),
-                    });
+                let echo = self.echo_of(&m);
                 let new = Event::MessageNew(self.ui_message(&m).await);
                 echo.into_iter().chain([new]).collect()
             }
