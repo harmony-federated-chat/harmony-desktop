@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A message you send is no longer shown twice for a moment, and sending it again after a lost answer no longer posts it twice (channels and direct messages).
 - A server that does not answer no longer keeps messages and direct messages of other servers from arriving.
 - An edit that could not be read at once shows up as soon as it can, without a reload. Before, the old text stayed.
 - A reply in a thread of a chat in which nothing can be sent says why, instead of a technical error.

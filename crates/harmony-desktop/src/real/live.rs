@@ -22,6 +22,7 @@ use super::invite::InviteTarget;
 use super::map::{self, Counts, People};
 use super::profile::{Profile, SavedSession, SignedOutNote};
 use super::{Client, sdk as call};
+use crate::backend::LOCAL_ID;
 use crate::backend::{
     ChannelId, Community, CommunityDetail, CommunityId, DmChannel, Event, HostMode, Message,
     MessageId, Presence, RailEntry, ReplyRef, Result, User, UserId,
@@ -1286,7 +1287,15 @@ impl Live {
             },
             E::MessageCreated(m) => {
                 self.flag_incoming(&m).await;
-                vec![Event::MessageNew(self.ui_message(&m).await)]
+                // It may come before the answer to the sending, or instead of it.
+                let echo = (m.client_ref())
+                    .filter(|_| m.author == self.saved.fid)
+                    .map(|name| Event::MessageEcho {
+                        channel: ChannelId::new(&m.channel_id),
+                        client_id: MessageId::new(format!("{LOCAL_ID}{name}")),
+                    });
+                let new = Event::MessageNew(self.ui_message(&m).await);
+                echo.into_iter().chain([new]).collect()
             }
             E::ThreadCreated(t) | E::ThreadUpdated(t) => {
                 vec![Event::ThreadChanged(map::thread(&t))]

@@ -681,6 +681,38 @@ fn send_result_reconciles_or_fails() {
     assert_eq!(t.messages[1].delivery, Delivery::Failed("boom".into()));
 }
 
+/// The host's own message event may come before the answer to the send, or instead of it.
+#[test]
+fn a_sent_message_is_shown_once_and_keeps_its_name() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    let out = c.send("one", None, vec![], T0).unwrap();
+    // 16 random bytes in base64url, the same for every try.
+    let name = out.client_id.0.strip_prefix("local-").unwrap().to_owned();
+    assert_eq!(name.len(), 22, "{name}");
+    let other = c.send("two", None, vec![], T0).unwrap();
+    assert_ne!(out.client_id, other.client_id);
+    let mut stored = msg("srv-1", "me", T0);
+    stored.content = "one".into();
+    c.on_event(
+        Event::MessageEcho {
+            channel: out.channel.clone(),
+            client_id: out.client_id.clone(),
+        },
+        T0,
+    );
+    c.on_event(Event::MessageNew(stored.clone()), T0);
+    let ids = |c: &Chat| -> Vec<String> {
+        let t = c.timeline(&"c1".into()).unwrap();
+        t.messages.iter().map(|m| m.id.0.clone()).collect()
+    };
+    assert_eq!(ids(&c), [other.client_id.0.clone(), "srv-1".into()]);
+    // The answer is lost: nothing is left to send again.
+    c.send_result(&out.channel, &out.client_id, Err(BackendError("lost".into())));
+    assert_eq!(ids(&c).len(), 2);
+    assert!(c.retry(&out.channel, &out.client_id).is_none());
+}
+
 // ---- typing ----
 
 #[test]

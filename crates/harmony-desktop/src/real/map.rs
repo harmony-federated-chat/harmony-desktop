@@ -769,6 +769,7 @@ pub fn draft(
     attachments: Vec<harmony_e2ee::attachment::AttachmentRef>,
 ) -> sdk::MessageDraft {
     sdk::MessageDraft {
+        client_ref: client_ref_of(&msg.client_id),
         command: msg.command.as_ref().map(command_wire),
         text: msg.content,
         reply_to: msg.reply_to.map(|m| m.0),
@@ -780,6 +781,12 @@ pub fn draft(
         },
         ..sdk::MessageDraft::default()
     }
+}
+
+/// The name a message with this local id is sent under, so that trying again does not post it
+/// twice; none for a thread's, which has no local copy.
+fn client_ref_of(local: &crate::backend::MessageId) -> Option<String> {
+    local.0.strip_prefix(crate::backend::LOCAL_ID).map(str::to_owned)
 }
 
 pub fn command_wire(c: &CommandUseInfo) -> sdk::CommandUse {
@@ -987,6 +994,25 @@ mod tests {
             "community_id": "c1", "fid": fid, "roles": roles
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_draft_carries_the_name_of_its_local_copy() {
+        let out = crate::backend::OutgoingMessage {
+            channel: ChannelId::new("c"),
+            client_id: crate::backend::MessageId::new("local-AAECAwQFBgcICQoLDA0ODw"),
+            content: "x".into(),
+            reply_to: None,
+            attachments: vec![],
+            mentions: vec![],
+            roles: vec![],
+            everyone: false,
+            command: None,
+        };
+        assert_eq!(
+            draft(out, vec![]).client_ref.as_deref(),
+            Some("AAECAwQFBgcICQoLDA0ODw")
+        );
     }
 
     #[test]

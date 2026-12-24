@@ -891,6 +891,10 @@ pub struct AroundPage {
 }
 
 /// A message to send. `client_id` is the id of the optimistic local copy.
+/// What the id of a message that waits to be sent starts with; the rest is its `client_ref`
+/// (16 random bytes, base64url).
+pub const LOCAL_ID: &str = "local-";
+
 #[derive(Debug, Clone)]
 pub struct OutgoingMessage {
     pub channel: ChannelId,
@@ -1480,6 +1484,12 @@ pub enum Event {
     /// A message already shown changed as a whole, for example because it was waiting for
     /// keys and can be read now.
     MessageReplaced(Message),
+    /// The host announced a message this app sent: the copy `client_id` that waits for it goes,
+    /// and [`Event::MessageNew`] follows.
+    MessageEcho {
+        channel: ChannelId,
+        client_id: MessageId,
+    },
     /// This account is no longer in the community (left, kicked or banned).
     CommunityRemoved(CommunityId),
     /// A connection came back, or a new one is up: messages may have been missed, so what

@@ -5,8 +5,10 @@
 //! methods mutate the model and return [`Effect`]s that the app turns into backend calls.
 
 use crate::refresh::Refresh;
+use harmony_e2ee::B64;
 use std::collections::{HashMap, HashSet};
 
+use crate::backend::LOCAL_ID;
 use crate::backend::{
     AroundPage, Attachment, BackendError, Category, CategoryId, Channel, ChannelId, Community,
     CommunityDetail, CommunityId, Delivery, DeviceMark, DmChannel, Event, HostMode, Member,
@@ -208,6 +210,18 @@ pub struct Timeline {
 pub const HIGHLIGHT_MS: Millis = 3_000;
 
 /// What a jump to a message needs.
+/// A new id for a message that waits to be sent ([`LOCAL_ID`]).
+fn local_id() -> MessageId {
+    use std::hash::BuildHasher;
+    let mut name = [0; 16];
+    for half in name.chunks_mut(8) {
+        // Every `RandomState` has keys of its own, seeded by the system.
+        let random = std::collections::hash_map::RandomState::new().hash_one(0_u8);
+        half.copy_from_slice(&random.to_le_bytes());
+    }
+    MessageId::new(format!("{LOCAL_ID}{}", B64::encode(&name)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Jump {
     /// Already loaded: scroll to this relative offset (0 = top, 1 = bottom).
@@ -638,7 +652,6 @@ pub struct Chat {
     typing: Typing,
     pub receipts: Receipts,
     last_typing_sent: Option<Millis>,
-    next_local: u64,
     /// Hosts that limit this account because its home server cannot be reached.
     host_modes: std::collections::BTreeMap<String, HostMode>,
     /// The other servers that do not answer.
@@ -688,7 +701,6 @@ impl Chat {
             typing: Typing::default(),
             receipts: Receipts::new(),
             last_typing_sent: None,
-            next_local: 1,
             host_modes: std::collections::BTreeMap::new(),
             down: std::collections::BTreeSet::new(),
             slow_until: HashMap::new(),
@@ -1807,8 +1819,7 @@ impl Chat {
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
-        let client_id = MessageId::new(format!("local-{}", self.next_local));
-        self.next_local += 1;
+        let client_id = local_id();
         let reply_ref = reply_to.as_ref().and_then(|id| {
             let m = self.timelines.get(&channel)?.get(id)?;
             Some(ReplyRef {
@@ -2123,6 +2134,13 @@ impl Chat {
     pub fn on_event(&mut self, event: Event, now: Millis) -> Vec<Effect> {
         match event {
             Event::MessageNew(m) => self.incoming(m),
+            Event::MessageEcho { channel, client_id } => {
+                if let Some(t) = self.timelines.get_mut(&channel) {
+                    t.messages
+                        .retain(|m| m.id != client_id || m.delivery == Delivery::Sent);
+                }
+                vec![]
+            }
             Event::MessageReplaced(m) => {
                 if let Some(t) = self.timelines.get_mut(&m.channel) {
                     t.replace(m);
@@ -2801,8 +2819,7 @@ impl Chat {
     pub fn send_sticker(&mut self, sticker: &str, now: Millis) -> Option<(ChannelId, MessageId)> {
         self.sticker(sticker)?;
         let channel = self.current_channel()?.clone();
-        let client_id = MessageId::new(format!("local-{}", self.next_local));
-        self.next_local += 1;
+        let client_id = local_id();
         let local = Message {
             id: client_id.clone(),
             channel: channel.clone(),
