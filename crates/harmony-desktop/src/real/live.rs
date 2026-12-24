@@ -1212,13 +1212,10 @@ impl Live {
                         name: name.unwrap_or_else(|| "A community".into()),
                     }];
                 }
-                vec![
-                    Event::CommunityRemoved(CommunityId::new(&community_id)),
-                    Event::Notice(format!(
-                        "You are no longer in {} ({reason}).",
-                        name.as_deref().unwrap_or("a community")
-                    )),
-                ]
+                vec![Event::CommunityRemoved {
+                    community: CommunityId::new(&community_id),
+                    reason,
+                }]
             }
             E::ChannelCreated(c) | E::ChannelUpdated(c) => {
                 self.community_of(c.community_id.as_deref())

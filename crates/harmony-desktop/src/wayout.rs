@@ -174,3 +174,75 @@ mod tests {
         assert_eq!(blocked_line(3), "3 messages from somebody you blocked");
     }
 }
+
+#[cfg(test)]
+mod app_tests {
+    use std::sync::Arc;
+
+    use crate::app::{App, Msg, Screen};
+    use crate::backend::{Backend, CommunityId, Event};
+    use crate::mock::MockBackend;
+
+    /// The mock waits with tokio's timer.
+    pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// Signed in, with the mock's communities and DMs loaded, and the first community's id.
+    pub(super) fn app() -> (App, CommunityId) {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            Arc::clone(&backend) as Arc<dyn Backend>,
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = crate::state::Chat::new(crate::mock::seed_user());
+        let list = block_on(backend.list_communities()).unwrap();
+        for c in &list {
+            chat.communities.push(c.clone());
+            chat.set_detail(block_on(backend.community_detail(c.id.clone())).unwrap());
+        }
+        chat.set_dms(block_on(backend.list_dms()).unwrap());
+        app.backend = backend;
+        app.chat = Some(chat);
+        app.screen = Screen::Main;
+        (app, list[0].id.clone())
+    }
+
+    fn open(app: &mut App, id: &CommunityId) {
+        let _ = app.chat.as_mut().unwrap().select_community(id);
+    }
+
+    fn removed(community: &CommunityId, reason: &str) -> Msg {
+        Msg::Event(Event::CommunityRemoved {
+            community: community.clone(),
+            reason: reason.to_owned(),
+        })
+    }
+
+    #[test]
+    fn being_removed_from_the_community_on_screen_is_told() {
+        for (reason, words) in [("kicked", "removed"), ("banned", "banned")] {
+            let (mut app, id) = app();
+            open(&mut app, &id);
+            let name = app.chat.as_ref().unwrap().communities[0].name.clone();
+            let _ = app.update(removed(&id, reason));
+            assert_eq!(app.toast.as_ref().unwrap().0, format!("You were {words} from {name}"));
+            assert_eq!(app.chat.as_ref().unwrap().nav, crate::state::Nav::Home);
+        }
+    }
+
+    #[test]
+    fn leaving_elsewhere_and_a_community_not_on_screen_say_nothing() {
+        let (mut app, id) = app();
+        open(&mut app, &id);
+        let _ = app.update(removed(&id, "left"));
+        assert!(app.toast.is_none());
+        let (mut app, id) = self::app();
+        let _ = app.update(removed(&id, "kicked"));
+        assert!(app.toast.is_none());
+    }
+}

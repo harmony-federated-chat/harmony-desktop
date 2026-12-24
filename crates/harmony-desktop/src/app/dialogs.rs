@@ -482,7 +482,7 @@ impl App {
                     return Task::none();
                 };
                 // The folders lose it too, so the layout is saved again.
-                let fx = chat.delete_community(&g);
+                let fx = chat.remove_community(&g);
                 self.toast_as(crate::theme::ToastKind::Success, format!("Deleted {name}."));
                 Task::batch([self.after_navigation(fx), self.save_rail()])
             }

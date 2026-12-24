@@ -1510,7 +1510,11 @@ pub enum Event {
         client_id: MessageId,
     },
     /// This account is no longer in the community (left, kicked or banned).
-    CommunityRemoved(CommunityId),
+    CommunityRemoved {
+        community: CommunityId,
+        /// `left`, `kicked` or `banned`.
+        reason: String,
+    },
     /// A connection came back, or a new one is up: messages may have been missed, so what
     /// that server keeps should be listed again. `None` is the home server.
     Resync(Option<String>),

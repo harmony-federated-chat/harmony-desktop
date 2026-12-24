@@ -1121,26 +1121,29 @@ fn reaction_names_say_you_for_me() {
 
 // ---- leaving a community ----
 
+fn removed(community: &str, reason: &str) -> Event {
+    Event::CommunityRemoved {
+        community: community.into(),
+        reason: reason.to_owned(),
+    }
+}
+
 #[test]
-fn a_removed_community_leaves_the_sidebar_and_the_open_one_is_closed() {
+fn a_removed_community_leaves_the_sidebar_and_the_open_one_goes_home() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    let fx = c.on_event(Event::CommunityRemoved("g1".into()), T0);
+    let fx = c.on_event(removed("g1", "kicked"), T0);
+    assert!(fx.is_empty());
+    assert_eq!(c.nav, Nav::Home);
     assert_eq!(c.communities.len(), 1);
     assert!(c.detail(&"g1".into()).is_none());
-    // Moved on to the other community.
-    assert_eq!(c.current_community(), Some(&CommunityId::new("g2")));
-    assert!(fx.iter().any(|f| matches!(f, Effect::LoadMessages { .. })));
-    // Removing the last one goes home.
-    c.on_event(Event::CommunityRemoved("g2".into()), T0);
-    assert_eq!(c.nav, Nav::Dm(ChannelId::new("d1")));
 }
 
 #[test]
 fn removing_a_community_that_is_not_open_keeps_the_view() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    c.on_event(Event::CommunityRemoved("g2".into()), T0);
+    c.on_event(removed("g2", "kicked"), T0);
     assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
     assert_eq!(c.communities.len(), 1);
     assert!(c.channel(&"c3".into()).is_none());
@@ -1162,7 +1165,7 @@ fn a_deleted_community_goes_from_the_rail_and_its_folder_and_the_view_goes_home(
     assert_eq!(c.nav, Nav::Home);
     assert!(c.detail(&"g1".into()).is_none());
     assert_eq!(c.rail.folder(&f).unwrap().communities, ["g2".into()]);
-    c.delete_community(&"g2".into());
+    c.remove_community(&"g2".into());
     assert!(c.rail.folder(&f).is_none(), "an empty folder goes away");
 }
 
@@ -1170,7 +1173,7 @@ fn a_deleted_community_goes_from_the_rail_and_its_folder_and_the_view_goes_home(
 fn deleting_a_community_that_is_not_open_keeps_the_view() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    c.delete_community(&"g2".into());
+    c.remove_community(&"g2".into());
     assert_eq!(c.nav, Nav::Channel("g1".into(), "c1".into()));
     assert_eq!(c.communities.len(), 1);
 }

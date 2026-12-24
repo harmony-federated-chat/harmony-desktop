@@ -891,19 +891,9 @@ impl Chat {
             .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
     }
 
-    /// Forgets a community this account is no longer in. If it was open, moves on to the next
-    /// community, or to the first conversation.
+    /// Forgets a community that is gone, or that this account is no longer in. If it was open,
+    /// the view goes Home: nothing that was there is left to continue with.
     pub fn remove_community(&mut self, id: &CommunityId) -> Vec<Effect> {
-        self.drop_community(id, false)
-    }
-
-    /// The community was deleted: like leaving it, but the view goes Home instead of to the next
-    /// community, because nothing that was there is left to continue with.
-    pub fn delete_community(&mut self, id: &CommunityId) -> Vec<Effect> {
-        self.drop_community(id, true)
-    }
-
-    fn drop_community(&mut self, id: &CommunityId, home: bool) -> Vec<Effect> {
         let was_open = self.current_community() == Some(id);
         self.communities.retain(|c| &c.id != id);
         self.rail.forget(id);
@@ -914,21 +904,10 @@ impl Chat {
                 self.timelines.remove(&ch.id);
             }
         }
-        if !was_open {
-            return vec![];
-        }
-        if home {
+        if was_open {
             self.go_home();
-            return vec![];
         }
-        if let Some(next) = self.communities.first().map(|c| c.id.clone()) {
-            return self.select_community(&next);
-        }
-        self.go_home();
-        match self.dms.first().map(|d| d.id.clone()) {
-            Some(dm) => self.select_dm(&dm),
-            None => vec![],
-        }
+        vec![]
     }
 
     pub fn set_detail(&mut self, detail: CommunityDetail) {
@@ -2250,8 +2229,8 @@ impl Chat {
                 vec![]
             }
             Event::CommunityChanged(id) => vec![Effect::LoadCommunity(id)],
-            Event::CommunityRemoved(id) => self.remove_community(&id),
-            Event::CommunityDeleted { community, .. } => self.delete_community(&community),
+            Event::CommunityRemoved { community, .. }
+            | Event::CommunityDeleted { community, .. } => self.remove_community(&community),
             Event::RailChanged(layout) => {
                 self.set_rail_layout(layout);
                 vec![]
@@ -2434,7 +2413,7 @@ impl Chat {
         let mut closed = false;
         for id in gone {
             closed |= open.as_ref() == Some(&id);
-            fx.extend(self.drop_community(&id, false));
+            fx.extend(self.remove_community(&id));
         }
         (closed, fx)
     }

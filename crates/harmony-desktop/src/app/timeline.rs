@@ -301,9 +301,17 @@ impl App {
                         format!("{name} was deleted."),
                     );
                 }
+                if let Event::CommunityRemoved { community, reason } = &ev
+                    && let Some(chat) = &self.chat
+                    && chat.current_community() == Some(community)
+                    && let Some(c) = chat.communities.iter().find(|c| &c.id == community)
+                    && let Some(text) = crate::wayout::removed_text(reason, &c.name)
+                {
+                    self.toast_as(crate::theme::ToastKind::Warning, text);
+                }
                 let removed = matches!(
                     ev,
-                    Event::CommunityRemoved(_) | Event::CommunityDeleted { .. }
+                    Event::CommunityRemoved { .. } | Event::CommunityDeleted { .. }
                 );
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.on_event(ev, now);
