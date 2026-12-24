@@ -1064,6 +1064,8 @@ pub struct SignedOutBy {
 pub struct BackupInfo {
     /// There is a backup in use (old ones may exist without it).
     pub exists: bool,
+    /// A passkey opens it.
+    pub passkey: bool,
     pub holds_key: bool,
     pub recovery_code: bool,
     /// After a loss: nothing the user has opens the new backup.
@@ -1723,6 +1725,24 @@ pub trait Backend: Send + Sync + 'static {
     }
     fn security_info(&self) -> Fut<'_, SecurityInfo> {
         Box::pin(async { Ok(SecurityInfo::default()) })
+    }
+    /// How many other devices of the account are approved.
+    fn approved_elsewhere(&self) -> Fut<'_, usize> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Leaves a community. The owner cannot.
+    fn leave_community(&self, _community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The people this account has blocked (harmony-chat §5.6).
+    fn list_blocks(&self) -> Fut<'_, Vec<UserId>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn block(&self, _user: UserId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn unblock(&self, _user: UserId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     // Moderation
     /// A page of the audit log, `before` being the previous page's `next`.

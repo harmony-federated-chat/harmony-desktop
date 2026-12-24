@@ -1736,6 +1736,42 @@ impl Backend for RealBackend {
         })
     }
 
+    fn approved_elsewhere(&self) -> Fut<'_, usize> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.approved_elsewhere().await)
+        })
+    }
+
+    fn leave_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.leave_community(&community.0).await)
+        })
+    }
+
+    fn list_blocks(&self) -> Fut<'_, Vec<UserId>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let blocked = sdk(live.client.list_blocks().await)?;
+            Ok(blocked.into_iter().map(UserId::new).collect())
+        })
+    }
+
+    fn block(&self, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.block(&user.0).await)
+        })
+    }
+
+    fn unblock(&self, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.unblock(&user.0).await)
+        })
+    }
+
     fn create_persona(&self, pid: String, display_name: String) -> Fut<'_, String> {
         Box::pin(async move {
             let client = Self::personas_client(&*self.live()?)?;

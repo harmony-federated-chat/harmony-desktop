@@ -71,6 +71,10 @@ struct State {
     signed_in: bool,
     users: Vec<User>,
     communities: Vec<CommunityDetail>,
+    /// The blocked people.
+    blocked: Vec<UserId>,
+    /// Other approved devices of the account.
+    other_devices: usize,
     /// Communities that exist but that we have not joined (reachable by invite).
     joinable: HashMap<String, CommunityDetail>,
     dms: Vec<DmChannel>,
@@ -908,6 +912,7 @@ impl Backend for MockBackend {
             let s = self.lock();
             let mut info = BackupInfo {
                 exists: s.backup,
+                passkey: false,
                 holds_key: true,
                 recovery_code: s.recovery_code,
                 needs_new_way: s.needs_new_way,
@@ -1454,6 +1459,52 @@ impl Backend for MockBackend {
                     host: h,
                 },
             })
+        })
+    }
+
+    fn approved_elsewhere(&self) -> Fut<'_, usize> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(self.lock().other_devices)
+        })
+    }
+
+    fn leave_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let me = s.me.id.clone();
+            let Some(d) = s.communities.iter().find(|d| d.community.id == community) else {
+                return err("Community not found");
+            };
+            if d.owner.as_ref() == Some(&me) {
+                return err("The owner cannot leave.");
+            }
+            s.communities.retain(|d| d.community.id != community);
+            Ok(())
+        })
+    }
+
+    fn list_blocks(&self) -> Fut<'_, Vec<UserId>> {
+        Box::pin(async move { Ok(self.lock().blocked.clone()) })
+    }
+
+    fn block(&self, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            if !s.blocked.contains(&user) {
+                s.blocked.push(user);
+            }
+            Ok(())
+        })
+    }
+
+    fn unblock(&self, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            self.lock().blocked.retain(|u| *u != user);
+            Ok(())
         })
     }
 
@@ -3305,6 +3356,8 @@ fn seed(now: Millis) -> State {
         demo_continuity: std::env::var("HARMONY_MOCK_CONTINUITY")
             .is_ok_and(|v| v == "1")
             .then_some(crate::backend::HostMode::Availability),
+        blocked: Vec::new(),
+        other_devices: 1,
         demo_devices: std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "device-marks"),
         next_id: 1000,
         rng: Rng(0x9e37_79b9_7f4a_7c15),
