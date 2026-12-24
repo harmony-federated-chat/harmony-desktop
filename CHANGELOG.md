@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A server that does not answer no longer keeps messages and direct messages of other servers from arriving.
 - An edit that could not be read at once shows up as soon as it can, without a reload. Before, the old text stayed.
 - A reply in a thread of a chat in which nothing can be sent says why, instead of a technical error.
 - Administration: a login link is no longer shown under the name of whoever is selected when it arrives, and no second request is taken while one waits for the confirmation in the browser. A save that finishes no longer selects the saved user again.
