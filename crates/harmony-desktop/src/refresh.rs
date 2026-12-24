@@ -82,7 +82,10 @@ impl Refresh {
 
     /// Message `p` of the page, with what happened to the copy `shown` since.
     fn newest(&self, mut p: Message, shown: &Message) -> Message {
-        if self.touched.contains(&p.id) {
+        // One that was read late may be shown without an edit made during the break. An edit is
+        // never undone, so then the page is the newer one.
+        let missed_edit = p.edited && !shown.edited;
+        if self.touched.contains(&p.id) && !missed_edit {
             return shown.clone();
         }
         if self.reacted.contains(&p.id) {

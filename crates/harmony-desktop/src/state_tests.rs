@@ -1496,6 +1496,33 @@ fn a_mark_or_a_reaction_during_a_refresh_keeps_no_old_text() {
     assert_eq!(messages[2].device, device);
 }
 
+/// A message that waited for its key is shown as it arrived, without an edit made during the
+/// break: the page has it. An edit seen here stays.
+#[test]
+fn a_message_read_late_during_a_refresh_does_not_hide_its_edit() {
+    let mut c = after_a_break();
+    c.on_event(Event::MessageReplaced(msg("1", "ada", T0)), T0);
+    c.on_event(
+        Event::MessageEdited {
+            channel: "c1".into(),
+            id: "2".into(),
+            author: uid("ada"),
+            content: "newest".into(),
+            device: None,
+        },
+        T0,
+    );
+    let mut newer = page(&[("1", T0), ("2", T0 + MIN)]);
+    for m in &mut newer.messages {
+        m.content = "edited".into();
+        m.edited = true;
+    }
+    c.on_caught_up(&"c1".into(), newer);
+    let messages = &c.timeline(&"c1".into()).unwrap().messages;
+    assert_eq!(messages[0].content, "edited");
+    assert_eq!(messages[1].content, "newest");
+}
+
 /// E10: the mark comes and goes without a new message, and an edit brings its own.
 /// A mark can come before the page, the pins or the thread with its message are shown.
 #[test]
