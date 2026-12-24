@@ -560,6 +560,21 @@ pub fn dm(channel: &sdk::Channel, me: &str, people: &People, counts: &Counts) ->
     dm_as(channel, me, people, counts, &Personas::new())
 }
 
+/// Keeps who is known to be in the DM, and who has yet to accept, when the news about it does
+/// not say (older servers leave the list out in some answers).
+pub fn keep_people(known: Option<&sdk::Channel>, news: &mut sdk::Channel) {
+    let pair = news.kind == "dm" && news.recipients.as_ref().is_some_and(|r| r.len() == 2);
+    if let Some(known) = known.filter(|k| k.pending_recipients.is_some())
+        && news.pending_recipients.is_none()
+    {
+        news.pending_recipients
+            .clone_from(&known.pending_recipients);
+        if !pair {
+            news.recipients.clone_from(&known.recipients);
+        }
+    }
+}
+
 /// A DM with the verified personas of its participants.
 pub fn dm_as(
     channel: &sdk::Channel,
@@ -1291,6 +1306,26 @@ mod tests {
         assert_eq!(d.my_persona.as_deref(), Some("work"));
         assert_eq!(d.participants[0].name, "Bobby");
         assert_eq!(d.participants[0].persona.as_ref().unwrap().root_name, "bob");
+    }
+
+    #[test]
+    fn news_without_the_pending_list_keeps_what_was_known() {
+        let group = |pending: Option<&[&str]>, who: &[&str]| -> sdk::Channel {
+            let mut json = serde_json::json!({ "id": "d1", "type": "group_dm", "recipients": who });
+            if let Some(p) = pending {
+                json["pending_recipients"] = serde_json::json!(p);
+            }
+            serde_json::from_value(json).unwrap()
+        };
+        let known = group(Some(&["bob@y.org"]), &["ada@x.org", "bob@y.org"]);
+        let mut news = group(None, &["ada@x.org"]);
+        keep_people(Some(&known), &mut news);
+        assert_eq!(news.pending(), ["bob@y.org"]);
+        assert_eq!(news.recipients, known.recipients);
+        // A server that says nobody waits is believed.
+        let mut news = group(Some(&[]), &["ada@x.org", "bob@y.org"]);
+        keep_people(Some(&known), &mut news);
+        assert!(news.pending().is_empty());
     }
 
     #[test]

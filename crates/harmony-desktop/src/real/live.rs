@@ -748,6 +748,12 @@ impl Live {
     }
 
     pub async fn dm_from(&self, channel: &sdk::Channel) -> Result<DmChannel> {
+        let mut channel = channel.clone();
+        map::keep_people(
+            lock(&self.cache).dms.iter().find(|d| d.id == channel.id),
+            &mut channel,
+        );
+        let channel = &channel;
         self.learn_names(channel.recipients.clone().unwrap_or_default())
             .await;
         let personas = self.dm_personas(channel).await;
@@ -766,7 +772,13 @@ impl Live {
     }
 
     pub async fn dms(&self) -> Result<Vec<DmChannel>> {
-        let list = call(self.client.all_dms().await)?;
+        let mut list = call(self.client.all_dms().await)?;
+        {
+            let c = lock(&self.cache);
+            for d in &mut list {
+                map::keep_people(c.dms.iter().find(|k| k.id == d.id), d);
+            }
+        }
         self.learn_names(
             list.iter()
                 .flat_map(|d| d.recipients.clone().unwrap_or_default())
