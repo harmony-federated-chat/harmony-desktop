@@ -168,8 +168,17 @@ impl App {
             Some(Dialog::NewPost(ch, f)) if !f.busy => {
                 f.busy = true;
                 let (ch, title, body) = (ch.clone(), f.a.trim().to_owned(), f.b.trim().to_owned());
+                // The same post again keeps its name: a lost answer does not post it twice.
+                let key = format!("{title}\0{body}");
+                let name = match &f.post_name {
+                    Some((posted, name)) if *posted == key => name.clone(),
+                    _ => crate::state::local_id(),
+                };
+                f.post_name = Some((key, name.clone()));
                 self.call(
-                    move |b| Box::pin(async move { b.create_forum_post(ch, title, body).await }),
+                    move |b| {
+                        Box::pin(async move { b.create_forum_post(ch, name, title, body).await })
+                    },
                     |r| Msg::DialogDone(r.map(DialogOk::Thread)),
                 )
             }

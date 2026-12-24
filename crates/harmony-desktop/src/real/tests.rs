@@ -2663,7 +2663,12 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     assert_eq!(forum.kind, ChannelKind::Forum);
     let post = alice
         .backend
-        .create_forum_post(forum.id.clone(), "A first idea".into(), "Details".into())
+        .create_forum_post(
+            forum.id.clone(),
+            crate::state::local_id(),
+            "A first idea".into(),
+            "Details".into(),
+        )
         .await
         .unwrap();
     assert_eq!(post.origin, None);

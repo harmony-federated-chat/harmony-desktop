@@ -210,7 +210,7 @@ pub struct Timeline {
 pub const HIGHLIGHT_MS: Millis = 3_000;
 
 /// A new id for a message that waits to be sent ([`LOCAL_ID`]).
-fn local_id() -> MessageId {
+pub(crate) fn local_id() -> MessageId {
     use std::hash::BuildHasher;
     let mut name = [0; 16];
     for half in name.chunks_mut(8) {
@@ -1895,7 +1895,7 @@ impl Chat {
         }
         Some(OutgoingMessage {
             channel: channel.clone(),
-            client_id: MessageId::new("thread"),
+            client_id: local_id(),
             content,
             reply_to: None,
             attachments,

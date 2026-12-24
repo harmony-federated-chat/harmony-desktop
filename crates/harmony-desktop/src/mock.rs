@@ -2550,6 +2550,7 @@ impl Backend for MockBackend {
     fn create_forum_post(
         &self,
         channel: ChannelId,
+        _client_id: MessageId,
         title: String,
         content: String,
     ) -> Fut<'_, ThreadInfo> {

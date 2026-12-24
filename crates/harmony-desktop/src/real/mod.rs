@@ -2811,12 +2811,14 @@ impl Backend for RealBackend {
     fn create_forum_post(
         &self,
         channel: ChannelId,
+        client_id: MessageId,
         title: String,
         content: String,
     ) -> Fut<'_, crate::backend::ThreadInfo> {
         Box::pin(async move {
             let live = self.live()?;
             let draft = MessageDraft {
+                client_ref: map::client_ref_of(&client_id),
                 text: content,
                 ..MessageDraft::default()
             };

@@ -436,6 +436,8 @@ pub struct Form {
     pub other: bool,
     /// New-channel dialog: 0 text, 1 announcement, 2 forum.
     pub kind: u8,
+    /// New-post dialog: what was last posted (title and text) and the name it was posted under.
+    pub post_name: Option<(String, MessageId)>,
 }
 
 #[derive(Debug, Clone)]

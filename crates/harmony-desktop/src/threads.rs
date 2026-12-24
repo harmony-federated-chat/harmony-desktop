@@ -10,6 +10,7 @@ use iced::Task;
 
 use crate::app::{App, Msg};
 use crate::backend::{
+    OutgoingMessage,
     ChannelId, DeviceMark, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId,
     ThreadInfo, UserId,
 };
@@ -362,6 +363,9 @@ pub struct ThreadUi {
     pub rename: Option<String>,
     /// Files picked or dropped for the next thread message (the channel's are `App::attachments`).
     pub attachments: Vec<crate::backend::Attachment>,
+    /// The last message that was not sent: sending the same again keeps its name, so that a
+    /// lost answer does not post it twice.
+    pub failed: Option<(ThreadId, OutgoingMessage)>,
     /// Files still being read for the thread composer.
     pub uploading: usize,
     /// The pointer is over the panel, so a dropped file belongs to the thread.
@@ -403,6 +407,8 @@ pub enum ThreadMsg {
     EditCancel,
     Send,
     Sent(Res<Message>),
+    /// A message was not sent: the thread, the message and why.
+    SendFailed(ThreadId, Box<OutgoingMessage>, String),
     /// The pointer entered or left the panel.
     Hover(bool),
     /// The paperclip in the thread composer.
@@ -587,28 +593,40 @@ impl App {
                 }
             }
             T::Send => {
-                let Some(open) = &chat.threads.open else {
-                    return Task::none();
-                };
                 if self.thread_ui.uploading > 0 {
                     return Task::none();
                 }
-                // Mentions, hints and a command are resolved as for a channel message.
-                let Some(out) = chat.thread_message(
-                    &open.channel,
-                    &self.thread_ui.draft.text(),
-                    self.thread_ui.attachments.clone(),
-                ) else {
+                let Some((id, out)) = self.thread_outgoing() else {
                     return Task::none();
                 };
-                let id = open.id.clone();
+                // Kept again if this try fails; after it, the same text is another message.
+                self.thread_ui.failed = None;
                 self.thread_ui.draft = iced::widget::text_editor::Content::new();
                 self.thread_ui.mention = None;
                 self.thread_ui.attachments.clear();
+                let (thread, sent) = (id.clone(), out.clone());
                 return self.call(
                     move |b| Box::pin(async move { b.send_thread_message(id, out).await }),
-                    |r| T::Sent(r).into(),
+                    move |r| match r {
+                        Ok(m) => T::Sent(Ok(m)).into(),
+                        Err(e) => {
+                            T::SendFailed(thread.clone(), Box::new(sent.clone()), e.0).into()
+                        }
+                    },
                 );
+            }
+            T::SendFailed(thread, out, why) => {
+                // Given back, unless something else was begun meanwhile.
+                if chat.threads.open.as_ref().is_some_and(|o| o.id == thread)
+                    && self.thread_ui.draft.text().trim().is_empty()
+                    && self.thread_ui.attachments.is_empty()
+                {
+                    let text = chat.mention_text(&out.content);
+                    self.thread_ui.draft = iced::widget::text_editor::Content::with_text(&text);
+                    self.thread_ui.attachments.clone_from(&out.attachments);
+                }
+                self.thread_ui.failed = Some((thread, *out));
+                self.toast(why);
             }
             T::Hover(on) => self.thread_ui.hover = on,
             T::Pick => {
@@ -752,6 +770,29 @@ impl App {
                 move |r| T::Positions(pid.clone(), r).into(),
             ),
         ])
+    }
+
+    /// What the thread composer holds, as a message to send.
+    fn thread_outgoing(&mut self) -> Option<(ThreadId, OutgoingMessage)> {
+        let chat = self.chat.as_ref()?;
+        let open = chat.threads.open.as_ref()?;
+        // Mentions, hints and a command are resolved as for a channel message.
+        let mut out = chat.thread_message(
+            &open.channel,
+            &self.thread_ui.draft.text(),
+            self.thread_ui.attachments.clone(),
+        )?;
+        let same_files = |a: &[crate::backend::Attachment], b: &[crate::backend::Attachment]| {
+            a.iter().map(|a| &a.id).eq(b.iter().map(|b| &b.id))
+        };
+        if let Some((thread, before)) = &self.thread_ui.failed
+            && *thread == open.id
+            && before.content == out.content
+            && same_files(&before.attachments, &out.attachments)
+        {
+            out.client_id = before.client_id.clone();
+        }
+        Some((open.id.clone(), out))
     }
 
     fn edit_open_thread(&mut self, edit: ThreadEdit) -> Task<Msg> {
@@ -1235,6 +1276,54 @@ mod tests {
         app.thread_ui.uploading = 1;
         let _ = app.update(ThreadMsg::Send.into());
         assert_eq!(app.thread_ui.attachments.len(), 1);
+    }
+
+    /// M11: after a lost answer the same message is sent under the same name.
+    #[test]
+    fn a_thread_message_sent_again_keeps_its_name() {
+        let mut app = app_in_main();
+        type_into(&mut app, "hello");
+        let (thread, out) = app.thread_outgoing().unwrap();
+        assert!(out.client_id.0.starts_with(crate::backend::LOCAL_ID), "a name");
+        let _ = app.update(ThreadMsg::Send.into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "");
+        let failed = ThreadMsg::SendFailed(thread, Box::new(out.clone()), "lost".into());
+        let _ = app.update(failed.into());
+        assert_eq!(app.thread_ui.draft.text().trim(), "hello", "given back");
+        let (_, again) = app.thread_outgoing().unwrap();
+        assert_eq!(again.client_id, out.client_id);
+        type_into(&mut app, " there");
+        let (_, other) = app.thread_outgoing().unwrap();
+        assert_ne!(other.client_id, out.client_id, "another text, another message");
+    }
+
+    #[test]
+    fn a_post_sent_again_keeps_its_name() {
+        use crate::app::{Dialog, Form};
+        let mut app = app_in_main();
+        app.dialog = Some(Dialog::NewPost(
+            ch(),
+            Form {
+                a: "Title".into(),
+                b: "Text".into(),
+                ..Form::default()
+            },
+        ));
+        let posted = |app: &mut App| {
+            let _ = app.update(Msg::DialogSubmit);
+            let Some(Dialog::NewPost(_, f)) = &mut app.dialog else {
+                panic!("the dialog stays");
+            };
+            let name = f.post_name.clone().expect("a name").1;
+            f.busy = false;
+            name
+        };
+        let first = posted(&mut app);
+        assert_eq!(posted(&mut app), first);
+        if let Some(Dialog::NewPost(_, f)) = &mut app.dialog {
+            f.b = "Other text".into();
+        }
+        assert_ne!(posted(&mut app), first);
     }
 
     #[tokio::test]

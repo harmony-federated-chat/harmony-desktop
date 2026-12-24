@@ -2430,10 +2430,12 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Fut<'_, ThreadInfo> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Posts to a forum channel: the title and the first message.
+    /// Posts to a forum channel: the title and the first message. `client_id` names the post
+    /// like a message's ([`LOCAL_ID`]).
     fn create_forum_post(
         &self,
         _channel: ChannelId,
+        _client_id: MessageId,
         _title: String,
         _content: String,
     ) -> Fut<'_, ThreadInfo> {
@@ -2454,7 +2456,7 @@ pub trait Backend: Send + Sync + 'static {
         })
     }
     /// Sends a message to a thread: text, files made by `upload_attachment`, mention hints and
-    /// an optional command, as in a channel (`client_id` and `reply_to` are not used).
+    /// an optional command, as in a channel (`reply_to` is not used).
     fn send_thread_message(&self, _thread: ThreadId, _msg: OutgoingMessage) -> Fut<'_, Message> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
