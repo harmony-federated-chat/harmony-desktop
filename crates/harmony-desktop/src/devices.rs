@@ -486,7 +486,8 @@ impl App {
 
     pub(crate) fn cancel_confirmation(&mut self) {
         self.devices.cancelled = true;
-        self.backend.cancel_confirmation();
+        self.backend
+            .cancel_confirmation(Some(crate::backend::Page::Devices));
     }
 
     /// A confirmed step failed: the question stays with the error, unless it was cancelled.

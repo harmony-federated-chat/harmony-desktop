@@ -794,7 +794,7 @@ impl Backend for MockBackend {
         })
     }
 
-    fn cancel_confirmation(&self) {
+    fn cancel_confirmation(&self, _page: Option<crate::backend::Page>) {
         self.lock().cancelled += 1;
     }
 

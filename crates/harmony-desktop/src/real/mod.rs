@@ -18,6 +18,7 @@ mod keychain;
 mod live;
 #[cfg(test)]
 mod lost_tests;
+mod stops;
 mod map;
 mod moderation;
 mod nudge;
@@ -64,6 +65,7 @@ use crate::backend::{
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
+use crate::backend::Page;
 use profile::{Forgot, SignedOutNote};
 pub use profile::{Profile, SavedSession, data_home};
 
@@ -236,7 +238,7 @@ pub struct RealBackend {
     /// The media engine and what it reported (voice, V1j).
     voice: voice::VoiceHost,
     /// `true` once the user cancelled the confirmation that is waited for.
-    confirm_stop: tokio::sync::watch::Sender<bool>,
+    confirm_stops: stops::Stops,
 }
 
 /// The fragment parameter of a new-device link that carries its secret.
@@ -369,7 +371,7 @@ impl RealBackend {
             device_epoch: std::sync::atomic::AtomicU64::new(0),
             link_secret: Mutex::new(None),
             voice: voice::VoiceHost::default(),
-            confirm_stop: tokio::sync::watch::Sender::default(),
+            confirm_stops: stops::Stops::default(),
         }
     }
 
@@ -560,9 +562,8 @@ impl RealBackend {
     }
 
     /// The same, but [`Backend::cancel_confirmation`] ends the wait.
-    fn cancellable_step_up(&self) -> StepUpPrompt {
-        self.confirm_stop.send_replace(false);
-        Self::step_up().stopped_by(self.confirm_stop.subscribe())
+    fn cancellable_step_up(&self, page: Page) -> StepUpPrompt {
+        Self::step_up().stopped_by(self.confirm_stops.add(page))
     }
 
     /// Reads an avatar or icon the user chose.
@@ -876,8 +877,8 @@ impl Backend for RealBackend {
         })
     }
 
-    fn cancel_confirmation(&self) {
-        self.confirm_stop.send_replace(true);
+    fn cancel_confirmation(&self, page: Option<Page>) {
+        self.confirm_stops.stop(page);
     }
 
     fn logout(&self) -> Fut<'_, KeyRemoval> {
@@ -949,7 +950,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let done = sdk(live
                 .client
-                .sign_out_others(&self.cancellable_step_up())
+                .sign_out_others(&self.cancellable_step_up(Page::Devices))
                 .await)?;
             if let Some(text) = crate::devices::key_text(devices::key(done.key), false) {
                 live.notice(text);
@@ -992,7 +993,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             Ok(devices::report(sdk(live
                 .client
-                .report_lost(&sessions, &keep, &self.cancellable_step_up())
+                .report_lost(&sessions, &keep, &self.cancellable_step_up(Page::Devices))
                 .await)?))
         })
     }
@@ -1002,7 +1003,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             Ok(devices::backup(sdk(live
                 .client
-                .replace_backup_key(&self.cancellable_step_up())
+                .replace_backup_key(&self.cancellable_step_up(Page::Devices))
                 .await)?))
         })
     }
@@ -1195,7 +1196,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             self.account()?
                 .update_profile(
-                    &self.cancellable_step_up(),
+                    &self.cancellable_step_up(Page::Account),
                     Some(name.trim()),
                     Some(email.trim()),
                 )
@@ -1209,7 +1210,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .login_link(&self.cancellable_step_up(), Some(15))
+                .login_link(&self.cancellable_step_up(Page::Account), Some(15))
                 .await
                 .map_err(account::bad)?;
             let mut link = account::link(link);
@@ -1299,7 +1300,7 @@ impl Backend for RealBackend {
     fn remove_my_passkey(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .remove_passkey(&self.cancellable_step_up(), &id)
+                .remove_passkey(&self.cancellable_step_up(Page::Account), &id)
                 .await
                 .map_err(account::bad)
         })
@@ -1310,7 +1311,7 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let client = Self::migration_client(&live)?;
             let bytes = client
-                .export(Some(&self.cancellable_step_up()))
+                .export(Some(&self.cancellable_step_up(Page::Account)))
                 .await
                 .map_err(account::bad)?;
             let fid = live
@@ -1330,7 +1331,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             Self::migration_client(&live)?
-                .delete_account(Some(&self.cancellable_step_up()))
+                .delete_account(Some(&self.cancellable_step_up(Page::Account)))
                 .await
                 .map_err(account::bad)
         })
@@ -1355,7 +1356,7 @@ impl Backend for RealBackend {
             let client = Self::migration_client(&live)?;
             // A copy of the data first: it is also the step-up confirmation in the browser.
             let bytes = client
-                .export(Some(&self.cancellable_step_up()))
+                .export(Some(&self.cancellable_step_up(Page::Account)))
                 .await
                 .map_err(account::bad)?;
             let name = harmony_client::migration::new_export_name(&me);
@@ -1489,7 +1490,7 @@ impl Backend for RealBackend {
             let u = self
                 .account()?
                 .update_user(
-                    &self.cancellable_step_up(),
+                    &self.cancellable_step_up(Page::Admin),
                     &id,
                     Some(name.trim()),
                     Some(email.trim()),
@@ -1504,7 +1505,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let client = self.account()?;
             let u = if disabled {
-                client.disable_user(&self.cancellable_step_up(), &id).await
+                client.disable_user(&self.cancellable_step_up(Page::Admin), &id).await
             } else {
                 client.enable_user(&id).await
             };
@@ -1515,7 +1516,7 @@ impl Backend for RealBackend {
     fn admin_set_admin(&self, id: String, admin: bool) -> Fut<'_, AdminUser> {
         Box::pin(async move {
             self.account()?
-                .set_user_admin(&self.cancellable_step_up(), &id, admin)
+                .set_user_admin(&self.cancellable_step_up(Page::Admin), &id, admin)
                 .await
                 .map(account::user)
                 .map_err(account::bad)
@@ -1525,7 +1526,7 @@ impl Backend for RealBackend {
     fn admin_delete_user(&self, id: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .delete_user(&self.cancellable_step_up(), &id)
+                .delete_user(&self.cancellable_step_up(Page::Admin), &id)
                 .await
                 .map_err(account::bad)
         })
@@ -1535,7 +1536,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let link = self
                 .account()?
-                .user_login_link(&self.cancellable_step_up(), &id, Some(60))
+                .user_login_link(&self.cancellable_step_up(Page::Admin), &id, Some(60))
                 .await
                 .map_err(account::bad)?;
             Ok(account::link(link))
@@ -1545,7 +1546,7 @@ impl Backend for RealBackend {
     fn admin_remove_passkey(&self, id: String, passkey: String) -> Fut<'_, ()> {
         Box::pin(async move {
             self.account()?
-                .remove_user_passkey(&self.cancellable_step_up(), &id, &passkey)
+                .remove_user_passkey(&self.cancellable_step_up(Page::Admin), &id, &passkey)
                 .await
                 .map_err(account::bad)
         })
@@ -1554,7 +1555,7 @@ impl Backend for RealBackend {
     fn admin_revoke_sessions(&self, id: String, session: Option<String>) -> Fut<'_, ()> {
         Box::pin(async move {
             let client = self.account()?;
-            let prompt = self.cancellable_step_up();
+            let prompt = self.cancellable_step_up(Page::Admin);
             match session {
                 Some(session) => client.revoke_user_session(&prompt, &id, &session).await,
                 None => client.revoke_user_sessions(&prompt, &id).await.map(drop),
@@ -1911,7 +1912,7 @@ impl Backend for RealBackend {
             sdk(self
                 .live()?
                 .client
-                .approve_device(&session, &self.cancellable_step_up())
+                .approve_device(&session, &self.cancellable_step_up(Page::Devices))
                 .await)
         })
     }
@@ -1944,7 +1945,7 @@ impl Backend for RealBackend {
             sdk(self
                 .live()?
                 .client
-                .start_fresh(&self.cancellable_step_up())
+                .start_fresh(&self.cancellable_step_up(Page::Devices))
                 .await)
         })
     }
@@ -1971,7 +1972,7 @@ impl Backend for RealBackend {
     fn remake_backup(&self) -> Fut<'_, String> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(live.client.remake_backup(&self.cancellable_step_up()).await)
+            sdk(live.client.remake_backup(&self.cancellable_step_up(Page::Devices)).await)
         })
     }
 
@@ -1980,7 +1981,7 @@ impl Backend for RealBackend {
             sdk(self
                 .live()?
                 .client
-                .delete_vault(&self.cancellable_step_up())
+                .delete_vault(&self.cancellable_step_up(Page::Devices))
                 .await)
         })
     }

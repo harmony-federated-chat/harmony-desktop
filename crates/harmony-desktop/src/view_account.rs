@@ -285,7 +285,7 @@ pub fn account_extras(app: &App) -> El<'_> {
             .spacing(8)
             .align_y(Alignment::Center);
         if cancel {
-            line = line.push(small("Cancel", AccountMsg::CancelConfirmation));
+            line = line.push(small("Cancel", AccountMsg::CancelConfirmation(crate::backend::Page::Account)));
         }
         col = col.push(line);
     }
@@ -349,7 +349,7 @@ pub fn admin_page(app: &App) -> El<'_> {
             .spacing(8)
             .align_y(Alignment::Center);
         if ad.busy {
-            line = line.push(small("Cancel", AccountMsg::CancelConfirmation));
+            line = line.push(small("Cancel", AccountMsg::CancelConfirmation(crate::backend::Page::Admin)));
         }
         col = col.push(line);
     }

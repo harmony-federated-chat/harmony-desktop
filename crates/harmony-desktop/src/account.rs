@@ -231,7 +231,7 @@ pub enum AccountMsg {
     /// The answer to a request, with the sign-in it was asked in: a later one drops it.
     Answer(u64, Box<AccountMsg>),
     /// "Cancel" while the browser is waited for.
-    CancelConfirmation,
+    CancelConfirmation(crate::backend::Page),
     /// The user of this ID could not be loaded.
     DetailFailed(String, BackendError),
     RemoveUserPasskey(String, String),
@@ -366,7 +366,7 @@ impl App {
                     return self.update_account(*answer);
                 }
             }
-            M::CancelConfirmation => self.backend.cancel_confirmation(),
+            M::CancelConfirmation(page) => self.backend.cancel_confirmation(Some(page)),
             M::DetailFailed(id, e) => {
                 let ad = &mut self.account.admin;
                 ad.notice = Some(e.to_string());
@@ -1282,7 +1282,7 @@ mod new_device_tests {
         );
         let _ = app.update_account(AccountMsg::ExportData);
         assert!(app.account.busy && confirm_waits(app.account.notice.as_deref()));
-        let _ = app.update_account(AccountMsg::CancelConfirmation);
+        let _ = app.update_account(AccountMsg::CancelConfirmation(crate::backend::Page::Account));
         assert_eq!(backend.cancelled(), 1);
         // The wait ends with a refusal, which leaves the page usable.
         let e = BackendError("cancelled".into());

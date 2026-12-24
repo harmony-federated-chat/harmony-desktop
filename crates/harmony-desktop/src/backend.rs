@@ -1040,6 +1040,17 @@ pub struct ApprovedDevice {
     pub current: bool,
 }
 
+/// Where a confirmation was asked for: each "Cancel" ends those of its own page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Account,
+    Admin,
+    /// Devices, keys and their dialogs.
+    Devices,
+    /// Bots and programs; no "Cancel" of another page ends theirs.
+    Automation,
+}
+
 /// Which device signed this one out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedOutBy {
@@ -1628,9 +1639,10 @@ pub trait Backend: Send + Sync + 'static {
     fn start_login(&self, server: Option<String>) -> Fut<'_, User>;
     /// Signs this device out. What became of its key.
     fn logout(&self) -> Fut<'_, KeyRemoval>;
-    /// Stops waiting for the user's confirmation in the browser ("Cancel"): the request that
-    /// waits for it fails. One that was sent already goes on.
-    fn cancel_confirmation(&self) {}
+    /// Stops waiting for the user's confirmations in the browser ("Cancel") that were asked
+    /// for on `page` (None: all of them): the requests that wait for them fail. One that was
+    /// sent already goes on.
+    fn cancel_confirmation(&self, _page: Option<Page>) {}
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
 

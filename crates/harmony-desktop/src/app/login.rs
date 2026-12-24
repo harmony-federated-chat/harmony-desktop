@@ -47,7 +47,7 @@ impl App {
     /// through here, and so does the next sign-in.
     pub(super) fn reset_session(&mut self) {
         // Nothing waits for the browser on behalf of the account that left.
-        self.backend.cancel_confirmation();
+        self.backend.cancel_confirmation(None);
         // A new epoch: late answers are dropped.
         self.account = crate::account::AccountState {
             epoch: self.account.epoch + 1,
