@@ -662,6 +662,8 @@ pub struct Chat {
     pub rail: Rail,
     details: HashMap<CommunityId, CommunityDetail>,
     pub dms: Vec<DmChannel>,
+    /// Who of a new group has had no request, by conversation, as long as the app runs.
+    pub not_asked: HashMap<ChannelId, Vec<UserId>>,
     timelines: HashMap<ChannelId, Timeline>,
     pub nav: Nav,
     history: crate::navhistory::NavHistory<Place>,
@@ -721,6 +723,7 @@ impl Chat {
             rail: Rail::default(),
             details: HashMap::new(),
             dms: vec![],
+            not_asked: HashMap::new(),
             timelines: HashMap::new(),
             nav: Nav::Home,
             history: crate::navhistory::NavHistory::default(),
@@ -2814,13 +2817,42 @@ impl Chat {
     /// What the sender of a request reads in the conversation until it is accepted.
     pub fn request_note(&self, channel: &ChannelId) -> Option<String> {
         let dm = self.dm(channel)?;
+        let left = self.still_not_asked(channel);
         let names: Vec<String> = dm
             .participants
             .iter()
-            .filter(|u| dm.pending.contains(&u.id))
+            .filter(|u| dm.pending.contains(&u.id) && !left.contains(&u.id))
             .map(|u| u.name.clone())
             .collect();
         crate::write::request_note(&names)
+    }
+
+    /// Who of a new group has had no request and has not come in since.
+    pub fn still_not_asked(&self, channel: &ChannelId) -> Vec<UserId> {
+        let pending = self.dm(channel).map(|d| &d.pending);
+        self.not_asked
+            .get(channel)
+            .into_iter()
+            .flatten()
+            .filter(|u| pending.is_some_and(|p| p.contains(u)))
+            .cloned()
+            .collect()
+    }
+
+    pub fn not_asked_line(&self, channel: &ChannelId) -> Option<String> {
+        crate::write::not_asked_line(&self.names_in(channel, &self.still_not_asked(channel)))
+    }
+
+    /// The names of people of a conversation as it names them, else their addresses.
+    pub fn names_in(&self, channel: &ChannelId, users: &[UserId]) -> Vec<String> {
+        let dm = self.dm(channel);
+        users
+            .iter()
+            .map(|u| {
+                dm.and_then(|d| d.participants.iter().find(|p| p.id == *u))
+                    .map_or_else(|| u.0.clone(), |p| p.name.clone())
+            })
+            .collect()
     }
 
     // -- quick switcher --

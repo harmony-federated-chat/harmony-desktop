@@ -829,6 +829,12 @@ impl RealBackend {
     }
 }
 
+/// Whether a message request for this conversation is on the list.
+async fn request_listed(live: &Live, channel: &str) -> Result<bool> {
+    let listed = sdk(live.client.list_dm_requests().await)?;
+    Ok(listed.iter().any(|r| r.channel_id == channel))
+}
+
 impl Backend for RealBackend {
     fn default_server(&self) -> Option<String> {
         Some(self.default_server.clone())
@@ -2240,10 +2246,13 @@ impl Backend for RealBackend {
             let peer = peer.0.clone();
             // Someone new: a draft whose first message carries the persona. One that exists
             // gets the persona afterwards.
-            match sdk(live.client.find_dm(&peer).await)? {
-                Some(found) if found.request => return Err(BackendError(THEY_ASKED.into())),
-                Some(_) => {}
-                None => {
+            let found = sdk(live.client.find_dm(&peer).await)?;
+            match &found {
+                Some(found) if found.request && request_listed(&live, &found.id).await? => {
+                    return Err(BackendError(THEY_ASKED.into()));
+                }
+                Some(found) if !found.request => {}
+                _ => {
                     let mut draft = self.open_dm(users).await?;
                     draft.my_persona = Some(pid);
                     return Ok(draft);
@@ -2321,11 +2330,17 @@ impl Backend for RealBackend {
             let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
             // One person: the DM may live on their server, or need an inbox item (spec §3.3).
             let channel = if let [peer] = recipients.as_slice() {
-                if let Some(found) = sdk(live.client.find_dm(peer).await)? {
-                    // They asked first: their request is answered, not opened as a chat.
-                    if found.request {
-                        return Err(BackendError(THEY_ASKED.into()));
-                    }
+                let found = sdk(live.client.find_dm(peer).await)?;
+                // They asked first: their request is answered, not opened as a chat.
+                if let Some(found) = &found
+                    && found.request
+                    && request_listed(&live, &found.id).await?
+                {
+                    return Err(BackendError(THEY_ASKED.into()));
+                }
+                // Their request that is no longer listed (they were blocked, say) opens to be
+                // written in like a new one: the first message accepts it.
+                if let Some(found) = found.filter(|f| !f.request) {
                     found
                 } else {
                     // Someone new: nothing is created until the first message (a request).
@@ -2347,6 +2362,17 @@ impl Backend for RealBackend {
                 return Ok(self.open_group_dm(users, None, None).await?.dm);
             };
             live.dm_from(&channel).await
+        })
+    }
+
+    fn ask_again(&self, channel: ChannelId, user: UserId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            sdk(self
+                .live()?
+                .client
+                .add_dm_recipient(&channel.0, &user.0)
+                .await)?;
+            Ok(())
         })
     }
 

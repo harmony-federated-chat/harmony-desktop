@@ -241,16 +241,24 @@ pub fn not_asked_note(names: &[String]) -> String {
     format!("Could not send a message request to {}.", names.join(", "))
 }
 
-/// What the sender of a message request is told while these have not accepted (U14).
-pub fn request_note(names: &[String]) -> Option<String> {
+/// What is said of those of a new group whose request did not get out.
+pub fn not_asked_line(names: &[String]) -> Option<String> {
+    let verb = if names.len() == 1 { "has" } else { "have" };
+    listed(names).map(|who| format!("{who} {verb} not been asked yet"))
+}
+
+fn listed(names: &[String]) -> Option<String> {
     match names {
         [] => None,
-        [one] => Some(format!("{one} sees this as a request until they accept")),
-        [rest @ .., last] => Some(format!(
-            "{} and {last} see this as a request until they accept",
-            rest.join(", ")
-        )),
+        [one] => Some(one.clone()),
+        [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
     }
+}
+
+/// What the sender of a message request is told while these have not accepted (U14).
+pub fn request_note(names: &[String]) -> Option<String> {
+    let verb = if names.len() == 1 { "sees" } else { "see" };
+    listed(names).map(|who| format!("{who} {verb} this as a request until they accept"))
 }
 
 /// Whether the messages icon carries the mark of a waiting request.

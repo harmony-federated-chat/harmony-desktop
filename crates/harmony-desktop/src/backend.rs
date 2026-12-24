@@ -2292,6 +2292,10 @@ pub trait Backend: Send + Sync + 'static {
             })
         })
     }
+    /// Sends somebody of a group who has not accepted the message request again.
+    fn ask_again(&self, _channel: ChannelId, _user: UserId) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// Sends the first message to someone new (as `persona` if given): the DM starts as a message request and the
     /// message is sealed into it (harmony-chat §3.3.1). Returns the waiting conversation.
     fn send_first_message(

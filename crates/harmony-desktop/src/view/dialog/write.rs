@@ -76,11 +76,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a WriteForm) -> El<'
     }
     let busy = f.checking.is_some() || f.starting.is_some();
     if busy {
-        col = col.push(
-            text(format!("Looking up {}…", f.looking))
-                .size(13)
-                .color(theme::t().text_faint),
-        );
+        let doing = if f.starting.is_some() {
+            "Starting the conversation…".to_owned()
+        } else {
+            format!("Looking up {}…", f.looking)
+        };
+        col = col.push(text(doing).size(13).color(theme::t().text_faint));
     }
     if let Some(e) = &f.error {
         col = col.push(text(e.as_str()).size(13).color(theme::t().danger));

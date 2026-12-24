@@ -388,6 +388,51 @@ async fn writing_to_somebody_through_the_backend() {
     assert_eq!(alice.backend.list_dm_requests().await.unwrap().len(), 1);
 }
 
+/// Blocking takes their request off the list and unblocking does not bring it back: they are
+/// written to like anybody new, and the first message accepts.
+#[tokio::test]
+async fn writing_to_somebody_who_was_blocked_and_unblocked_accepts() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let theirs = bob
+        .backend
+        .send_first_message(UserId::new(&alice_fid), "psst".into(), None)
+        .await
+        .unwrap();
+    let request = loop {
+        if let Some(r) = alice.backend.list_dm_requests().await.unwrap().pop() {
+            break r;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    alice
+        .backend
+        .block_dm_request(request.id, false)
+        .await
+        .unwrap();
+    alice.backend.unblock(UserId::new(&bob_fid)).await.unwrap();
+    // Opening accepts nothing.
+    let opened = alice
+        .backend
+        .open_dm(vec![UserId::new(&bob_fid)])
+        .await
+        .unwrap();
+    assert_eq!(opened.status, crate::backend::DmStatus::Draft);
+    let written = alice
+        .backend
+        .send_first_message(UserId::new(&bob_fid), "sorry".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(written.id, theirs.id);
+    assert!(written.pending.is_empty());
+    bob.expect_message("sorry").await;
+}
+
 #[tokio::test]
 async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     let Some(mut world) = World::new().await else {

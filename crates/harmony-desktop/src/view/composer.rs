@@ -6,7 +6,7 @@
 use iced::widget::{Column, Row, button, container, row, space, text, text_editor, tooltip};
 use iced::{Alignment, Color, Length, Padding};
 
-use crate::app::{App, Msg};
+use crate::app::{App, Msg, WriteMsg};
 use crate::backend::ChannelId;
 use crate::fonts::EMOJI;
 use crate::richtext::MentionKind;
@@ -24,13 +24,33 @@ pub(crate) fn held_bar<'a>(line: &'a str, accent: Color) -> El<'a> {
         .into()
 }
 
-/// "... sees this as a request until they accept", above the message field.
+/// "... sees this as a request until they accept", above the message field, and who has not
+/// been asked yet, with a button to ask them again.
 pub(crate) fn request_note<'a>(chat: &Chat, channel: &ChannelId) -> Option<El<'a>> {
-    chat.request_note(channel).map(|note| {
-        container(text(note).size(12).color(theme::t().text_muted))
+    let line = |note: String| text(note).size(12).color(theme::t().text_muted);
+    let asked = chat.request_note(channel);
+    let left = chat.not_asked_line(channel);
+    if asked.is_none() && left.is_none() {
+        return None;
+    }
+    let left = left.map(|note| {
+        row![
+            line(note),
+            button(text("Ask again").size(12))
+                .padding([2, 8])
+                .on_press(Msg::Write(WriteMsg::AskAgain(channel.clone())))
+                .style(theme::flat(false, 6.0)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+    });
+    Some(
+        Column::new()
+            .extend(asked.map(|note| line(note).into()))
+            .extend(left.map(Into::into))
             .padding([4, 16])
-            .into()
-    })
+            .into(),
+    )
 }
 
 pub(super) fn composer<'a>(

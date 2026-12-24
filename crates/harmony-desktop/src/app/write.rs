@@ -28,6 +28,10 @@ pub enum WriteMsg {
     Checked(u64, Vec<UserId>, Option<String>),
     /// The conversation of an attempt was started, or was not.
     Started(u64, Res<NewGroup>),
+    /// Sends those who were not asked the request again.
+    AskAgain(ChannelId),
+    /// Who of them could still not be asked.
+    Asked(ChannelId, Vec<UserId>),
 }
 
 impl From<WriteMsg> for Msg {
@@ -63,8 +67,21 @@ async fn check(backend: Arc<dyn Backend>, unknown: Vec<UserId>, wait: Duration) 
 
 impl App {
     pub(super) fn update_write(&mut self, msg: WriteMsg) -> Task<Msg> {
-        if let WriteMsg::Started(attempt, result) = msg {
-            return self.write_started(attempt, result);
+        match msg {
+            WriteMsg::Started(attempt, result) => return self.write_started(attempt, result),
+            WriteMsg::AskAgain(channel) => return self.ask_again(channel),
+            WriteMsg::Asked(channel, failed) => {
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
+                let names = chat.names_in(&channel, &failed);
+                chat.not_asked.insert(channel, failed);
+                if !names.is_empty() {
+                    self.toast(crate::write::not_asked_note(&names));
+                }
+                return Task::none();
+            }
+            _ => {}
         }
         let (Some(chat), Some(Dialog::Write(form))) = (&self.chat, &mut self.dialog) else {
             return Task::none();
@@ -152,9 +169,31 @@ impl App {
                     None => return self.write_to(attempt, ids),
                 }
             }
-            WriteMsg::Started(..) => {}
+            WriteMsg::Started(..) | WriteMsg::AskAgain(_) | WriteMsg::Asked(..) => {}
         }
         Task::none()
+    }
+
+    fn ask_again(&mut self, channel: ChannelId) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let users = chat.still_not_asked(&channel);
+        let back = channel.clone();
+        self.call(
+            move |b| {
+                Box::pin(async move {
+                    let mut failed = Vec::new();
+                    for user in users {
+                        if b.ask_again(channel.clone(), user.clone()).await.is_err() {
+                            failed.push(user);
+                        }
+                    }
+                    Ok(failed)
+                })
+            },
+            move |r| Msg::Write(WriteMsg::Asked(back.clone(), r.unwrap_or_default())),
+        )
     }
 
     /// Asks as whom, then opens the conversation with one person or starts a group with several.
@@ -173,7 +212,14 @@ impl App {
         let current = matches!(&self.dialog, Some(Dialog::Write(f)) if f.starting == Some(attempt));
         match result {
             Ok(NewGroup { dm, not_asked }) => {
-                if !not_asked.is_empty() {
+                if !not_asked.is_empty()
+                    && let Some(chat) = &mut self.chat
+                {
+                    let left = not_asked.iter().map(UserId::new).collect();
+                    chat.not_asked.insert(dm.id.clone(), left);
+                }
+                // A closed dialog shows nothing more.
+                if current && !not_asked.is_empty() {
                     // Named as the group names them, else by the address.
                     let names: Vec<String> = not_asked
                         .iter()
@@ -274,8 +320,10 @@ mod tests {
     }
 
     fn new_group(not_asked: &[&str]) -> NewGroup {
+        let mut dm = crate::app::test_dm("new-group", &["ada", "bo"]);
+        dm.pending = vec![UserId::new("ada"), UserId::new("bo")];
         NewGroup {
-            dm: crate::app::test_dm("new-group", &["ada", "bo"]),
+            dm,
             not_asked: not_asked.iter().map(ToString::to_string).collect(),
         }
     }
@@ -381,6 +429,44 @@ mod tests {
             app.toast.as_ref().map(|t| t.0.as_str()),
             Some("Could not send a message request to ada.")
         );
+    }
+
+    #[test]
+    fn who_was_not_asked_stays_said_until_asked_again() {
+        let mut app = app("");
+        let n = starting(&mut app);
+        send(&mut app, WriteMsg::Started(n, Ok(new_group(&["ada"]))));
+        let channel = ChannelId::new("new-group");
+        let line = |app: &App| app.chat.as_ref().unwrap().not_asked_line(&channel);
+        assert_eq!(line(&app).as_deref(), Some("ada has not been asked yet"));
+        let task = app.update(Msg::Write(WriteMsg::AskAgain(channel.clone())));
+        assert_eq!(task.units(), 1);
+        app.toast = None;
+        send(
+            &mut app,
+            WriteMsg::Asked(channel.clone(), vec![UserId::new("ada")]),
+        );
+        assert!(line(&app).is_some());
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("Could not send a message request to ada.")
+        );
+        send(&mut app, WriteMsg::Asked(channel.clone(), vec![]));
+        assert_eq!(line(&app), None);
+    }
+
+    #[test]
+    fn a_group_made_after_closing_is_listed_and_says_nothing() {
+        let mut app = app("");
+        let n = starting(&mut app);
+        let _ = app.update(Msg::Escape);
+        app.toast = None;
+        send(&mut app, WriteMsg::Started(n, Ok(new_group(&["ada"]))));
+        assert!(app.toast.is_none());
+        let channel = ChannelId::new("new-group");
+        let chat = app.chat.as_ref().unwrap();
+        assert!(chat.dm(&channel).is_some());
+        assert!(chat.not_asked_line(&channel).is_some());
     }
 
     #[test]

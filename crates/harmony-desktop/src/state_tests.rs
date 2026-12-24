@@ -3829,9 +3829,15 @@ fn the_request_note_stands_in_a_conversation_until_everybody_accepted() {
         c.request_note(&ChannelId::new("d")).unwrap(),
         "bob sees this as a request until they accept"
     );
+    let d = ChannelId::new("d");
+    assert_eq!(c.not_asked_line(&d), None);
+    c.not_asked.insert(d.clone(), vec![UserId::new("bob")]);
+    assert_eq!(c.request_note(&d), None, "he sees nothing yet");
+    assert_eq!(c.not_asked_line(&d).unwrap(), "bob has not been asked yet");
     dm.pending = vec![];
     c.set_dms(vec![dm]);
     assert_eq!(c.request_note(&ChannelId::new("d")), None);
+    assert_eq!(c.not_asked_line(&d), None, "he is in");
 }
 
 #[test]
