@@ -1007,6 +1007,9 @@ impl App {
                     return self.after_navigation(fx);
                 }
             }
+            Msg::DmOpened(Err(e)) if e.0 == crate::backend::THEY_ASKED => {
+                return self.show_requests();
+            }
             Msg::DmOpened(Err(e)) | Msg::FirstMessageSent(Err(e)) | Msg::InviteJoined(Err(e)) => {
                 self.toast(e.0);
             }

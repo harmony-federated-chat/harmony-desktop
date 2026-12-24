@@ -70,11 +70,16 @@ impl App {
                     |r| Msg::DmOpened(r.map_err(could_not_start)),
                 )
             }
-            PersonaFor::Group(users, name) => {
-                self.dialog = None;
+            PersonaFor::Write(users, form) => {
+                let Some(attempt) = form.starting else {
+                    return Task::none();
+                };
+                let name = Some(form.name.trim().to_owned()).filter(|n| !n.is_empty());
+                // The dialog is back (a persona choice stood in its place) until the answer.
+                self.dialog = Some(Dialog::Write(*form));
                 self.call(
                     move |b| Box::pin(async move { b.open_group_dm(users, name, persona).await }),
-                    |r| Msg::DmOpened(r.map_err(could_not_start)),
+                    move |r| Msg::Write(WriteMsg::Started(attempt, r)),
                 )
             }
             PersonaFor::Community(g) => {
@@ -174,6 +179,12 @@ impl App {
                 );
             }
             Msg::PersonasFor(purpose, result) => {
+                // A dialog closed in the meantime takes its attempt with it.
+                if let PersonaFor::Write(_, form) = &purpose
+                    && !matches!(&self.dialog, Some(Dialog::Write(f)) if f.starting == form.starting)
+                {
+                    return Task::none();
+                }
                 let personas = result.unwrap_or_default();
                 // Only the places that change an existing choice ask even without personas.
                 if personas.is_empty()

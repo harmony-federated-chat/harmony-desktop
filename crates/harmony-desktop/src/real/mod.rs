@@ -56,9 +56,9 @@ use crate::backend::{
     AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
     ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event,
     Fut, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
-    OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Restored, Result, RoleId,
-    RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode, SignInRequest,
-    SignupLinkInfo, User, UserId,
+    NewGroup, OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Restored, Result,
+    RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode,
+    SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId,
 };
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
@@ -95,6 +95,9 @@ fn fail<T>(text: impl Into<String>) -> Result<T> {
 /// The user-facing text of an SDK error.
 fn describe(err: &ChatError) -> BackendError {
     BackendError(match err {
+        ChatError::PeerUnavailable {
+            fid, unreachable, ..
+        } => crate::write::peer_problem(fid, *unreachable),
         ChatError::SessionExpired => {
             "Your sign-in on this device has expired. Sign in again to continue.".to_owned()
         }
@@ -2222,44 +2225,31 @@ impl Backend for RealBackend {
     }
 
     fn open_dm_as(&self, users: Vec<UserId>, persona: Option<String>) -> Fut<'_, DmChannel> {
-        // One person, or several without a name: `open_group_dm` covers both.
-        self.open_group_dm(users, None, persona)
-    }
-
-    fn open_group_dm(
-        &self,
-        users: Vec<UserId>,
-        name: Option<String>,
-        persona: Option<String>,
-    ) -> Fut<'_, DmChannel> {
         Box::pin(async move {
-            let live = self.live()?;
+            if users.len() > 1 {
+                return Ok(self.open_group_dm(users, None, persona).await?.dm);
+            }
             let Some(pid) = persona else {
-                let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
-                if recipients.len() < 2 {
-                    return self.open_dm(users).await;
-                }
-                let channel = sdk(live.client.create_dm(&recipients, name.as_deref()).await)?;
-                return live.dm_from(&channel).await;
+                return self.open_dm(users).await;
             };
+            let live = self.live()?;
             let signer = live.persona_signer(&pid).await?;
-            let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
-            // The persona goes in with a DM created now; one that exists gets it afterwards.
-            let channel = match recipients.as_slice() {
-                [peer] => {
-                    // Someone new: a draft whose first message carries the persona.
-                    if sdk(live.client.find_dm(peer).await)?.is_none() {
-                        let mut draft = self.open_dm(users).await?;
-                        draft.my_persona = Some(pid);
-                        return Ok(draft);
-                    }
-                    sdk(live.client.start_dm_with(peer, Some(&signer), None).await)?
-                }
-                _ => sdk(live
-                    .client
-                    .create_dm_as(&recipients, name.as_deref(), &signer)
-                    .await)?,
+            let [peer] = users.as_slice() else {
+                return Err(BackendError("Nobody to write to.".into()));
             };
+            let peer = peer.0.clone();
+            // Someone new: a draft whose first message carries the persona. One that exists
+            // gets the persona afterwards.
+            match sdk(live.client.find_dm(&peer).await)? {
+                Some(found) if found.request => return Err(BackendError(THEY_ASKED.into())),
+                Some(_) => {}
+                None => {
+                    let mut draft = self.open_dm(users).await?;
+                    draft.my_persona = Some(pid);
+                    return Ok(draft);
+                }
+            }
+            let channel = sdk(live.client.start_dm_with(&peer, Some(&signer), None).await)?;
             let mine = channel
                 .personas
                 .get(&live.saved.fid)
@@ -2274,24 +2264,52 @@ impl Backend for RealBackend {
         })
     }
 
+    fn open_group_dm(
+        &self,
+        users: Vec<UserId>,
+        name: Option<String>,
+        persona: Option<String>,
+    ) -> Fut<'_, NewGroup> {
+        Box::pin(async move {
+            if users.len() < 2 {
+                return Ok(NewGroup {
+                    dm: self.open_dm_as(users, persona).await?,
+                    not_asked: vec![],
+                });
+            }
+            let live = self.live()?;
+            let signer = match &persona {
+                Some(pid) => Some(live.persona_signer(pid).await?),
+                None => None,
+            };
+            let recipients: Vec<&str> = users.iter().map(|u| u.0.as_str()).collect();
+            let made = sdk(live
+                .client
+                .create_group(
+                    &recipients,
+                    name.as_deref(),
+                    signer.as_ref().map(|s| s as _),
+                )
+                .await)?;
+            let mut dm = live.dm_from(&made.channel).await?;
+            if persona.is_some() {
+                dm.my_persona = persona;
+            }
+            Ok(NewGroup {
+                dm,
+                not_asked: made.not_asked,
+            })
+        })
+    }
+
     fn lookup_account(&self, user: UserId) -> Fut<'_, crate::write::Lookup> {
         use crate::write::Lookup;
         Box::pin(async move {
+            // A server answers for any name of its own, so only its "not found" says that
+            // there is no account; the search for the person's chat provider decides the rest.
             Ok(match self.live()?.client.get_profile(&user.0).await {
-                Ok(p)
-                    if crate::write::account_exists(
-                        p.display_name.as_deref(),
-                        p.created_at,
-                        p.avatar.as_deref(),
-                        p.bio.as_deref(),
-                    ) =>
-                {
-                    Lookup::Found
-                }
-                Ok(_)
-                | Err(ChatError::Api {
-                    status: 400 | 404, ..
-                }) => Lookup::Missing,
+                Ok(_) => Lookup::Found,
+                Err(ChatError::Api { status: 404, .. }) => Lookup::Missing,
                 Err(_) => Lookup::Unreachable,
             })
         })
@@ -2304,6 +2322,10 @@ impl Backend for RealBackend {
             // One person: the DM may live on their server, or need an inbox item (spec §3.3).
             let channel = if let [peer] = recipients.as_slice() {
                 if let Some(found) = sdk(live.client.find_dm(peer).await)? {
+                    // They asked first: their request is answered, not opened as a chat.
+                    if found.request {
+                        return Err(BackendError(THEY_ASKED.into()));
+                    }
                     found
                 } else {
                     // Someone new: nothing is created until the first message (a request).
@@ -2322,7 +2344,7 @@ impl Backend for RealBackend {
                     });
                 }
             } else {
-                sdk(live.client.create_dm(&recipients, None).await)?
+                return Ok(self.open_group_dm(users, None, None).await?.dm);
             };
             live.dm_from(&channel).await
         })

@@ -1620,6 +1620,15 @@ pub enum Event {
 pub struct BackendError(pub String);
 
 /// The channel was private when the user wrote, and turned public before it was encrypted.
+pub const THEY_ASKED: &str = "They have sent you a message request already.";
+
+/// A new conversation, and who in a group could not be sent the request.
+#[derive(Debug, Clone)]
+pub struct NewGroup {
+    pub dm: DmChannel,
+    pub not_asked: Vec<String>,
+}
+
 pub const CHANNEL_OPENED: &str = "This channel is no longer private, so nothing was sent. \
      Send it again if everybody in the community may read it.";
 
@@ -2274,8 +2283,14 @@ pub trait Backend: Send + Sync + 'static {
         users: Vec<UserId>,
         _name: Option<String>,
         persona: Option<String>,
-    ) -> Fut<'_, DmChannel> {
-        self.open_dm_as(users, persona)
+    ) -> Fut<'_, NewGroup> {
+        let dm = self.open_dm_as(users, persona);
+        Box::pin(async move {
+            Ok(NewGroup {
+                dm: dm.await?,
+                not_asked: vec![],
+            })
+        })
     }
     /// Sends the first message to someone new (as `persona` if given): the DM starts as a message request and the
     /// message is sealed into it (harmony-chat §3.3.1). Returns the waiting conversation.

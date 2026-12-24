@@ -343,6 +343,51 @@ fn general(d: &CommunityDetail) -> ChannelId {
         .clone()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writing_to_somebody_through_the_backend() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    let nobody = format!("nobody@{DOMAIN}");
+    // A server answers for any name: the search for their chat provider decides.
+    assert_eq!(
+        alice
+            .backend
+            .lookup_account(UserId::new(&nobody))
+            .await
+            .unwrap(),
+        crate::write::Lookup::Found
+    );
+    // Nothing is made when somebody cannot be asked.
+    let e = alice
+        .backend
+        .open_group_dm(
+            vec![UserId::new(&bob_fid), UserId::new(&nobody)],
+            Some("Trip".into()),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, crate::write::peer_problem(&nobody, false));
+    assert!(alice.backend.list_dms().await.unwrap().is_empty());
+    // Bob asks first: writing to him is answering his request, not a second conversation.
+    bob.backend
+        .send_first_message(UserId::new(&alice_fid), "psst".into(), None)
+        .await
+        .unwrap();
+    let e = alice
+        .backend
+        .open_dm(vec![UserId::new(&bob_fid)])
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, crate::backend::THEY_ASKED);
+    assert_eq!(alice.backend.list_dm_requests().await.unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     let Some(mut world) = World::new().await else {

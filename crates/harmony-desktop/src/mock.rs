@@ -16,7 +16,7 @@ use iced::futures::stream::{self, BoxStream};
 
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BotCreated, BotInfo,
-    CreationCheck, KeyCreated, Restored, SignInCode, SignInRequest, SignupLinkInfo,
+    CreationCheck, KeyCreated, NewGroup, Restored, SignInCode, SignInRequest, SignupLinkInfo,
 };
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldBackup, OldRead, OldWay,
@@ -1866,6 +1866,9 @@ impl Backend for MockBackend {
         use crate::write::Lookup;
         Box::pin(async move {
             self.latency().await;
+            if user.0.ends_with("@slow.example") {
+                std::future::pending::<()>().await;
+            }
             let s = self.lock();
             Ok(
                 if s.users.iter().any(|u| u.id == user || u.handle == user.0) {
@@ -1884,7 +1887,7 @@ impl Backend for MockBackend {
         users: Vec<UserId>,
         name: Option<String>,
         persona: Option<String>,
-    ) -> Fut<'_, DmChannel> {
+    ) -> Fut<'_, NewGroup> {
         Box::pin(async move {
             let mut dm = self.open_dm_as(users.clone(), persona).await?;
             dm.name = name;
@@ -1893,7 +1896,10 @@ impl Backend for MockBackend {
             if let Some(d) = s.dms.iter_mut().find(|d| d.id == dm.id) {
                 d.clone_from(&dm);
             }
-            Ok(dm)
+            Ok(NewGroup {
+                dm,
+                not_asked: vec![],
+            })
         })
     }
 

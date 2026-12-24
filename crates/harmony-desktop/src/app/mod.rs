@@ -588,8 +588,8 @@ pub enum PersonaFor {
     Create(String, Option<String>),
     /// Opening a DM with these people.
     OpenDm(Vec<UserId>),
-    /// Starting a group conversation with these people, with this name.
-    Group(Vec<UserId>, Option<String>),
+    /// Writing to these people from the dialog, which is as it was when the start began.
+    Write(Vec<UserId>, Box<crate::write::WriteForm>),
     /// Changing the persona of a community.
     Community(CommunityId),
     /// Changing the persona of a DM.
@@ -713,6 +713,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// The message requests, newest last.
     pub dm_requests: Vec<crate::backend::DmRequestInfo>,
+    /// Numbers the attempts of "Write to somebody", so that a late answer finds no other.
+    write_attempt: u64,
     pub settings: Option<Settings>,
     pub account: crate::account::AccountState,
     pub automation: crate::automation::AutomationState,
@@ -845,6 +847,7 @@ impl App {
             revealed: std::collections::HashSet::new(),
             dialog: None,
             dm_requests: Vec::new(),
+            write_attempt: 0,
             settings: None,
             account: crate::account::AccountState::default(),
             automation: crate::automation::AutomationState::default(),

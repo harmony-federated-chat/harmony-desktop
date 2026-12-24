@@ -11,6 +11,9 @@ use crate::backend::{DmRequestInfo, User, UserId};
 
 const MAX_SUGGESTIONS: usize = 6;
 const MAX_SERVER: usize = 255;
+/// A group holds 10 people, oneself included.
+pub const MAX_OTHERS: usize = 9;
+pub const GROUP_FULL: &str = "A group can have at most 10 people.";
 
 pub const BAD_ADDRESS: &str = "Enter an address like name@server.";
 pub const OWN_ADDRESS: &str = "That is your own address.";
@@ -24,14 +27,18 @@ pub enum Lookup {
 }
 
 /// The state of the dialog.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WriteForm {
     pub query: String,
     pub chosen: Vec<UserId>,
     pub name: String,
     pub error: Option<String>,
-    /// The people being looked up, while that goes on.
-    pub checking: Option<Vec<UserId>>,
+    /// The attempt that is looking people up. Closing the dialog drops it.
+    pub checking: Option<u64>,
+    /// The attempt that is starting the conversation.
+    pub starting: Option<u64>,
+    /// Who the running attempt is for, as the dialog names them.
+    pub looking: String,
 }
 
 impl WriteForm {
@@ -48,7 +55,7 @@ impl WriteForm {
 pub enum Step {
     Nothing,
     Choose(UserId),
-    Error(&'static str),
+    Error(String),
     Start(Vec<UserId>),
 }
 
@@ -62,7 +69,29 @@ pub fn parse_address(input: &str) -> Option<String> {
     {
         return None;
     }
-    is_server(server).then(|| format!("{name}@{server}").to_lowercase())
+    if !is_server(server) {
+        return None;
+    }
+    Some(format!(
+        "{}@{}",
+        name.to_lowercase(),
+        canonical_server(server)?
+    ))
+}
+
+/// The server as a browser reads it (lower case, a Unicode name in its ASCII form, no default
+/// port), so that one person is not written two ways.
+fn canonical_server(server: &str) -> Option<String> {
+    let lower = server.to_lowercase();
+    let host = lower.rsplit_once(':').map_or(lower.as_str(), |(h, _)| h);
+    let local = host == "localhost" || host.ends_with(".localhost") || lower == "localhost";
+    let scheme = if local { "http" } else { "https" };
+    let url = reqwest::Url::parse(&format!("{scheme}://{server}")).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 /// A host name or `[address]`, with a port or without. A bare word is a typo, not a server.
@@ -143,35 +172,38 @@ pub fn targets(chosen: &[UserId], typed: Option<&UserId>) -> Vec<UserId> {
 
 /// What submitting does: `typed` is the person the field's address means, `found` the
 /// suggestions shown.
-pub fn submit(form: &WriteForm, typed: Option<&UserId>, found: &[User], me: &UserId) -> Step {
-    if form.checking.is_some() {
+pub fn submit(
+    form: &WriteForm,
+    typed: Option<&UserId>,
+    found: &[User],
+    me: &UserId,
+    blocked: &HashSet<UserId>,
+    name_of: impl Fn(&UserId) -> String,
+) -> Step {
+    if form.checking.is_some() || form.starting.is_some() {
         return Step::Nothing;
     }
     if !form.query.trim().is_empty() && typed.is_none() {
         return match found {
             [only] => Step::Choose(only.id.clone()),
-            _ => Step::Error(BAD_ADDRESS),
+            _ => Step::Error(BAD_ADDRESS.to_owned()),
         };
     }
     let ids = targets(&form.chosen, typed);
     if ids.is_empty() {
         Step::Nothing
+    } else if ids.len() > MAX_OTHERS {
+        Step::Error(GROUP_FULL.to_owned())
     } else if ids.contains(me) {
-        Step::Error(OWN_ADDRESS)
+        Step::Error(OWN_ADDRESS.to_owned())
+    } else if let Some(who) = ids.iter().find(|u| blocked.contains(u)) {
+        Step::Error(format!(
+            "You have blocked {}. Unblock them first.",
+            name_of(who)
+        ))
     } else {
         Step::Start(ids)
     }
-}
-
-/// A server answers for any name with a profile; only an account that exists has something in it.
-pub fn account_exists(
-    display_name: Option<&str>,
-    created_at: Option<u64>,
-    avatar: Option<&str>,
-    bio: Option<&str>,
-) -> bool {
-    let has = |s: Option<&str>| s.is_some_and(|s| !s.is_empty());
-    has(display_name) || created_at.is_some() || has(avatar) || has(bio)
 }
 
 pub fn lookup_problem(found: Lookup, address: &str) -> Option<String> {
@@ -185,18 +217,28 @@ pub fn lookup_problem(found: Lookup, address: &str) -> Option<String> {
     }
 }
 
-/// Why the conversation could not be started, in words.
-pub fn start_problem(message: &str) -> String {
-    let silent = message
-        .split_once(" cannot receive DMs")
-        .and_then(|(before, _)| before.split_whitespace().next_back())
-        .filter(|a| a.contains('@'));
-    match silent {
-        Some(a) => {
-            format!("{a} cannot receive messages yet. They have to sign in to Harmony once.")
-        }
-        None => format!("Could not start the conversation: {message}"),
+/// Why somebody cannot be sent a DM: they never signed in, or their server did not answer.
+pub fn peer_problem(address: &str, unreachable: bool) -> String {
+    if unreachable {
+        lookup_problem(Lookup::Unreachable, address).unwrap_or_default()
+    } else {
+        format!("{address} cannot receive messages yet. They have to sign in to Harmony once.")
     }
+}
+
+/// Why the conversation could not be started. The words of [`peer_problem`] stand alone.
+pub fn start_problem(message: &str) -> String {
+    if message.starts_with("Could not reach ")
+        || message.ends_with("They have to sign in to Harmony once.")
+    {
+        message.to_owned()
+    } else {
+        format!("Could not start the conversation: {message}")
+    }
+}
+
+pub fn not_asked_note(names: &[String]) -> String {
+    format!("Could not send a message request to {}.", names.join(", "))
 }
 
 /// What the sender of a message request is told while these have not accepted (U14).
@@ -249,6 +291,15 @@ mod tests {
             parse_address("ada@[::1]:8443"),
             Some("ada@[::1]:8443".into())
         );
+        // One person is not written two ways.
+        for (typed, meant) in [
+            ("Ada@Example.org:443", "ada@example.org"),
+            ("ada@Bücher.example", "ada@xn--bcher-kva.example"),
+            ("ada@localhost:80", "ada@localhost"),
+            ("ada@[::1]:443", "ada@[::1]"),
+        ] {
+            assert_eq!(parse_address(typed), Some(meant.into()), "{typed}");
+        }
         for bad in [
             "ada",
             "ada@",
@@ -304,55 +355,106 @@ mod tests {
         let bo = UserId::new("bo@x.org");
         let found = [person("bo@x.org", "Bo")];
         let form = |q: &str| WriteForm::new(q);
-        assert_eq!(submit(&form(""), None, &[], &me), Step::Nothing);
         assert_eq!(
-            submit(&form("bo"), None, &found, &me),
+            submit(&form(""), None, &[], &me, &HashSet::new(), |_| String::new(
+            )),
+            Step::Nothing
+        );
+        assert_eq!(
+            submit(&form("bo"), None, &found, &me, &HashSet::new(), |_| {
+                String::new()
+            }),
             Step::Choose(bo.clone())
         );
         assert_eq!(
-            submit(&form("zz"), None, &[], &me),
-            Step::Error(BAD_ADDRESS)
+            submit(&form("zz"), None, &[], &me, &HashSet::new(), |_| {
+                String::new()
+            }),
+            Step::Error(BAD_ADDRESS.into())
         );
         assert_eq!(
-            submit(&form("bo@x.org"), Some(&bo), &[], &me),
+            submit(
+                &form("bo@x.org"),
+                Some(&bo),
+                &[],
+                &me,
+                &HashSet::new(),
+                |_| String::new()
+            ),
             Step::Start(vec![bo.clone()])
         );
         assert_eq!(
-            submit(&form("me@x.org"), Some(&me), &[], &me),
-            Step::Error(OWN_ADDRESS)
+            submit(
+                &form("me@x.org"),
+                Some(&me),
+                &[],
+                &me,
+                &HashSet::new(),
+                |_| String::new()
+            ),
+            Step::Error(OWN_ADDRESS.into())
         );
         let mut two = form("cy@x.org");
         two.chosen = vec![bo.clone()];
         let cy = UserId::new("cy@x.org");
         assert_eq!(
-            submit(&two, Some(&cy), &[], &me),
+            submit(&two, Some(&cy), &[], &me, &HashSet::new(), |_| String::new(
+            )),
             Step::Start(vec![bo, cy.clone()])
         );
-        two.checking = Some(vec![]);
-        assert_eq!(submit(&two, Some(&cy), &[], &me), Step::Nothing);
+        two.checking = Some(1);
+        assert_eq!(
+            submit(&two, Some(&cy), &[], &me, &HashSet::new(), |_| String::new(
+            )),
+            Step::Nothing
+        );
     }
 
     #[test]
-    fn accounts_and_problems() {
-        assert!(!account_exists(None, None, None, None));
-        assert!(account_exists(Some("Ada"), None, None, None));
-        assert!(account_exists(None, Some(1), None, None));
+    fn blocked_people_and_full_groups_are_refused() {
+        let me = UserId::new("me@x.org");
+        let blocked = HashSet::from([UserId::new("bo@x.org")]);
+        let mut form = WriteForm::new("");
+        form.chosen = vec![UserId::new("cy@x.org"), UserId::new("bo@x.org")];
+        assert_eq!(
+            submit(&form, None, &[], &me, &blocked, |_| "Bo".into()),
+            Step::Error("You have blocked Bo. Unblock them first.".into())
+        );
+        form.chosen = (0..10)
+            .map(|i| UserId::new(format!("p{i}@x.org")))
+            .collect();
+        assert_eq!(
+            submit(&form, None, &[], &me, &HashSet::new(), |_| String::new()),
+            Step::Error(GROUP_FULL.into())
+        );
+    }
+
+    #[test]
+    fn problems_in_words() {
         assert_eq!(lookup_problem(Lookup::Found, "a@x.org"), None);
         assert_eq!(
             lookup_problem(Lookup::Missing, "a@x.org").unwrap(),
             "There is no account a@x.org."
         );
+        let silent = peer_problem("a@x.org", false);
         assert_eq!(
-            lookup_problem(Lookup::Unreachable, "a@x.org").unwrap(),
-            "Could not reach x.org. Check the address and try again."
-        );
-        assert_eq!(
-            start_problem("unexpected answer: a@x.org cannot receive DMs: no chat provider"),
+            silent,
             "a@x.org cannot receive messages yet. They have to sign in to Harmony once."
         );
+        let down = peer_problem("a@x.org", true);
+        assert_eq!(
+            down,
+            "Could not reach x.org. Check the address and try again."
+        );
+        assert_eq!(start_problem(&silent), silent);
+        assert_eq!(start_problem(&down), down);
         assert_eq!(
             start_problem("boom"),
             "Could not start the conversation: boom"
+        );
+        assert_eq!(
+            not_asked_note(&["A".into(), "B".into()]),
+            "Could not send a message request to A, B."
         );
     }
 

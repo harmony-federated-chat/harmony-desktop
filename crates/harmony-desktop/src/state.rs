@@ -925,6 +925,10 @@ impl Chat {
         self.blocked.contains(user)
     }
 
+    pub fn blocked(&self) -> &HashSet<UserId> {
+        &self.blocked
+    }
+
     /// The blocked people, by name.
     pub fn blocked_people(&self) -> Vec<&UserId> {
         let mut out: Vec<&UserId> = self.blocked.iter().collect();

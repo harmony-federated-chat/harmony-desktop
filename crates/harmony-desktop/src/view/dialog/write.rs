@@ -74,18 +74,22 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a WriteForm) -> El<'
                 .style(theme::input(accent)),
         );
     }
+    let busy = f.checking.is_some() || f.starting.is_some();
+    if busy {
+        col = col.push(
+            text(format!("Looking up {}…", f.looking))
+                .size(13)
+                .color(theme::t().text_faint),
+        );
+    }
     if let Some(e) = &f.error {
         col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
     let label = if count > 1 { "Start group" } else { "Write" };
-    let mut ok = button(text(if f.checking.is_some() {
-        "Working..."
-    } else {
-        label
-    }))
-    .padding([8, 18])
-    .style(theme::primary(accent));
-    if f.checking.is_none() {
+    let mut ok = button(text(label))
+        .padding([8, 18])
+        .style(theme::primary(accent));
+    if !busy {
         ok = ok.on_press(Msg::Write(WriteMsg::Submit));
     }
     modal(
