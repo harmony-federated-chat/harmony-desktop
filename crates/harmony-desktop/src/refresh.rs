@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::backend::{
-    ChannelId, CommunityId, Delivery, Message, MessageId, MessagePage, Millis, ThreadId,
+    ChannelId, CommunityId, Delivery, DeviceMark, Message, MessageId, MessagePage, Millis, ThreadId,
 };
 
 /// A conversation that is being listed again after a break, or is waiting to be: what was
@@ -20,6 +20,9 @@ pub struct Refresh {
     earlier: HashSet<MessageId>,
     /// Changed since the page was asked for: what is shown is newer than the page.
     touched: HashSet<MessageId>,
+    /// Changed only in one part since then: the text of the page may be the newer one.
+    marked: HashSet<MessageId>,
+    reacted: HashSet<MessageId>,
     deleted: HashSet<MessageId>,
     /// The page is under way.
     pub in_flight: bool,
@@ -44,6 +47,8 @@ impl Refresh {
     /// and changes seen until now are older than the page to come.
     pub fn broke_again(&mut self, shown: &[Message]) {
         self.touched.clear();
+        self.marked.clear();
+        self.reacted.clear();
         self.earlier = Self::of(shown).known;
     }
 
@@ -52,13 +57,50 @@ impl Refresh {
         self.known.is_empty()
     }
 
-    /// Message `id` was edited, replaced or reacted to; `shown` says whether it is loaded.
+    /// Message `id` was edited or replaced; `shown` says whether it is loaded.
     pub fn changed(&mut self, id: &MessageId, shown: bool) {
         if shown {
             self.touched.insert(id.clone());
         } else if self.in_flight {
             self.again = true;
         }
+    }
+
+    /// Somebody reacted to message `id`, or took it back.
+    pub fn reacted(&mut self, id: &MessageId, shown: bool) {
+        if shown {
+            self.reacted.insert(id.clone());
+        } else if self.in_flight {
+            self.again = true;
+        }
+    }
+
+    /// The mark for the device of message `id` changed.
+    pub fn marked(&mut self, id: &MessageId) {
+        self.marked.insert(id.clone());
+    }
+
+    /// Message `p` of the page, with what happened to the copy `shown` since.
+    fn newest(&self, mut p: Message, shown: &Message) -> Message {
+        if self.touched.contains(&p.id) {
+            return shown.clone();
+        }
+        if self.reacted.contains(&p.id) {
+            p.reactions.clone_from(&shown.reactions);
+        }
+        if self.marked.contains(&p.id) {
+            // The mark was for the text shown here. If the page has another one, neither mark is
+            // lost: the graver counts.
+            let either = |mark| p.device == Some(mark) || shown.device == Some(mark);
+            p.device = if p.content == shown.content {
+                shown.device
+            } else if either(DeviceMark::Unapproved) {
+                Some(DeviceMark::Unapproved)
+            } else {
+                p.device
+            };
+        }
+        p
     }
 
     pub fn removed(&mut self, id: &MessageId) {
@@ -95,10 +137,11 @@ impl Refresh {
             .into_iter()
             .filter(|m| !self.deleted.contains(&m.id))
             .map(|p| {
-                let newer = shown
-                    .iter()
-                    .find(|m| m.id == p.id && self.touched.contains(&m.id));
-                newer.cloned().unwrap_or(p)
+                let copy = shown.iter().find(|m| m.id == p.id);
+                match copy {
+                    Some(m) => self.newest(p, m),
+                    None => p,
+                }
             })
             .collect();
         merged.extend(shown.into_iter().filter(|m| {

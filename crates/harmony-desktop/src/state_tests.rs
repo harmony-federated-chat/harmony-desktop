@@ -1460,6 +1460,42 @@ fn what_happens_during_a_refresh_wins_over_the_older_page() {
     assert!(!fx.iter().any(|f| matches!(f, Effect::CatchUp { .. })));
 }
 
+/// Only the mark or the reactions of a message changed while the page was on its way: the text
+/// of the page is the newer one.
+#[test]
+fn a_mark_or_a_reaction_during_a_refresh_keeps_no_old_text() {
+    let mut c = after_a_break();
+    let device = Some(DeviceMark::Unapproved);
+    let check = |id: &str| Event::MessageChecked {
+        channel: "c1".into(),
+        id: id.into(),
+        device,
+    };
+    c.on_event(check("1"), T0);
+    c.on_event(check("3"), T0);
+    c.on_event(
+        Event::Reaction {
+            channel: "c1".into(),
+            id: "2".into(),
+            emoji: "x".into(),
+            user: uid("ada"),
+            added: true,
+        },
+        T0,
+    );
+    let mut newer = page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]);
+    for m in &mut newer.messages[..2] {
+        m.content = "edited".into();
+    }
+    c.on_caught_up(&"c1".into(), newer);
+    let messages = &c.timeline(&"c1".into()).unwrap().messages;
+    assert_eq!(messages[0].content, "edited");
+    assert_eq!(messages[1].content, "edited");
+    assert_eq!(messages[1].reactions.len(), 1);
+    assert_eq!(messages[0].device, device);
+    assert_eq!(messages[2].device, device);
+}
+
 /// E10: the mark comes and goes without a new message, and an edit brings its own.
 /// A mark can come before the page, the pins or the thread with its message are shown.
 #[test]

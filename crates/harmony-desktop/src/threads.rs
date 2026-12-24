@@ -279,7 +279,9 @@ impl Threads {
 
     pub fn mark_device(&mut self, id: &MessageId, device: Option<DeviceMark>) {
         if let Some(o) = &mut self.open {
-            o.touch(id);
+            if let Some(r) = &mut o.refresh {
+                r.marked(id);
+            }
             if let Some(m) = o.messages.iter_mut().find(|m| &m.id == id) {
                 m.device = device;
             }
@@ -300,7 +302,10 @@ impl Threads {
         added: bool,
     ) -> bool {
         if let Some(o) = &mut self.open {
-            o.touch(id);
+            let shown = o.messages.iter().any(|m| &m.id == id);
+            if let Some(r) = &mut o.refresh {
+                r.reacted(id, shown);
+            }
         }
         self.open
             .as_mut()

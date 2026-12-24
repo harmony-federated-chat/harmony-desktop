@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- After a break in the connection, an edit no longer stays hidden because the device of the message was checked, or somebody reacted, at the same moment.
 - A message you send is no longer shown twice for a moment, and sending it again after a lost answer no longer posts it twice (channels and direct messages).
 - A server that does not answer no longer keeps messages and direct messages of other servers from arriving.
 - An edit that could not be read at once shows up as soon as it can, without a reload. Before, the old text stayed.

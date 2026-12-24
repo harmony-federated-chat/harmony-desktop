@@ -428,7 +428,9 @@ impl Timeline {
     }
 
     pub fn mark_device(&mut self, id: &MessageId, device: Option<DeviceMark>) {
-        self.touch(id);
+        if let Some(r) = &mut self.refresh {
+            r.marked(id);
+        }
         if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
             m.device = device;
         }
@@ -453,7 +455,10 @@ impl Timeline {
         user: &UserId,
         added: bool,
     ) -> bool {
-        self.touch(id);
+        let shown = self.messages.iter().any(|m| &m.id == id);
+        if let Some(r) = &mut self.refresh {
+            r.reacted(id, shown);
+        }
         self.messages
             .iter_mut()
             .find(|m| &m.id == id)
