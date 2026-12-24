@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::chat::{
-    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
+    self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, api_error_text, FileStore, MessageDraft,
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource,
 };
 use harmony_client::login::{
@@ -128,7 +128,9 @@ fn describe(err: &ChatError) -> BackendError {
             code: ChatErrorCode::NotFound,
             ..
         } => "That does not exist, or you cannot see it.".to_owned(),
-        ChatError::Api { message, .. } if !message.is_empty() => message.clone(),
+        ChatError::Api { code, message, .. } => {
+            api_error_text(code, message, err.retry_after_seconds())
+        }
         other => other.to_string(),
     })
 }
@@ -3306,6 +3308,18 @@ mod fault_tests {
         assert_eq!(script, refused);
         assert_eq!(profile.load().unwrap().unwrap().session_id, "d1");
         assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_refusal_without_its_own_text_is_a_sentence() {
+        let refused = ChatError::Api {
+            status: 413,
+            code: ChatErrorCode::QuotaExceeded,
+            message: "your attachment storage is full".into(),
+            details: serde_json::Value::Null,
+            retry_after: None,
+        };
+        assert_eq!(describe(&refused).0, "Your attachment storage is full.");
     }
 
     #[tokio::test]
