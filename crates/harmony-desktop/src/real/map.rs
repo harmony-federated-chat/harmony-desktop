@@ -786,7 +786,10 @@ pub fn draft(
 /// The name a message with this local id is sent under, so that trying again does not post it
 /// twice; none for a thread's, which has no local copy.
 fn client_ref_of(local: &crate::backend::MessageId) -> Option<String> {
-    local.0.strip_prefix(crate::backend::LOCAL_ID).map(str::to_owned)
+    local
+        .0
+        .strip_prefix(crate::backend::LOCAL_ID)
+        .map(str::to_owned)
 }
 
 pub fn command_wire(c: &CommandUseInfo) -> sdk::CommandUse {

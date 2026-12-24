@@ -708,7 +708,11 @@ fn a_sent_message_is_shown_once_and_keeps_its_name() {
     };
     assert_eq!(ids(&c), [other.client_id.0.clone(), "srv-1".into()]);
     // The answer is lost: nothing is left to send again.
-    c.send_result(&out.channel, &out.client_id, Err(BackendError("lost".into())));
+    c.send_result(
+        &out.channel,
+        &out.client_id,
+        Err(BackendError("lost".into())),
+    );
     assert_eq!(ids(&c).len(), 2);
     assert!(c.retry(&out.channel, &out.client_id).is_none());
 }
