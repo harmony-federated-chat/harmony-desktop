@@ -200,14 +200,10 @@ impl Live {
     fn on_session(&self, event: SessionEvent) {
         let over = match event {
             SessionEvent::CertRenewed(cert) => {
-                let saved = self.profile.load().and_then(|saved| match saved {
-                    // Not into a session that was saved after this one.
-                    Some(mut saved) if saved.session_id == self.saved.session_id => {
-                        saved.cert_pem = cert.to_pem();
-                        self.profile.save(&saved)
-                    }
-                    _ => Ok(()),
-                });
+                // Not into a session that was saved after this one.
+                let saved = self
+                    .profile
+                    .renew_cert(&self.saved.session_id, cert.to_pem());
                 if let Err(e) = saved {
                     eprintln!("harmony-desktop: cannot store the renewed certificate: {e}");
                 }
@@ -1554,17 +1550,13 @@ pub(super) async fn forget_profile(
     session_id: &str,
     trace: impl Future<Output = Option<Box<sdk::SignedOutTrace>>>,
 ) {
-    let trace = trace.await;
-    // No waiting between this check and the delete: a sign-in saved meanwhile must survive.
-    if matches!(profile.load(), Ok(Some(saved)) if saved.session_id != session_id) {
-        return;
-    }
-    if let Err(e) = profile.delete() {
+    let note = trace.await.map(|trace| SignedOutNote::Ask {
+        trace,
+        since: crate::backend::now_ms(),
+    });
+    // The profile checks and deletes in one step: a sign-in saved meanwhile must survive.
+    if let Err(e) = profile.forget(Some(session_id), note) {
         eprintln!("harmony-desktop: warning: {e}");
-    }
-    if let Some(trace) = trace {
-        let since = crate::backend::now_ms();
-        profile.note_signed_out(&SignedOutNote::Ask { trace, since });
     }
 }
 

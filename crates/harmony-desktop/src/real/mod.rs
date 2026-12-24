@@ -64,7 +64,7 @@ use crate::backend::{
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
-use profile::SignedOutNote;
+use profile::{Forgot, SignedOutNote};
 pub use profile::{Profile, SavedSession, data_home};
 
 /// How long the browser has to complete a sign-in.
@@ -653,15 +653,20 @@ impl RealBackend {
     async fn who_signed_out(&self, saved: &SavedSession) -> Option<SignedOutBy> {
         let store = self.key_store(saved)?;
         let by = sdk::signed_out_by(&saved.server, store).await.ok()??;
-        if let Err(e) = self.profile.delete() {
-            eprintln!("harmony-desktop: warning: {e}");
-        }
         let by = devices::signed_out(by);
-        self.profile.note_signed_out(&SignedOutNote::By {
+        let note = SignedOutNote::By {
             name: by.name.clone(),
             at: by.at,
-        });
-        Some(by)
+        };
+        match self.profile.forget(Some(&saved.session_id), Some(note)) {
+            Ok(Forgot::Deleted) => Some(by),
+            // Another sign-in or app is there now: that is not to be taken for signed out.
+            Ok(Forgot::Newer | Forgot::InUse) => None,
+            Err(e) => {
+                eprintln!("harmony-desktop: warning: {e}");
+                Some(by)
+            }
+        }
     }
 
     /// The session did not resume with `error`: whether that is because it is over, which the
@@ -686,12 +691,14 @@ impl RealBackend {
             EndVerdict::EndedForGood => {
                 let trace = (self.key_store(saved))
                     .and_then(|store| sdk::signed_out_trace(&saved.server, store).ok());
-                if let Err(e) = self.profile.delete() {
-                    eprintln!("harmony-desktop: warning: {e}");
-                }
-                if let Some(trace) = trace.map(Box::new) {
-                    let since = crate::backend::now_ms();
-                    (self.profile).note_signed_out(&SignedOutNote::Ask { trace, since });
+                let note = trace.map(|trace| SignedOutNote::Ask {
+                    trace: Box::new(trace),
+                    since: crate::backend::now_ms(),
+                });
+                match self.profile.forget(Some(&saved.session_id), note) {
+                    Ok(Forgot::InUse) => return BackendError(ALREADY_RUNNING.into()),
+                    Ok(Forgot::Deleted | Forgot::Newer) => {}
+                    Err(e) => eprintln!("harmony-desktop: warning: {e}"),
                 }
                 BackendError(over.into())
             }
@@ -714,9 +721,9 @@ impl RealBackend {
         .map_err(|e| e.0)
     }
 
-    /// The key storage of the saved session, to be held while a sign-in replaces that session;
-    /// an error if another app has it.
-    fn claim_keys(&self) -> Result<Option<FileStore>> {
+    /// The saved session and its key storage, to be held while a sign-in replaces that
+    /// session; an error if another app has it.
+    fn claim_keys(&self) -> Result<(Option<SavedSession>, Option<FileStore>)> {
         let saved = self.profile.load().ok().flatten();
         let claim = match saved.as_ref().map(|s| self.open_keys(s)) {
             Some(Ok(store)) => Some(store),
@@ -728,14 +735,17 @@ impl RealBackend {
         if self.other_keys_in_use(claim.as_ref().and(saved.as_ref())) {
             return fail(ALREADY_RUNNING);
         }
-        Ok(claim)
+        Ok((saved, claim))
     }
 
     /// Whether key files other than those of `claimed` are locked.
     fn other_keys_in_use(&self, claimed: Option<&SavedSession>) -> bool {
-        let ours =
-            claimed.map(|s| FileStore::path_for(&self.profile.keys_dir(), &s.fid, &s.session_id));
+        let ours = claimed.map(|s| self.key_file(s));
         self.profile.keys_in_use(ours.as_deref())
+    }
+
+    fn key_file(&self, saved: &SavedSession) -> std::path::PathBuf {
+        FileStore::path_for(&self.profile.keys_dir(), &saved.fid, &saved.session_id)
     }
 
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
@@ -747,12 +757,12 @@ impl RealBackend {
         fid: &str,
     ) -> Result<SavedSession> {
         self.end_previous();
-        let claim = self.claim_keys()?;
+        let (was, claim) = self.claim_keys()?;
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let enrolled = enroll(&http, server, hsat, fid)
             .await
             .map_err(|e| BackendError(e.to_string()))?;
-        let saved = SavedSession::new(
+        let kept = SavedSession::new(
             server,
             fid,
             enrolled.session_id.as_str(),
@@ -760,16 +770,32 @@ impl RealBackend {
             &enrolled.key,
             &enrolled.cert,
         )
-        .map_err(BackendError)?;
-        // Another app may have signed in while the server was asked.
-        let ours = self.profile.load().ok().flatten();
-        if self.other_keys_in_use(claim.as_ref().and(ours.as_ref())) {
-            return fail(ALREADY_RUNNING);
-        }
-        self.profile.save(&saved).map_err(BackendError)?;
+        .and_then(|saved| {
+            // Another app may have signed in while the server was asked.
+            let ours = claim.as_ref().and(was.as_ref()).map(|s| self.key_file(s));
+            let was = was.as_ref().map(|s| s.session_id.as_str());
+            match self.profile.replace(was, &saved, ours.as_deref())? {
+                true => Ok(saved),
+                false => Err(ALREADY_RUNNING.to_owned()),
+            }
+        });
+        let saved = match kept {
+            Ok(saved) => saved,
+            Err(e) => {
+                // The server has the new device already, which nobody will have.
+                let ended = match SessionsClient::new(http, server, hsat.clone()) {
+                    Ok(sessions) => sessions.logout().await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = ended {
+                    eprintln!("harmony-desktop: warning: cannot end the new session: {e}");
+                }
+                return fail(e);
+            }
+        };
         // Before the files go: one of them is its lock.
         drop(claim);
-        self.profile.drop_keys();
+        self.profile.drop_keys(&self.key_file(&saved));
         Ok(saved)
     }
 
@@ -867,15 +893,18 @@ impl Backend for RealBackend {
                 // The keys on this computer go before the server is asked: it may not answer.
                 // The client goes on from memory.
                 live.stop_saving();
-                let deleted = self.profile.delete();
+                let deleted = self.profile.forget(Some(&live.saved.session_id), None);
                 // Takes this device's key away too; without that, the session is still ended.
                 key = Box::pin(live.client.sign_out())
                     .await
                     .map_or(KeyRemoval::Pending, devices::key);
                 live.end();
-                deleted.map_err(BackendError)?;
-            } else {
-                self.profile.delete().map_err(BackendError)?;
+                // A newer session stays: it is not the one signed out here.
+                if deleted.map_err(BackendError)? == Forgot::InUse {
+                    return fail(ALREADY_RUNNING);
+                }
+            } else if self.profile.forget(None, None).map_err(BackendError)? == Forgot::InUse {
+                return fail(ALREADY_RUNNING);
             }
             Ok(key)
         })
@@ -3374,6 +3403,126 @@ mod fault_tests {
         assert_eq!(profile.load().unwrap().unwrap().session_id, "new");
         live::forget_profile(&profile, "new", async { None }).await;
         assert!(profile.load().unwrap().is_none());
+    }
+
+    fn session(id: &str) -> profile::SavedSession {
+        profile::SavedSession {
+            server: "http://localhost:9".into(),
+            fid: "ada@localhost".into(),
+            session_id: id.into(),
+            hsat: "hsat_secret".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        }
+    }
+
+    /// A running app's key storage for `id`.
+    fn running(profile: &Profile, id: &str) -> FileStore {
+        use harmony_client::chat::Persist as _;
+        let keys = profile.ensure_keys_dir().unwrap();
+        let store = FileStore::open_device(&keys, "ada@localhost", id).unwrap();
+        store.persist().unwrap();
+        store
+    }
+
+    fn keys_of(profile: &Profile, id: &str) -> std::path::PathBuf {
+        FileStore::path_for(&profile.keys_dir(), "ada@localhost", id)
+    }
+
+    fn saved_id(profile: &Profile) -> Option<String> {
+        profile.load().unwrap().map(|s| s.session_id)
+    }
+
+    #[test]
+    fn a_sign_in_takes_only_the_place_of_the_session_read_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        profile.save(&session("old")).unwrap();
+        // Another app has saved its own, with no lock yet.
+        profile.save(&session("theirs")).unwrap();
+        for was in [Some("old"), None] {
+            assert_eq!(profile.replace(was, &session("mine"), None), Ok(false));
+            assert_eq!(saved_id(&profile).as_deref(), Some("theirs"));
+        }
+        // Its lock counts, unlike that of the session the sign-in has claimed.
+        let theirs = running(&profile, "theirs");
+        let old = keys_of(&profile, "old");
+        assert_eq!(profile.replace(Some("theirs"), &session("mine"), Some(&old)), Ok(false));
+        drop(theirs);
+        assert_eq!(profile.replace(Some("theirs"), &session("mine"), None), Ok(true));
+        assert_eq!(saved_id(&profile).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_session_that_ended_takes_only_itself_and_keys_nobody_has() {
+        use profile::Forgot;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        profile.save(&session("theirs")).unwrap();
+        assert_eq!(profile.forget(Some("old"), None), Ok(Forgot::Newer));
+        let theirs = running(&profile, "theirs");
+        for id in [Some("theirs"), None] {
+            assert_eq!(profile.forget(id, None), Ok(Forgot::InUse));
+        }
+        assert_eq!(saved_id(&profile).as_deref(), Some("theirs"));
+        assert!(keys_of(&profile, "theirs").exists());
+        drop(theirs);
+        assert_eq!(profile.forget(Some("theirs"), None), Ok(Forgot::Deleted));
+        assert_eq!(saved_id(&profile), None);
+        assert!(!profile.keys_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn signing_out_without_a_session_leaves_a_running_apps_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        profile.save(&session("theirs")).unwrap();
+        let theirs = running(&profile, "theirs");
+        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        assert_eq!(second.logout().await.err(), Some(BackendError(ALREADY_RUNNING.into())));
+        assert!(saved_id(&profile).is_some() && keys_of(&profile, "theirs").exists());
+        drop(theirs);
+    }
+
+    #[test]
+    fn old_keys_are_dropped_but_not_the_new_ones_or_those_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        drop(running(&profile, "old"));
+        drop(running(&profile, "mine"));
+        let theirs = running(&profile, "theirs");
+        profile.drop_keys(&keys_of(&profile, "mine"));
+        assert!(!keys_of(&profile, "old").exists());
+        assert!(keys_of(&profile, "mine").exists());
+        assert!(keys_of(&profile, "theirs").exists());
+        drop(theirs);
+    }
+
+    #[test]
+    fn a_renewed_certificate_does_not_bring_back_an_old_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        profile.save(&session("new")).unwrap();
+        profile.renew_cert("old", "c2".into()).unwrap();
+        assert_eq!(profile.load().unwrap().unwrap().cert_pem, "c");
+        profile.renew_cert("new", "c2".into()).unwrap();
+        assert_eq!(profile.load().unwrap().unwrap().cert_pem, "c2");
+    }
+
+    #[test]
+    fn one_change_of_the_session_waits_for_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        profile.save(&session("old")).unwrap();
+        // Also for a second app: its profile is its own.
+        let other = Profile::new(dir.path(), "default");
+        let held = profile.exclusive().unwrap();
+        let save = std::thread::spawn(move || other.save(&session("new")));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(saved_id(&profile).as_deref(), Some("old"));
+        drop(held);
+        save.join().unwrap().unwrap();
+        assert_eq!(saved_id(&profile).as_deref(), Some("new"));
     }
 
     #[test]

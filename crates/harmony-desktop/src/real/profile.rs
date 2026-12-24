@@ -22,6 +22,8 @@ const SESSION_FILE: &str = "session.json";
 const KEYS_DIR: &str = "keys";
 const SIGNED_OUT_FILE: &str = "signed-out.json";
 const END_FILE: &str = "session-end.json";
+/// Locked while the session is changed, by this app or another one.
+const LOCK_FILE: &str = "profile.lock";
 
 /// What the server said so far of a session that may be over.
 #[derive(Serialize, Deserialize)]
@@ -136,6 +138,16 @@ impl std::fmt::Debug for Profile {
     }
 }
 
+/// What became of [`Profile::forget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forgot {
+    Deleted,
+    /// Another session has taken the place of the one that was meant.
+    Newer,
+    /// Another app holds the lock of a key file.
+    InUse,
+}
+
 /// Keeps a profile name usable as a directory name.
 pub fn sanitize(name: &str) -> String {
     let clean: String = name
@@ -171,6 +183,14 @@ fn stays_locked(file: &std::fs::File) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     true
+}
+
+fn is_locked(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(".json.lock")
+        && std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .is_ok_and(|f| stays_locked(&f))
 }
 
 /// Creates `dir` (and its parents). Where the platform has Unix modes, the directory is readable
@@ -271,8 +291,25 @@ impl Profile {
         Ok(dir)
     }
 
-    /// The saved session, if there is one.
-    pub fn load(&self) -> Result<Option<SavedSession>, String> {
+    /// Held around every change of the session, so that what was checked still holds when it
+    /// is changed: between threads, and between apps. None where the file system has no locks.
+    pub fn exclusive(&self) -> Result<Option<std::fs::File>, String> {
+        let path = self.dir.join(LOCK_FILE);
+        let io = |e: std::io::Error| format!("{}: {e}", path.display());
+        create_private_dir(&self.dir).map_err(io)?;
+        let file = private_file_options()
+            .truncate(false)
+            .open(&path)
+            .map_err(io)?;
+        match file.lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    /// The saved session, and whether its file is encrypted.
+    fn read(&self) -> Result<Option<(SavedSession, bool)>, String> {
         let path = self.dir.join(SESSION_FILE);
         let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let bytes = match std::fs::read(&path) {
@@ -291,16 +328,75 @@ impl Profile {
         } else {
             bytes
         };
-        let session: SavedSession = serde_json::from_slice(&plain).map_err(|e| err(&e))?;
+        let session = serde_json::from_slice(&plain).map_err(|e| err(&e))?;
+        Ok(Some((session, sealed)))
+    }
+
+    /// The saved session, if there is one.
+    pub fn load(&self) -> Result<Option<SavedSession>, String> {
+        match self.read()? {
+            Some((_, false)) if self.sealing.is_some() => {
+                let _lock = self.exclusive()?;
+                self.load_locked()
+            }
+            found => Ok(found.map(|(session, _)| session)),
+        }
+    }
+
+    /// [`Self::load`] while [`Self::exclusive`] is held.
+    fn load_locked(&self) -> Result<Option<SavedSession>, String> {
+        let Some((session, sealed)) = self.read()? else {
+            return Ok(None);
+        };
         if !sealed && self.sealing.is_some() {
             // A session saved before encryption existed: encrypt it now.
-            self.save(&session)?;
+            self.write(&session)?;
         }
         Ok(Some(session))
     }
 
     /// Writes the session, readable by the owner only (and encrypted, if there is a key).
+    #[cfg(test)]
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        self.write(session)
+    }
+
+    /// Saves the session of a new sign-in, unless that would take something from another one:
+    /// the saved session is no longer `was` (the one read when the sign-in began), or another
+    /// app has a key file locked (`ours`: the one this sign-in holds). False then.
+    pub fn replace(
+        &self,
+        was: Option<&str>,
+        new: &SavedSession,
+        ours: Option<&Path>,
+    ) -> Result<bool, String> {
+        let _lock = self.exclusive()?;
+        if let Ok(Some(current)) = self.load_locked()
+            && Some(current.session_id.as_str()) != was
+        {
+            return Ok(false);
+        }
+        if self.keys_in_use(ours) {
+            return Ok(false);
+        }
+        self.write(new).map(|()| true)
+    }
+
+    /// Stores a renewed certificate, only into the session it belongs to.
+    pub fn renew_cert(&self, session_id: &str, cert_pem: String) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        match self.load_locked()? {
+            Some(mut saved) if saved.session_id == session_id => {
+                saved.cert_pem = cert_pem;
+                self.write(&saved)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes the session file; [`Self::exclusive`] is held.
+    fn write(&self, session: &SavedSession) -> Result<(), String> {
         use std::io::Write as _;
         let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
         self.keep_key()?;
@@ -381,25 +477,89 @@ impl Profile {
         files.flatten().map(|f| f.path()).any(|path| {
             path.to_string_lossy().ends_with(".json.lock")
                 && Some(&path) != ours.as_ref()
-                && std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path)
-                    .is_ok_and(|f| stays_locked(&f))
+                && is_locked(&path)
         })
     }
 
-    /// Deletes the encryption state of the sessions before; the new one has none yet.
-    pub fn drop_keys(&self) {
-        match std::fs::remove_dir_all(self.keys_dir()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                eprintln!("harmony-desktop: warning: {}: {e}", self.dir.display());
+    /// Deletes the key files of the sessions before, not those of `keep` (the new session's)
+    /// and none that another app has locked.
+    pub fn drop_keys(&self, keep: &Path) {
+        let warn = |e: &dyn std::fmt::Display| {
+            eprintln!("harmony-desktop: warning: {}: {e}", self.dir.display());
+        };
+        let _lock = match self.exclusive() {
+            Ok(lock) => lock,
+            Err(e) => return warn(&e),
+        };
+        let Ok(files) = std::fs::read_dir(self.keys_dir()) else {
+            return;
+        };
+        let files: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
+        let name = |p: &Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        // Each store's files begin with the name of its key file.
+        let mut kept = vec![name(keep)];
+        kept.extend(
+            (files.iter())
+                .filter(|p| is_locked(p))
+                .map(|p| name(&p.with_extension(""))),
+        );
+        for path in &files {
+            let file = name(path);
+            if kept.iter().any(|k| !k.is_empty() && file.starts_with(k)) {
+                continue;
             }
-            _ => {}
+            let done = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            if let Err(e) = done
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                warn(&e);
+            }
         }
+        // Gone only if nothing was kept.
+        let _ = std::fs::remove_dir(self.keys_dir());
     }
 
-    /// Forgets the session and the encryption state of the device.
+    /// Forgets the session `session_id` (None: whatever is saved) and the keys, and keeps
+    /// `note` of who ended it. Nothing is touched if a newer session has taken its place, or
+    /// while another app has a key file locked.
+    pub fn forget(
+        &self,
+        session_id: Option<&str>,
+        note: Option<SignedOutNote>,
+    ) -> Result<Forgot, String> {
+        let _lock = self.exclusive()?;
+        if let Ok(Some(current)) = self.load_locked()
+            && session_id.is_some_and(|id| current.session_id != id)
+        {
+            return Ok(Forgot::Newer);
+        }
+        if self.keys_in_use(None) {
+            return Ok(Forgot::InUse);
+        }
+        let done = self.delete_locked();
+        if let Some(note) = note {
+            self.note_signed_out(&note);
+        }
+        done.map(|()| Forgot::Deleted)
+    }
+
+    /// [`Self::forget`] without its checks.
+    #[cfg(test)]
     pub fn delete(&self) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        self.delete_locked()
+    }
+
+    /// Deletes the session and the encryption state of the device.
+    fn delete_locked(&self) -> Result<(), String> {
         let io = |e: std::io::Error| format!("{}: {e}", self.dir.display());
         for result in [
             std::fs::remove_file(self.dir.join(SESSION_FILE)),

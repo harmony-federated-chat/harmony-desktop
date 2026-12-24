@@ -264,6 +264,51 @@ fn ended_by(status: LoginStatus) -> Option<String> {
 /// The desktop reports the laptop lost. The laptop hears who did it and has no keys any more. It signs in again without being closed, gets live events, and the
 /// start after that opens the new session.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_refused_after_enrolment_ends_its_device() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let backend = world.start("laptop");
+    let profile = backend.profile.clone();
+    let token = world.token("laptop").await;
+    let sessions = SessionsClient::new(
+        reqwest::Client::new(),
+        &world.url,
+        harmony_client::login::Hsat::new(&token),
+    )
+    .unwrap();
+    // The sign-in waits here with the server's answer, while another app saves its session.
+    let held = profile.exclusive().unwrap();
+    let url = world.url.clone();
+    let sign_in = tokio::spawn(async move { backend.enrol_with_hsat(&url, &token).await });
+    until("the device is enrolled", async || {
+        (sessions.list().await.unwrap().iter()).any(|r| r.current && r.session_id.is_some())
+    })
+    .await;
+    let other = tempfile::tempdir().unwrap();
+    let theirs = Profile::new(other.path(), "laptop");
+    theirs
+        .save(&SavedSession {
+            server: world.url.clone(),
+            fid: FID.into(),
+            session_id: "theirs".into(),
+            hsat: "hsat_theirs".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        })
+        .unwrap();
+    std::fs::copy(
+        theirs.dir().join("session.json"),
+        profile.dir().join("session.json"),
+    )
+    .unwrap();
+    drop(held);
+    assert_eq!(sign_in.await.unwrap(), Err(BackendError(ALREADY_RUNNING.into())));
+    assert_eq!(profile.load().unwrap().unwrap().session_id, "theirs");
+    assert!(sessions.list().await.is_err(), "its token is dead");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_device_says_who_signed_it_out_and_can_sign_in_again() {
     let Some(w) = World::new().await else {
         return;
