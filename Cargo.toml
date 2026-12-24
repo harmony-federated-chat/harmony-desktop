@@ -31,3 +31,97 @@ harmony-server = { git = "ssh://git@github.com/harmony-federated-chat/harmony.gi
 # targets build exactly as upstream. Drop it once upstream supports the gnu target.
 [patch.crates-io]
 shiguredo_libvpx = { path = "vendor/shiguredo_libvpx" }
+
+# Encryption is slow unoptimised, and the tests do a lot of it.
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+
+[profile.dev.package.fiat-crypto]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.libcrux-aes]
+opt-level = 3
+
+[profile.dev.package.libcrux-chacha20poly1305]
+opt-level = 3
+
+[profile.dev.package.libcrux-curve25519]
+opt-level = 3
+
+[profile.dev.package.libcrux-ed25519]
+opt-level = 3
+
+[profile.dev.package.libcrux-hacl-rs]
+opt-level = 3
+
+[profile.dev.package.libcrux-hkdf]
+opt-level = 3
+
+[profile.dev.package.libcrux-hmac]
+opt-level = 3
+
+[profile.dev.package.libcrux-intrinsics]
+opt-level = 3
+
+[profile.dev.package.libcrux-ml-dsa]
+opt-level = 3
+
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
+
+[profile.dev.package.libcrux-p256]
+opt-level = 3
+
+[profile.dev.package.libcrux-poly1305]
+opt-level = 3
+
+[profile.dev.package.libcrux-sha2]
+opt-level = 3
+
+[profile.dev.package.libcrux-sha3]
+opt-level = 3
+
+[profile.dev.package.openmls]
+opt-level = 3
+
+[profile.dev.package.p256]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
+[profile.dev.package.primeorder]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.subtle]
+opt-level = 3
+
+[profile.dev.package.tls_codec]
+opt-level = 3
