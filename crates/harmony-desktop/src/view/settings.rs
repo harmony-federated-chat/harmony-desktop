@@ -56,13 +56,13 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             })
             .color(theme::t().danger),
         )
-            .width(Length::Fill)
-            .padding([8, 12])
-            .on_press_maybe(
-                (!app.devices.checking)
-                    .then_some(Msg::Devices(crate::devices::DevicesMsg::SignOutHere)),
-            )
-            .style(theme::flat(false, 6.0)),
+        .width(Length::Fill)
+        .padding([8, 12])
+        .on_press_maybe(
+            (!app.devices.checking)
+                .then_some(Msg::Devices(crate::devices::DevicesMsg::SignOutHere)),
+        )
+        .style(theme::flat(false, 6.0)),
     )
     .spacing(4)
     .width(200)

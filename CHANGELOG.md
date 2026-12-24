@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - You can leave a community, from the menu of its icon or its settings, and block or unblock people from their profile and the member menu; blocked people are listed under "Who can message me".
 - Messages of people you block are hidden behind a line with "Show", give no unread mark, mention or typing, their calls do not ring, and a conversation with only the two of you leaves the list until you unblock.
 - Being removed from the community on the screen takes you to the start page and says whether you were kicked or banned.
-- Signing out on your only device without a key backup asks first, and the settings no longer name other devices when there are none.
+- "Log out" on your only device asks first when your messages would be lost (no key backup, or one this device does not use or could not update), and the settings no longer name other devices when there are none.
 
 ### Security
 - A file name is shown with its real ending (no invisible or direction-changing characters). "Open" only opens kinds of file that show something; for programs, scripts and unknown kinds it shows the folder. On Windows saved files are marked as downloaded.

@@ -814,6 +814,8 @@ pub struct ReplyRef {
     pub id: MessageId,
     pub author: UserId,
     pub snippet: String,
+    /// A webhook's message: not a person's, so no block hides it.
+    pub webhook: bool,
 }
 
 /// Per-message delivery state. Encryption never shows up unless something is wrong.

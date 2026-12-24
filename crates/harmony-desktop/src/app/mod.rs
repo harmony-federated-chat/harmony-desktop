@@ -201,6 +201,7 @@ pub enum Msg {
     RequestIgnore(String, bool),
     RequestBlock(String, bool),
     RequestDone(Res<()>),
+    RequestBlocked(Res<()>),
     PrivacyLoaded(Res<crate::backend::DmPrivacy>),
     SetDmFrom(String),
     SetCommunityDms(CommunityId, Option<bool>),
@@ -1114,6 +1115,7 @@ impl App {
             | Msg::RequestIgnore(..)
             | Msg::RequestBlock(..)
             | Msg::RequestDone(..)
+            | Msg::RequestBlocked(..)
             | Msg::PrivacyLoaded(..)
             | Msg::SetDmFrom(..)
             | Msg::SetCommunityDms(..)

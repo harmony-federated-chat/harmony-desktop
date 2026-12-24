@@ -39,7 +39,8 @@ struct Cache {
     /// The emoji of a reaction tag, by `(message, tag)`: removals only carry the tag.
     emoji: HashMap<(String, String), String>,
     /// Author and first line of messages seen, to show what a reply refers to.
-    snippets: HashMap<String, (String, String)>,
+    /// By message: its author, its snippet, and whether a webhook wrote it.
+    snippets: HashMap<String, (String, String, bool)>,
     /// Messages shown as unreadable, to try again when keys arrive.
     pending: Vec<(String, String)>,
     /// How to reach other servers, by domain.
@@ -902,7 +903,7 @@ impl Live {
 
     async fn reply_ref(&self, channel: &str, id: &str) -> ReplyRef {
         let known = lock(&self.cache).snippets.get(id).cloned();
-        let (author, snippet) = match known {
+        let (author, snippet, webhook) = match known {
             Some(k) => k,
             None => match self.client.get_message(channel, id).await {
                 Ok(m) => {
@@ -913,13 +914,18 @@ impl Live {
                         .cloned()
                         .unwrap_or_default()
                 }
-                Err(_) => (String::new(), "Original message not available".to_owned()),
+                Err(_) => (
+                    String::new(),
+                    "Original message not available".to_owned(),
+                    false,
+                ),
             },
         };
         ReplyRef {
             id: MessageId::new(id),
             author: UserId::new(author),
             snippet,
+            webhook,
         }
     }
 
@@ -930,6 +936,7 @@ impl Live {
             (
                 m.author.clone(),
                 crate::state::snippet(m.text().unwrap_or("")),
+                matches!(&m.content, sdk::MessageContent::Ready(b) if b.webhook.is_some()),
             ),
         );
         for r in &m.reactions {

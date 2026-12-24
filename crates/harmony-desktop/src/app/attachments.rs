@@ -61,6 +61,10 @@ impl App {
                 .then_some(Effect::LoadCommunity(g)),
                 Part::Communities => Some(Effect::ListCommunities),
                 Part::Dms => Some(Effect::LoadDms),
+                Part::Blocks => {
+                    tasks.push(self.load_blocks());
+                    None
+                }
                 // One that is not in view is loaded when it is opened.
                 Part::Page(c) => chat.retry_page(&c),
                 Part::Rail => {

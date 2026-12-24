@@ -360,6 +360,8 @@ pub(super) fn message<'a>(
 
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if let Some(r) = &m.reply_to
+        && !r.webhook
+        && r.author != chat.me.id
         && chat.is_blocked(&r.author)
         && !chat.is_shown(&m.channel, &r.id)
     {

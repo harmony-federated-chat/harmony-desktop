@@ -69,7 +69,9 @@ impl Subject {
 pub fn items(s: &Subject) -> Vec<Item> {
     let mut out = vec![Item::Profile];
     if !s.is_me {
-        out.push(Item::Message);
+        if !s.blocked {
+            out.push(Item::Message);
+        }
         out.push(Item::Mention);
         out.push(if s.blocked {
             Item::Unblock
@@ -344,8 +346,10 @@ mod tests {
     fn the_menu_offers_block_or_unblock_but_not_on_oneself() {
         let mut s = subject(ModPerms::default(), 0, 0);
         assert!(items(&s).contains(&Item::Block));
+        assert!(items(&s).contains(&Item::Message));
         s.blocked = true;
         assert!(items(&s).contains(&Item::Unblock) && !items(&s).contains(&Item::Block));
+        assert!(!items(&s).contains(&Item::Message), "nobody writes to them");
         s.is_me = true;
         assert!(!items(&s).contains(&Item::Unblock));
     }

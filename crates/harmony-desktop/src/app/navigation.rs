@@ -191,6 +191,10 @@ impl App {
                     chat.set_detail(d);
                 }
                 chat.set_dms(init.dms);
+                self.close_blocked_lanes();
+                let Some(chat) = &mut self.chat else {
+                    return Task::none();
+                };
                 self.rail_fresh = init.rail.is_some();
                 if init.rail.is_none() {
                     self.retries.failed(Part::Rail, crate::backend::now_ms());
@@ -871,7 +875,8 @@ impl App {
                 };
                 chat.set_down(down);
                 let (gone, fx) = chat.take_communities(list);
-                if gone {
+                if let Some(name) = gone {
+                    self.toast(crate::wayout::gone_text(&name));
                     self.leave_dialog();
                     return self.after_navigation(fx);
                 }
@@ -920,7 +925,10 @@ impl App {
                 self.dm_requests
                     .retain(|r| dms.iter().all(|d| d.id != r.channel));
                 if let Some(chat) = &mut self.chat {
+                    let was = chat.nav.clone();
                     chat.set_dms(dms);
+                    // The list of blocks may have been read first.
+                    return self.after_blocks(Some(&was));
                 }
             }
             Msg::DmsLoaded(Err(e)) => self.load_failed(

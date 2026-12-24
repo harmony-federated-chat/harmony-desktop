@@ -226,12 +226,14 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
                 .style(theme::secondary),
         );
     } else {
-        actions = actions.push(
-            button(text("Message").font(SEMI))
-                .padding([8, 18])
-                .on_press(Msg::OpenDm(page.user.clone()))
-                .style(theme::primary(accent)),
-        );
+        if !chat.is_blocked(&page.user) {
+            actions = actions.push(
+                button(text("Message").font(SEMI))
+                    .padding([8, 18])
+                    .on_press(Msg::OpenDm(page.user.clone()))
+                    .style(theme::primary(accent)),
+            );
+        }
         let (label, msg) = if chat.is_blocked(&page.user) {
             (
                 "Unblock",

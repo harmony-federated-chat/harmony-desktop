@@ -47,8 +47,16 @@ impl App {
             Msg::RequestBlock(id, report) => {
                 return self.call(
                     move |b| Box::pin(async move { b.block_dm_request(id, report).await }),
-                    Msg::RequestDone,
+                    Msg::RequestBlocked,
                 );
+            }
+            Msg::RequestBlocked(result) => {
+                // Also after a failure: the report may be what failed.
+                if let Some(chat) = &mut self.chat {
+                    chat.blocks_changed();
+                }
+                let blocks = self.load_blocks();
+                return Task::batch([blocks, self.update(Msg::RequestDone(result))]);
             }
             Msg::RequestDone(result) => {
                 if let Err(e) = result {

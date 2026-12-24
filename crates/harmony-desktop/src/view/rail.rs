@@ -446,7 +446,7 @@ pub(super) fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
                 ));
             }
             col = col.push(menu_item(
-                "Leave community...",
+                "Leave community",
                 Msg::OpenDialog(Dialog::Leave(c.clone(), Form::default())),
             ));
         }

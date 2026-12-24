@@ -171,6 +171,8 @@ pub enum Part {
     Community(CommunityId),
     Communities,
     Dms,
+    /// The list of blocked people.
+    Blocks,
     Rail,
     Pins,
     /// The first page of a conversation.

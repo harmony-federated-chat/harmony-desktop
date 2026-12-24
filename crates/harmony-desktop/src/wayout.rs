@@ -11,6 +11,7 @@ use iced::Task;
 
 use crate::app::{App, Dialog, Form, Msg, Res};
 use crate::backend::{BackupInfo, ChannelId, DmChannel, Message, MessageId, UserId};
+use crate::refresh::Part;
 use crate::state::{Chat, Nav};
 
 /// What logging out would lose.
@@ -140,6 +141,11 @@ pub fn removed_text(reason: &str, name: &str) -> Option<String> {
     }
 }
 
+/// What to say about a community that went while nobody told why.
+pub fn gone_text(name: &str) -> String {
+    format!("You are no longer in {name}")
+}
+
 /// The line in the place of one or several hidden messages in a row.
 pub fn blocked_line(n: usize) -> String {
     if n == 1 {
@@ -194,8 +200,22 @@ impl App {
     /// rings are those that still count.
     /// `was`: where the user was before the change.
     pub(crate) fn after_blocks(&mut self, was: Option<&Nav>) -> Task<Msg> {
-        let Some(chat) = &self.chat else {
+        if self.chat.is_none() {
             return Task::none();
+        }
+        self.close_blocked_lanes();
+        self.voice_refresh();
+        // The open conversation may have been left for the start page.
+        if self.chat.as_ref().map(|c| &c.nav) != was {
+            return self.after_navigation(vec![]);
+        }
+        Task::none()
+    }
+
+    /// Closes the lanes beside the chat of conversations that are hidden.
+    pub(crate) fn close_blocked_lanes(&mut self) {
+        let Some(chat) = &self.chat else {
+            return;
         };
         let gone: Vec<u32> = self
             .extras
@@ -207,12 +227,6 @@ impl App {
         for id in gone {
             self.close_extra(id);
         }
-        self.voice_refresh();
-        // The open conversation may have been left for the start page.
-        if self.chat.as_ref().map(|c| &c.nav) != was {
-            return self.after_navigation(vec![]);
-        }
-        Task::none()
     }
 
     pub(crate) fn update_blocks(&mut self, msg: BlockMsg) -> Task<Msg> {
@@ -223,8 +237,8 @@ impl App {
                 return iced::widget::operation::focus("no-field");
             }
             BlockMsg::Unblock(user) => {
-                // From the member menu or a profile: that closes.
-                if matches!(self.dialog, Some(Dialog::UserMenu(..) | Dialog::Profile(_))) {
+                // From the member menu: that closes.
+                if matches!(self.dialog, Some(Dialog::UserMenu(..))) {
                     self.dialog = None;
                 }
                 let who = user.clone();
@@ -242,9 +256,13 @@ impl App {
             }
             BlockMsg::Unblocked(_, Err(e)) => self.toast(e.0),
             BlockMsg::Loaded(rev, Ok(list)) => {
+                self.retries.ok(&Part::Blocks);
                 let was = self.chat.as_ref().map(|c| c.nav.clone());
                 if let Some(chat) = &mut self.chat {
-                    chat.take_blocks(rev, list);
+                    // Overtaken by a change made here: the answer may lack it.
+                    if !chat.take_blocks(rev, list) {
+                        return self.load_blocks();
+                    }
                     return self.after_blocks(was.as_ref());
                 }
             }
@@ -253,8 +271,8 @@ impl App {
                     chat.show_blocked(&channel, ids);
                 }
             }
-            // The list from before stays; blocking again is harmless.
-            BlockMsg::Loaded(_, Err(_)) => {}
+            // The list from before stays until it is read.
+            BlockMsg::Loaded(_, Err(_)) => self.load_failed(Part::Blocks, None),
         }
         Task::none()
     }
@@ -389,8 +407,9 @@ mod app_tests {
 
     use super::BlockMsg;
     use crate::app::{App, Dialog, DialogOk, Form, Msg, Screen};
-    use crate::backend::{Backend, CommunityId, Event, UserId};
+    use crate::backend::{Backend, ChannelId, CommunityId, DmChannel, Event, UserId};
     use crate::mock::MockBackend;
+    use crate::state::{Chat, Nav};
 
     /// The mock waits with tokio's timer.
     pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
@@ -566,5 +585,101 @@ mod app_tests {
         assert!(app.voice.snap.rings.is_empty() && !b.ring_sound_on());
         let _ = app.update(Msg::Event(Event::VoiceChanged));
         assert!(app.voice.snap.rings.is_empty());
+    }
+
+    fn fresh() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(crate::mock::MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        app.screen = crate::app::Screen::Main;
+        app.lane_memory = crate::lanes::Memory::default();
+        app.pending_extras.clear();
+        app
+    }
+
+    fn with_ada() -> DmChannel {
+        DmChannel {
+            host: None,
+            id: ChannelId::new("a"),
+            participants: vec![crate::mock::seed_user()],
+            group: false,
+            name: None,
+            unread: 0,
+            last_activity: 0,
+            status: crate::backend::DmStatus::Open,
+            my_persona: None,
+        }
+    }
+
+    fn ada() -> UserId {
+        crate::mock::seed_user().id
+    }
+
+    #[test]
+    fn blocking_the_sender_of_a_request_reads_the_list_again() {
+        let mut app = fresh();
+        let rev = app.chat.as_ref().unwrap().blocks_rev();
+        let _ = app.update(Msg::RequestBlocked(Ok(())));
+        assert_ne!(app.chat.as_ref().unwrap().blocks_rev(), rev);
+    }
+
+    #[test]
+    fn a_list_of_blocks_that_could_not_be_read_is_tried_again() {
+        let mut app = fresh();
+        let failed = Err(crate::backend::BackendError("500".into()));
+        let _ = app.update(BlockMsg::Loaded(0, failed).into());
+        let later = crate::backend::now_ms() + crate::refresh::RETRY_FIRST;
+        assert_eq!(app.retries.due(later), [crate::refresh::Part::Blocks]);
+    }
+
+    #[test]
+    fn an_overtaken_list_of_blocks_is_not_taken_and_says_so() {
+        let mut chat = Chat::new(crate::mock::seed_user());
+        let rev = chat.blocks_rev();
+        chat.set_block(&UserId::new("cy"), true);
+        assert!(!chat.take_blocks(rev, vec![]));
+        assert!(chat.is_blocked(&UserId::new("cy")));
+        assert!(chat.take_blocks(chat.blocks_rev(), vec![]));
+    }
+
+    #[test]
+    fn a_saved_lane_with_a_blocked_person_does_not_come_back() {
+        let mut app = fresh();
+        app.chat.as_mut().unwrap().set_block(&ada(), true);
+        app.pending_extras = vec![crate::lanes::SavedExtra {
+            id: 1,
+            community: None,
+            channel: "a".into(),
+            collapsed: false,
+        }];
+        let _ = app.update(Msg::DmsLoaded(Ok(vec![with_ada()])));
+        assert!(app.lanes.extras().is_empty() && app.pending_extras.is_empty());
+    }
+
+    #[test]
+    fn an_open_lane_closes_when_the_conversations_show_it_is_a_blocked_one() {
+        let mut app = fresh();
+        let nav = Nav::Dm(ChannelId::new("a"));
+        let id = app.extras.add(nav, None);
+        app.lanes.open(crate::lanes::Lane::Extra(id));
+        app.chat.as_mut().unwrap().set_block(&ada(), true);
+        let _ = app.update(Msg::DmsLoaded(Ok(vec![with_ada()])));
+        assert!(app.lanes.extras().is_empty());
+    }
+
+    #[test]
+    fn a_community_gone_from_the_list_is_told_when_it_was_on_the_screen() {
+        let (mut app, id) = app();
+        open(&mut app, &id);
+        let mut list = app.chat.as_ref().unwrap().communities.clone();
+        let gone = list.remove(0);
+        let _ = app.update(Msg::Listed(Ok((list, vec![]))));
+        assert_eq!(app.chat.as_ref().unwrap().nav, Nav::Home);
+        assert_eq!(
+            app.toast.as_ref().unwrap().0,
+            format!("You are no longer in {}", gone.name)
+        );
     }
 }

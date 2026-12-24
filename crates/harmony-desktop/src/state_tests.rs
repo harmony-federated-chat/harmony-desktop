@@ -284,6 +284,7 @@ fn new_header_after_long_gap_reply_and_day_change() {
         id: "1".into(),
         author: uid("bob"),
         snippet: "x".into(),
+        webhook: false,
     });
     let ms = vec![
         msg("1", "ada", T0),
@@ -1318,7 +1319,7 @@ fn a_community_of_an_unanswering_server_keeps_its_place_and_says_why() {
     // The list leaves it out.
     let home = vec![c.communities[0].clone()];
     let (gone, _) = c.take_communities(home);
-    assert!(!gone);
+    assert_eq!(gone, None);
     assert_eq!(c.communities.len(), 2);
     assert_eq!(c.rail.entries(), [folder(&["g2", "g1"])]);
     assert_eq!(
@@ -1356,7 +1357,7 @@ fn a_community_no_longer_listed_by_an_answering_server_goes() {
     open(&mut c, "g2", "c3");
     let home = vec![c.communities[0].clone()];
     let (gone, _) = c.take_communities(home);
-    assert!(gone);
+    assert!(gone.is_some());
     assert_eq!(c.communities.len(), 1);
     assert_ne!(c.current_community(), Some(&CommunityId::new("g2")));
 }

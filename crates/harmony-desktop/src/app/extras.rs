@@ -465,6 +465,7 @@ impl App {
         };
         match nav {
             Nav::Home => Found::No,
+            Nav::Dm(c) if chat.is_blocked_dm(c) => Found::No,
             Nav::Dm(c) if chat.dm(c).is_some() => Found::Yes,
             Nav::Dm(_) if chat.dms_loaded => Found::No,
             Nav::Channel(_, c) if chat.channel(c).is_some() => Found::Yes,

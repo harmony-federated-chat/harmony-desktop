@@ -935,12 +935,20 @@ impl Chat {
         self.blocks_rev
     }
 
-    /// The list as read; one asked for before a block or unblock made here is dropped.
-    pub fn take_blocks(&mut self, rev: u64, list: Vec<UserId>) {
-        if rev == self.blocks_rev {
+    /// The list as read; one asked for before a block or unblock made here is not taken,
+    /// which `false` says.
+    pub fn take_blocks(&mut self, rev: u64, list: Vec<UserId>) -> bool {
+        let current = rev == self.blocks_rev;
+        if current {
             self.blocked = list.into_iter().collect();
             self.leave_blocked_dm();
         }
+        current
+    }
+
+    /// A block was made that is not in the list yet: reads under way are outdated.
+    pub fn blocks_changed(&mut self) {
+        self.blocks_rev += 1;
     }
 
     /// A block or unblock made here.
@@ -1089,6 +1097,7 @@ impl Chat {
         }
         self.dms = dms;
         self.dms_loaded = true;
+        self.leave_blocked_dm();
     }
 
     pub fn add_dm(&mut self, dm: DmChannel) {
@@ -1930,6 +1939,7 @@ impl Chat {
                 id: id.clone(),
                 author: m.author.clone(),
                 snippet: self.snippet_of(m),
+                webhook: m.webhook.is_some(),
             })
         });
         let local = Message {
@@ -2506,7 +2516,7 @@ impl Chat {
 
     /// Takes over a new list of communities. Those of a server that does not answer stay as
     /// they were, in their place in the rail. Says whether the open one is gone.
-    pub fn take_communities(&mut self, list: Vec<Community>) -> (bool, Vec<Effect>) {
+    pub fn take_communities(&mut self, list: Vec<Community>) -> (Option<String>, Vec<Effect>) {
         let listed = |id: &CommunityId| list.iter().any(|c| &c.id == id);
         let (kept, gone): (Vec<Community>, Vec<Community>) = self
             .communities
@@ -2515,6 +2525,10 @@ impl Chat {
             .cloned()
             .partition(|c| self.unavailable(&c.id).is_some());
         let open = self.current_community().cloned();
+        let closed = gone
+            .iter()
+            .find(|c| open.as_ref().is_some_and(|o| o == &c.id))
+            .map(|c| c.name.clone());
         let gone: Vec<CommunityId> = gone.into_iter().map(|c| c.id).collect();
         let new: Vec<CommunityId> = list
             .iter()
@@ -2530,9 +2544,7 @@ impl Chat {
             .filter(|id| self.detail(id).is_none() && self.unavailable(id).is_none())
             .map(Effect::LoadCommunity)
             .collect();
-        let mut closed = false;
         for id in gone {
-            closed |= open.as_ref() == Some(&id);
             fx.extend(self.remove_community(&id));
         }
         (closed, fx)

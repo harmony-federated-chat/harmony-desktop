@@ -1969,6 +1969,7 @@ impl Backend for MockBackend {
                     id: id.clone(),
                     author: m.author.clone(),
                     snippet: crate::state::snippet(&m.content),
+                    webhook: m.webhook.is_some(),
                 })
             });
             let id = MessageId::new(s.id("m"));
@@ -4004,6 +4005,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
                 id: target.id,
                 author: target.author,
                 snippet: crate::state::snippet(&target.content),
+                webhook: target.webhook.is_some(),
             });
         }
     }

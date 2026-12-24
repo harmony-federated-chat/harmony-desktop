@@ -321,7 +321,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     .style(theme::secondary),
             );
             col = col.push(
-                button(text("Leave community...").size(13))
+                button(text("Leave community").size(13))
                     .padding([6, 12])
                     .on_press(Msg::OpenDialog(Dialog::Leave(g.clone(), Form::default())))
                     .style(theme::secondary),
