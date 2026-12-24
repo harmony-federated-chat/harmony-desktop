@@ -563,7 +563,8 @@ pub(super) fn rail_button<'a>(
                 .align_x(Alignment::End)
                 .align_y(Alignment::End),
         );
-    } else if waiting {
+    }
+    if waiting {
         // A quiet dot: a message request waits.
         stacked = stacked.push(
             container(
