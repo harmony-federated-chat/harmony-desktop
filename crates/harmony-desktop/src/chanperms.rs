@@ -353,11 +353,10 @@ impl Editor {
         self.takes(&next)
     }
 
-    /// Whether the sync with the category may be turned on or off.
-    pub fn may_sync(&self, on: bool) -> bool {
-        self.loaded
-            .as_ref()
-            .is_none_or(|p| self.takes(if on { &p.parent } else { &p.overwrites }))
+    /// Whether the sync with the category may be turned on or off: both end with the
+    /// category's overwrites in force.
+    pub fn may_sync(&self) -> bool {
+        self.loaded.as_ref().is_none_or(|p| self.takes(&p.parent))
     }
 
     /// Going by what is in force on the host, not by what was changed here since.
@@ -594,6 +593,19 @@ mod tests {
         });
         e.set_synced(true);
         assert_eq!(e.patch().unwrap().inherit, Some(true));
+    }
+
+    #[test]
+    fn the_sync_may_change_whatever_the_channel_stored_before() {
+        // Synced, with old overwrites of its own that hold a bit the moderator lacks.
+        let mut e = editor(ChannelPerms {
+            overwrites: vec![ow(Kind::Role, "low", HISTORY, 0)],
+            inherit: true,
+            has_parent: true,
+            ..ChannelPerms::default()
+        });
+        e.rights = Some(rights());
+        assert!(e.may_sync());
     }
 
     #[test]

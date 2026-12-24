@@ -53,7 +53,7 @@ pub fn dialog<'a>(app: &'a App, e: &'a Editor) -> El<'a> {
             column![
                 toggler(e.synced())
                     .label("Synced with category")
-                    .on_toggle_maybe(e.may_sync(!e.synced()).then_some(|v| msg(C::Synced(v))),),
+                    .on_toggle_maybe(e.may_sync().then_some(|v| msg(C::Synced(v))),),
                 muted(note),
             ]
             .spacing(4),
