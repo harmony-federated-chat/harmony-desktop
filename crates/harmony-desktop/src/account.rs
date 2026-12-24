@@ -272,7 +272,6 @@ impl From<AccountMsg> for Msg {
 }
 
 impl App {
-    /// Loads what the account pages need when settings open.
     /// A request of the account pages: its answer is dropped after a sign-out.
     fn account_call<T: Send + 'static>(
         &self,
@@ -290,6 +289,7 @@ impl App {
         })
     }
 
+    /// Loads what the account pages need when settings open.
     pub(crate) fn load_account(&self) -> Task<Msg> {
         Task::batch([
             self.account_call(

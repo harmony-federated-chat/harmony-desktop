@@ -162,8 +162,6 @@ pub fn data_home() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Creates `dir` (and its parents). Where the platform has Unix modes, the directory is readable
-/// by its owner only; elsewhere it lives in the per-user profile folder, which already is.
 /// A lock that was just given up can look held for a moment, so it is tried for a while.
 fn stays_locked(file: &std::fs::File) -> bool {
     for _ in 0..20 {
@@ -175,6 +173,8 @@ fn stays_locked(file: &std::fs::File) -> bool {
     true
 }
 
+/// Creates `dir` (and its parents). Where the platform has Unix modes, the directory is readable
+/// by its owner only; elsewhere it lives in the per-user profile folder, which already is.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
