@@ -164,6 +164,17 @@ pub fn data_home() -> PathBuf {
 
 /// Creates `dir` (and its parents). Where the platform has Unix modes, the directory is readable
 /// by its owner only; elsewhere it lives in the per-user profile folder, which already is.
+/// A lock that was just given up can look held for a moment, so it is tried for a while.
+fn stays_locked(file: &std::fs::File) -> bool {
+    for _ in 0..20 {
+        if !matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    true
+}
+
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -359,6 +370,22 @@ impl Profile {
 
     pub fn drop_note(&self) {
         let _ = std::fs::remove_file(self.dir.join(SIGNED_OUT_FILE));
+    }
+
+    /// Whether somebody holds the lock of a key file, other than the one of `ours`.
+    pub fn keys_in_use(&self, ours: Option<&Path>) -> bool {
+        let ours = ours.map(|p| p.with_extension("json.lock"));
+        let Ok(files) = std::fs::read_dir(self.keys_dir()) else {
+            return false;
+        };
+        files.flatten().map(|f| f.path()).any(|path| {
+            path.to_string_lossy().ends_with(".json.lock")
+                && Some(&path) != ours.as_ref()
+                && std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .is_ok_and(|f| stays_locked(&f))
+        })
     }
 
     /// Deletes the encryption state of the sessions before; the new one has none yet.

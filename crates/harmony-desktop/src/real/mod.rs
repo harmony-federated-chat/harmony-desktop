@@ -715,15 +715,25 @@ impl RealBackend {
     /// The key storage of the saved session, to be held while a sign-in replaces that session;
     /// an error if another app has it.
     fn claim_keys(&self) -> Result<Option<FileStore>> {
-        let Some(saved) = self.profile.load().ok().flatten() else {
-            return Ok(None);
-        };
-        match self.open_keys(&saved) {
-            Ok(store) => Ok(Some(store)),
-            Err(e) if e.contains(FileStore::IN_USE) => fail(ALREADY_RUNNING),
+        let saved = self.profile.load().ok().flatten();
+        let claim = match saved.as_ref().map(|s| self.open_keys(s)) {
+            Some(Ok(store)) => Some(store),
+            Some(Err(e)) if e.contains(FileStore::IN_USE) => return fail(ALREADY_RUNNING),
             // Unreadable keys are no reason not to sign in again.
-            Err(_) => Ok(None),
+            Some(Err(_)) | None => None,
+        };
+        // A session that cannot be read, or a sign-in that finished at the same moment.
+        if self.other_keys_in_use(claim.as_ref().and(saved.as_ref())) {
+            return fail(ALREADY_RUNNING);
         }
+        Ok(claim)
+    }
+
+    /// Whether key files other than those of `claimed` are locked.
+    fn other_keys_in_use(&self, claimed: Option<&SavedSession>) -> bool {
+        let ours = claimed
+            .map(|s| FileStore::path_for(&self.profile.keys_dir(), &s.fid, &s.session_id));
+        self.profile.keys_in_use(ours.as_deref())
     }
 
     /// Makes the session's key, has the server issue its ID-Cert and keeps the result in the
@@ -749,6 +759,11 @@ impl RealBackend {
             &enrolled.cert,
         )
         .map_err(BackendError)?;
+        // Another app may have signed in while the server was asked.
+        let ours = self.profile.load().ok().flatten();
+        if self.other_keys_in_use(claim.as_ref().and(ours.as_ref())) {
+            return fail(ALREADY_RUNNING);
+        }
         self.profile.save(&saved).map_err(BackendError)?;
         // Before the files go: one of them is its lock.
         drop(claim);
@@ -3291,6 +3306,47 @@ mod fault_tests {
         assert_eq!(script, refused);
         assert_eq!(profile.load().unwrap().unwrap().session_id, "d1");
         assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_session_does_not_hide_that_another_app_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        let keys = profile.ensure_keys_dir().unwrap();
+        let first = FileStore::open_device(&keys, "ada@localhost", "d1").unwrap();
+        std::fs::write(profile.dir().join("session.json"), "not readable").unwrap();
+        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let script = second.enrol_with_hsat("http://localhost:9", "hsat_x").await;
+        assert_eq!(script, Err(BackendError(ALREADY_RUNNING.into())));
+        // A sign-in with another device is refused before a code is shown.
+        let code = second.start_device_sign_in(None).await;
+        assert_eq!(code.err(), Some(BackendError(ALREADY_RUNNING.into())));
+        drop(first);
+        let script = second.enrol_with_hsat("http://localhost:9", "hsat_x").await;
+        assert_ne!(script, Err(BackendError(ALREADY_RUNNING.into())));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_saved_while_the_old_one_ends_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(dir.path(), "default");
+        let session = |id: &str| profile::SavedSession {
+            server: "http://localhost:9".into(),
+            fid: "ada@localhost".into(),
+            session_id: id.into(),
+            hsat: "hsat_secret".into(),
+            key_pem: "k".into(),
+            cert_pem: "c".into(),
+        };
+        profile.save(&session("old")).unwrap();
+        let newer = async {
+            profile.save(&session("new")).unwrap();
+            None
+        };
+        live::forget_profile(&profile, "old", newer).await;
+        assert_eq!(profile.load().unwrap().unwrap().session_id, "new");
+        live::forget_profile(&profile, "new", async { None }).await;
+        assert!(profile.load().unwrap().is_none());
     }
 
     #[test]

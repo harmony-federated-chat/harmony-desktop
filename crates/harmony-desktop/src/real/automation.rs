@@ -150,6 +150,9 @@ impl RealBackend {
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+            // Refused before a code is shown, not after the other device approved it.
+            self.end_previous();
+            drop(self.claim_keys()?);
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
             let login = DeviceLogin::start(&http, &server, Some("Harmony desktop"))
                 .await

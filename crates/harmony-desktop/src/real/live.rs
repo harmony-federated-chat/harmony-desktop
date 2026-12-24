@@ -252,19 +252,12 @@ impl Live {
         {
             return;
         }
-        if matches!(self.profile.load(), Ok(Some(saved)) if saved.session_id != self.saved.session_id)
-        {
-            return;
-        }
-        let trace = self.client.signed_out_trace().await.map(Box::new);
-        self.keys.stop();
-        if let Err(e) = self.profile.delete() {
-            eprintln!("harmony-desktop: warning: {e}");
-        }
-        if let Ok(trace) = trace {
-            let since = crate::backend::now_ms();
-            (self.profile).note_signed_out(&SignedOutNote::Ask { trace, since });
-        }
+        let trace = async {
+            let trace = self.client.signed_out_trace().await.map(Box::new);
+            self.keys.stop();
+            trace.ok()
+        };
+        forget_profile(&self.profile, &self.saved.session_id, trace).await;
     }
 
     /// Closes the client of a session that ended once it is known who ended it, or nobody said
@@ -1551,6 +1544,27 @@ async fn until_it_works<T, F: Future<Output = Option<T>>>(
         }
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
+/// Deletes the profile of the session that ended, unless a newer sign-in has taken its place
+/// by the time `trace` (what is kept to ask who ended it) is there.
+pub(super) async fn forget_profile(
+    profile: &Profile,
+    session_id: &str,
+    trace: impl Future<Output = Option<Box<sdk::SignedOutTrace>>>,
+) {
+    let trace = trace.await;
+    // No waiting between this check and the delete: a sign-in saved meanwhile must survive.
+    if matches!(profile.load(), Ok(Some(saved)) if saved.session_id != session_id) {
+        return;
+    }
+    if let Err(e) = profile.delete() {
+        eprintln!("harmony-desktop: warning: {e}");
+    }
+    if let Some(trace) = trace {
+        let since = crate::backend::now_ms();
+        profile.note_signed_out(&SignedOutNote::Ask { trace, since });
     }
 }
 
