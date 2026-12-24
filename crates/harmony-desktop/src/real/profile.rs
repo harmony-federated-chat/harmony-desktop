@@ -24,6 +24,9 @@ const SIGNED_OUT_FILE: &str = "signed-out.json";
 const END_FILE: &str = "session-end.json";
 /// Locked while the session is changed, by this app or another one.
 const LOCK_FILE: &str = "profile.lock";
+/// How long another holder of it is waited for, which may itself wait for the keychain.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const LOCK_BUSY: &str = "Harmony is busy with this profile elsewhere; try again in a moment";
 
 /// What the server said so far of a session that may be over.
 #[derive(Serialize, Deserialize)]
@@ -301,10 +304,19 @@ impl Profile {
             .truncate(false)
             .open(&path)
             .map_err(io)?;
-        match file.lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(e) if harmony_client::chat::no_locks(&e) => Ok(None),
-            Err(e) => Err(io(e)),
+        let since = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(std::fs::TryLockError::WouldBlock) if since.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Err(LOCK_BUSY.into()),
+                Err(std::fs::TryLockError::Error(e)) if harmony_client::chat::no_locks(&e) => {
+                    return Ok(None);
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(io(e)),
+            }
         }
     }
 
@@ -535,10 +547,16 @@ impl Profile {
         session_id: Option<&str>,
         note: Option<SignedOutNote>,
     ) -> Result<Forgot, String> {
-        // A lock that cannot be had (a full disk) must not leave the keys behind.
-        let _lock = self.exclusive().inspect_err(|err| {
-            eprintln!("deleting the session without the lock: {err}");
-        });
+        // A lock that cannot be had (a full disk) must not leave the keys behind. One that is
+        // only busy guards a change that may be a new session.
+        let _lock = match self.exclusive() {
+            Ok(lock) => lock,
+            Err(err) if err == LOCK_BUSY => return Err(err),
+            Err(err) => {
+                eprintln!("deleting the session without the lock: {err}");
+                None
+            }
+        };
         if let Ok(Some(current)) = self.load_locked()
             && session_id.is_some_and(|id| current.session_id != id)
         {
@@ -622,6 +640,22 @@ mod tests {
         assert!(p.exclusive().is_err());
         assert_eq!(p.forget(None, None), Ok(Forgot::Deleted));
         assert_eq!(p.load().unwrap().map(|s| s.fid), None);
+    }
+
+    #[test]
+    fn a_lock_held_elsewhere_is_not_waited_for_forever() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::protected(root.path(), "alice", Arc::new(MemoryVault::new())).0;
+        p.save(&sample()).unwrap();
+        let held = p.exclusive().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = p.clone();
+        std::thread::spawn(move || tx.send(other.forget(None, None)));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(20));
+        // Whoever holds it may be writing a new session: nothing is deleted.
+        assert!(got.expect("gives up").is_err());
+        drop(held);
+        assert!(p.load().unwrap().is_some());
     }
 
     fn sample() -> SavedSession {

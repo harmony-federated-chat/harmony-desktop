@@ -21,12 +21,32 @@ pub struct SecretServiceVault;
 
 /// Runs `f` on its own thread: the keychain library blocks on D-Bus replies, which must not
 /// happen on an async worker.
+/// How long the keychain is given: it may be waiting for its password.
+const KEYCHAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
 ) -> Result<T, SealError> {
-    std::thread::spawn(f)
-        .join()
-        .map_err(|_| SealError("the keychain library crashed".into()))?
+    within(KEYCHAIN_WAIT, f)
+}
+
+/// `f` on a thread of its own, which is left behind after `limit`.
+fn within<T: Send + 'static>(
+    limit: std::time::Duration,
+    f: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
+) -> Result<T, SealError> {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(f()));
+    answer
+        .recv_timeout(limit)
+        .map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => SealError(
+                "the system keychain did not answer (is it waiting to be unlocked?)".into(),
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                SealError("the keychain library crashed".into())
+            }
+        })?
         .map_err(|e| SealError(format!("the system keychain is not available: {e}")))
 }
 
@@ -106,6 +126,19 @@ mod tests {
     use harmony_client::seal::MemoryVault;
 
     use super::*;
+
+    #[test]
+    fn a_keychain_that_does_not_answer_is_given_up() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let got = within(std::time::Duration::from_millis(100), move || {
+            let _ = held.recv_timeout(std::time::Duration::from_secs(5));
+            Ok(())
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(got.unwrap_err().0.contains("did not answer"));
+        drop(release);
+    }
 
     #[test]
     fn a_fake_keychain_encrypts_the_profile() {
