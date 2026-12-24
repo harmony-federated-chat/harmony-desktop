@@ -293,6 +293,7 @@ mod persona_tests {
                 host: None,
                 id: ChannelId::new("d1"),
                 participants: vec![],
+                group: false,
                 name: None,
                 unread: 0,
                 last_activity: 0,

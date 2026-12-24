@@ -48,10 +48,20 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     )
     .push(space::vertical().height(Length::Fill))
     .push(
-        button(text("Sign out").color(theme::t().danger))
+        button(
+            text(if app.devices.checking {
+                "Checking..."
+            } else {
+                "Log out"
+            })
+            .color(theme::t().danger),
+        )
             .width(Length::Fill)
             .padding([8, 12])
-            .on_press(Msg::Devices(crate::devices::DevicesMsg::SignOutHere))
+            .on_press_maybe(
+                (!app.devices.checking)
+                    .then_some(Msg::Devices(crate::devices::DevicesMsg::SignOutHere)),
+            )
             .style(theme::flat(false, 6.0)),
     )
     .spacing(4)

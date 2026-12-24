@@ -689,6 +689,8 @@ pub struct DmChannel {
     pub id: ChannelId,
     /// Other participants (not including the current user).
     pub participants: Vec<User>,
+    /// A group conversation: it stays one when all but one have left it.
+    pub group: bool,
     /// The server that keeps it, once it was listed.
     pub host: Option<String>,
     /// Name of a group DM, if it has one.
@@ -1734,6 +1736,10 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// How many other devices of the account are approved.
     fn approved_elsewhere(&self) -> Fut<'_, usize> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Adds to the key backup what it lacks; done once the server has it.
+    fn back_up_keys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Leaves a community. The owner cannot.

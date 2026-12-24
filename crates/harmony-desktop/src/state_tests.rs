@@ -109,6 +109,7 @@ fn chat() -> Chat {
         host: None,
         id: ChannelId::new("d1"),
         participants: vec![user("ada")],
+        group: false,
         name: None,
         unread: 0,
         last_activity: T0,
@@ -1018,6 +1019,7 @@ fn reloaded_dms_keep_their_timelines_and_add_the_new_people() {
         host: None,
         id: ChannelId::new("dm-new"),
         participants: vec![user("newcomer")],
+        group: false,
         name: None,
         unread: 1,
         last_activity: T0,
@@ -2261,6 +2263,7 @@ fn a_persona_shows_in_the_dm_that_presents_it() {
         host: None,
         id: ChannelId::new("d2"),
         participants: vec![as_persona(user("cy"), "play", "Cy the bard", "pic-play")],
+        group: false,
         name: None,
         unread: 0,
         last_activity: T0,
@@ -2311,6 +2314,7 @@ fn a_draft_or_waiting_dm_loads_and_shows_no_read_receipts() {
             host: None,
             id: ChannelId::new("d-req"),
             participants: vec![user("newcomer")],
+            group: false,
             name: None,
             unread: 0,
             last_activity: T0,
@@ -3765,16 +3769,24 @@ fn a_conversation_with_only_a_blocked_person_is_not_listed_and_is_left() {
     let group = DmChannel {
         id: ChannelId::new("group"),
         participants: vec![user("ada"), user("bob")],
+        group: true,
         ..c.dm(&"d1".into()).unwrap().clone()
     };
+    // A group stays a group when all but one have left it.
+    let left = DmChannel {
+        id: ChannelId::new("left"),
+        participants: vec![user("ada")],
+        ..group.clone()
+    };
     c.add_dm(group);
+    c.add_dm(left);
     c.select_dm(&"d1".into());
     incoming(&mut c, "d1", "ada", "hi", "m1");
     block(&mut c, "ada");
     assert_eq!(c.nav, Nav::Home, "blocked while it was open");
     assert_eq!(
         c.listed_dms().map(|d| d.id.0.as_str()).collect::<Vec<_>>(),
-        ["group"]
+        ["left", "group"]
     );
     assert!(
         c.switcher_results("ada")
@@ -3785,7 +3797,7 @@ fn a_conversation_with_only_a_blocked_person_is_not_listed_and_is_left() {
     c.select_dm(&"d1".into());
     assert_eq!(c.nav, Nav::Home);
     c.set_block(&uid("ada"), false);
-    assert_eq!(c.listed_dms().count(), 2);
+    assert_eq!(c.listed_dms().count(), 3);
     assert_eq!(
         c.timeline(&"d1".into()).unwrap().messages.len(),
         1,

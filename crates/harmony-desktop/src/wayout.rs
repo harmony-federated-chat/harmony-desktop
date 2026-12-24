@@ -5,6 +5,7 @@
 //! The words are the web client's.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use iced::Task;
 
@@ -18,21 +19,58 @@ pub enum LogoutRisk {
     None,
     /// The only device, and no key backup.
     Lose,
+    /// The only device, and it does not have the backup's key.
+    Unopened,
+    /// The newest keys could not be added to the backup.
+    Unsaved,
     /// It cannot be told.
     Unknown,
 }
 
-/// `others`: other approved devices; `backup`: the key backup. `None`: not known.
+/// `others`: other approved devices; `backup`: the key backup. `None`: not known. A backup only
+/// counts when this device holds its key: without it nothing is added to it.
 pub fn logout_risk(others: Option<usize>, backup: Option<&BackupInfo>) -> LogoutRisk {
-    let usable = backup.is_some_and(|b| {
+    let openable = backup.is_some_and(|b| {
         b.exists && (b.passkey || b.recovery_code) && !b.needs_new_way && !b.foreign
     });
-    if usable || others.is_some_and(|n| n > 0) {
+    if (openable && backup.is_some_and(|b| b.holds_key)) || others.is_some_and(|n| n > 0) {
         LogoutRisk::None
     } else if others.is_none() || backup.is_none() {
         LogoutRisk::Unknown
+    } else if openable {
+        LogoutRisk::Unopened
     } else {
         LogoutRisk::Lose
+    }
+}
+
+/// How long both lookups may take together, and the upload before logging out.
+pub const LOOKUP_LIMIT: Duration = Duration::from_secs(5);
+pub const UPLOAD_LIMIT: Duration = Duration::from_secs(10);
+
+/// What logging out risks now. It always answers: a server that does not is not waited for.
+/// `upload` adds what the backup lacks and says whether the server has it.
+pub async fn ask_logout_risk(
+    others: impl Future<Output = Option<usize>>,
+    backup: impl Future<Output = Option<BackupInfo>>,
+    upload: impl Future<Output = bool>,
+    lookup_limit: Duration,
+    upload_limit: Duration,
+) -> LogoutRisk {
+    let (others, backup) = iced::futures::future::join(
+        tokio::time::timeout(lookup_limit, others),
+        tokio::time::timeout(lookup_limit, backup),
+    )
+    .await;
+    let others = others.ok().flatten();
+    let risk = logout_risk(others, backup.ok().flatten().as_ref());
+    // With no other device to rely on, the backup has to have the newest keys too.
+    if risk != LogoutRisk::None || others.is_some_and(|n| n > 0) {
+        return risk;
+    }
+    match tokio::time::timeout(upload_limit, upload).await {
+        Ok(true) => LogoutRisk::None,
+        _ => LogoutRisk::Unsaved,
     }
 }
 
@@ -43,6 +81,14 @@ pub fn logout_words(risk: LogoutRisk) -> Option<(&'static str, &'static str)> {
         LogoutRisk::Lose => Some((
             "You will lose your messages",
             "This is your only device and you have no key backup. If you log out, you cannot read your messages again.",
+        )),
+        LogoutRisk::Unopened => Some((
+            "This device is not using your key backup",
+            "This is your only device and it does not have the key of your backup. If you log out, you may not be able to read your messages again.",
+        )),
+        LogoutRisk::Unsaved => Some((
+            "Your newest messages may not be in the backup yet",
+            "They could not be added to it just now. If you log out, you may not be able to read them again.",
         )),
         LogoutRisk::Unknown => Some((
             "Log out?",
@@ -110,7 +156,7 @@ pub fn is_blocked_message(m: &Message, blocked: &HashSet<UserId>, me: &UserId) -
 
 /// A conversation of only the two of you with a blocked person; a group stays.
 pub fn is_blocked_dm(dm: &DmChannel, blocked: &HashSet<UserId>) -> bool {
-    !dm.is_group() && dm.participants.iter().any(|u| blocked.contains(&u.id))
+    !dm.group && dm.participants.iter().any(|u| blocked.contains(&u.id))
 }
 
 /// Blocking and the list of blocks.
@@ -221,6 +267,7 @@ mod tests {
     fn backup(recovery_code: bool, needs_new_way: bool, foreign: bool) -> BackupInfo {
         BackupInfo {
             exists: true,
+            holds_key: true,
             recovery_code,
             needs_new_way,
             foreign,
@@ -251,6 +298,56 @@ mod tests {
         ] {
             assert_eq!(logout_risk(Some(0), Some(&bad)), LogoutRisk::Lose);
         }
+        // Without the backup's key nothing is added to it.
+        let unopened = BackupInfo {
+            holds_key: false,
+            ..code
+        };
+        assert_eq!(logout_risk(Some(0), Some(&unopened)), LogoutRisk::Unopened);
+        assert_eq!(logout_risk(None, Some(&unopened)), LogoutRisk::Unknown);
+        assert_eq!(logout_risk(Some(1), Some(&unopened)), LogoutRisk::None);
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+    const SHORT: Duration = Duration::from_millis(20);
+
+    async fn ask(others: usize, saved: Option<bool>) -> LogoutRisk {
+        ask_logout_risk(
+            async move { Some(others) },
+            async { Some(backup(true, false, false)) },
+            async move {
+                match saved {
+                    Some(saved) => saved,
+                    None => std::future::pending().await,
+                }
+            },
+            LONG,
+            SHORT,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_backup_gets_what_is_left_before_it_counts() {
+        assert_eq!(ask(0, Some(true)).await, LogoutRisk::None);
+        assert_eq!(ask(0, Some(false)).await, LogoutRisk::Unsaved);
+        // Too slow.
+        assert_eq!(ask(0, None).await, LogoutRisk::Unsaved);
+        // Another device has the keys: nothing is uploaded, or waited for.
+        assert_eq!(ask(1, Some(false)).await, LogoutRisk::None);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_without_an_answer_is_not_waited_for() {
+        let risk = ask_logout_risk(
+            std::future::pending(),
+            std::future::pending(),
+            async { true },
+            SHORT,
+            LONG,
+        )
+        .await;
+        assert_eq!(risk, LogoutRisk::Unknown);
     }
 
     #[test]

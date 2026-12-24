@@ -560,6 +560,7 @@ mod tests {
             host: None,
             id: ChannelId::new(id),
             participants: vec![],
+            group: false,
             name: Some(id.into()),
             unread: 0,
             last_activity: 0,

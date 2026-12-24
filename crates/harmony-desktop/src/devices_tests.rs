@@ -385,7 +385,7 @@ fn signing_out_warns_while_a_removal_is_pending() {
     send(&mut app, DevicesMsg::SignOutHere);
     assert!(app.dialog.is_none(), "nothing to ask");
     assert!(app.devices.checking, "but what would be lost is looked up");
-    send(&mut app, checked(Some(1), None));
+    send(&mut app, checked(crate::wayout::LogoutRisk::None));
     assert!(app.dialog.is_none() && !app.devices.checking);
     send(
         &mut app,
@@ -403,8 +403,8 @@ fn signing_out_warns_while_a_removal_is_pending() {
     assert!(app.dialog.is_none() && app.devices.checking);
 }
 
-fn checked(others: Option<usize>, backup: Option<BackupInfo>) -> DevicesMsg {
-    DevicesMsg::SignOutChecked(others, backup)
+fn checked(risk: crate::wayout::LogoutRisk) -> DevicesMsg {
+    DevicesMsg::SignOutChecked(risk)
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn signing_out_on_the_only_device_without_a_backup_asks() {
     use crate::wayout::LogoutRisk;
     let mut app = app();
     send(&mut app, DevicesMsg::SignOutHere);
-    send(&mut app, checked(Some(0), Some(BackupInfo::default())));
+    send(&mut app, checked(LogoutRisk::Lose));
     assert!(matches!(
         app.dialog,
         Some(Dialog::SignOutRisk(LogoutRisk::Lose))
@@ -424,7 +424,7 @@ fn signing_out_on_the_only_device_without_a_backup_asks() {
     assert!(app.dialog.is_none() && app.chat.is_some());
 
     send(&mut app, DevicesMsg::SignOutHere);
-    send(&mut app, checked(None, None));
+    send(&mut app, checked(LogoutRisk::Unknown));
     assert!(matches!(
         app.dialog,
         Some(Dialog::SignOutRisk(LogoutRisk::Unknown))
@@ -436,8 +436,22 @@ fn signing_out_on_the_only_device_without_a_backup_asks() {
 #[test]
 fn an_answer_nobody_asked_for_signs_nobody_out() {
     let mut app = app();
-    send(&mut app, checked(Some(0), Some(BackupInfo::default())));
+    send(&mut app, checked(crate::wayout::LogoutRisk::Lose));
     assert!(app.dialog.is_none());
+}
+
+#[test]
+fn the_question_leads_to_the_backup_this_device_does_not_use() {
+    let mut app = app();
+    let _ = app.update(Msg::OpenSettings);
+    send(&mut app, DevicesMsg::SignOutHere);
+    send(&mut app, checked(crate::wayout::LogoutRisk::Unopened));
+    send(&mut app, DevicesMsg::OpenBackup);
+    assert!(app.dialog.is_none());
+    assert_eq!(
+        app.settings.as_ref().map(|s| s.tab),
+        Some(crate::app::SettingsTab::Security)
+    );
 }
 
 #[test]

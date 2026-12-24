@@ -508,6 +508,7 @@ pub fn signed_out<'a>(app: &'a App, l: &'a Login) -> Option<El<'a>> {
 
 /// The question before logging out when that would, or may, lose the messages.
 pub fn sign_out_risk<'a>(app: &'a App, risk: crate::wayout::LogoutRisk) -> El<'a> {
+    use crate::wayout::LogoutRisk;
     let (title, body) = crate::wayout::logout_words(risk).unwrap_or_default();
     let choice = |label: &'a str| button(text(label)).padding([8, 14]);
     modal(
@@ -522,10 +523,20 @@ pub fn sign_out_risk<'a>(app: &'a App, risk: crate::wayout::LogoutRisk) -> El<'a
                 choice("Log out anyway")
                     .on_press(Msg::Devices(M::SignOutAnyway))
                     .style(theme::secondary),
-                choice("Make a recovery code")
-                    .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
-                    .style(theme::primary(theme::accent(app.accent))),
             ]
+            .push(match risk {
+                LogoutRisk::Unsaved => None,
+                LogoutRisk::Unopened => Some(
+                    choice("Open the backup")
+                        .on_press(Msg::Devices(M::OpenBackup))
+                        .style(theme::primary(theme::accent(app.accent))),
+                ),
+                _ => Some(
+                    choice("Make a recovery code")
+                        .on_press(Msg::OpenDialog(Dialog::Recovery(None, Form::default())))
+                        .style(theme::primary(theme::accent(app.accent))),
+                ),
+            })
             .spacing(8),
         ]
         .spacing(14)

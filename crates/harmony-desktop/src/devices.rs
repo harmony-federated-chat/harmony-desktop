@@ -112,7 +112,7 @@ pub enum DevicesMsg {
     Listed(Res<Vec<SessionInfo>>),
     Done,
     /// What there is to fall back on after logging out: other approved devices and the backup.
-    SignOutChecked(Option<usize>, Option<BackupInfo>),
+    SignOutChecked(crate::wayout::LogoutRisk),
     SignOutAnyway,
     NewKey,
     NewKeyDone(Res<LostBackup>),
@@ -140,6 +140,8 @@ pub enum DevicesMsg {
     LoggedOut(Res<KeyRemoval>),
     /// "Sign out" of this device; asks first while keys of others are still to be taken away.
     SignOutHere,
+    /// From the question before logging out: the backup this device does not use.
+    OpenBackup,
 }
 
 impl From<DevicesMsg> for Msg {
@@ -431,13 +433,19 @@ impl App {
         self.call(
             |b| {
                 Box::pin(async move {
-                    let others = b.approved_elsewhere().await.ok();
-                    Ok((others, b.backup_info().await.ok()))
+                    use crate::wayout::{LOOKUP_LIMIT, UPLOAD_LIMIT, ask_logout_risk};
+                    Ok(ask_logout_risk(
+                        async { b.approved_elsewhere().await.ok() },
+                        async { b.backup_info().await.ok() },
+                        async { b.back_up_keys().await.is_ok() },
+                        LOOKUP_LIMIT,
+                        UPLOAD_LIMIT,
+                    )
+                    .await)
                 })
             },
-            |r: Res<(Option<usize>, Option<BackupInfo>)>| {
-                let (others, backup) = r.unwrap_or_default();
-                DevicesMsg::SignOutChecked(others, backup).into()
+            |r: Res<crate::wayout::LogoutRisk>| {
+                DevicesMsg::SignOutChecked(r.unwrap_or(crate::wayout::LogoutRisk::Unknown)).into()
             },
         )
     }
@@ -810,15 +818,18 @@ impl App {
                 }
                 self.dialog = Some(Dialog::Confirm(Confirm::SignOutPending, Form::default()));
             }
-            M::SignOutChecked(others, backup) => {
+            M::SignOutChecked(risk) => {
                 if !std::mem::take(&mut self.devices.checking) {
                     return Task::none();
                 }
-                let risk = crate::wayout::logout_risk(others, backup.as_ref());
                 if risk == crate::wayout::LogoutRisk::None {
                     return self.update(Msg::SignOut);
                 }
                 self.dialog = Some(Dialog::SignOutRisk(risk));
+            }
+            M::OpenBackup => {
+                self.dialog = None;
+                return self.update(Msg::SettingsTab(crate::app::SettingsTab::Security));
             }
             M::SignOutAnyway => {
                 self.dialog = None;

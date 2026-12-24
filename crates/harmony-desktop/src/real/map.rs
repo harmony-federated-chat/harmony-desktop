@@ -578,6 +578,7 @@ pub fn dm_as(
             .filter(|f| f.as_str() != me)
             .map(|f| as_persona(people.user(f), personas.get(f.as_str())))
             .collect(),
+        group: channel.kind == "group_dm",
         name: channel.name.clone().filter(|n| !n.trim().is_empty()),
         unread: counts.get(&channel.id).map_or(0, |c| c.0),
         last_activity: millis(channel.created_at),

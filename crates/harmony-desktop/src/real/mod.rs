@@ -1744,6 +1744,14 @@ impl Backend for RealBackend {
         })
     }
 
+    fn back_up_keys(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            sdk(live.client.vault_upload().await)?;
+            Ok(())
+        })
+    }
+
     fn leave_community(&self, community: CommunityId) -> Fut<'_, ()> {
         Box::pin(async move {
             let live = self.live()?;
@@ -2263,6 +2271,7 @@ impl Backend for RealBackend {
                         host: None,
                         id: ChannelId::new(format!("{}{peer}", crate::backend::DRAFT_PREFIX)),
                         participants: vec![who],
+                        group: false,
                         name: None,
                         unread: 0,
                         last_activity: crate::backend::now_ms(),

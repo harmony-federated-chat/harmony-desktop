@@ -651,6 +651,7 @@ impl Backend for MockBackend {
                 host: None,
                 id: r.channel,
                 participants: vec![r.from],
+                group: false,
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
@@ -1462,6 +1463,13 @@ impl Backend for MockBackend {
         })
     }
 
+    fn back_up_keys(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            Ok(())
+        })
+    }
+
     fn approved_elsewhere(&self) -> Fut<'_, usize> {
         Box::pin(async move {
             self.latency().await;
@@ -1827,6 +1835,7 @@ impl Backend for MockBackend {
                     host: None,
                     id: ChannelId::new(format!("{}{}", crate::backend::DRAFT_PREFIX, only.id.0)),
                     participants,
+                    group: false,
                     name: None,
                     unread: 0,
                     last_activity: now_ms(),
@@ -1837,6 +1846,7 @@ impl Backend for MockBackend {
             let dm = DmChannel {
                 host: None,
                 id: ChannelId::new(s.id("dm")),
+                group: participants.len() > 1,
                 participants,
                 name: None,
                 unread: 0,
@@ -1863,6 +1873,7 @@ impl Backend for MockBackend {
                 host: None,
                 id: ChannelId::new(s.id("dm")),
                 participants: vec![who],
+                group: false,
                 name: None,
                 unread: 0,
                 last_activity: now_ms(),
@@ -3484,6 +3495,7 @@ fn seed(now: Millis) -> State {
         host: None,
         id: ChannelId::new(id),
         participants: names.iter().map(|n| find(n)).collect(),
+        group: names.len() > 1,
         name: name.map(str::to_owned),
         unread,
         last_activity: now - ago,
