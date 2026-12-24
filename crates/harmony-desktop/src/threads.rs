@@ -10,9 +10,8 @@ use iced::Task;
 
 use crate::app::{App, Msg};
 use crate::backend::{
-    OutgoingMessage,
-    ChannelId, DeviceMark, Message, MessageId, MessagePage, Millis, ThreadEdit, ThreadId,
-    ThreadInfo, UserId,
+    ChannelId, DeviceMark, Message, MessageId, MessagePage, Millis, OutgoingMessage, ThreadEdit,
+    ThreadId, ThreadInfo, UserId,
 };
 use crate::refresh::{Part, Refresh};
 use crate::state::Effect;
@@ -609,9 +608,7 @@ impl App {
                     move |b| Box::pin(async move { b.send_thread_message(id, out).await }),
                     move |r| match r {
                         Ok(m) => T::Sent(Ok(m)).into(),
-                        Err(e) => {
-                            T::SendFailed(thread.clone(), Box::new(sent.clone()), e.0).into()
-                        }
+                        Err(e) => T::SendFailed(thread.clone(), Box::new(sent.clone()), e.0).into(),
                     },
                 );
             }
@@ -1284,7 +1281,10 @@ mod tests {
         let mut app = app_in_main();
         type_into(&mut app, "hello");
         let (thread, out) = app.thread_outgoing().unwrap();
-        assert!(out.client_id.0.starts_with(crate::backend::LOCAL_ID), "a name");
+        assert!(
+            out.client_id.0.starts_with(crate::backend::LOCAL_ID),
+            "a name"
+        );
         let _ = app.update(ThreadMsg::Send.into());
         assert_eq!(app.thread_ui.draft.text().trim(), "");
         let failed = ThreadMsg::SendFailed(thread, Box::new(out.clone()), "lost".into());
@@ -1294,7 +1294,10 @@ mod tests {
         assert_eq!(again.client_id, out.client_id);
         type_into(&mut app, " there");
         let (_, other) = app.thread_outgoing().unwrap();
-        assert_ne!(other.client_id, out.client_id, "another text, another message");
+        assert_ne!(
+            other.client_id, out.client_id,
+            "another text, another message"
+        );
     }
 
     #[test]
