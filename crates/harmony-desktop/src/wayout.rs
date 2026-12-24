@@ -6,7 +6,11 @@
 
 use std::collections::HashSet;
 
+use iced::Task;
+
+use crate::app::{App, Dialog, Form, Msg, Res};
 use crate::backend::{BackupInfo, DmChannel, Message, UserId};
+use crate::state::Chat;
 
 /// What logging out would lose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,71 @@ pub fn is_blocked_dm(dm: &DmChannel, blocked: &HashSet<UserId>) -> bool {
     !dm.is_group() && dm.participants.iter().any(|u| blocked.contains(&u.id))
 }
 
+/// Blocking and the list of blocks.
+#[derive(Debug, Clone)]
+pub enum BlockMsg {
+    /// Ask before blocking.
+    Ask(UserId),
+    Unblock(UserId),
+    Unblocked(UserId, Res<()>),
+    /// The list, with the count of changes made here when it was asked for.
+    Loaded(u64, Res<Vec<UserId>>),
+}
+
+impl From<BlockMsg> for Msg {
+    fn from(m: BlockMsg) -> Self {
+        Self::Block(m)
+    }
+}
+
+impl App {
+    /// Reads the list of blocks: at the start and after a reconnect.
+    pub(crate) fn load_blocks(&self) -> Task<Msg> {
+        let Some(rev) = self.chat.as_ref().map(Chat::blocks_rev) else {
+            return Task::none();
+        };
+        self.call(
+            |b| Box::pin(async move { b.list_blocks().await }),
+            move |r| BlockMsg::Loaded(rev, r).into(),
+        )
+    }
+
+    pub(crate) fn update_blocks(&mut self, msg: BlockMsg) -> Task<Msg> {
+        match msg {
+            BlockMsg::Ask(user) => {
+                self.dialog = Some(Dialog::Block(user, Form::default()));
+                // The keyboard is not the message box's while this asks.
+                return iced::widget::operation::focus("no-field");
+            }
+            BlockMsg::Unblock(user) => {
+                // From the member menu or a profile: that closes.
+                if matches!(self.dialog, Some(Dialog::UserMenu(..) | Dialog::Profile(_))) {
+                    self.dialog = None;
+                }
+                let who = user.clone();
+                return self.call(
+                    move |b| Box::pin(async move { b.unblock(who).await }),
+                    move |r| BlockMsg::Unblocked(user.clone(), r).into(),
+                );
+            }
+            BlockMsg::Unblocked(user, Ok(())) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.set_block(&user, false);
+                }
+            }
+            BlockMsg::Unblocked(_, Err(e)) => self.toast(e.0),
+            BlockMsg::Loaded(rev, Ok(list)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.take_blocks(rev, list);
+                }
+            }
+            // The list from before stays; blocking again is harmless.
+            BlockMsg::Loaded(_, Err(_)) => {}
+        }
+        Task::none()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,8 +232,14 @@ mod tests {
 
     #[test]
     fn only_kicks_and_bans_are_told() {
-        assert_eq!(removed_text("kicked", "One").unwrap(), "You were removed from One");
-        assert_eq!(removed_text("banned", "One").unwrap(), "You were banned from One");
+        assert_eq!(
+            removed_text("kicked", "One").unwrap(),
+            "You were removed from One"
+        );
+        assert_eq!(
+            removed_text("banned", "One").unwrap(),
+            "You were banned from One"
+        );
         assert_eq!(removed_text("left", "One"), None);
     }
 
@@ -179,8 +254,9 @@ mod tests {
 mod app_tests {
     use std::sync::Arc;
 
+    use super::BlockMsg;
     use crate::app::{App, Dialog, DialogOk, Form, Msg, Screen};
-    use crate::backend::{Backend, CommunityId, Event};
+    use crate::backend::{Backend, CommunityId, Event, UserId};
     use crate::mock::MockBackend;
 
     /// The mock waits with tokio's timer.
@@ -230,7 +306,10 @@ mod app_tests {
             open(&mut app, &id);
             let name = app.chat.as_ref().unwrap().communities[0].name.clone();
             let _ = app.update(removed(&id, reason));
-            assert_eq!(app.toast.as_ref().unwrap().0, format!("You were {words} from {name}"));
+            assert_eq!(
+                app.toast.as_ref().unwrap().0,
+                format!("You were {words} from {name}")
+            );
             assert_eq!(app.chat.as_ref().unwrap().nav, crate::state::Nav::Home);
         }
     }
@@ -286,7 +365,9 @@ mod app_tests {
         owns(&mut app, &id, false);
         leave(&mut app, &id);
         let _ = app.update(Msg::DialogSubmit);
-        let _ = app.update(Msg::DialogDone(Err(crate::backend::BackendError("no".into()))));
+        let _ = app.update(Msg::DialogDone(Err(crate::backend::BackendError(
+            "no".into(),
+        ))));
         assert!(matches!(&app.dialog, Some(Dialog::Leave(_, f)) if !f.busy && f.error.is_some()));
     }
 
@@ -297,5 +378,36 @@ mod app_tests {
         leave(&mut app, &id);
         let _ = app.update(Msg::DialogSubmit);
         assert!(matches!(&app.dialog, Some(Dialog::Leave(_, f)) if !f.busy));
+    }
+
+    #[test]
+    fn a_list_read_before_a_block_made_here_is_dropped() {
+        let (mut app, _) = app();
+        let chat = app.chat.as_mut().unwrap();
+        let ada = UserId::new("ada");
+        let rev = chat.blocks_rev();
+        chat.set_block(&ada, true);
+        chat.take_blocks(rev, vec![]);
+        assert!(chat.is_blocked(&ada));
+        chat.take_blocks(chat.blocks_rev(), vec![UserId::new("bob")]);
+        assert!(!chat.is_blocked(&ada) && chat.is_blocked(&UserId::new("bob")));
+    }
+
+    #[test]
+    fn blocking_asks_first_and_unblocking_does_not() {
+        let (mut app, _) = app();
+        let ada = UserId::new("ada");
+        let _ = app.update(Msg::Block(BlockMsg::Ask(ada.clone())));
+        assert!(matches!(&app.dialog, Some(Dialog::Block(u, _)) if *u == ada));
+        let _ = app.update(Msg::Escape);
+        assert!(app.dialog.is_none());
+        let _ = app.update(Msg::Block(BlockMsg::Ask(ada.clone())));
+        let _ = app.update(Msg::DialogSubmit);
+        assert!(matches!(&app.dialog, Some(Dialog::Block(_, f)) if f.busy));
+        let _ = app.update(Msg::DialogDone(Ok(DialogOk::Blocked(ada.clone()))));
+        assert!(app.dialog.is_none());
+        assert!(app.chat.as_ref().unwrap().is_blocked(&ada));
+        let _ = app.update(Msg::Block(BlockMsg::Unblocked(ada.clone(), Ok(()))));
+        assert!(!app.chat.as_ref().unwrap().is_blocked(&ada));
     }
 }

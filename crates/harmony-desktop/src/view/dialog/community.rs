@@ -351,6 +351,13 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             }
             modal(col.spacing(12).into())
         }
+        Dialog::Block(user, f) => {
+            let (title, body) = crate::wayout::block_words(&chat.user_name(user));
+            let col = column![text(title).size(20).font(SERIF), muted(body)]
+                .extend(err(f).map(Element::from))
+                .push(buttons("Block", f.busy));
+            modal(col.spacing(14).into())
+        }
         Dialog::Leave(g, f) => {
             let detail = chat.detail(g);
             let name = detail.map_or("this community", |d| d.community.name.as_str());

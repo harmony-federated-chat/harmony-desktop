@@ -232,6 +232,20 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
                 .on_press(Msg::OpenDm(page.user.clone()))
                 .style(theme::primary(accent)),
         );
+        let (label, msg) = if chat.is_blocked(&page.user) {
+            (
+                "Unblock",
+                crate::wayout::BlockMsg::Unblock(page.user.clone()),
+            )
+        } else {
+            ("Block", crate::wayout::BlockMsg::Ask(page.user.clone()))
+        };
+        actions = actions.push(
+            button(text(label))
+                .padding([8, 14])
+                .on_press(msg.into())
+                .style(theme::secondary),
+        );
     }
     actions = actions.push(
         button(text("Close"))

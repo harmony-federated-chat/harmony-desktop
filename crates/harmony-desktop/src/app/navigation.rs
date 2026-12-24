@@ -101,6 +101,7 @@ impl App {
             requests,
             status,
             self.load_notifications(),
+            self.load_blocks(),
         ])
     }
 

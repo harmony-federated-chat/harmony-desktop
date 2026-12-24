@@ -31,6 +31,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         | Dialog::DeleteChannel { .. }
         | Dialog::DeleteCommunity(..)
         | Dialog::Leave(..)
+        | Dialog::Block(..)
         | Dialog::Invite(..)
         | Dialog::CommunityBanner(..)
         | Dialog::CommunitySettings(..)

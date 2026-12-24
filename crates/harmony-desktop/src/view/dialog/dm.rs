@@ -152,6 +152,26 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     }
                 }
             }
+            let blocked = chat.blocked_people();
+            col = col.push(section_title("Blocked people"));
+            if blocked.is_empty() {
+                col = col.push(muted("You have blocked nobody."));
+            }
+            for user in blocked {
+                let name = chat
+                    .user(user)
+                    .map_or_else(|| user.0.clone(), |u| u.name.clone());
+                col = col.push(
+                    row![
+                        text(name).size(14).width(Length::Fill),
+                        button(text("Unblock").size(13))
+                            .padding([4, 12])
+                            .on_press(crate::wayout::BlockMsg::Unblock(user.clone()).into())
+                            .style(theme::secondary),
+                    ]
+                    .spacing(8),
+                );
+            }
             if let Some(e) = error {
                 col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
             }

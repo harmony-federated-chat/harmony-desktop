@@ -23,6 +23,8 @@ fn label(item: Item) -> String {
         Item::Profile => "Profile".into(),
         Item::Message => "Message".into(),
         Item::Mention => "Mention".into(),
+        Item::Block => "Block".into(),
+        Item::Unblock => "Unblock".into(),
         Item::Roles => "Roles...".into(),
         Item::Timeout(secs) => format!(
             "Time out {}",

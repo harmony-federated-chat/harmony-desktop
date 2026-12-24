@@ -680,6 +680,10 @@ pub struct Chat {
     watching: HashSet<ChannelId>,
     /// The direct messages were listed (so a DM that is not among them is gone).
     pub dms_loaded: bool,
+    /// The blocked people; empty, so nothing is hidden, until the list is read.
+    blocked: HashSet<UserId>,
+    /// Counts the blocks and unblocks made here.
+    blocks_rev: u64,
 }
 
 impl Chat {
@@ -718,6 +722,8 @@ impl Chat {
             notif: crate::notif::Settings::default(),
             watching: HashSet::new(),
             dms_loaded: false,
+            blocked: HashSet::new(),
+            blocks_rev: 0,
         }
     }
 
@@ -889,6 +895,39 @@ impl Chat {
             .iter()
             .map(|c| self.community_badge(c, now))
             .fold((0, 0), |(u, m), (cu, cm)| (u + cu, m + cm))
+    }
+
+    pub fn is_blocked(&self, user: &UserId) -> bool {
+        self.blocked.contains(user)
+    }
+
+    /// The blocked people, by name.
+    pub fn blocked_people(&self) -> Vec<&UserId> {
+        let mut out: Vec<&UserId> = self.blocked.iter().collect();
+        out.sort_by_key(|u| (self.user_name(u), u.0.as_str()));
+        out
+    }
+
+    /// What a read of the list starts from, for [`Chat::take_blocks`].
+    pub fn blocks_rev(&self) -> u64 {
+        self.blocks_rev
+    }
+
+    /// The list as read; one asked for before a block or unblock made here is dropped.
+    pub fn take_blocks(&mut self, rev: u64, list: Vec<UserId>) {
+        if rev == self.blocks_rev {
+            self.blocked = list.into_iter().collect();
+        }
+    }
+
+    /// A block or unblock made here.
+    pub fn set_block(&mut self, user: &UserId, on: bool) {
+        self.blocks_rev += 1;
+        if on {
+            self.blocked.insert(user.clone());
+        } else {
+            self.blocked.remove(user);
+        }
     }
 
     /// Forgets a community that is gone, or that this account is no longer in. If it was open,

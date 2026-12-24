@@ -211,6 +211,17 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|()| DialogOk::Left(g.clone()))),
                 )
             }
+            Some(Dialog::Block(user, f)) if !f.busy => {
+                f.busy = true;
+                let user = user.clone();
+                self.call(
+                    {
+                        let user = user.clone();
+                        move |b| Box::pin(async move { b.block(user).await })
+                    },
+                    move |r| Msg::DialogDone(r.map(|()| DialogOk::Blocked(user.clone()))),
+                )
+            }
             Some(Dialog::DeleteCommunity(g, name, f)) if !f.busy => {
                 if f.a != *name {
                     f.error = Some("Type the community's name exactly to delete it.".into());
@@ -499,6 +510,13 @@ impl App {
                 let fx = chat.remove_community(&g);
                 Task::batch([self.after_navigation(fx), self.save_rail()])
             }
+            Ok(DialogOk::Blocked(user)) => {
+                self.dialog = None;
+                if let Some(chat) = &mut self.chat {
+                    chat.set_block(&user, true);
+                }
+                Task::none()
+            }
             Ok(DialogOk::CommunityDeleted(g, name)) => {
                 self.dialog = None;
                 let Some(chat) = &mut self.chat else {
@@ -536,6 +554,7 @@ impl App {
                         | Dialog::DeleteChannel { form: f, .. }
                         | Dialog::DeleteCommunity(_, _, f)
                         | Dialog::Leave(_, f)
+                        | Dialog::Block(_, f)
                         | Dialog::Avatar(f)
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
@@ -630,6 +649,8 @@ impl App {
                 let creation = matches!(d, Dialog::Add | Dialog::Create(_));
                 let dm_invites = matches!(d, Dialog::DmInvites(None, _));
                 let privacy = matches!(d, Dialog::DmPrivacy(None, _));
+                // The list of blocked people is shown there too.
+                let blocks = matches!(d, Dialog::DmPrivacy(..));
                 let invite = if let Dialog::Invite(g, None) = &d {
                     Some(g.clone())
                 } else {
@@ -650,6 +671,9 @@ impl App {
                         |b| Box::pin(async move { b.creation_check(None).await }),
                         |r| AccountMsg::HomeCreation(r).into(),
                     ));
+                }
+                if blocks {
+                    tasks.push(self.load_blocks());
                 }
                 if dm_invites {
                     tasks.push(self.call(

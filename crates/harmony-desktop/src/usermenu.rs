@@ -13,6 +13,7 @@ use iced::Task;
 use crate::app::{App, Dialog, DialogOk, Form, Msg, Res};
 use crate::backend::{Backend, ChannelId, CommunityId, MemberAction, MessageId, ModPerms, UserId};
 use crate::state::{Chat, Nav};
+use crate::wayout::BlockMsg;
 
 /// The lengths offered for a timeout, in seconds, with their labels.
 pub const TIMEOUTS: [(u64, &str); 4] = [
@@ -28,6 +29,8 @@ pub enum Item {
     Profile,
     Message,
     Mention,
+    Block,
+    Unblock,
     Roles,
     Timeout(u64),
     Kick,
@@ -47,6 +50,8 @@ pub struct Subject {
     pub their_rank: u32,
     /// The person owns the community.
     pub their_owner: bool,
+    /// The signed-in user has blocked the person.
+    pub blocked: bool,
 }
 
 impl Subject {
@@ -66,6 +71,11 @@ pub fn items(s: &Subject) -> Vec<Item> {
     if !s.is_me {
         out.push(Item::Message);
         out.push(Item::Mention);
+        out.push(if s.blocked {
+            Item::Unblock
+        } else {
+            Item::Block
+        });
     }
     if s.may_act() {
         if s.perms.manage_roles {
@@ -186,6 +196,7 @@ impl Chat {
                 my_rank: 0,
                 their_rank: 0,
                 their_owner: false,
+                blocked: self.is_blocked(user),
             };
         };
         let d = self.detail(g);
@@ -207,6 +218,7 @@ impl Chat {
             my_rank: rank(&self.me.id),
             their_rank: rank(user),
             their_owner: d.is_some_and(|d| d.owner.as_ref() == Some(user)),
+            blocked: self.is_blocked(user),
         }
     }
 
@@ -265,6 +277,8 @@ impl App {
                     Item::Profile => return self.update(Msg::OpenProfile(user)),
                     Item::Message => return self.update(Msg::OpenDm(user)),
                     Item::Mention => return self.insert_mention(&name),
+                    Item::Block => return self.update(BlockMsg::Ask(user).into()),
+                    Item::Unblock => return self.update(BlockMsg::Unblock(user).into()),
                     Item::Roles => {
                         // The checklist opens once the profile has loaded (see `Msg::Tick`).
                         self.demo_member_roles = Some(user.clone());
@@ -322,7 +336,18 @@ mod tests {
             my_rank,
             their_rank,
             their_owner: false,
+            blocked: false,
         }
+    }
+
+    #[test]
+    fn the_menu_offers_block_or_unblock_but_not_on_oneself() {
+        let mut s = subject(ModPerms::default(), 0, 0);
+        assert!(items(&s).contains(&Item::Block));
+        s.blocked = true;
+        assert!(items(&s).contains(&Item::Unblock) && !items(&s).contains(&Item::Block));
+        s.is_me = true;
+        assert!(!items(&s).contains(&Item::Unblock));
     }
 
     fn mod_perms() -> ModPerms {
@@ -342,7 +367,10 @@ mod tests {
     #[test]
     fn everybody_gets_profile_message_and_mention() {
         let v = items(&subject(ModPerms::default(), 0, 0));
-        assert_eq!(v, vec![Item::Profile, Item::Message, Item::Mention]);
+        assert_eq!(
+            v,
+            vec![Item::Profile, Item::Message, Item::Mention, Item::Block]
+        );
     }
 
     #[test]
@@ -479,7 +507,7 @@ mod tests {
         c.nav = Nav::Home;
         assert_eq!(
             items(&c.menu_subject(&UserId::new("ada"))),
-            vec![Item::Profile, Item::Message, Item::Mention]
+            vec![Item::Profile, Item::Message, Item::Mention, Item::Block]
         );
     }
 

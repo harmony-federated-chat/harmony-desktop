@@ -81,6 +81,7 @@ pub enum DialogOk {
     Channel(CommunityId),
     /// This account left the community.
     Left(CommunityId),
+    Blocked(UserId),
     Invite(Invite),
     /// Finished; the text is shown as a notice.
     Note(String),
@@ -363,6 +364,7 @@ pub enum Msg {
     ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
     /// The menu on a user, and what it leads to (see `usermenu.rs`).
     UserMenu(crate::usermenu::UserMenuMsg),
+    Block(crate::wayout::BlockMsg),
     /// Asks which identity to use, if the account has personas.
     AskPersona(PersonaFor),
     PersonasFor(PersonaFor, Res<Vec<crate::backend::PersonaInfo>>),
@@ -452,6 +454,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// Whether to block somebody.
+    Block(UserId, Form),
     /// Whether to leave a community.
     Leave(CommunityId, Form),
     /// Logging out would lose the messages, or may.
@@ -1204,6 +1208,7 @@ impl App {
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),
             Msg::UserMenu(m) => self.update_user_menu(m),
+            Msg::Block(m) => self.update_blocks(m),
             Msg::Thread(m) => self.update_thread(m),
             Msg::Lane(m) => self.update_lanes(&m),
             Msg::Readers(m) => self.update_readers(m),

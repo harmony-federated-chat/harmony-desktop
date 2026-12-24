@@ -309,6 +309,9 @@ impl App {
                 {
                     self.toast_as(crate::theme::ToastKind::Warning, text);
                 }
+                if matches!(ev, Event::Resync(None)) {
+                    extra = Task::batch([extra, self.load_blocks()]);
+                }
                 let removed = matches!(
                     ev,
                     Event::CommunityRemoved { .. } | Event::CommunityDeleted { .. }
