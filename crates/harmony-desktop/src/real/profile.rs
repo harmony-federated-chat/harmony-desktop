@@ -303,7 +303,7 @@ impl Profile {
             .map_err(io)?;
         match file.lock() {
             Ok(()) => Ok(Some(file)),
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+            Err(e) if harmony_client::chat::no_locks(&e) => Ok(None),
             Err(e) => Err(io(e)),
         }
     }
@@ -535,7 +535,10 @@ impl Profile {
         session_id: Option<&str>,
         note: Option<SignedOutNote>,
     ) -> Result<Forgot, String> {
-        let _lock = self.exclusive()?;
+        // A lock that cannot be had (a full disk) must not leave the keys behind.
+        let _lock = self.exclusive().inspect_err(|err| {
+            eprintln!("deleting the session without the lock: {err}");
+        });
         if let Ok(Some(current)) = self.load_locked()
             && session_id.is_some_and(|id| current.session_id != id)
         {
@@ -606,6 +609,19 @@ mod tests {
         p.ensure_keys_dir().unwrap();
         let key = vault.get(&p.dir().display().to_string()).unwrap();
         assert!(key.is_some());
+    }
+
+    /// Without the lock file nothing is written, but signing out deletes all the same.
+    #[test]
+    fn signing_out_deletes_also_when_the_lock_cannot_be_made() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::protected(root.path(), "alice", Arc::new(MemoryVault::new())).0;
+        p.save(&sample()).unwrap();
+        std::fs::remove_file(p.dir().join(LOCK_FILE)).unwrap();
+        std::fs::create_dir(p.dir().join(LOCK_FILE)).unwrap();
+        assert!(p.exclusive().is_err());
+        assert_eq!(p.forget(None, None), Ok(Forgot::Deleted));
+        assert_eq!(p.load().unwrap().map(|s| s.fid), None);
     }
 
     fn sample() -> SavedSession {

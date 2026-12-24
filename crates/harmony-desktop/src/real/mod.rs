@@ -140,6 +140,9 @@ fn describe(err: &ChatError) -> BackendError {
 /// The error of a sign-in while another program has the encryption state open.
 const ALREADY_RUNNING: &str = "Harmony is already running.";
 
+/// Why a sign-out left the keys here. The next start finds the session ended and deletes them.
+const KEYS_IN_USE: &str = "another Harmony window uses them. Close it, then start Harmony again.";
+
 /// Why the saved session could not be taken up again.
 fn resume_failed(e: BackendError) -> BackendError {
     if e.0.contains("Sign in again") {
@@ -903,10 +906,10 @@ impl Backend for RealBackend {
                 live.end();
                 // A newer session stays: it is not the one signed out here.
                 if deleted.map_err(BackendError)? == Forgot::InUse {
-                    return fail(ALREADY_RUNNING);
+                    return fail(KEYS_IN_USE);
                 }
             } else if self.profile.forget(None, None).map_err(BackendError)? == Forgot::InUse {
-                return fail(ALREADY_RUNNING);
+                return fail(KEYS_IN_USE);
             }
             Ok(key)
         })
@@ -3494,7 +3497,7 @@ mod fault_tests {
         let second = RealBackend::new(profile.clone(), "http://localhost:9");
         assert_eq!(
             second.logout().await.err(),
-            Some(BackendError(ALREADY_RUNNING.into()))
+            Some(BackendError(KEYS_IN_USE.into()))
         );
         assert!(saved_id(&profile).is_some() && keys_of(&profile, "theirs").exists());
         drop(theirs);

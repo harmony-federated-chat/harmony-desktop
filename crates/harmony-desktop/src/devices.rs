@@ -829,7 +829,13 @@ impl App {
                         ToastKind::Warning,
                         "Signed out. Your server cannot take away this device's key yet.",
                     ),
-                    Ok(KeyRemoval::Revoked | KeyRemoval::NoKey) | Err(_) => {}
+                    Err(e) => self.toast_as(
+                        ToastKind::Warning,
+                        format!(
+                            "Signed out, but the keys on this computer could not be deleted: {e}"
+                        ),
+                    ),
+                    Ok(KeyRemoval::Revoked | KeyRemoval::NoKey) => {}
                 }
                 return back;
             }

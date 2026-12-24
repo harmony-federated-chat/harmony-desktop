@@ -682,6 +682,16 @@ fn signing_out_says_that_the_key_still_counts() {
     }
 }
 
+#[test]
+fn signing_out_says_that_the_keys_could_not_be_deleted() {
+    let mut app = app();
+    let failed = Err(BackendError("the disk is full".into()));
+    send(&mut app, DevicesMsg::LoggedOut(failed));
+    assert!(matches!(app.screen, Screen::Login(_)));
+    let (text, ..) = app.toast.as_ref().unwrap();
+    assert!(text.contains("the disk is full"), "{text}");
+}
+
 /// At a server that cannot take the old key away the warning stays, says so and offers nothing,
 /// also after a fresh start. Once the server can, the new key is offered.
 #[test]
