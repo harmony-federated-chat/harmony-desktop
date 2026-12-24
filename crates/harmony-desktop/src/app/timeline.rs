@@ -564,4 +564,43 @@ mod retry_tests {
             assert!(due.contains(&part), "{part:?} in {due:?}");
         }
     }
+
+    #[test]
+    fn a_request_goes_when_its_conversation_is_listed() {
+        let mut app = app();
+        let request = |id: &str, channel: &str| crate::backend::DmRequestInfo {
+            id: id.into(),
+            from: crate::backend::User {
+                id: "eve@e.test".into(),
+                name: "Eve".into(),
+                handle: "eve@e.test".into(),
+                presence: crate::backend::Presence::Offline,
+                status: Default::default(),
+                avatar: None,
+                bot: false,
+                persona: None,
+            },
+            channel: ChannelId::new(channel),
+            group: false,
+            server: None,
+            text: None,
+            ignored: false,
+            created_at: 0,
+        };
+        let _ = app.update(Msg::RequestsLoaded(Ok(vec![
+            request("1", "d1"),
+            request("2", "d2"),
+        ])));
+        let _ = app.update(Msg::DmsLoaded(Ok(vec![crate::backend::DmChannel {
+            id: ChannelId::new("d1"),
+            participants: Vec::new(),
+            name: None,
+            unread: 0,
+            last_activity: 0,
+            status: crate::backend::DmStatus::Open,
+            my_persona: None,
+        }])));
+        let left: Vec<&str> = app.dm_requests.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(left, ["2"]);
+    }
 }

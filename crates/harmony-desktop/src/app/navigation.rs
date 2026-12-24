@@ -916,6 +916,9 @@ impl App {
             Msg::DetailLoaded(Err(e), _) => self.toast(format!("Could not load community: {e}")),
             Msg::DmsLoaded(Ok(dms)) => {
                 self.retries.ok(&Part::Dms);
+                // Opened another way (a reading of the inbox): nothing is left to answer.
+                self.dm_requests
+                    .retain(|r| dms.iter().all(|d| d.id != r.channel));
                 if let Some(chat) = &mut self.chat {
                     chat.set_dms(dms);
                 }
