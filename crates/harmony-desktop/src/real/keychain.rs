@@ -8,6 +8,8 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use harmony_client::seal::{KeyVault, SealError, SealKey};
 
@@ -19,30 +21,59 @@ const SERVICE: &str = "harmony-desktop";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SecretServiceVault;
 
-/// Runs `f` on its own thread: the keychain library blocks on D-Bus replies, which must not
-/// happen on an async worker.
 /// How long the keychain is given: it may be waiting for its password.
 const KEYCHAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
 ) -> Result<T, SealError> {
-    within(KEYCHAIN_WAIT, f)
+    within(KEYCHAIN_WAIT, &GIVEN_UP, false, f)
 }
 
-/// `f` on a thread of its own, which is left behind after `limit`.
-fn within<T: Send + 'static>(
+/// Said while a deletion that was given up may still happen.
+pub(super) const WAITING: &str = "The system keychain is waiting to be unlocked.";
+
+/// Deletions that were given up and may still happen.
+static GIVEN_UP: AtomicUsize = AtomicUsize::new(0);
+
+/// `f` on a thread of its own (the keychain library blocks on D-Bus replies, which must not
+/// happen on an async worker), left behind after `limit`. A deletion left behind can still
+/// happen, and would take the key of a later sign-in: every call fails until it has ended.
+pub(super) fn within<T: Send + 'static>(
     limit: std::time::Duration,
+    given_up: &'static AtomicUsize,
+    deletes: bool,
     f: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
 ) -> Result<T, SealError> {
+    if given_up.load(Ordering::SeqCst) > 0 {
+        return Err(SealError(WAITING.into()));
+    }
     let (done, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(f()));
+    // Whether the call has ended, and whether it was given up before that.
+    let state = Arc::new(Mutex::new((false, false)));
+    let ended = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let result = f();
+        let mut state = ended.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = true;
+        if state.1 {
+            given_up.fetch_sub(1, Ordering::SeqCst);
+        }
+        done.send(result)
+    });
     answer
         .recv_timeout(limit)
         .map_err(|e| match e {
-            std::sync::mpsc::RecvTimeoutError::Timeout => SealError(
-                "the system keychain did not answer (is it waiting to be unlocked?)".into(),
-            ),
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+                if deletes && !state.0 {
+                    state.1 = true;
+                    given_up.fetch_add(1, Ordering::SeqCst);
+                }
+                SealError(
+                    "the system keychain did not answer (is it waiting to be unlocked?)".into(),
+                )
+            }
             std::sync::mpsc::RecvTimeoutError::Disconnected => {
                 SealError("the keychain library crashed".into())
             }
@@ -71,7 +102,10 @@ impl KeyVault for SecretServiceVault {
 
     fn delete(&self, account: &str) -> Result<(), SealError> {
         let account = account.to_owned();
-        blocking(
+        within(
+            KEYCHAIN_WAIT,
+            &GIVEN_UP,
+            true,
             move || match keyring::Entry::new(SERVICE, &account)?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(e),
@@ -131,7 +165,9 @@ mod tests {
     fn a_keychain_that_does_not_answer_is_given_up() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let started = std::time::Instant::now();
-        let got = within(std::time::Duration::from_millis(100), move || {
+        static GIVEN_UP: AtomicUsize = AtomicUsize::new(0);
+        let limit = std::time::Duration::from_millis(100);
+        let got = within(limit, &GIVEN_UP, false, move || {
             let _ = held.recv_timeout(std::time::Duration::from_secs(5));
             Ok(())
         });

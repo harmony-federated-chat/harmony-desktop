@@ -278,6 +278,11 @@ impl Profile {
             return Ok(());
         };
         let there = sealing.vault.get(&sealing.account);
+        if let Err(e) = &there
+            && e.0 == super::keychain::WAITING
+        {
+            return Err(e.0.clone());
+        }
         if matches!(there, Ok(there) if there.as_ref() != Some(&sealing.key)) {
             (sealing.vault.set(&sealing.account, &sealing.key)).map_err(|e| e.to_string())?;
         }
@@ -735,6 +740,70 @@ mod tests {
         fn delete(&self, _: &str) -> Result<(), SealError> {
             Err(SealError("no Secret Service on the session bus".into()))
         }
+    }
+
+    /// A keychain that waits for its password: its deletion does not end until `release`.
+    struct Slow {
+        inner: Arc<MemoryVault>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+    static GIVEN_UP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    impl Slow {
+        fn call<T: Send + 'static>(
+            &self,
+            deletes: bool,
+            f: impl FnOnce(&MemoryVault) -> Result<T, SealError> + Send + 'static,
+        ) -> Result<T, SealError> {
+            let limit = std::time::Duration::from_millis(100);
+            let inner = Arc::clone(&self.inner);
+            let held = deletes
+                .then(|| self.release.lock().unwrap().take())
+                .flatten();
+            super::super::keychain::within(limit, &GIVEN_UP, deletes, move || {
+                if let Some(held) = held {
+                    let _ = held.recv_timeout(std::time::Duration::from_secs(5));
+                }
+                Ok(f(&inner))
+            })?
+        }
+    }
+    impl KeyVault for Slow {
+        fn get(&self, account: &str) -> Result<Option<SealKey>, SealError> {
+            let account = account.to_owned();
+            self.call(false, move |v| v.get(&account))
+        }
+        fn set(&self, account: &str, key: &SealKey) -> Result<(), SealError> {
+            let (account, key) = (account.to_owned(), key.clone());
+            self.call(false, move |v| v.set(&account, &key))
+        }
+        fn delete(&self, account: &str) -> Result<(), SealError> {
+            let account = account.to_owned();
+            self.call(true, move |v| v.delete(&account))
+        }
+    }
+
+    /// A deletion that was given up still happens, so it must not take a later session's key.
+    #[test]
+    fn no_sign_in_while_a_keychain_deletion_is_still_open() {
+        let root = tempfile::tempdir().unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        let vault = Arc::new(Slow {
+            inner: Arc::new(MemoryVault::new()),
+            release: std::sync::Mutex::new(Some(held)),
+        });
+        let (p, _) = Profile::protected(root.path(), "alice", vault);
+        p.save(&sample()).unwrap();
+        assert!(p.delete().unwrap_err().contains("did not answer"));
+        let err = p.save(&sample()).unwrap_err();
+        assert!(err.contains("waiting to be unlocked"), "{err}");
+        release.send(()).unwrap();
+        let since = std::time::Instant::now();
+        while p.save(&sample()).is_err() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(p.load().unwrap().is_some());
+        assert!(p.sealing.as_ref().unwrap().vault.get(&p.sealing.as_ref().unwrap().account).unwrap().is_some());
     }
 
     #[test]
