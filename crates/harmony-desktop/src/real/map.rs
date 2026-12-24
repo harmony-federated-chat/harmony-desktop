@@ -614,6 +614,7 @@ pub fn dm_request(r: &sdk::DmRequest) -> crate::backend::DmRequestInfo {
         },
         channel: ChannelId::new(&r.channel_id),
         group: r.channel_type == "group_dm",
+        server: (r.host != r.from.rsplit('@').next().unwrap_or_default()).then(|| r.host.clone()),
         text: r
             .message
             .as_ref()
@@ -966,6 +967,27 @@ mod tests {
     use harmony_client::chat::{Mentions, MessageBody, Pending};
 
     use super::*;
+
+    #[test]
+    fn a_request_names_the_server_when_it_is_not_the_senders() {
+        let request = |host: &str| sdk::DmRequest {
+            id: "q1".into(),
+            from: "bob@b.example".into(),
+            host: host.into(),
+            channel_id: "d1".into(),
+            channel_type: "group_dm".into(),
+            created_at: 9,
+            ignored: false,
+            display_name: None,
+            avatar: None,
+            message: None,
+        };
+        assert_eq!(
+            dm_request(&request("third.example")).server.as_deref(),
+            Some("third.example")
+        );
+        assert_eq!(dm_request(&request("b.example")).server, None);
+    }
 
     fn ch(id: &str, kind: &str, name: &str, parent: Option<&str>, position: i32) -> sdk::Channel {
         serde_json::from_value(serde_json::json!({

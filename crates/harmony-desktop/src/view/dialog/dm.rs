@@ -52,6 +52,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     .into(),
                     None => muted("wants to message you").into(),
                 };
+                let server = r.server.as_ref().map(|s| {
+                    muted(format!(
+                        "The conversation is on {s}. Your app connects there when you accept."
+                    ))
+                    .size(12)
+                });
                 let id = r.id.clone();
                 let actions = row![
                     button(text("Accept").size(13))
@@ -73,7 +79,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 ]
                 .spacing(8);
                 col = col.push(
-                    container(column![who, body, actions].spacing(6))
+                    container(column![who, body].push(server).push(actions).spacing(6))
                         .padding(10)
                         .width(Length::Fill)
                         .style(theme::chip),

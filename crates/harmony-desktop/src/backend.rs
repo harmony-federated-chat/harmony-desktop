@@ -952,6 +952,8 @@ pub struct DmRequestInfo {
     pub channel: ChannelId,
     /// Whether it is a group DM.
     pub group: bool,
+    /// The server the conversation is on, when it is not the sender's.
+    pub server: Option<String>,
     /// The first message; `None` when the sender's client could not seal one (no preview).
     pub text: Option<String>,
     pub ignored: bool,
