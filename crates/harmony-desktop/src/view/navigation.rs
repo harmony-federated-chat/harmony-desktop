@@ -440,7 +440,20 @@ fn drop_line<'a>(accent: Color) -> El<'a> {
 }
 
 pub(crate) fn lock_mark<'a>() -> El<'a> {
-    lock_icon(12.0, theme::t().text_faint)
+    private_tip(lock_icon(12.0, theme::t().text_faint))
+}
+
+/// `content` (a lock) with its tooltip.
+fn private_tip<'a>(content: impl Into<El<'a>>) -> El<'a> {
+    iced::widget::tooltip(
+        content,
+        container(text("Private channel").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
 }
 
 fn lock_icon<'a>(size: f32, color: Color) -> El<'a> {
@@ -461,7 +474,7 @@ pub(crate) fn lock_button<'a>(app: &App, channel: &ChannelId, voice: bool) -> El
         .open
         .as_ref()
         .is_some_and(|o| &o.channel == channel);
-    iced::widget::tooltip(
+    private_tip(
         button(lock_icon(15.0, theme::t().text_muted))
             .padding([5, 7])
             .on_press(Msg::Readers(crate::app::ReadersMsg::Toggle(
@@ -469,13 +482,7 @@ pub(crate) fn lock_button<'a>(app: &App, channel: &ChannelId, voice: bool) -> El
                 voice,
             )))
             .style(theme::flat(open, 6.0)),
-        container(text("Who can read this channel").size(12))
-            .padding([4, 8])
-            .style(theme::card),
-        iced::widget::tooltip::Position::Bottom,
     )
-    .gap(4)
-    .into()
 }
 
 /// The small crossed-out bell on the row of a muted channel.

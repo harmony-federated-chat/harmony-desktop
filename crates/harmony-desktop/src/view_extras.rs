@@ -107,8 +107,13 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
                     text(community).size(13).color(t.text_muted),
                     text("\u{203A}").size(13).color(t.text_faint),
                     text(name_of(chat, x)).size(15).font(SERIF),
-                    text("\u{25BE}").size(12).color(t.text_muted),
                 ]
+                .push(
+                    chat.channel(&channel)
+                        .is_some_and(|c| c.private)
+                        .then(crate::view::lock_mark),
+                )
+                .push(text("\u{25BE}").size(12).color(t.text_muted))
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
