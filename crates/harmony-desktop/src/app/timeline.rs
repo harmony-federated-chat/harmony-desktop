@@ -495,6 +495,24 @@ impl App {
             }
 
             Msg::Hover(id) => self.hovered = id,
+            Msg::RowHover(row) => self.hovered_row = Some(row),
+            Msg::RowUnhover(row) => {
+                if self.hovered_row.as_ref() == Some(&row) {
+                    self.hovered_row = None;
+                }
+            }
+            Msg::MessageMenu(open) => {
+                self.message_menu = open.map(|(channel, message, extra)| crate::msgactions::Open {
+                    channel,
+                    message,
+                    extra,
+                    at: crate::pointer::position(),
+                });
+            }
+            Msg::MessagePick(entry) => {
+                self.message_menu = None;
+                return self.update(*entry);
+            }
             Msg::OpenLink(url) => {
                 if !harmony_markdown::is_valid_target(&url) {
                     return Task::none();

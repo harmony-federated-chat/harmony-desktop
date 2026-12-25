@@ -11,6 +11,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Length};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, LaneMsg, Msg};
 use crate::extras::{ExtraChat, ExtraMsg, composer_id};
 use crate::fonts::EMOJI;
@@ -104,7 +105,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
             button(
                 row![
                     text(community).size(13).color(t.text_muted),
-                    text("\u{203A}").size(13).color(t.text_faint),
+                    icons::icon(icons::RIGHT, 12.0, t.text_faint),
                     text(name_of(chat, x)).size(15).font(SERIF),
                 ]
                 .push(
@@ -112,7 +113,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
                         .is_some_and(|c| c.private)
                         .then(crate::view::lock_mark),
                 )
-                .push(text("\u{25BE}").size(12).color(t.text_muted))
+                .push(icons::icon(icons::CHEVRON, 12.0, t.text_muted))
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
@@ -131,8 +132,16 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
         picture(app, chat, x, 22.0),
         container(title).width(Length::Fill),
         make_main,
-        crate::view_lanes::head_button("\u{203A}", LaneMsg::Collapse(Lane::Extra(id))),
-        crate::view_lanes::head_button("\u{D7}", LaneMsg::Close(Lane::Extra(id))),
+        crate::view_lanes::head_button(
+            icons::RIGHT,
+            "Fold Chat".into(),
+            LaneMsg::Collapse(Lane::Extra(id))
+        ),
+        crate::view_lanes::head_button(
+            icons::CLOSE,
+            "Hide Chat".into(),
+            LaneMsg::Close(Lane::Extra(id))
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -314,10 +323,14 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
                     row![
                         text(a.name.as_str()).size(12),
                         muted(crate::view::human_size(a.size)).size(11),
-                        button(text("x").size(11))
-                            .padding([0, 5])
-                            .on_press(msg(ExtraMsg::RemoveFile(id, i)))
-                            .style(theme::flat(false, 4.0)),
+                        icon_button(
+                            icons::CLOSE,
+                            format!("Remove {}", a.name),
+                            Some(msg(ExtraMsg::RemoveFile(id, i))),
+                            Look::Plain,
+                            Size::Small,
+                            iced::widget::tooltip::Position::Top,
+                        ),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -361,17 +374,14 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
             )
         })
         .style(theme::editor(accent));
-    let attach = tooltip(
-        button(text("\u{1F4CE}").font(EMOJI).size(18))
-            .padding([6, 8])
-            .on_press(msg(ExtraMsg::Pick(id)))
-            .style(theme::flat(false, 8.0)),
-        container(text("Attach files").size(12))
-            .padding([4, 8])
-            .style(theme::card),
+    let attach = icon_button(
+        icons::CLIP,
+        "Attach a file",
+        Some(msg(ExtraMsg::Pick(id))),
+        Look::Plain,
+        Size::Normal,
         tooltip::Position::Top,
-    )
-    .gap(4);
+    );
     let wait = chat.slow_remaining(channel, app.now);
     let send = crate::view_lanes::send_button(
         accent,
@@ -384,7 +394,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         16.0,
     );
     col = col.push(crate::view::composer_box(
-        attach.into(),
+        attach,
         editor.into(),
         crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Extra(id)),
         send,

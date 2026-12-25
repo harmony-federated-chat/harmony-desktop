@@ -3,6 +3,7 @@
 
 //! The settings screen.
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::account::AccountMsg;
 use iced::widget::{
     Row, button, center, column, container, row, scrollable, space, text, text_input, toggler,
@@ -339,10 +340,14 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .into()
         }
     };
-    let close = button(text("Close  (Esc)").size(13))
-        .padding([6, 12])
-        .on_press(Msg::CloseSettings)
-        .style(theme::secondary);
+    let close = icon_button(
+        icons::CLOSE,
+        "Close (Esc)",
+        Some(Msg::CloseSettings),
+        Look::Plain,
+        Size::Normal,
+        iced::widget::tooltip::Position::Left,
+    );
     let _ = accent;
     container(row![
         container(nav)

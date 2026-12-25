@@ -9,6 +9,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Length};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg};
 use crate::backend::{RoleInfo, RoleSet};
 use crate::moderation::{ModMsg, ModState};
@@ -89,14 +90,22 @@ fn list<'a>(m: &'a ModState, t: &'a RolesTab) -> El<'a> {
                     .then(|| msg(R::Move(r.id.clone(), up)))
             };
             row![
-                button(text("↑").size(13))
-                    .padding([4, 8])
-                    .on_press_maybe(can(true))
-                    .style(theme::secondary),
-                button(text("↓").size(13))
-                    .padding([4, 8])
-                    .on_press_maybe(can(false))
-                    .style(theme::secondary),
+                icon_button(
+                    icons::UP,
+                    "Move up",
+                    can(true),
+                    Look::Plain,
+                    Size::Small,
+                    iced::widget::tooltip::Position::Top,
+                ),
+                icon_button(
+                    icons::DOWN,
+                    "Move down",
+                    can(false),
+                    Look::Plain,
+                    Size::Small,
+                    iced::widget::tooltip::Position::Top,
+                ),
             ]
             .spacing(2)
             .into()

@@ -34,6 +34,16 @@ pub enum MenuTarget {
     Dm(ChannelId),
 }
 
+/// Whether a row's buttons show: under the pointer, on the chosen row, and while its menu is open.
+pub fn row_actions_shown(
+    target: &MenuTarget,
+    hovered: Option<&MenuTarget>,
+    chosen: bool,
+    menu: Option<&MenuTarget>,
+) -> bool {
+    chosen || hovered == Some(target) || menu == Some(target)
+}
+
 /// Which way a channel or category moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -401,6 +411,17 @@ pub fn apply(cats: &[Category], placements: &[Placement]) -> Vec<Category> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rows_buttons_show_on_hover_on_the_chosen_row_and_while_its_menu_is_open() {
+        let a = MenuTarget::Channel(ChannelId::new("a"));
+        let b = MenuTarget::Channel(ChannelId::new("b"));
+        assert!(!row_actions_shown(&a, None, false, None));
+        assert!(!row_actions_shown(&a, Some(&b), false, Some(&b)));
+        assert!(row_actions_shown(&a, Some(&a), false, None));
+        assert!(row_actions_shown(&a, None, true, None));
+        assert!(row_actions_shown(&a, None, false, Some(&a)));
+    }
 
     fn ch(id: &str) -> Channel {
         Channel {

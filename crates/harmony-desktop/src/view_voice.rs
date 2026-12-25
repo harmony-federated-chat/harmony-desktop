@@ -11,6 +11,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Length, Padding};
 
+use crate::icons::{self, Look, Size, icon_button};
+use crate::voice::Panel;
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
 use crate::theme;
@@ -57,7 +59,7 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
     col = col.push(
         button(
             row![
-                text("\u{266a}").size(14).color(theme::t().text_faint),
+                icons::icon(icons::SPEAKER, 15.0, theme::t().text_faint),
                 text(ch.name.as_str())
                     .size(14)
                     .font(if inside { BOLD } else { SEMI })
@@ -101,6 +103,25 @@ pub(crate) fn subject(detail: &CommunityDetail, room: &ChannelId, m: &RoomMember
     }
 }
 
+/// What a participant's row says about them, as icons with these words; the flag is for those
+/// that must stand out.
+fn member_flags(m: &RoomMember) -> Vec<(&'static [u8], &'static str, bool)> {
+    [
+        m.server_muted
+            .then_some((icons::MIC_OFF, "server muted", true)),
+        (m.muted && !m.server_muted).then_some((icons::MIC_OFF, "muted", false)),
+        m.deafened
+            .then_some((icons::HEADPHONES_OFF, "deafened", false)),
+        m.camera.then_some((icons::VIDEO, "camera", false)),
+        m.screen.then_some((icons::SCREEN, "sharing", false)),
+        m.unverified
+            .then_some((icons::LOCK, "not verified", true)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 fn member_row<'a>(
     _app: &'a App,
     detail: &'a CommunityDetail,
@@ -121,23 +142,13 @@ fn member_row<'a>(
         )
         .spacing(8)
         .align_y(Alignment::Center);
-    let flags: Vec<&str> = [
-        m.server_muted.then_some("server muted"),
-        (m.muted && !m.server_muted).then_some("muted"),
-        m.deafened.then_some("deafened"),
-        m.camera.then_some("camera"),
-        m.screen.then_some("sharing"),
-        m.unverified.then_some("not verified"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if !flags.is_empty() {
-        r = r.push(text(flags.join(", ")).size(11).color(if m.unverified {
-            t.danger
-        } else {
-            t.text_faint
-        }));
+    for (bytes, words, danger) in member_flags(m) {
+        let color = if danger { t.danger } else { t.text_faint };
+        r = r.push(icons::tip(
+            icons::icon(bytes, 13.0, color),
+            words,
+            iced::widget::tooltip::Position::Top,
+        ));
     }
     let who = (room.clone(), m.user.clone());
     let can = !voice_items(&subject(detail, room, m)).is_empty();
@@ -205,16 +216,71 @@ fn member_menu<'a>(room: &ChannelId, m: &RoomMember, s: &VoiceSubject) -> El<'a>
         .into()
 }
 
-fn control<'a>(label: &str, on: bool, waiting: bool, msg: VoiceMsg, accent: Color) -> El<'a> {
+/// A call button: `label` is its tooltip, and `on` shows it filled.
+fn control<'a>(
+    bytes: &'static [u8],
+    label: &str,
+    on: bool,
+    waiting: bool,
+    msg: VoiceMsg,
+    accent: Color,
+) -> El<'a> {
     // While a start is under way the button waits (a press would be ignored).
-    let b = button(text(label.to_owned()).size(12))
-        .padding([4, 8])
-        .on_press_maybe((!waiting).then(|| v(msg)));
-    if on {
-        b.style(theme::primary(accent)).into()
-    } else {
-        b.style(theme::secondary).into()
-    }
+    icon_button(
+        bytes,
+        label,
+        (!waiting).then(|| v(msg)),
+        if on { Look::On(accent) } else { Look::Plain },
+        Size::Normal,
+        iced::widget::tooltip::Position::Top,
+    )
+}
+
+/// The buttons of a call: mute, deafen, camera, screen, then `more` and leaving.
+fn controls<'a>(p: &Panel, more: Option<El<'a>>, accent: Color) -> Row<'a, Msg> {
+    let pick = |on: bool, yes: &'static [u8], no: &'static [u8]| if on { yes } else { no };
+    Row::new()
+        .push(control(
+            pick(p.mute_on, icons::MIC_OFF, icons::MIC),
+            &p.mute,
+            p.mute_on,
+            false,
+            VoiceMsg::Mute,
+            accent,
+        ))
+        .push(control(
+            pick(p.deafen_on, icons::HEADPHONES_OFF, icons::HEADPHONES),
+            &p.deafen,
+            p.deafen_on,
+            false,
+            VoiceMsg::Deafen,
+            accent,
+        ))
+        .push(control(
+            pick(p.camera_on, icons::VIDEO, icons::VIDEO_OFF),
+            &p.camera,
+            p.camera_on,
+            p.camera_starting,
+            VoiceMsg::Camera,
+            accent,
+        ))
+        .push(control(
+            icons::SCREEN,
+            &p.screen,
+            p.screen_on,
+            p.screen_starting,
+            VoiceMsg::Screen,
+            accent,
+        ))
+        .push(more)
+        .push(icon_button(
+            icons::PHONE_OFF,
+            "Leave call",
+            Some(v(VoiceMsg::Leave)),
+            Look::Danger,
+            Size::Normal,
+            iced::widget::tooltip::Position::Top,
+        ))
 }
 
 /// The call panel at the bottom of the sidebar while this device is in a room.
@@ -249,39 +315,15 @@ pub(super) fn call_panel<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
     if let Some(n) = &ui.snap.note {
         col = col.push(text(n.clone()).size(11).color(t.danger));
     }
-    col = col.push(
-        row![
-            control(&p.mute, p.mute_on, false, VoiceMsg::Mute, accent),
-            control(&p.deafen, p.deafen_on, false, VoiceMsg::Deafen, accent),
-            control("Devices", ui.devices_open, false, VoiceMsg::Devices, accent),
-        ]
-        .spacing(4),
+    let devices_button = control(
+        icons::SETTINGS,
+        "Audio and video devices",
+        ui.devices_open,
+        false,
+        VoiceMsg::Devices,
+        accent,
     );
-    col = col.push(
-        row![
-            control(
-                &p.camera,
-                p.camera_on,
-                p.camera_starting,
-                VoiceMsg::Camera,
-                accent
-            ),
-            control(
-                &p.screen,
-                p.screen_on,
-                p.screen_starting,
-                VoiceMsg::Screen,
-                accent
-            ),
-        ]
-        .spacing(4),
-    );
-    col = col.push(
-        button(text("Leave voice").size(12))
-            .padding([4, 8])
-            .on_press(v(VoiceMsg::Leave))
-            .style(theme::danger),
-    );
+    col = col.push(controls(&p, Some(devices_button), accent).spacing(4).wrap());
     if ui.devices_open {
         col = col.push(devices(app));
     }
@@ -358,18 +400,19 @@ fn devices<'a>(app: &'a App) -> El<'a> {
 
 /// The full screen button.
 fn fullscreen_button<'a>(ui: &crate::voice::VoiceUi) -> El<'a> {
-    button(
-        text(if ui.fullscreen {
-            "Leave full screen"
-        } else {
-            "Full screen"
-        })
-        .size(12),
+    let (bytes, label) = if ui.fullscreen {
+        (icons::SHRINK, "Leave full screen")
+    } else {
+        (icons::EXPAND, "Full screen")
+    };
+    icon_button(
+        bytes,
+        label,
+        Some(v(VoiceMsg::Fullscreen)),
+        Look::Plain,
+        Size::Normal,
+        iced::widget::tooltip::Position::Bottom,
     )
-    .padding([4, 10])
-    .on_press(v(VoiceMsg::Fullscreen))
-    .style(theme::secondary)
-    .into()
 }
 
 /// The tiles (or the people, while there is no video) and the control bar below them.
@@ -381,31 +424,10 @@ fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
     } else {
         tiles(app, accent)
     };
-    let bar = row![
-        control(&p.mute, p.mute_on, false, VoiceMsg::Mute, accent),
-        control(&p.deafen, p.deafen_on, false, VoiceMsg::Deafen, accent),
-        control(
-            &p.camera,
-            p.camera_on,
-            p.camera_starting,
-            VoiceMsg::Camera,
-            accent
-        ),
-        control(
-            &p.screen,
-            p.screen_on,
-            p.screen_starting,
-            VoiceMsg::Screen,
-            accent
-        ),
-        button(text("Leave").size(12))
-            .padding([4, 10])
-            .on_press(v(VoiceMsg::Leave))
-            .style(theme::danger),
-    ]
-    .spacing(6)
-    .padding([10, 16])
-    .wrap();
+    let bar = controls(&p, None, accent)
+        .spacing(6)
+        .padding([10, 16])
+        .wrap();
     column![body, bar].height(Length::Fill).into()
 }
 
@@ -423,7 +445,10 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
         let detail = chat.detail(g)?;
         detail.voice.iter().find(|c| &c.id == room && c.private)
     });
-    let header = row![text(format!("\u{266a} {}", p.title)).size(18).font(SERIF),]
+    let header = row![
+        icons::icon(icons::SPEAKER, 18.0, t.text_muted),
+        text(p.title.clone()).size(18).font(SERIF),
+    ]
         .push(private.map(|c| crate::view::lock_button(app, &c.id, true)))
         .push(space::horizontal())
         .extend([
@@ -690,16 +715,22 @@ pub(crate) fn dm_call_control<'a>(app: &'a App, dm: &ChannelId) -> Option<El<'a>
         .size(12)
         .color(theme::t().text_muted)
         .into(),
-        crate::voice::DmCall::Join => button(text("Join call").size(12))
-            .padding([5, 10])
-            .on_press(v(VoiceMsg::Call(dm.clone())))
-            .style(theme::primary(accent))
-            .into(),
-        crate::voice::DmCall::Start => button(text("Call").size(12))
-            .padding([5, 10])
-            .on_press(v(VoiceMsg::Call(dm.clone())))
-            .style(theme::secondary)
-            .into(),
+        crate::voice::DmCall::Join => icon_button(
+            icons::PHONE,
+            "Join call",
+            Some(v(VoiceMsg::Call(dm.clone()))),
+            Look::On(accent),
+            Size::Normal,
+            iced::widget::tooltip::Position::Bottom,
+        ),
+        crate::voice::DmCall::Start => icon_button(
+            icons::PHONE,
+            "Start a call",
+            Some(v(VoiceMsg::Call(dm.clone()))),
+            Look::Plain,
+            Size::Normal,
+            iced::widget::tooltip::Position::Bottom,
+        ),
     })
 }
 
@@ -710,17 +741,14 @@ pub(crate) fn call_notice<'a>(said: &str) -> El<'a> {
             .size(13)
             .color(theme::t().text_muted)
             .width(Length::Fill),
-        iced::widget::tooltip(
-            button(text("\u{D7}").size(14))
-                .padding([2, 8])
-                .on_press(v(VoiceMsg::DismissNotice))
-                .style(theme::flat(false, 6.0)),
-            container(text("Dismiss").size(12))
-                .padding([4, 8])
-                .style(theme::card),
+        icon_button(
+            icons::CLOSE,
+            "Dismiss",
+            Some(v(VoiceMsg::DismissNotice)),
+            Look::Plain,
+            Size::Small,
             iced::widget::tooltip::Position::Top,
-        )
-        .gap(4),
+        ),
     ]
     .spacing(8)
     .padding([6, 12])
@@ -898,4 +926,45 @@ pub(crate) fn preview_overlay(app: &App) -> Option<El<'_>> {
             })
             .into(),
     )
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+
+    #[test]
+    fn every_state_of_a_participant_has_its_icon_and_words() {
+        let words = |m: &RoomMember| {
+            member_flags(m)
+                .into_iter()
+                .map(|(_, w, danger)| (w, danger))
+                .collect::<Vec<_>>()
+        };
+        assert!(words(&RoomMember::default()).is_empty());
+        let all = RoomMember {
+            muted: true,
+            deafened: true,
+            camera: true,
+            screen: true,
+            unverified: true,
+            ..RoomMember::default()
+        };
+        assert_eq!(
+            words(&all),
+            [
+                ("muted", false),
+                ("deafened", false),
+                ("camera", false),
+                ("sharing", false),
+                ("not verified", true),
+            ]
+        );
+        // A moderator's mute is said once, as that.
+        let server = RoomMember {
+            muted: true,
+            server_muted: true,
+            ..RoomMember::default()
+        };
+        assert_eq!(words(&server), [("server muted", true)]);
+    }
 }

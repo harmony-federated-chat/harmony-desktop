@@ -10,8 +10,10 @@ use iced::widget::{
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
+use crate::lanes::Lane;
 use crate::backend::{ChannelId, Delivery, DeviceMark, Message};
-use crate::fonts::EMOJI;
+use crate::icons::{self, Look, Size, icon_button};
+use crate::msgactions::{self, Action};
 use crate::state::{Chat, Item, Nav, format_day, format_time};
 use crate::theme::{self};
 
@@ -130,8 +132,51 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             "Which of your identities this chat shows",
         ));
     }
+    let lane_ctx = crate::view_lanes::ctx(chat, channel, matches!(chat.nav, Nav::Dm(_)));
+    let mut set = app.lanes.clone();
+    if lane_ctx == crate::lanes::Ctx::Dm {
+        set.close(Lane::Members);
+    }
+    for (lane, open) in crate::lanes::header_lanes(&set, lane_ctx) {
+        let (bytes, label, msg) = match lane {
+            Lane::Threads => (
+                icons::THREAD,
+                "Threads",
+                crate::threads::ThreadMsg::ToggleList.into(),
+            ),
+            Lane::Pins => (
+                icons::PIN,
+                "Pinned messages",
+                crate::expressions::ExprMsg::TogglePins.into(),
+            ),
+            _ => (
+                icons::PEOPLE,
+                "Toggle member list",
+                Msg::Lane(if app.lanes.is_shown(lane, App::lane_room()) {
+                    crate::app::LaneMsg::Close(lane)
+                } else {
+                    crate::app::LaneMsg::Add(lane)
+                }),
+            ),
+        };
+        head = head.push(icon_button(
+            bytes,
+            label,
+            Some(msg),
+            if open { Look::Active } else { Look::Plain },
+            Size::Normal,
+            tooltip::Position::Bottom,
+        ));
+    }
     head = head.push(
-        button(text("Search  Ctrl+K").size(12).color(theme::t().text_muted))
+        button(
+            row![
+                icons::icon(icons::SEARCH, 13.0, theme::t().text_muted),
+                text("Search  Ctrl+K").size(12).color(theme::t().text_muted)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
             .padding([5, 10])
             .on_press(Msg::OpenDialog(Dialog::Switcher {
                 query: String::new(),
@@ -141,12 +186,13 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     );
     if let Nav::Dm(c) = &chat.nav {
         let open = app.conv_menu.as_ref() == Some(c);
-        head = head.push(tip(
-            button(text("\u{2026}").size(15))
-                .padding([3, 10])
-                .on_press(Msg::ConvMenu)
-                .style(theme::flat(open, 6.0)),
+        head = head.push(icon_button(
+            icons::MORE,
             "Conversation menu",
+            Some(Msg::ConvMenu),
+            if open { Look::Active } else { Look::Plain },
+            Size::Normal,
+            tooltip::Position::Bottom,
         ));
         if let Some(call) = crate::view_voice::dm_call_control(app, c) {
             head = head.push(call);
@@ -488,7 +534,7 @@ pub(super) fn message<'a>(
     {
         body = body.push(
             row![
-                text("↳").size(13).color(theme::t().text_faint),
+                icons::icon(icons::REPLY, 12.0, theme::t().text_faint),
                 muted(crate::wayout::blocked_line(1)).size(12),
                 button(text("Show").size(12))
                     .padding([0, 6])
@@ -503,7 +549,7 @@ pub(super) fn message<'a>(
         body = body.push(
             button(
                 row![
-                    text("↳").size(13).color(theme::t().text_faint),
+                    icons::icon(icons::REPLY, 12.0, theme::t().text_faint),
                     text(chat.user_name_in(&nav, &r.author))
                         .size(12)
                         .font(BOLD)
@@ -820,101 +866,78 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
 /// The buttons that appear over a hovered message. `extra` is the extra lane it is in: its replies
 /// and edits go to that lane's composer.
 pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32>) -> El<'a> {
-    let mut r = Row::new().spacing(2);
+    let tip = |label: String, msg: Msg, bytes: &'static [u8], look: Look| {
+        icon_button(
+            bytes,
+            label,
+            Some(msg),
+            look,
+            Size::Small,
+            tooltip::Position::Top,
+        )
+    };
+    let mut r = Row::new().spacing(2).align_y(Alignment::Center);
     // The user's three favourites (custom emoji only where they can be used).
     let quick = app.emoji_usage.quick(app.now, |e| {
         crate::expressions::parse_token(e).is_none_or(|(_, id)| chat.custom_emoji(id).is_some())
     });
     for e in quick {
-        r = r.push(
-            button(crate::view_expressions::reaction_face(app, chat, &e, 16.0))
-                .padding([3, 6])
-                .on_press(Msg::React(m.id.clone(), e))
-                .style(theme::flat(false, 6.0)),
-        );
-    }
-    r = r.push(
-        button(text("+").size(13))
-            .padding([3, 8])
-            .on_press(Msg::Expr(crate::expressions::ExprMsg::OpenPicker(
-                crate::expressions::PickTarget::React(m.id.clone()),
-            )))
+        let side = Size::Small.sides().0;
+        r = r.push(crate::icons::tip(
+            button(
+                container(crate::view_expressions::reaction_face(app, chat, &e, 16.0))
+                    .center_x(side)
+                    .center_y(side),
+            )
+            .padding(0)
+            .on_press(Msg::React(m.id.clone(), e.clone()))
             .style(theme::flat(false, 6.0)),
-    );
-    // Replying and pinning are for the channel's own messages, not for those inside a thread.
-    let in_thread = m.thread.is_some();
-    if !in_thread {
-        r = r.push(
-            button(text("Reply").size(12))
-                .padding([3, 8])
-                .on_press(match extra {
-                    Some(id) => Msg::Extra(crate::extras::ExtraMsg::Reply(id, m.id.clone())),
-                    None => Msg::Reply(m.id.clone()),
-                })
-                .style(theme::flat(false, 6.0)),
-        );
+            format!("React with {}", crate::expressions::emoji_label(&e)),
+            tooltip::Position::Top,
+        ));
     }
-    if let Some(b) = crate::view_threads::start_button(chat, m) {
-        r = r.push(b);
+    r = r.push(tip(
+        "Add reaction".into(),
+        Msg::Expr(crate::expressions::ExprMsg::OpenPicker(
+            crate::expressions::PickTarget::React(m.id.clone()),
+        )),
+        icons::SMILE,
+        Look::Plain,
+    ));
+    let offered = msgactions::actions(caps(chat, m));
+    for a in offered.iter().filter(|a| !a.in_menu()) {
+        let (bytes, look) = match a {
+            Action::Reply => (icons::REPLY, Look::Plain),
+            Action::StartThread => (icons::THREAD, Look::Plain),
+            Action::Pin => (icons::PIN, Look::Plain),
+            Action::Unpin => (icons::PIN, Look::Active),
+            _ => (icons::EDIT, Look::Plain),
+        };
+        r = r.push(tip(
+            a.label().into(),
+            action_msg(chat, m, extra, *a),
+            bytes,
+            look,
+        ));
     }
-    if !in_thread && m.delivery == Delivery::Sent && chat.can_pin(&m.channel) {
-        let pinned = chat.is_pinned(&m.channel, &m.id);
-        r = r.push(
-            button(text(if pinned { "Unpin" } else { "Pin" }).size(12))
-                .padding([3, 8])
-                .on_press(Msg::Expr(crate::expressions::ExprMsg::SetPin(
-                    m.id.clone(),
-                    !pinned,
-                )))
-                .style(theme::flat(false, 6.0)),
-        );
-    }
-    if m.author == chat.me.id {
-        r = r.push(
-            button(text("Edit").size(12))
-                .padding([3, 8])
-                .on_press(match extra {
-                    Some(id) => Msg::Extra(crate::extras::ExtraMsg::Edit(id, m.id.clone())),
-                    None => Msg::Edit(m.id.clone()),
-                })
-                .style(theme::flat(false, 6.0)),
-        );
-        r = r.push(
-            button(text("Delete").size(12).color(theme::t().danger))
-                .padding([3, 8])
-                .on_press(Msg::Delete(m.id.clone()))
-                .style(theme::flat(false, 6.0)),
-        );
-    } else if m.delivery == Delivery::Sent {
-        if chat.can_delete_others(&m.channel) {
-            r = r.push(
-                button(text("Delete").size(12).color(theme::t().danger))
-                    .padding([3, 8])
-                    .on_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(
-                        m.channel.clone(),
-                        m.id.clone(),
-                    )))
-                    .style(theme::flat(false, 6.0)),
-            );
-        }
-        r = r.push(
-            button(text("Report").size(12))
-                .padding([3, 8])
-                .on_press(Msg::OpenDialog(Dialog::Report {
-                    channel: m.channel.clone(),
-                    id: m.id.clone(),
-                    reason: 0,
-                    form: Form::default(),
-                }))
-                .style(theme::flat(false, 6.0)),
-        );
+    if offered.iter().any(|a| a.in_menu()) {
+        r = r.push(tip(
+            "More".into(),
+            Msg::MessageMenu(Some((m.channel.clone(), m.id.clone(), extra))),
+            icons::MORE,
+            if app.message_menu.as_ref().is_some_and(|o| o.message == m.id) {
+                Look::Active
+            } else {
+                Look::Plain
+            },
+        ));
     }
     container(r)
         .padding(2)
         .style(|_| container::Style {
             background: Some(theme::t().bg_sidebar.into()),
             border: iced::Border {
-                color: theme::t().bg_selected,
+                color: theme::t().border_strong,
                 width: 1.0,
                 radius: 8.0.into(),
             },
@@ -923,13 +946,101 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
         .into()
 }
 
+fn caps(chat: &Chat, m: &Message) -> msgactions::Caps {
+    let sent = m.delivery == Delivery::Sent;
+    msgactions::Caps {
+        own: m.author == chat.me.id,
+        sent,
+        in_thread: m.thread.is_some(),
+        can_start_thread: crate::view_threads::can_start(chat, m),
+        can_pin: chat.can_pin(&m.channel),
+        pinned: chat.is_pinned(&m.channel, &m.id),
+        can_delete_others: chat.can_delete_others(&m.channel),
+    }
+}
+
+/// What the button or menu entry of `a` does.
+pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action) -> Msg {
+    let (channel, id) = (m.channel.clone(), m.id.clone());
+    match a {
+        Action::Reply => match extra {
+            Some(x) => Msg::Extra(crate::extras::ExtraMsg::Reply(x, id)),
+            None => Msg::Reply(id),
+        },
+        Action::StartThread => {
+            Msg::OpenDialog(Dialog::StartThread(channel, id, Form::default()))
+        }
+        Action::Pin | Action::Unpin => Msg::Expr(crate::expressions::ExprMsg::SetPin(
+            id,
+            a == Action::Pin,
+        )),
+        Action::Edit => match extra {
+            Some(x) => Msg::Extra(crate::extras::ExtraMsg::Edit(x, id)),
+            None => Msg::Edit(id),
+        },
+        Action::Delete if m.author == chat.me.id => Msg::Delete(id),
+        Action::Delete => Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(channel, id)),
+        Action::Report => Msg::OpenDialog(Dialog::Report {
+            channel,
+            id,
+            reason: 0,
+            form: Form::default(),
+        }),
+    }
+}
+
+/// The "more" menu of a message, over everything: a click outside closes it.
+pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Option<El<'a>> {
+    let m = chat
+        .threads
+        .message(&open.message)
+        .or_else(|| chat.timeline(&open.channel)?.get(&open.message))?;
+    let entries: Vec<Action> = msgactions::actions(caps(chat, m))
+        .into_iter()
+        .filter(|a| a.in_menu())
+        .collect();
+    let mut col = Column::new().spacing(2).padding(6);
+    for a in &entries {
+        col = col.push(
+            button(text(a.label()).size(13).color(theme::t().danger))
+                .width(Length::Fill)
+                .padding([6, 12])
+                .on_press(Msg::MessagePick(Box::new(action_msg(
+                    chat,
+                    m,
+                    open.extra,
+                    *a,
+                ))))
+                .style(theme::flat(false, 6.0)),
+        );
+    }
+    const WIDTH: f32 = 180.0;
+    #[allow(clippy::cast_precision_loss)]
+    let height = entries.len() as f32 * 31.0 + 14.0;
+    let window = crate::pointer::window();
+    let left = (open.at.x - WIDTH).min(window.width - WIDTH - 8.0).max(8.0);
+    let top = (open.at.y + 14.0).min(window.height - height - 8.0).max(8.0);
+    let card = container(col).width(WIDTH).style(theme::card);
+    Some(iced::widget::opaque(
+        mouse_area(
+            container(iced::widget::opaque(card))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    left,
+                    top,
+                    ..Padding::ZERO
+                }),
+        )
+        .on_press(Msg::MessageMenu(None))
+        .on_right_press(Msg::MessageMenu(None)),
+    ))
+}
+
 /// The small pin that marks a pinned message.
 fn pin_mark<'a>() -> El<'a> {
     tooltip(
-        text("\u{1F4CC}")
-            .font(EMOJI)
-            .size(11)
-            .color(theme::t().text_faint),
+        icons::icon(icons::PIN, 12.0, theme::t().text_faint),
         container(text("Pinned").size(12))
             .padding([4, 8])
             .style(theme::card),

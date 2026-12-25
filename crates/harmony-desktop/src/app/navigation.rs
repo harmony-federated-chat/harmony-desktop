@@ -28,6 +28,7 @@ impl App {
         self.reply_to = None;
         self.editing = None;
         self.hovered = None;
+        self.message_menu = None;
         for dropped in std::mem::take(&mut self.attachments) {
             self.backend.forget_upload(&dropped);
         }

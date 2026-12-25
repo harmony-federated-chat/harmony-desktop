@@ -10,6 +10,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Length, Padding};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg};
 use crate::backend::{ChannelId, Expressions, Pin};
 use crate::expressions::{
@@ -103,10 +104,14 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat, lane: Option<u32>) -> El<'
     let tabs = tabs
         .push(space::horizontal())
         .push(
-            button(text("x").size(12))
-                .padding([3, 8])
-                .on_press(msg(E::ClosePicker))
-                .style(theme::flat(false, 6.0)),
+            icon_button(
+                            icons::CLOSE,
+                            "Close",
+                            Some(msg(E::ClosePicker)),
+                            Look::Plain,
+                            Size::Small,
+                            iced::widget::tooltip::Position::Top,
+                        ),
         )
         .spacing(4)
         .align_y(Alignment::Center);
@@ -319,27 +324,14 @@ pub fn composer_button<'a>(app: &App, target: crate::expressions::PickTarget) ->
         .emoji_picker
         .as_ref()
         .is_some_and(|p| p.target == target);
-    tooltip(
-        button(
-            iced::widget::center(
-                text("\u{1F600}")
-                    .font(EMOJI)
-                    .size(20)
-                    .line_height(iced::widget::text::LineHeight::Relative(1.0)),
-            )
-            .width(32)
-            .height(32),
-        )
-        .padding(0)
-        .on_press(msg(E::OpenPicker(target)))
-        .style(theme::flat(open, 8.0)),
-        container(text("Emoji and stickers").size(12))
-            .padding([4, 8])
-            .style(theme::card),
+    icon_button(
+        icons::SMILE,
+        "Emoji and stickers",
+        Some(msg(E::OpenPicker(target))),
+        if open { Look::Active } else { Look::Plain },
+        Size::Normal,
         tooltip::Position::Top,
     )
-    .gap(4)
-    .into()
 }
 
 // ---- pins ----

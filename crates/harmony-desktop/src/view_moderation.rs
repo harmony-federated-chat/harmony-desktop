@@ -8,6 +8,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Length};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Dialog, Form, Msg, PersonaFor};
 use crate::backend::{ReportAction, ReportItem};
 use crate::moderation::{ModMsg as M, ModState, ModTab, mod_tabs, settings_tabs};
@@ -156,10 +157,14 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         content = content.push(text(n.as_str()).size(13).color(theme::t().text_muted));
     }
     content = content.push(body);
-    let close = button(text("Close  (Esc)").size(13))
-        .padding([6, 12])
-        .on_press(M::Close.into())
-        .style(theme::secondary);
+    let close = icon_button(
+        icons::CLOSE,
+        "Close (Esc)",
+        Some(M::Close.into()),
+        Look::Plain,
+        Size::Normal,
+        iced::widget::tooltip::Position::Left,
+    );
     container(row![
         container(nav)
             .padding(16)

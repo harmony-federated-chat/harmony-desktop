@@ -223,8 +223,13 @@ const NAV_ROW: f32 = 28.0;
 /// Back and forward: a thin strip across the top of the rail in a slightly lighter shade, with
 /// two square flat buttons; greyed out when there is nowhere to go.
 fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
-    let arrow = |glyph: &'static str, tip: &'static str, msg: Msg, on: bool| -> El<'a> {
-        let b = button(center(text(glyph).size(18)))
+    let arrow = |glyph: &'static [u8], tip: &'static str, msg: Msg, on: bool| -> El<'a> {
+        let color = if on {
+            theme::t().rail_icon
+        } else {
+            theme::t().rail_icon.scale_alpha(0.3)
+        };
+        let b = button(center(crate::icons::icon(glyph, 18.0, color)))
             .width(Length::Fill)
             .height(NAV_ROW)
             .padding(0)
@@ -240,9 +245,9 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
         .into()
     };
     container(row![
-        arrow("\u{2039}", "Back (Alt+Left)", Msg::NavBack, chat.can_back()),
+        arrow(crate::icons::LEFT, "Back (Alt+Left)", Msg::NavBack, chat.can_back()),
         arrow(
-            "\u{203A}",
+            crate::icons::RIGHT,
             "Forward (Alt+Right)",
             Msg::NavForward,
             chat.can_forward()

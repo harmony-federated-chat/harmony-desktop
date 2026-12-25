@@ -6,10 +6,11 @@
 //! [`crate::lanes`], the messages in [`crate::app`].
 
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, space, stack, svg, text, tooltip,
+    button, column, container, mouse_area, row, rule, space, stack, text, tooltip,
 };
 use iced::{Alignment, Length};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, LaneMsg, Msg};
 use crate::backend::ChannelId;
 use crate::lanes::{ADD_W, Ctx, Lane, STRIP, addable, plus_dot};
@@ -19,20 +20,12 @@ use crate::view::{BOLD, El, SERIF};
 
 /// The line icon of a lane, tinted `color` (the SVGs are black).
 pub fn icon<'a>(lane: Lane, size: f32, color: iced::Color) -> El<'a> {
-    let bytes: &'static [u8] = match lane {
-        Lane::Threads | Lane::Extra(_) => include_bytes!("../assets/icons/thread.svg"),
-        Lane::Pins => include_bytes!("../assets/icons/pin.svg"),
-        Lane::Members => include_bytes!("../assets/icons/people.svg"),
+    let bytes = match lane {
+        Lane::Threads | Lane::Extra(_) => icons::THREAD,
+        Lane::Pins => icons::PIN,
+        Lane::Members => icons::PEOPLE,
     };
-    svg_icon(bytes, size, color)
-}
-
-fn svg_icon<'a>(bytes: &'static [u8], size: f32, color: iced::Color) -> El<'a> {
-    svg(svg::Handle::from_memory(bytes))
-        .width(size)
-        .height(size)
-        .style(move |_, _| svg::Style { color: Some(color) })
-        .into()
+    icons::icon(bytes, size, color)
 }
 
 /// The send button of a composer: a paper-plane icon on the accent; `on_press` is `None` while sending
@@ -43,8 +36,8 @@ pub fn send_button<'a>(
     on_press: Option<crate::app::Msg>,
     size: f32,
 ) -> El<'a> {
-    let b = iced::widget::button(svg_icon(
-        include_bytes!("../assets/icons/send.svg"),
+    let b = iced::widget::button(icons::icon(
+        icons::SEND,
         size,
         theme::t().text_on_accent,
     ))
@@ -75,8 +68,15 @@ pub(crate) fn lane_style(_: &iced::Theme) -> container::Style {
     }
 }
 
-pub(crate) fn head_button<'a>(label: &'static str, m: LaneMsg) -> El<'a> {
-    head_button_with(text(label).size(14), Msg::Lane(m))
+pub(crate) fn head_button<'a>(bytes: &'static [u8], label: String, m: LaneMsg) -> El<'a> {
+    icon_button(
+        bytes,
+        label,
+        Some(Msg::Lane(m)),
+        Look::Plain,
+        Size::Small,
+        iced::widget::tooltip::Position::Bottom,
+    )
 }
 
 /// A lane header button: one fixed height with the label centred, so a row of them lines up
@@ -105,8 +105,16 @@ pub fn frame<'a>(lane: Lane, title: El<'a>, extra: Option<El<'a>>, body: El<'a>)
         head = head.push(e);
     }
     head = head
-        .push(head_button("\u{203A}", LaneMsg::Collapse(lane)))
-        .push(head_button("\u{D7}", LaneMsg::Close(lane)));
+        .push(head_button(
+            icons::RIGHT,
+            format!("Fold {}", self::label(lane)),
+            LaneMsg::Collapse(lane),
+        ))
+        .push(head_button(
+            icons::CLOSE,
+            format!("Hide {}", self::label(lane)),
+            LaneMsg::Close(lane),
+        ));
     container(
         column![
             container(head).padding([8, 10]),
@@ -134,7 +142,7 @@ pub fn strip<'a>(lane: Lane, badge: usize) -> El<'a> {
 /// A collapsed lane with `top` (an icon or avatar) over the expand arrow, then a count or a dot.
 pub fn strip_with<'a>(lane: Lane, top: El<'a>, badge: usize, dot: bool) -> El<'a> {
     // The expand arrow sits right under the icon, where the eye lands (the whole strip is clickable).
-    let mut col = column![top, text("\u{2039}").size(14).color(theme::t().text_muted)]
+    let mut col = column![top, icons::icon(icons::LEFT, 14.0, theme::t().text_muted)]
         .spacing(6)
         .align_x(Alignment::Center);
     if dot {
@@ -292,8 +300,8 @@ pub fn with_add<'a>(
         return body.into();
     }
     let t = theme::t();
-    let mut plus: El<'a> = svg_icon(
-        include_bytes!("../assets/icons/plus.svg"),
+    let mut plus: El<'a> = icons::icon(
+        icons::PLUS,
         18.0,
         t.text_muted,
     );

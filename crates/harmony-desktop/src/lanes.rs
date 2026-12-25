@@ -163,6 +163,17 @@ pub fn addable(lanes: &Lanes, ctx: Ctx) -> Vec<Lane> {
         .collect()
 }
 
+/// The header's buttons for the panels beside the chat, in the web's order, with whether each is
+/// there: those the "+" menu could add, and those open.
+pub fn header_lanes(lanes: &Lanes, ctx: Ctx) -> Vec<(Lane, bool)> {
+    let addable = addable(lanes, ctx);
+    [Lane::Threads, Lane::Pins, Lane::Members]
+        .into_iter()
+        .filter(|l| lanes.is_open(*l) || addable.contains(l))
+        .map(|l| (l, lanes.is_open(l)))
+        .collect()
+}
+
 /// Whether the "+" shows the dot: a thread has news and its lane is not open to show it.
 pub fn plus_dot(lanes: &Lanes, ctx: Ctx, unread_threads: usize) -> bool {
     unread_threads > 0 && addable(lanes, ctx).contains(&Lane::Threads)
@@ -486,6 +497,18 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_header_has_a_button_for_every_panel_the_chat_can_have() {
+        let lanes_of = |l: &Lanes, c| header_lanes(l, c).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        let mut l = Lanes::default();
+        assert_eq!(lanes_of(&l, Ctx::Text), [Lane::Threads, Lane::Pins, Lane::Members]);
+        assert_eq!(lanes_of(&l, Ctx::Forum), [Lane::Pins, Lane::Members]);
+        l.close(Lane::Members);
+        assert_eq!(lanes_of(&l, Ctx::Dm), [Lane::Pins]);
+        l.open(Lane::Pins);
+        assert!(header_lanes(&l, Ctx::Dm).contains(&(Lane::Pins, true)));
+    }
     use Lane::*;
 
     fn lanes(open: &[Lane]) -> Lanes {

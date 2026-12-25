@@ -6,6 +6,7 @@
 use iced::widget::{Column, Row, button, container, row, space, text, text_editor, tooltip};
 use iced::{Alignment, Color, Length, Padding};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg, WriteMsg};
 use crate::backend::ChannelId;
 use crate::fonts::EMOJI;
@@ -147,10 +148,14 @@ pub(super) fn composer<'a>(
                         text(human_size(a.size))
                             .size(11)
                             .color(theme::t().text_faint),
-                        button(text("x").size(11))
-                            .padding([0, 5])
-                            .on_press(Msg::RemoveAttachment(i))
-                            .style(theme::flat(false, 4.0)),
+                        icon_button(
+                            icons::CLOSE,
+                            format!("Remove {}", a.name),
+                            Some(Msg::RemoveAttachment(i)),
+                            Look::Plain,
+                            Size::Small,
+                            iced::widget::tooltip::Position::Top,
+                        ),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -220,30 +225,27 @@ pub(super) fn composer<'a>(
             )
         })
         .style(theme::editor(accent));
-    let attach = tooltip(
-        button(text("\u{1F4CE}").font(EMOJI).size(20))
-            .padding([8, 8])
-            .on_press(Msg::AttachPick)
-            .style(theme::flat(false, 8.0)),
-        container(text("Attach files").size(12))
-            .padding([4, 8])
-            .style(theme::card),
+    let attach = icon_button(
+        icons::CLIP,
+        "Attach a file",
+        Some(Msg::AttachPick),
+        Look::Plain,
+        Size::Normal,
         tooltip::Position::Top,
-    )
-    .gap(4);
+    );
     let wait = chat.slow_remaining(channel, app.now);
     let send = crate::view_lanes::send_button(
         accent,
         if app.editing.is_some() {
             "Save"
         } else {
-            "Send"
+            "Send message"
         },
         (wait == 0).then_some(Msg::Submit),
         20.0,
     );
     col = col.push(composer_box(
-        attach.into(),
+        attach,
         editor.into(),
         crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
         send,

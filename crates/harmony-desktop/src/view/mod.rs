@@ -82,6 +82,13 @@ pub fn view(app: &App) -> El<'_> {
         },
     };
     let mut layers: Vec<El<'_>> = vec![body];
+    if let (Some(open), Some(chat)) = (&app.message_menu, &app.chat)
+        && app.settings.is_none()
+        && app.moderation.is_none()
+        && let Some(menu) = timeline::message_menu(chat, open)
+    {
+        layers.push(menu);
+    }
     if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
         layers.push(rail_menu(chat, &m.item, m.y));
     }

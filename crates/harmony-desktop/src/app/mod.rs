@@ -323,6 +323,14 @@ pub enum Msg {
     Reply(MessageId),
     Edit(MessageId),
     Delete(MessageId),
+    /// Opens the "more" menu of a message at the pointer (channel, message, its extra lane), or
+    /// closes it.
+    MessageMenu(Option<(ChannelId, MessageId, Option<u32>)>),
+    /// An entry of that menu: it closes, then the entry is done.
+    MessagePick(Box<Msg>),
+    /// The pointer is over a sidebar row, and left it (ignored if it is over another by now).
+    RowHover(crate::chanlayout::MenuTarget),
+    RowUnhover(crate::chanlayout::MenuTarget),
     React(MessageId, String),
     CancelCompose,
     /// Arrow up in the empty message field.
@@ -737,6 +745,9 @@ pub struct App {
     /// Reactions whose users are being fetched.
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
+    pub message_menu: Option<crate::msgactions::Open>,
+    /// The sidebar row under the pointer: its buttons show.
+    pub hovered_row: Option<crate::chanlayout::MenuTarget>,
     /// The spoilers the user clicked open: the message and the spoiler's number in it.
     pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
@@ -888,6 +899,8 @@ impl App {
             mention: None,
             asking: std::collections::HashSet::new(),
             hovered: None,
+            message_menu: None,
+            hovered_row: None,
             revealed: std::collections::HashSet::new(),
             dialog: None,
             search_hits: Vec::new(),
@@ -1251,6 +1264,10 @@ impl App {
             | Msg::Event(..)
             | Msg::Tick
             | Msg::Hover(..)
+            | Msg::MessageMenu(..)
+            | Msg::MessagePick(..)
+            | Msg::RowHover(..)
+            | Msg::RowUnhover(..)
             | Msg::OpenLink(..)
             | Msg::RevealSpoiler(..)
             | Msg::Unhover(..)
@@ -1372,7 +1389,10 @@ impl App {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
-                } else if self.community_menu.take().is_some() || self.conv_menu.take().is_some() {
+                } else if self.community_menu.take().is_some()
+                    || self.conv_menu.take().is_some()
+                    || self.message_menu.take().is_some()
+                {
                 } else if self.readers.open.is_some() {
                     self.readers.close();
                 } else if std::mem::take(&mut self.lane_menu)

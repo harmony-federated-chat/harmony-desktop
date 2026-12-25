@@ -2,4 +2,4 @@
 SPDX-FileCopyrightText: 2026 Harmony contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.500 4.500h9v7h-4l-3 2.500v-2.500h-2Z"/><path d="M15 8.500h1.500v7.500l-2.500-2h-4"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v9a5 5 0 0 0 5 5h5M6 8h7M13 13l4 4-4 4"/></svg>

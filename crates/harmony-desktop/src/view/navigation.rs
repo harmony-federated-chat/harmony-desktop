@@ -3,6 +3,8 @@
 
 //! The sidebar: direct messages, channels and the user panel.
 
+use crate::chanlayout::row_actions_shown;
+use crate::icons::{self, Look, Size, icon_button};
 use crate::backend::ChannelId;
 use iced::widget::{
     Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
@@ -159,6 +161,7 @@ pub(super) fn channel_list<'a>(
             .into();
     };
     let header = community_header(app, detail, g);
+    let app_hovered = app.hovered_row.as_ref();
     let mut col = Column::new().spacing(1).padding([0, 8]);
     if let Some(note) = chat.unavailable_note(g) {
         col = col.push(container(muted(note)).padding([8, 6]));
@@ -183,6 +186,7 @@ pub(super) fn channel_list<'a>(
                 ch,
                 None,
                 &MenuTarget::Pinned(ch.id.clone()),
+                app_hovered,
                 accent,
                 now,
             ));
@@ -201,14 +205,23 @@ pub(super) fn channel_list<'a>(
         if at == Some(&DropAt::Category(cat.id.clone(), Half::Upper)) {
             col = col.push(drop_line(accent));
         }
-        let title = text(format!(
-            "{}  {}",
-            if collapsed { "▸" } else { "▾" },
-            cat.name.to_uppercase()
-        ))
-        .size(11)
-        .font(BOLD)
-        .color(theme::t().text_faint);
+        let title = row![
+            icons::icon(
+                if collapsed {
+                    icons::RIGHT
+                } else {
+                    icons::CHEVRON
+                },
+                12.0,
+                theme::t().text_faint
+            ),
+            text(cat.name.to_uppercase())
+                .size(11)
+                .font(BOLD)
+                .color(theme::t().text_faint)
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
         // With `manage_channels` the header is pressed like a row (see `channel_entry`).
         let toggle: El<'a> = if manage {
             container(title).width(Length::Fill).padding([8, 6]).into()
@@ -220,25 +233,40 @@ pub(super) fn channel_list<'a>(
                 .style(theme::flat(false, 4.0))
                 .into()
         };
+        let target = MenuTarget::Category(cat.id.clone());
+        let shown = row_actions_shown(
+            &target,
+            app_hovered,
+            false,
+            chat.channel_menu.as_ref(),
+        );
         let mut header = mouse_area(
             row![toggle]
                 .extend(
                     (detail.perms.manage_channels && cat.id.0 != NO_CATEGORY)
-                        .then(|| more_button(MenuTarget::Category(cat.id.clone()))),
+                        .then(|| row_more(target.clone(), "Category actions", shown)),
                 )
                 .extend(detail.perms.manage_channels.then(|| {
-                    Element::from(
-                        button(text("+").size(14).color(theme::t().text_faint))
-                            .padding([2, 8])
-                            .on_press(Msg::OpenDialog(Dialog::NewChannel(
+                    if shown {
+                        icon_button(
+                            icons::PLUS,
+                            "Create a channel",
+                            Some(Msg::OpenDialog(Dialog::NewChannel(
                                 g.clone(),
                                 Form::default(),
-                            )))
-                            .style(theme::flat(false, 4.0)),
-                    )
+                            ))),
+                            Look::Plain,
+                            Size::Small,
+                            iced::widget::tooltip::Position::Top,
+                        )
+                    } else {
+                        row_space()
+                    }
                 }))
                 .align_y(Alignment::Center),
-        );
+        )
+        .on_enter(Msg::RowHover(target.clone()))
+        .on_exit(Msg::RowUnhover(target.clone()));
         if manage {
             let item = DragItem::Category(cat.id.clone());
             header = header
@@ -274,6 +302,7 @@ pub(super) fn channel_list<'a>(
                 ch,
                 Some(cat),
                 &MenuTarget::Channel(ch.id.clone()),
+                app_hovered,
                 accent,
                 now,
             ));
@@ -343,12 +372,24 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
             )
             .on_press(Msg::OpenProfile(me.id.clone()))
             .interaction(iced::mouse::Interaction::Pointer),
-            button(text("Settings").size(12))
-                .padding([5, 9])
-                .on_press(Msg::OpenSettings)
-                .style(theme::secondary),
+            icon_button(
+                icons::SMILE,
+                "Set status",
+                Some(Msg::OpenStatus),
+                Look::Plain,
+                Size::Normal,
+                iced::widget::tooltip::Position::Top,
+            ),
+            icon_button(
+                icons::SETTINGS,
+                "Settings",
+                Some(Msg::OpenSettings),
+                Look::Plain,
+                Size::Normal,
+                iced::widget::tooltip::Position::Top,
+            ),
         ]
-        .spacing(10)
+        .spacing(4)
         .align_y(Alignment::Center),
     )
     .padding(10)
@@ -411,13 +452,7 @@ fn private_tip<'a>(content: impl Into<El<'a>>) -> El<'a> {
 }
 
 fn lock_icon<'a>(size: f32, color: Color) -> El<'a> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
-        "../../assets/icons/lock.svg"
-    )))
-    .width(size)
-    .height(size)
-    .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
-    .into()
+    icons::icon(icons::LOCK, size, color)
 }
 
 /// The lock in the header of a private channel: opens who can read it. `voice`: in the call
@@ -442,9 +477,7 @@ pub(crate) fn lock_button<'a>(app: &App, channel: &ChannelId, voice: bool) -> El
 /// The small crossed-out bell on the row of a muted channel.
 fn bell_off_mark<'a>() -> El<'a> {
     let color = theme::t().text_faint;
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
-        "../../assets/icons/bell-off.svg"
-    )))
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(icons::BELL_OFF))
     .width(12)
     .height(12)
     .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
@@ -464,8 +497,8 @@ fn community_header<'a>(
                 .size(17)
                 .font(SERIF)
                 .width(Length::Fill),
-            line_icon(
-                include_bytes!("../../assets/icons/chevron.svg"),
+            icons::icon(
+                icons::CHEVRON,
                 14.0,
                 theme::t().text_muted
             ),
@@ -480,8 +513,8 @@ fn community_header<'a>(
     let invite = detail.perms.create_invite.then(|| {
         Element::from(
             iced::widget::tooltip(
-                button(line_icon(
-                    include_bytes!("../../assets/icons/link.svg"),
+                button(icons::icon(
+                    icons::LINK,
                     16.0,
                     theme::t().text_muted,
                 ))
@@ -500,14 +533,6 @@ fn community_header<'a>(
         .extend(invite)
         .spacing(4)
         .align_y(Alignment::Center)
-        .into()
-}
-
-fn line_icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> El<'a> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
-        .width(size)
-        .height(size)
-        .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
         .into()
 }
 
@@ -559,13 +584,26 @@ pub(super) fn community_menu<'a>(chat: &'a Chat, open: &Open) -> Option<El<'a>> 
     )
 }
 
-/// The "..." button of a channel or category row.
-fn more_button<'a>(target: MenuTarget) -> El<'a> {
-    button(text("...").size(14).color(theme::t().text_faint))
-        .padding([2, 8])
-        .on_press(Msg::ChannelMenu(target))
-        .style(theme::flat(false, 4.0))
-        .into()
+/// The "more" button of a channel, category or conversation row. While it is not `shown` its
+/// place stays, so nothing moves when it appears.
+pub(super) fn row_more<'a>(target: MenuTarget, label: &'static str, shown: bool) -> El<'a> {
+    if !shown {
+        return row_space();
+    }
+    icon_button(
+        icons::MORE,
+        label,
+        Some(Msg::ChannelMenu(target)),
+        Look::Plain,
+        Size::Small,
+        iced::widget::tooltip::Position::Top,
+    )
+}
+
+/// The place of a row button that is not shown.
+fn row_space<'a>() -> El<'a> {
+    let side = Size::Small.sides().0;
+    space().width(side).height(side).into()
 }
 
 /// The menu under a row, in the style of the rail's context menu.
@@ -589,6 +627,7 @@ fn channel_entry<'a>(
     ch: &'a crate::backend::Channel,
     category: Option<&'a crate::backend::Category>,
     target: &MenuTarget,
+    hovered: Option<&MenuTarget>,
     accent: Color,
     now: crate::backend::Millis,
 ) -> El<'a> {
@@ -662,7 +701,11 @@ fn channel_entry<'a>(
     )
     .gap(6)
     .into();
-    let mut line = mouse_area(row![body, more_button(target.clone())].align_y(Alignment::Center))
+    let shown = row_actions_shown(target, hovered, selected, chat.channel_menu.as_ref());
+    let more = row_more(target.clone(), "Channel actions", shown);
+    let mut line = mouse_area(row![body, more].align_y(Alignment::Center))
+        .on_enter(Msg::RowHover(target.clone()))
+        .on_exit(Msg::RowUnhover(target.clone()))
         .on_right_press(Msg::ChannelMenu(target.clone()))
         .on_middle_press(Msg::OpenBeside(Nav::Channel(g.clone(), ch.id.clone())));
     if let Some(cat) = drag_in {

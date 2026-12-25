@@ -11,9 +11,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Length, Padding};
 
+use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{ChannelId, Message, ThreadInfo};
-use crate::fonts::EMOJI;
 use crate::lanes::Lane;
 use crate::state::{Chat, format_ago};
 use crate::theme;
@@ -60,7 +60,7 @@ pub fn dot<'a>() -> El<'a> {
 pub fn thread_link<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
     let t = chat.threads.of_message(&m.channel, &m.id)?;
     let mut r = row![
-        text("\u{1F9F5}").font(EMOJI).size(12),
+        icons::icon(icons::THREAD, 13.0, theme::t().text_muted),
         text(t.name.clone())
             .size(12)
             .font(BOLD)
@@ -81,23 +81,12 @@ pub fn thread_link<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
     )
 }
 
-/// The "Start thread" button of the message toolbar, if the account may start one here.
-pub fn start_button<'a>(chat: &Chat, m: &Message) -> Option<El<'a>> {
-    let ok = m.delivery == crate::backend::Delivery::Sent
+/// Whether the account may start a thread on this message.
+pub fn can_start(chat: &Chat, m: &Message) -> bool {
+    m.delivery == crate::backend::Delivery::Sent
         && m.thread.is_none()
         && chat.can_create_threads(&m.channel)
-        && chat.threads.of_message(&m.channel, &m.id).is_none();
-    ok.then(|| {
-        button(text("Start thread").size(12))
-            .padding([3, 8])
-            .on_press(Msg::OpenDialog(Dialog::StartThread(
-                m.channel.clone(),
-                m.id.clone(),
-                Form::default(),
-            )))
-            .style(theme::flat(false, 6.0))
-            .into()
-    })
+        && chat.threads.of_message(&m.channel, &m.id).is_none()
 }
 
 /// The panel beside the conversation: the open thread, or the list of the channel's threads.
@@ -241,7 +230,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .padding([2, 4])
         .on_press(Msg::Lane(crate::app::LaneMsg::Crumb))
         .style(theme::flat(false, 4.0)),
-        text("\u{203A}").size(13).color(theme::t().text_muted),
+        icons::icon(icons::RIGHT, 12.0, theme::t().text_muted),
         text(title).size(14).font(BOLD),
     ]
     .spacing(4)
@@ -269,7 +258,14 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     });
     // A forum's posts are listed in the main area, whose Back is the breadcrumb.
     let back: Option<El<'a>> = (!forum).then(|| {
-        button(text("\u{2039} All threads").size(12))
+        button(
+                row![
+                    icons::icon(icons::LEFT, 12.0, theme::t().text_muted),
+                    text("All threads").size(12)
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+            )
             .padding([2, 6])
             .on_press(msg(T::ShowList))
             .style(theme::flat(false, 6.0))
@@ -420,12 +416,16 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     } else if !chat.can_send_in_threads(&open.channel) {
         muted("You can't write in threads here.").into()
     } else {
-        let attach = button(text("\u{1F4CE}").font(EMOJI).size(16))
-            .padding([6, 8])
-            .on_press(msg(T::Pick))
-            .style(theme::flat(false, 8.0));
+        let attach = icon_button(
+            icons::CLIP,
+            "Attach a file",
+            Some(msg(T::Pick)),
+            Look::Plain,
+            Size::Normal,
+            iced::widget::tooltip::Position::Top,
+        );
         let bar = crate::view::composer_box(
-            attach.into(),
+            attach,
             crate::view::thread_editor(
                 app,
                 if archived {
@@ -449,10 +449,14 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         row![
                             text(a.name.as_str()).size(12),
                             muted(crate::view::human_size(a.size)).size(11),
-                            button(text("x").size(11))
-                                .padding([0, 5])
-                                .on_press(msg(T::RemoveFile(i)))
-                                .style(theme::flat(false, 4.0)),
+                            icon_button(
+                            icons::CLOSE,
+                            format!("Remove {}", a.name),
+                            Some(msg(T::RemoveFile(i))),
+                            Look::Plain,
+                            Size::Small,
+                            iced::widget::tooltip::Position::Top,
+                        ),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
