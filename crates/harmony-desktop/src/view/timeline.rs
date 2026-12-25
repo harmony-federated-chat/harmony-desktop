@@ -464,7 +464,8 @@ pub(super) fn message<'a>(
         .and_then(|t| t.highlighted(app.now))
         == Some(&m.id);
     let pinned = chat.is_pinned(&m.channel, &m.id);
-    let gutter = 56.0;
+    // The picture (40) with its margin, and space before the name.
+    let gutter = 68.0;
     let name_color = chat
         .current_community()
         .and_then(|g| chat.role_color(g, &m.author))

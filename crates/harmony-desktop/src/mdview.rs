@@ -12,6 +12,9 @@ use std::sync::{LazyLock, Mutex};
 use harmony_markdown::{Block, Inline, ListItem};
 use iced::widget::text::Span;
 use iced::widget::{Column, button, column, container, rich_text, row, span, text};
+
+/// A word longer than the line (an address, say) breaks inside instead of running out of it.
+const LONG_WORDS: text::Wrapping = text::Wrapping::WordOrGlyph;
 use iced::{Color, Font, Length, Padding, font};
 
 use crate::app::Msg;
@@ -207,6 +210,7 @@ fn paragraph(
     }
     rich_text::<MdLink, Msg, _, _>(spans)
         .size(size)
+        .wrapping(LONG_WORDS)
         .on_link_click(click(ctx.message))
         .into()
 }
@@ -245,6 +249,7 @@ fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
             line.push(
                 rich_text::<MdLink, Msg, _, _>(std::mem::take(word))
                     .size(size)
+                    .wrapping(LONG_WORDS)
                     .on_link_click(click(ctx.message))
                     .into(),
             );
@@ -527,7 +532,8 @@ fn code_block(lang: Option<&str>, code: &str, size: f32) -> El<'static> {
     let body = rich_text::<MdLink, Msg, _, _>(highlight(lang, code))
         .size(size - 1.0)
         .font(Font::MONOSPACE)
-        .on_link_click(|_| Msg::Hover(None));
+        .on_link_click(|_| Msg::Hover(None))
+        .wrapping(LONG_WORDS);
     container(column![header, body].spacing(4))
         .padding(Padding {
             top: 6.0,

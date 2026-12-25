@@ -138,7 +138,11 @@ pub(crate) fn rich<'a>(
 ) -> El<'a> {
     let tokens = richtext::tokenize(content);
     if tokens.iter().all(|t| matches!(t, Token::Text(_))) {
-        return text(content.to_owned()).size(size).color(color).into();
+        return text(content.to_owned())
+            .size(size)
+            .color(color)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into();
     }
     let mention = |label: String, mine: bool| -> Span<'a, (), Font> {
         span(label)
@@ -183,7 +187,10 @@ pub(crate) fn rich<'a>(
             Token::Everyone => mention("@everyone".to_owned(), true),
         })
         .collect();
-    rich_text::<(), Msg, _, _>(spans).size(size).into()
+    rich_text::<(), Msg, _, _>(spans)
+        .size(size)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 /// Draws the emoji of the composer in the emoji font.
