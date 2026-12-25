@@ -11,7 +11,7 @@ use iced::{Alignment, Length};
 use crate::app::{App, LaneMsg, Msg};
 use crate::backend::ChannelId;
 use crate::icons::{self, Look, Size, icon_button};
-use crate::lanes::{ADD_W, Ctx, Lane, STRIP, addable, plus_dot};
+use crate::lanes::{ADD_W, Ctx, Lane, Placed, STRIP, addable, plus_dot};
 use crate::state::Chat;
 use crate::theme;
 use crate::view::{BOLD, El, SERIF};
@@ -54,7 +54,7 @@ pub(crate) fn lane_style(_: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(t.bg_panel.into()),
         border: iced::Border {
-            color: t.border_strong,
+            color: t.border,
             width: 1.0,
             radius: 0.0.into(),
         },
@@ -168,7 +168,7 @@ pub fn strip_with<'a>(lane: Lane, top: El<'a>, badge: usize, dot: bool) -> El<'a
                 ),
                 text_color: t.text,
                 border: iced::Border {
-                    color: t.border_strong,
+                    color: t.border,
                     width: 1.0,
                     radius: 0.0.into(),
                 },
@@ -211,15 +211,26 @@ fn badge(chat: &Chat, channel: &ChannelId, lane: Lane) -> usize {
     }
 }
 
-/// The lanes to put right of the chat, left to right, fitted to the window.
-pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bool) -> Vec<El<'a>> {
+/// The lanes to put right of the chat, left to right, fitted to the window, and the one that has
+/// no room there and goes over the chat.
+pub fn lanes<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    channel: &'a ChannelId,
+    is_dm: bool,
+) -> (Vec<El<'a>>, Option<El<'a>>) {
     let mut set = app.lanes.clone();
     // Two people need no list of members; a channel and a group have one.
     if ctx(chat, channel, is_dm) == Ctx::Dm {
         set.close(Lane::Members);
     }
     let widths = set.clone();
-    set.layout(App::lane_room())
+    let room = App::lane_room();
+    let placed = set.layout(room);
+    #[allow(clippy::cast_precision_loss)] // a handful of lanes
+    let beside = (placed.len().saturating_sub(1)) as f32 * STRIP;
+    let mut over = None;
+    let row = placed
         .into_iter()
         .filter_map(|p| {
             if let Lane::Extra(id) = p.lane {
@@ -227,7 +238,7 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                     crate::view_extras::strip(app, chat, id)
                 } else {
                     let el = crate::view_extras::lane(app, chat, id)?;
-                    Some(resizable(p.lane, widths.width(p.lane), el))
+                    place(p, widths.width(p.lane), room - beside, el, &mut over)
                 };
             }
             if p.collapsed {
@@ -245,9 +256,34 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                     frame(Lane::Members, title("Members"), None, list)
                 }
             };
-            Some(resizable(p.lane, widths.width(p.lane), el))
+            place(p, widths.width(p.lane), room - beside, el, &mut over)
         })
-        .collect()
+        .collect();
+    (row, over)
+}
+
+/// An expanded lane: in the row, or (returning none) kept in `over` to be drawn over the chat.
+fn place<'a>(
+    p: Placed,
+    width: f32,
+    most: f32,
+    el: El<'a>,
+    over: &mut Option<El<'a>>,
+) -> Option<El<'a>> {
+    if !p.over {
+        return Some(resizable(p.lane, width, el));
+    }
+    *over = Some(iced::widget::opaque(
+        container(el)
+            .width(width.min(most))
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                shadow: theme::shadow(),
+                background: Some(theme::t().bg_panel.into()),
+                ..container::Style::default()
+            }),
+    ));
+    None
 }
 
 /// What kind of conversation the lanes sit beside.

@@ -582,6 +582,7 @@ impl App {
                 }
             }
         }
+        self.lanes.forget_hand();
         let fresh: Vec<Effect> = asked
             .into_iter()
             .filter(|g| self.extras.asked.insert(g.clone()))

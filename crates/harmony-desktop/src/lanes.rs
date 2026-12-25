@@ -136,6 +136,9 @@ pub fn room(window: f32) -> f32 {
 }
 /// The chat never gets narrower than this because of lanes.
 pub const MIN_CHAT: f32 = 420.0;
+/// Below this the chat is of no use: even the newest lane folds, unless the user just unfolded it,
+/// and then it is drawn over the chat, as the web does in a narrow window.
+pub const LEAST_CHAT: f32 = 320.0;
 
 /// What kind of conversation the lanes sit beside: it decides which lanes can be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,13 +167,13 @@ pub fn addable(lanes: &Lanes, ctx: Ctx) -> Vec<Lane> {
 }
 
 /// The header's buttons for the panels beside the chat, in the web's order, with whether each is
-/// there: those the "+" menu could add, and those open.
-pub fn header_lanes(lanes: &Lanes, ctx: Ctx) -> Vec<(Lane, bool)> {
+/// shown: those the "+" menu could add, and those open.
+pub fn header_lanes(lanes: &Lanes, ctx: Ctx, room: f32) -> Vec<(Lane, bool)> {
     let addable = addable(lanes, ctx);
     [Lane::Threads, Lane::Pins, Lane::Members]
         .into_iter()
         .filter(|l| lanes.is_open(*l) || addable.contains(l))
-        .map(|l| (l, lanes.is_open(l)))
+        .map(|l| (l, lanes.is_shown(l, room)))
         .collect()
 }
 
@@ -196,16 +199,31 @@ pub struct Placed {
     pub collapsed: bool,
     /// Collapsed for lack of room, not by the user: it comes back when the window grows.
     pub auto: bool,
+    /// Drawn over the chat, not beside it (unfolded by hand where there is no room for it).
+    pub over: bool,
 }
 
 /// The open lanes, left to right (the member list is always last).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lanes {
     slots: Vec<Slot>,
     tick: u64,
     /// Kept in [`Memory`], not per channel.
     #[serde(skip)]
     pub widths: Widths,
+    /// The lane last opened, until [`Lanes::settle_hand`] has seen how much room there was.
+    #[serde(skip)]
+    fresh: Option<Lane>,
+    /// The lane opened where it did not fit. Never saved: it is not a choice of how to fold.
+    #[serde(skip)]
+    over: Option<Lane>,
+}
+
+/// What is remembered: not where the last lane was opened by hand.
+impl PartialEq for Lanes {
+    fn eq(&self, other: &Self) -> bool {
+        self.slots == other.slots && self.tick == other.tick && self.widths == other.widths
+    }
 }
 
 impl Default for Lanes {
@@ -219,6 +237,8 @@ impl Default for Lanes {
             }],
             tick: 0,
             widths: Widths::default(),
+            fresh: None,
+            over: None,
         }
     }
 }
@@ -251,7 +271,7 @@ impl Lanes {
         let others: f32 = self
             .layout(room)
             .iter()
-            .filter(|p| p.lane != lane)
+            .filter(|p| p.lane != lane && !p.over)
             .map(|p| {
                 if p.collapsed {
                     STRIP
@@ -320,6 +340,7 @@ impl Lanes {
 
     /// Open (or expand) the lane and make it the most recently used.
     pub fn open(&mut self, lane: Lane) {
+        self.fresh = Some(lane);
         let used = self.touch();
         if let Some(s) = self.slots.iter_mut().find(|s| s.lane == lane) {
             s.collapsed = false;
@@ -335,7 +356,36 @@ impl Lanes {
         self.slots.sort_by_key(|s| s.lane.rank());
     }
 
+    /// After a change: a lane opened in a window that has no room for it goes over the chat.
+    pub fn settle_hand(&mut self, room: f32) {
+        if let Some(l) = self.fresh.take() {
+            self.over = (!self.fits(l, room)).then_some(l);
+        }
+    }
+
+    /// Lanes opened by the app itself (restored ones) are not unfolded by hand.
+    pub fn forget_hand(&mut self) {
+        self.fresh = None;
+    }
+
+    /// Whether the chat keeps [`LEAST_CHAT`] with `lane` expanded and all others folded.
+    fn fits(&self, lane: Lane, room: f32) -> bool {
+        #[allow(clippy::cast_precision_loss)] // a handful of lanes
+        let strips = self.slots.len() as f32 * STRIP;
+        room - (strips + self.width(lane) - STRIP) >= LEAST_CHAT
+    }
+
+    fn drop_hand(&mut self, lane: Lane) {
+        if self.fresh == Some(lane) {
+            self.fresh = None;
+        }
+        if self.over == Some(lane) {
+            self.over = None;
+        }
+    }
+
     pub fn close(&mut self, lane: Lane) {
+        self.drop_hand(lane);
         self.slots.retain(|s| s.lane != lane);
         if matches!(lane, Lane::Extra(_)) {
             self.widths.set(lane, None);
@@ -348,6 +398,8 @@ impl Lanes {
         l.slots.retain(|s| !matches!(s.lane, Lane::Extra(_)));
         // Opening an extra moves the clock; that is not a change of this channel's lanes.
         l.tick = l.slots.iter().map(|s| s.used).max().unwrap_or(0);
+        l.forget_hand();
+        l.over = None;
         l
     }
 
@@ -379,6 +431,7 @@ impl Lanes {
 
     /// The user collapsed the lane to a strip.
     pub fn collapse(&mut self, lane: Lane) {
+        self.drop_hand(lane);
         if let Some(s) = self.slots.iter_mut().find(|s| s.lane == lane) {
             s.collapsed = true;
         }
@@ -401,33 +454,41 @@ impl Lanes {
         }
     }
 
-    /// The lanes as drawn in a window `width` wide. The chat keeps [`MIN_CHAT`]: lanes the user did
-    /// not collapse are expanded newest first while they fit, the rest become strips (`auto`).
-    /// The newest one is always expanded.
+    /// The lanes as drawn in a window `width` wide. Lanes the user did not collapse are expanded
+    /// newest first while the chat keeps [`MIN_CHAT`] (the newest: [`LEAST_CHAT`]), the rest
+    /// become strips (`auto`). One unfolded by hand without room is drawn over the chat instead,
+    /// and the others are strips.
     pub fn layout(&self, width: f32) -> Vec<Placed> {
+        let over = self
+            .over
+            .filter(|l| self.slot(*l).is_some_and(|s| !s.collapsed) && !self.fits(*l, width));
         let mut by_use: Vec<&Slot> = self.slots.iter().filter(|s| !s.collapsed).collect();
         // Newest first; the member list loses a tie.
         by_use.sort_by_key(|s| (std::cmp::Reverse(s.used), s.lane == Lane::Members));
         #[allow(clippy::cast_precision_loss)] // a handful of lanes
         let mut total = self.slots.len() as f32 * STRIP;
-        let budget = width - MIN_CHAT;
         let mut expanded = Vec::new();
-        for (i, s) in by_use.iter().enumerate() {
-            let more = self.width(s.lane) - STRIP;
-            if i > 0 && total + more > budget {
-                break;
+        if over.is_none() {
+            for (i, s) in by_use.iter().enumerate() {
+                let more = self.width(s.lane) - STRIP;
+                let least = if i == 0 { LEAST_CHAT } else { MIN_CHAT };
+                if width - (total + more) < least {
+                    break;
+                }
+                total += more;
+                expanded.push(s.lane);
             }
-            total += more;
-            expanded.push(s.lane);
         }
         self.slots
             .iter()
             .map(|s| {
-                let open = expanded.contains(&s.lane);
+                let over = over == Some(s.lane);
+                let open = over || expanded.contains(&s.lane);
                 Placed {
                     lane: s.lane,
                     collapsed: !open,
                     auto: !open && !s.collapsed,
+                    over,
                 }
             })
             .collect()
@@ -501,7 +562,7 @@ mod tests {
     #[test]
     fn the_header_has_a_button_for_every_panel_the_chat_can_have() {
         let lanes_of = |l: &Lanes, c| {
-            header_lanes(l, c)
+            header_lanes(l, c, 3000.0)
                 .into_iter()
                 .map(|(l, _)| l)
                 .collect::<Vec<_>>()
@@ -515,7 +576,70 @@ mod tests {
         l.close(Lane::Members);
         assert_eq!(lanes_of(&l, Ctx::Dm), [Lane::Pins]);
         l.open(Lane::Pins);
-        assert!(header_lanes(&l, Ctx::Dm).contains(&(Lane::Pins, true)));
+        assert!(header_lanes(&l, Ctx::Dm, 3000.0).contains(&(Lane::Pins, true)));
+    }
+
+    #[test]
+    fn a_header_button_is_on_only_while_its_panel_is_shown() {
+        let mut l = Lanes::default();
+        l.collapse(Lane::Members);
+        assert!(header_lanes(&l, Ctx::Text, 3000.0).contains(&(Lane::Members, false)));
+        // Folded for lack of room counts the same.
+        let l = Lanes::default();
+        assert!(header_lanes(&l, Ctx::Text, room(600.0)).contains(&(Lane::Members, false)));
+        assert!(header_lanes(&l, Ctx::Text, room(1280.0)).contains(&(Lane::Members, true)));
+    }
+
+    #[test]
+    fn a_narrow_window_folds_the_panels_by_itself_and_they_come_back_with_the_room() {
+        let l = Lanes::default();
+        let before = serde_json::to_string(&l).unwrap();
+        assert!(l.layout(room(600.0))[0].auto);
+        assert!(!l.layout(room(900.0))[0].collapsed);
+        assert!(!l.layout(room(1280.0))[0].collapsed);
+        assert_eq!(serde_json::to_string(&l).unwrap(), before);
+    }
+
+    #[test]
+    fn a_panel_unfolded_by_hand_in_a_narrow_window_opens_over_the_chat() {
+        let narrow = room(600.0);
+        let mut l = Lanes::default();
+        l.open(Lane::Members);
+        l.settle_hand(narrow);
+        let p = l.layout(narrow)[0];
+        assert!(p.over && !p.collapsed && l.is_shown(Lane::Members, narrow));
+        // With the room it sits beside the chat again.
+        assert!(!l.layout(room(1280.0))[0].over);
+        // Another one takes its place.
+        l.open(Lane::Pins);
+        l.settle_hand(narrow);
+        let over: Vec<_> = l
+            .layout(narrow)
+            .iter()
+            .map(|p| (p.lane, p.over, p.collapsed))
+            .collect();
+        assert_eq!(
+            over,
+            [(Lane::Pins, true, false), (Lane::Members, false, true)]
+        );
+        // Its header button closes it again.
+        l.toggle(Lane::Pins, narrow);
+        assert!(!l.is_open(Lane::Pins));
+        assert!(l.layout(narrow)[0].auto);
+    }
+
+    #[test]
+    fn what_is_opened_with_room_folds_when_the_window_shrinks() {
+        let mut l = Lanes::default();
+        l.open(Lane::Members);
+        l.settle_hand(room(1280.0));
+        assert!(l.layout(room(600.0))[0].auto);
+        // Nothing of this is saved: the user's own folding stays as it was.
+        let mut saved = l.clone();
+        saved.settle_hand(room(600.0));
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("over") && !json.contains("fresh"));
+        assert!(json.contains("\"collapsed\":false"));
     }
     use Lane::*;
 
@@ -571,8 +695,10 @@ mod tests {
         );
         // Room for everything.
         assert!(shown(&l, 3000.0).iter().all(|(_, c)| !c));
-        // The newest extra is shown even in a tiny window; the chat is not a lane, it never folds.
-        assert_eq!(shown(&lanes(&[ex(1)]), 100.0), vec![(ex(1), false)]);
+        // The newest too folds if the chat would get narrower than its least width.
+        let w = LEAST_CHAT + EXTRA_WIDTH;
+        assert_eq!(shown(&lanes(&[ex(1)]), w), vec![(ex(1), false)]);
+        assert_eq!(shown(&lanes(&[ex(1)]), w - 1.0), vec![(ex(1), true)]);
     }
 
     #[test]
@@ -817,9 +943,11 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_lane_is_expanded_even_in_a_tiny_window() {
+    fn a_tiny_window_folds_even_the_newest_lane() {
         let l = lanes(&[Threads, Pins]);
-        assert_eq!(shown(&l, 300.0), vec![(Threads, true), (Pins, false)]);
+        assert_eq!(shown(&l, 300.0), vec![(Threads, true), (Pins, true)]);
+        let w = LEAST_CHAT + Pins.width() + STRIP;
+        assert_eq!(shown(&l, w), vec![(Threads, true), (Pins, false)]);
     }
 
     #[test]

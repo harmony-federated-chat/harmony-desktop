@@ -160,6 +160,7 @@ impl App {
             self.lane_menu = false;
         }
         let forum = chat.kind_of(&cur) == crate::backend::ChannelKind::Forum;
+        self.lanes.settle_hand(Self::lane_room());
         self.lanes.settle(forum, chat.threads.open.is_some());
         if self.lane_memory.remember(&cur, &self.lanes) {
             crate::prefs::save_lanes(&self.lane_memory);

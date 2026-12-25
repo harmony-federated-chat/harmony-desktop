@@ -99,26 +99,42 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         _ => None,
     };
     let title_el: El<'_> = match dm_person {
-        Some(u) => button(text(title).size(18).font(SERIF))
-            .padding(0)
-            .on_press(Msg::OpenProfile(u))
-            .style(theme::flat(false, 0.0))
+        Some(u) => button(
+            text(title)
+                .size(18)
+                .font(SERIF)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding(0)
+        .on_press(Msg::OpenProfile(u))
+        .style(theme::flat(false, 0.0))
+        .into(),
+        None => text(title)
+            .size(18)
+            .font(SERIF)
+            .wrapping(text::Wrapping::None)
             .into(),
-        None => text(title).size(18).font(SERIF).into(),
     };
-    let mut head = row![title_el].spacing(8).align_y(Alignment::Center);
+    // The title and the topic are cut where the room ends; the buttons are laid out first.
+    let mut name = row![title_el].spacing(8).align_y(Alignment::Center);
     if let Nav::Channel(_, c) = &chat.nav
         && chat.channel(c).is_some_and(|ch| ch.private)
     {
-        head = head.push(crate::view::lock_button(app, c, false));
+        name = name.push(crate::view::lock_button(app, c, false));
     }
     // In a narrow window the header has no room for the topic or the search box's words.
     let narrow = crate::pointer::window().width < 900.0;
     if !topic.is_empty() && !narrow {
-        head = head.push(text("|").color(theme::t().text_faint));
-        head = head.push(text(topic).size(13).color(theme::t().text_muted));
+        name = name.push(text("|").color(theme::t().text_faint));
+        name = name.push(
+            text(topic)
+                .size(13)
+                .color(theme::t().text_muted)
+                .wrapping(text::Wrapping::None),
+        );
     }
-    head = head.push(space::horizontal());
+    let name = container(name).width(Length::Fill).clip(true);
+    let mut head = row![name].spacing(8).align_y(Alignment::Center);
     if let Nav::Dm(c) = &chat.nav
         && let Some(label) = show_as(
             chat.dm(c).and_then(|d| d.my_persona.as_deref()),
@@ -139,21 +155,29 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     if lane_ctx == crate::lanes::Ctx::Dm {
         set.close(Lane::Members);
     }
-    for (lane, open) in crate::lanes::header_lanes(&set, lane_ctx) {
+    for (lane, open) in crate::lanes::header_lanes(&set, lane_ctx, App::lane_room()) {
+        let unread = lane == Lane::Threads && !open && chat.threads.unread_in(channel) > 0;
         let (bytes, label, msg) = match lane {
             Lane::Threads => (
                 icons::THREAD,
-                "Threads",
+                if unread {
+                    "Threads (new messages)".to_owned()
+                } else {
+                    "Threads".to_owned()
+                },
                 crate::threads::ThreadMsg::ToggleList.into(),
             ),
             Lane::Pins => (
                 icons::PIN,
-                "Pinned messages",
+                match chat.pins(channel).len() {
+                    0 => "Pinned messages".to_owned(),
+                    n => format!("Pinned messages ({n})"),
+                },
                 crate::expressions::ExprMsg::TogglePins.into(),
             ),
             _ => (
                 icons::PEOPLE,
-                "Toggle member list",
+                "Toggle member list".to_owned(),
                 Msg::Lane(if app.lanes.is_shown(lane, App::lane_room()) {
                     crate::app::LaneMsg::Close(lane)
                 } else {
@@ -161,14 +185,22 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
                 }),
             ),
         };
-        head = head.push(icon_button(
+        let button = icon_button(
             bytes,
             label,
             Some(msg),
             if open { Look::Active } else { Look::Plain },
             Size::Normal,
             tooltip::Position::Bottom,
-        ));
+        );
+        head = head.push(if unread {
+            let dot = container(crate::view_threads::dot())
+                .padding(4)
+                .align_right(Length::Fill);
+            stack![button, dot].into()
+        } else {
+            button
+        });
     }
     let search = Msg::OpenDialog(Dialog::Switcher {
         query: String::new(),
@@ -186,7 +218,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     } else {
         button(
             row![
-                icons::icon(icons::SEARCH, 13.0, theme::t().text_muted),
+                icons::icon(icons::SEARCH, 14.0, theme::t().text_muted),
                 text("Search  Ctrl+K").size(12).color(theme::t().text_muted)
             ]
             .spacing(6)
@@ -255,8 +287,12 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     {
         middle = middle.push(conversation_menu(chat, c));
     }
+    let (beside, over) = crate::view_lanes::lanes(app, chat, channel, is_dm);
+    if let Some(over) = over {
+        middle = middle.push(container(over).width(Length::Fill).align_x(Alignment::End));
+    }
     let mut body = row![middle];
-    for lane in crate::view_lanes::lanes(app, chat, channel, is_dm) {
+    for lane in beside {
         body = body.push(lane);
     }
     let ctx = crate::view_lanes::ctx(chat, channel, is_dm);
