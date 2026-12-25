@@ -158,6 +158,7 @@ impl App {
         };
         self.composer = text_editor::Content::new();
         self.mention = None;
+        self.held = None;
         Task::batch([
             self.dispatch_send(out),
             operation::snap_to(TIMELINE, scrollable::RelativeOffset::START),

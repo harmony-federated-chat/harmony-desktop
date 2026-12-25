@@ -496,6 +496,7 @@ impl App {
         };
         x.ui.draft = text_editor::Content::new();
         x.ui.mention = None;
+        self.held = None;
         Task::batch([
             self.dispatch_send(out),
             operation::snap_to(timeline_id(id), scrollable::RelativeOffset::START),

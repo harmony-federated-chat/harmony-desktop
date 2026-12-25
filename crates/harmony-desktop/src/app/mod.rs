@@ -340,6 +340,8 @@ pub enum Msg {
     DialogDone(Res<DialogOk>),
     CloseDialog,
     CopyText(String),
+    /// The user scrolled, or pressed something: the message jumped to is no longer held.
+    ReleaseHold,
     SwitcherQuery(String),
     SwitcherMove(i32),
     /// A message picked in the search, by its place among the hits.
@@ -809,6 +811,9 @@ pub struct App {
     pub community_menu: Option<crate::communitymenu::Open>,
     /// What was last copied: its button says so.
     pub copied: Option<String>,
+    /// The message a jump went to, kept in its place while pictures around it load, until the
+    /// user scrolls.
+    pub held: Option<(ChannelId, MessageId)>,
     /// A save of the rail is under way; changes made meanwhile are saved after it.
     rail_saving: bool,
     rail_dirty: bool,
@@ -938,6 +943,7 @@ impl App {
             rail_menu: None,
             community_menu: None,
             copied: None,
+            held: None,
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,
@@ -1065,6 +1071,18 @@ impl App {
                 _ => None,
             }));
         }
+        if self.held.is_some() {
+            subs.push(event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(
+                    iced::mouse::Event::WheelScrolled { .. }
+                    | iced::mouse::Event::ButtonPressed(_),
+                )
+                | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                    Some(Msg::ReleaseHold)
+                }
+                _ => None,
+            }));
+        }
         if let Some(source) = self.event_source() {
             subs.push(Subscription::run_with(source, |src| {
                 src.0.events().map(Msg::Event).boxed()
@@ -1095,7 +1113,13 @@ impl App {
             msg,
             Msg::Initial(Ok(_)) | Msg::DetailLoaded(Ok(_), _) | Msg::DmsLoaded(Ok(_))
         );
+        // These change how tall a message is.
+        let pictures = matches!(
+            msg,
+            Msg::ImageLoaded(..) | Msg::PreviewLoaded(..) | Msg::PreviewDecoded(..)
+        );
         let task = self.update_msg(msg);
+        let held = self.keep_place(pictures);
         let voice = if names {
             self.voice_refresh()
         } else {
@@ -1114,6 +1138,7 @@ impl App {
             relayer,
             extras,
             screen,
+            held,
             records,
             self.fetch_images(),
         ])
@@ -1223,6 +1248,7 @@ impl App {
             | Msg::ConvMenu
             | Msg::ShowReaders(..)
             | Msg::Scrolled(..)
+            | Msg::ReleaseHold
             | Msg::Event(..)
             | Msg::Tick
             | Msg::Hover(..)

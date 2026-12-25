@@ -371,6 +371,7 @@ impl App {
             .as_mut()
             .map(|c| c.jump_to(&hit.channel, &hit.id, now));
         if jump == Some(Jump::Show) {
+            self.held = Some((hit.channel.clone(), hit.id.clone()));
             Task::batch([open, go_to(list, &hit.id)])
         } else {
             self.message_gone();

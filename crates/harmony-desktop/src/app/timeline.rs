@@ -49,10 +49,28 @@ impl App {
         Some(crate::extras::timeline_id(beside.id).into())
     }
 
-    /// Scrolls the chat that shows `channel` to a message that was highlighted there.
-    fn show_message(&self, channel: &ChannelId, id: &MessageId) -> Task<Msg> {
-        self.list_of(channel)
-            .map_or_else(Task::none, |list| crate::search::go_to(list, id))
+    /// Scrolls the chat that shows `channel` to a message that was highlighted there, and
+    /// holds it there.
+    fn show_message(&mut self, channel: &ChannelId, id: &MessageId) -> Task<Msg> {
+        self.held = Some((channel.clone(), id.clone()));
+        self.keep_place(true)
+    }
+
+    /// Scrolls to the held message again, if `moved` says the chat may have moved it. A chat
+    /// that left the screen holds nothing.
+    pub(crate) fn keep_place(&mut self, moved: bool) -> Task<Msg> {
+        let Some((channel, id)) = &self.held else {
+            return Task::none();
+        };
+        let Some(list) = self.list_of(channel) else {
+            self.held = None;
+            return Task::none();
+        };
+        if moved {
+            crate::search::go_to(list, id)
+        } else {
+            Task::none()
+        }
     }
 
     pub(crate) fn message_gone(&mut self) {
@@ -120,6 +138,7 @@ impl App {
                 }
             }
             JumpMsg::Present(channel) => {
+                self.held = None;
                 return self.call(
                     {
                         let ch = channel.clone();
@@ -222,6 +241,7 @@ impl App {
                 );
             }
             Msg::ShowReaders(c, id) => self.dialog = Some(Dialog::Readers(c, id)),
+            Msg::ReleaseHold => self.held = None,
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {
@@ -797,5 +817,36 @@ mod tests {
         let _ = app.update(Msg::Locate(JumpMsg::PresentLoaded(b.clone(), Ok(page))));
         let tl = app.chat.as_ref().unwrap().timeline(&b).unwrap();
         assert_eq!(tl.messages[0].id, MessageId::new("newest"));
+    }
+
+    fn picture_arrives(app: &mut App) -> usize {
+        app.update(Msg::ImageLoaded("x".into(), Err("none".into())))
+            .units()
+    }
+
+    #[test]
+    fn a_picture_that_loads_after_a_jump_keeps_the_message_in_place() {
+        let (mut app, b) = beside();
+        let before = picture_arrives(&mut app);
+        let _ = app.update(Msg::Locate(JumpMsg::In(b.clone(), MessageId::new("m1"))));
+        assert_eq!(app.held, Some((b, MessageId::new("m1"))));
+        assert_eq!(picture_arrives(&mut app), before + 1);
+        // Until the user scrolls.
+        let _ = app.update(Msg::ReleaseHold);
+        assert_eq!(picture_arrives(&mut app), before);
+    }
+
+    #[test]
+    fn the_place_is_not_held_in_a_chat_that_left_or_went_back_to_the_present() {
+        let (mut app, b) = beside();
+        let jump = Msg::Locate(JumpMsg::In(b.clone(), MessageId::new("m1")));
+        let _ = app.update(jump.clone());
+        let _ = app.update(Msg::Locate(JumpMsg::Present(b.clone())));
+        assert!(app.held.is_none());
+        let _ = app.update(jump);
+        let lane = app.extras.list[0].id;
+        app.close_extra(lane);
+        let _ = app.update(Msg::Ignored(Ok(())));
+        assert!(app.held.is_none());
     }
 }
