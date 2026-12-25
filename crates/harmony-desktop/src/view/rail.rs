@@ -301,7 +301,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         }
     }
     col = col.push(
-        button(center(text("+").size(24).color(theme::t().success)))
+        button(center(crate::icons::icon(crate::icons::PLUS, 22.0, theme::t().success)))
             .width(48)
             .height(48)
             .on_press(Msg::OpenDialog(Dialog::Add))

@@ -20,7 +20,14 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a WriteForm) -> El<'
     let mut col = column![text("Write to somebody").size(20).font(SERIF)].spacing(10);
     if !f.chosen.is_empty() {
         let chips = f.chosen.iter().map(|u| {
-            button(text(format!("{}  ×", chat.account_name(u))).size(13))
+            button(
+                iced::widget::row![
+                    text(chat.account_name(u)).size(13),
+                    crate::icons::icon(crate::icons::CLOSE, 12.0, theme::t().text_muted),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            )
                 .padding([4, 10])
                 .on_press(WriteMsg::Remove(u.clone()).into())
                 .style(theme::secondary)
