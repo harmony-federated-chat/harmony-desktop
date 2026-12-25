@@ -509,6 +509,23 @@ impl App {
                     at: crate::pointer::position(),
                 });
             }
+            Msg::DemoMoreMenu => {
+                self.message_menu = self.chat.as_ref().and_then(|chat| {
+                    let c = chat.current_channel()?;
+                    let messages = &chat.timeline(c)?.messages;
+                    let m = messages
+                        .iter()
+                        .rev()
+                        .filter(|m| m.author != chat.me.id)
+                        .nth(2)?;
+                    Some(crate::msgactions::Open {
+                        channel: c.clone(),
+                        message: m.id.clone(),
+                        extra: None,
+                        at: iced::Point::new(990.0, 318.0),
+                    })
+                });
+            }
             Msg::MessagePick(entry) => {
                 self.message_menu = None;
                 return self.update(*entry);

@@ -402,6 +402,30 @@ impl App {
                         ]);
                     }
                     // The question before deleting a message (with the Shift hint).
+                    // A header with more to say than there is room for.
+                    Ok("long-header") => {
+                        hook = self.update(Msg::SelectChannel(
+                            CommunityId::new("g-hq"),
+                            ChannelId::new(crate::mock_threads::GENERAL),
+                        ));
+                    }
+                    Ok("long-group") => {
+                        let c = ChannelId::new("dm-trip");
+                        if let Some(chat) = &mut self.chat {
+                            for d in chat.dms.iter_mut().filter(|d| d.id == c) {
+                                d.name = Some("Summer trip to the mountains ".repeat(4));
+                            }
+                        }
+                        hook = self.update(Msg::SelectDm(c));
+                    }
+                    // A "more" menu, once the messages are there.
+                    Ok("more-menu") => {
+                        hook = Task::perform(tokio::time::sleep(Duration::from_secs(2)), |()| {
+                            Msg::DemoMoreMenu
+                        });
+                    }
+                    // The member list unfolded by hand (in a narrow window: over the chat).
+                    Ok("by-hand") => self.lanes.open(crate::lanes::Lane::Members),
                     Ok("delete-message") => {
                         hook = self.update(Msg::Delete(MessageId::new("m-1")));
                     }

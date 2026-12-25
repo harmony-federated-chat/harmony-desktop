@@ -342,6 +342,8 @@ pub enum Msg {
     PickImage,
     /// A picture chosen or dropped for the avatar or icon (`Ok(None)`: cancelled).
     ImagePicked(Result<Option<ChosenImage>, PickError>),
+    /// Test hook for screenshots of the mock: the "more" menu of a message near the end.
+    DemoMoreMenu,
     OpenDialog(Dialog),
     DialogInput(usize, String),
     DialogSubmit,
@@ -1272,6 +1274,7 @@ impl App {
             | Msg::OpenLink(..)
             | Msg::RevealSpoiler(..)
             | Msg::Unhover(..)
+            | Msg::DemoMoreMenu
             | Msg::ReactionHover(..)
             | Msg::ReactorsLoaded { .. }
             | Msg::CaughtUp { .. } => self.update_timeline(msg),

@@ -3491,7 +3491,14 @@ fn seed(now: Millis) -> State {
                     .map(|(n, t)| Channel {
                         id: ChannelId::new(format!("{}-{n}", spec.id)),
                         name: (*n).to_owned(),
-                        topic: (*t).to_owned(),
+                        // `HARMONY_MOCK_OPEN=long-header`: a topic too long for the header.
+                        topic: if *n == "general"
+                            && std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "long-header")
+                        {
+                            "What we are working on this week. ".repeat(6)
+                        } else {
+                            (*t).to_owned()
+                        },
                         unread: 0,
                         mentions: 0,
                         slowmode: 0,
