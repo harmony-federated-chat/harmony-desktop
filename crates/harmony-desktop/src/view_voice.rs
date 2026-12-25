@@ -103,18 +103,39 @@ pub(crate) fn subject(detail: &CommunityDetail, room: &ChannelId, m: &RoomMember
     }
 }
 
-/// What a participant's row says about them, as icons with these words; the flag is for those
-/// that must stand out.
-fn member_flags(m: &RoomMember) -> Vec<(&'static [u8], &'static str, bool)> {
+/// One thing a participant's row says about them: an icon with these words as its tooltip, or
+/// the words alone. `danger` is for those that must stand out.
+struct Flag {
+    icon: Option<&'static [u8]>,
+    words: &'static str,
+    danger: bool,
+}
+
+fn member_flags(m: &RoomMember) -> Vec<Flag> {
+    let flag = |on: bool, icon, words, danger| {
+        on.then_some(Flag {
+            icon,
+            words,
+            danger,
+        })
+    };
     [
-        m.server_muted
-            .then_some((icons::MIC_OFF, "server muted", true)),
-        (m.muted && !m.server_muted).then_some((icons::MIC_OFF, "muted", false)),
-        m.deafened
-            .then_some((icons::HEADPHONES_OFF, "deafened", false)),
-        m.camera.then_some((icons::VIDEO, "camera", false)),
-        m.screen.then_some((icons::SCREEN, "sharing", false)),
-        m.unverified.then_some((icons::LOCK, "not verified", true)),
+        flag(
+            m.server_muted,
+            Some(icons::MIC_OFF_SERVER),
+            "server muted",
+            true,
+        ),
+        flag(
+            m.muted && !m.server_muted,
+            Some(icons::MIC_OFF),
+            "muted",
+            false,
+        ),
+        flag(m.deafened, Some(icons::HEADPHONES_OFF), "deafened", false),
+        flag(m.camera, Some(icons::VIDEO), "camera", false),
+        flag(m.screen, Some(icons::SCREEN), "sharing", false),
+        flag(m.unverified, None, "not verified", true),
     ]
     .into_iter()
     .flatten()
@@ -141,13 +162,16 @@ fn member_row<'a>(
         )
         .spacing(8)
         .align_y(Alignment::Center);
-    for (bytes, words, danger) in member_flags(m) {
-        let color = if danger { t.danger } else { t.text_faint };
-        r = r.push(icons::tip(
-            icons::icon(bytes, 13.0, color),
-            words,
-            iced::widget::tooltip::Position::Top,
-        ));
+    for f in member_flags(m) {
+        let color = if f.danger { t.danger } else { t.text_faint };
+        r = r.push(match f.icon {
+            Some(bytes) => icons::tip(
+                icons::icon(bytes, 14.0, color),
+                f.words,
+                iced::widget::tooltip::Position::Top,
+            ),
+            None => text(f.words).size(11).color(color).into(),
+        });
     }
     let who = (room.clone(), m.user.clone());
     let can = !voice_items(&subject(detail, room, m)).is_empty();
@@ -235,6 +259,18 @@ fn control<'a>(
     )
 }
 
+/// What is under way, in words: the waiting buttons alone would look as if the click was lost.
+fn starting(p: &Panel) -> Option<String> {
+    let under_way: Vec<&str> = [
+        (p.camera_starting, p.camera.as_str()),
+        (p.screen_starting, p.screen.as_str()),
+    ]
+    .into_iter()
+    .filter_map(|(on, words)| on.then_some(words))
+    .collect();
+    (!under_way.is_empty()).then(|| under_way.join(" "))
+}
+
 /// The buttons of a call: mute, deafen, camera, screen, then `more` and leaving.
 fn controls<'a>(p: &Panel, more: Option<El<'a>>, accent: Color) -> Row<'a, Msg> {
     let pick = |on: bool, yes: &'static [u8], no: &'static [u8]| if on { yes } else { no };
@@ -311,6 +347,9 @@ pub(super) fn call_panel<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
         ]
         .align_y(Alignment::Center),
     );
+    if let Some(words) = starting(&p) {
+        col = col.push(text(words).size(11).color(t.text_muted));
+    }
     if let Some(n) = &ui.snap.note {
         col = col.push(text(n.clone()).size(11).color(t.danger));
     }
@@ -450,6 +489,7 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
     ]
     .push(private.map(|c| crate::view::lock_button(app, &c.id, true)))
     .push(space::horizontal())
+    .push(starting(&p).map(|w| text(w).size(12).color(t.text_muted)))
     .extend([
         text(p.status.clone()).size(12).color(t.text_faint).into(),
         fullscreen_button(ui),
@@ -933,13 +973,13 @@ mod flag_tests {
 
     #[test]
     fn every_state_of_a_participant_has_its_icon_and_words() {
-        let words = |m: &RoomMember| {
+        let flags = |m: &RoomMember| {
             member_flags(m)
                 .into_iter()
-                .map(|(_, w, danger)| (w, danger))
+                .map(|f| (f.icon, f.words, f.danger))
                 .collect::<Vec<_>>()
         };
-        assert!(words(&RoomMember::default()).is_empty());
+        assert!(flags(&RoomMember::default()).is_empty());
         let all = RoomMember {
             muted: true,
             deafened: true,
@@ -949,21 +989,41 @@ mod flag_tests {
             ..RoomMember::default()
         };
         assert_eq!(
-            words(&all),
+            flags(&all),
             [
-                ("muted", false),
-                ("deafened", false),
-                ("camera", false),
-                ("sharing", false),
-                ("not verified", true),
+                (Some(icons::MIC_OFF), "muted", false),
+                (Some(icons::HEADPHONES_OFF), "deafened", false),
+                (Some(icons::VIDEO), "camera", false),
+                (Some(icons::SCREEN), "sharing", false),
+                // In words, not as a lock: that reads as "secure".
+                (None, "not verified", true),
             ]
         );
-        // A moderator's mute is said once, as that.
+        // A moderator's mute is said once, as that, with its own picture.
         let server = RoomMember {
             muted: true,
             server_muted: true,
             ..RoomMember::default()
         };
-        assert_eq!(words(&server), [("server muted", true)]);
+        assert_eq!(
+            flags(&server),
+            [(Some(icons::MIC_OFF_SERVER), "server muted", true)]
+        );
+        assert_ne!(icons::MIC_OFF_SERVER, icons::MIC_OFF);
+    }
+
+    #[test]
+    fn a_camera_or_share_that_is_starting_is_said_in_words() {
+        let mut p = crate::voice::panel(&crate::voice::VoiceSnapshot::default());
+        assert_eq!(starting(&p), None);
+        p.camera_starting = true;
+        p.camera = "Starting camera...".into();
+        assert_eq!(starting(&p).as_deref(), Some("Starting camera..."));
+        p.screen_starting = true;
+        p.screen = "Starting share...".into();
+        assert_eq!(
+            starting(&p).as_deref(),
+            Some("Starting camera... Starting share...")
+        );
     }
 }

@@ -19,7 +19,7 @@ macro_rules! icons {
 icons! {
     BELL_OFF => "bell-off", CHEVRON => "chevron", CLIP => "clip", EDIT => "edit",
     HEADPHONES => "headphones", HEADPHONES_OFF => "headphones-off", LEFT => "left", LINK => "link",
-    LOCK => "lock", MIC => "mic", MIC_OFF => "mic-off", MORE => "more", PEOPLE => "people",
+    LOCK => "lock", MIC => "mic", MIC_OFF => "mic-off", MIC_OFF_SERVER => "mic-off-server",MORE => "more", PEOPLE => "people",
     PHONE => "phone", PHONE_OFF => "phone-off", PIN => "pin", PLUS => "plus", REPLY => "reply",
     RIGHT => "right", SCREEN => "screen", SEARCH => "search", SEND => "send",
     SETTINGS => "settings", SMILE => "smile", SPEAKER => "speaker", THREAD => "thread",
@@ -32,6 +32,8 @@ pub fn icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> Element<'a, Ms
     svg(svg::Handle::from_memory(bytes))
         .width(size)
         .height(size)
+        // The colour of an svg's style has no alpha: a dimmed one goes by opacity.
+        .opacity(color.a)
         .style(move |_, _| svg::Style { color: Some(color) })
         .into()
 }
@@ -77,8 +79,24 @@ impl Size {
     pub fn sides(self) -> (f32, f32) {
         match self {
             Self::Normal => (32.0, 18.0),
-            Self::Small => (26.0, 15.0),
+            Self::Small => (26.0, 16.0),
         }
+    }
+}
+
+/// The colour of an icon button's picture; dimmed while it cannot be pressed.
+fn glyph_color(look: Look, enabled: bool) -> Color {
+    let t = theme::t();
+    let color = match look {
+        Look::Plain => t.text_muted,
+        Look::Active => t.text,
+        Look::On(_) => t.text_on_accent,
+        Look::Danger => t.danger,
+    };
+    if enabled {
+        color
+    } else {
+        color.scale_alpha(0.35)
     }
 }
 
@@ -92,13 +110,7 @@ pub fn icon_button<'a>(
     at: tooltip::Position,
 ) -> Element<'a, Msg> {
     let (square, glyph) = size.sides();
-    let t = theme::t();
-    let color = match look {
-        Look::Plain => t.text_muted,
-        Look::Active => t.text,
-        Look::On(_) => t.text_on_accent,
-        Look::Danger => t.danger,
-    };
+    let color = glyph_color(look, msg.is_some());
     let face = container(icon(bytes, glyph, color))
         .center_x(square)
         .center_y(square);
@@ -108,4 +120,17 @@ pub fn icon_button<'a>(
         _ => b.style(theme::flat(look == Look::Active, 6.0)),
     };
     tip(b, label, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_that_cannot_be_pressed_is_dimmed_whatever_its_look() {
+        for look in [Look::Plain, Look::Active, Look::Danger] {
+            let (on, off) = (glyph_color(look, true), glyph_color(look, false));
+            assert!(off.a < on.a * 0.5, "{look:?}");
+        }
+    }
 }
