@@ -34,9 +34,9 @@ pub enum JumpMsg {
 const AROUND_SIZE: usize = 50;
 
 impl App {
-    fn scroll_to(y: f32) -> Task<Msg> {
-        let y = crate::search::jump_offset(y);
-        iced::widget::operation::snap_to(TIMELINE, scrollable::RelativeOffset { x: 0.0, y })
+    /// Scrolls the main timeline to a message that was highlighted there.
+    fn show_message(id: &MessageId) -> Task<Msg> {
+        crate::search::go_to(TIMELINE.into(), id)
     }
 
     pub(crate) fn message_gone(&mut self) {
@@ -65,7 +65,7 @@ impl App {
                 return self.update_jump(JumpMsg::To(id));
             }
             JumpMsg::To(id) => match chat.jump_to(&channel, &id, self.now) {
-                crate::state::Jump::Scroll(y) => return Self::scroll_to(y),
+                crate::state::Jump::Show => return Self::show_message(&id),
                 crate::state::Jump::Load => {
                     return self.call(
                         {
@@ -93,11 +93,11 @@ impl App {
             } => {
                 let now = self.now;
                 match result.map(|p| chat.on_around(&ch, &id, p, now)) {
-                    Ok(Some(y)) if ch == channel => {
-                        return Task::batch([Self::scroll_to(y), self.fetch_previews()]);
+                    Ok(true) if ch == channel => {
+                        return Task::batch([Self::show_message(&id), self.fetch_previews()]);
                     }
-                    Ok(Some(_)) => {}
-                    Ok(None) | Err(_) => self.message_gone(),
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => self.message_gone(),
                 }
             }
             JumpMsg::Present => {
@@ -115,7 +115,11 @@ impl App {
                     return Task::batch([
                         self.run_effects(fx),
                         self.fetch_previews(),
-                        Self::scroll_to(1.0),
+                        // Its end, which is where the list starts.
+                        iced::widget::operation::snap_to(
+                            TIMELINE,
+                            scrollable::RelativeOffset { x: 0.0, y: 0.0 },
+                        ),
                     ]);
                 }
                 Err(e) => self.toast(format!("Could not load messages: {e}")),

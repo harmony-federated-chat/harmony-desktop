@@ -279,7 +279,14 @@ pub(crate) fn timeline_in<'a>(
         match item {
             Item::Blocked { first, count } => {
                 let run = &tl.messages[first..first + count];
-                col = col.push(container(hidden_line(run)).padding([4, 20]));
+                let mut line = container(hidden_line(run)).padding([4, 20]);
+                // A jump to a message behind this line goes to the line.
+                if let Some(id) = tl.highlighted(app.now)
+                    && run.iter().any(|m| &m.id == id)
+                {
+                    line = line.id(crate::search::row_id(id));
+                }
+                col = col.push(line);
             }
             Item::Call { index } => {
                 col = col.push(crate::view_voice::call_line(
@@ -620,7 +627,7 @@ pub(super) fn message<'a>(
         right: 20.0,
         left: 0.0,
     };
-    let base = container(row_)
+    let mut base = container(row_)
         .padding(row_pad)
         .width(Length::Fill)
         .style(move |_| container::Style {
@@ -632,6 +639,9 @@ pub(super) fn message<'a>(
             ..container::Style::default()
         });
 
+    if jumped {
+        base = base.id(crate::search::row_id(&m.id));
+    }
     let mut layered = stack![base];
     if hovered && m.delivery != Delivery::Sending {
         layered = layered.push(

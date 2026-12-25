@@ -125,10 +125,80 @@ pub fn keep_in_view(view_h: f32, row_top: f32, row_h: f32, offset: f32) -> Optio
     }
 }
 
-/// The timelines start at their end: the place of a message counted from the top, as
-/// [`crate::state::Jump::Scroll`] gives it, counted from there.
-pub fn jump_offset(y: f32) -> f32 {
-    1.0 - y
+/// The id of the row of a message that was jumped to, by which its place is asked.
+pub fn row_id(message: &MessageId) -> Id {
+    Id::from(format!("message-{}", message.0))
+}
+
+/// Where a list that starts at its end has to be scrolled to for a row to be in the middle of
+/// the view (one higher than the view: at its start), counted from that end. `top` is where the
+/// row starts in the content.
+fn middle_from_end(view_h: f32, content_h: f32, top: f32, row_h: f32) -> f32 {
+    let max = (content_h - view_h).max(0.0);
+    max - (top - ((view_h - row_h) / 2.0).max(0.0)).clamp(0.0, max)
+}
+
+/// Asks where a list and a message's row in it are, for [`middle_from_end`].
+struct Reach {
+    list: Id,
+    row: Id,
+    /// The height of the view, and the top and height of the content.
+    seen_list: Option<(f32, f32, f32)>,
+    seen_row: Option<Rectangle>,
+}
+
+impl Reach {
+    fn new(list: Id, row: Id) -> Self {
+        Reach {
+            list,
+            row,
+            seen_list: None,
+            seen_row: None,
+        }
+    }
+}
+
+impl Operation<f32> for Reach {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.row) {
+            self.seen_row = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.list) {
+            self.seen_list = Some((bounds.height, content_bounds.y, content_bounds.height));
+        }
+    }
+
+    fn finish(&self) -> Outcome<f32> {
+        match (self.seen_list, self.seen_row) {
+            (Some((view, top, content)), Some(row)) => Outcome::Some(middle_from_end(
+                view,
+                content,
+                row.y - top,
+                row.height,
+            )),
+            _ => Outcome::None,
+        }
+    }
+}
+
+/// Scrolls a timeline to the row of a message, by where it is laid out.
+pub(crate) fn go_to(list: Id, message: &MessageId) -> Task<Msg> {
+    iced::advanced::widget::operate(Reach::new(list.clone(), row_id(message)))
+        .then(move |y| operation::scroll_to(list.clone(), scrollable::AbsoluteOffset { x: 0.0, y }))
 }
 
 /// Asks where the list and the chosen row are, to scroll the row into view.
@@ -276,12 +346,12 @@ impl App {
             return Task::none();
         };
         if let Some(thread) = &hit.thread {
-            let Some(y) = chat.threads.jump_to(thread, &hit.id, now) else {
+            if !chat.threads.jump_to(thread, &hit.id, now) {
                 self.message_gone();
                 return Task::none();
-            };
+            }
             self.lanes.open(Lane::Threads);
-            return snap(Id::new(THREAD_TIMELINE), y);
+            return go_to(Id::new(THREAD_TIMELINE), &hit.id);
         }
         let nav = chat.nav_of(&hit.channel);
         let mut list = Id::new(TIMELINE);
@@ -301,18 +371,13 @@ impl App {
             .chat
             .as_mut()
             .map(|c| c.jump_to(&hit.channel, &hit.id, now));
-        if let Some(Jump::Scroll(y)) = jump {
-            Task::batch([open, snap(list, y)])
+        if jump == Some(Jump::Show) {
+            Task::batch([open, go_to(list, &hit.id)])
         } else {
             self.message_gone();
             open
         }
     }
-}
-
-fn snap(list: Id, y: f32) -> Task<Msg> {
-    let y = jump_offset(y);
-    operation::snap_to(list, scrollable::RelativeOffset { x: 0.0, y })
 }
 
 #[cfg(test)]

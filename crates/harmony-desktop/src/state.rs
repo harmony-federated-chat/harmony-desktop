@@ -243,8 +243,8 @@ pub(crate) fn local_id() -> MessageId {
 /// What a jump to a message needs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Jump {
-    /// Already loaded: scroll to this relative offset (0 = top, 1 = bottom).
-    Scroll(f32),
+    /// Already loaded, and highlighted: scroll to it.
+    Show,
     /// Load the page around it first.
     Load,
 }
@@ -340,11 +340,11 @@ impl Timeline {
         self.drop_older = false;
     }
 
-    /// Replaces the window with the page around `id`. Returns the scroll offset, or `None` if
-    /// the page lacks the message (nothing changes then).
-    pub fn apply_around(&mut self, id: &MessageId, page: AroundPage, now: Millis) -> Option<f32> {
+    /// Replaces the window with the page around `id`. `false` if the page lacks the message
+    /// (nothing changes then).
+    pub fn apply_around(&mut self, id: &MessageId, page: AroundPage, now: Millis) -> bool {
         if !page.messages.iter().any(|m| &m.id == id) {
-            return None;
+            return false;
         }
         self.messages = page.messages;
         self.has_more = page.has_older;
@@ -355,22 +355,13 @@ impl Timeline {
         self.mark(id, now)
     }
 
-    /// Highlights `id` and returns where to scroll to it.
-    fn mark(&mut self, id: &MessageId, now: Millis) -> Option<f32> {
-        let y = self.scroll_offset(id)?;
-        self.highlight = Some((id.clone(), now + HIGHLIGHT_MS));
-        Some(y)
-    }
-
-    /// The relative scroll offset of a message, from its place in the list.
-    #[allow(clippy::cast_precision_loss)]
-    pub fn scroll_offset(&self, id: &MessageId) -> Option<f32> {
-        let i = self.messages.iter().position(|m| &m.id == id)?;
-        Some(if self.messages.len() < 2 {
-            1.0
-        } else {
-            i as f32 / (self.messages.len() - 1) as f32
-        })
+    /// Highlights `id`; `false` if it is not loaded.
+    fn mark(&mut self, id: &MessageId, now: Millis) -> bool {
+        let loaded = self.messages.iter().any(|m| &m.id == id);
+        if loaded {
+            self.highlight = Some((id.clone(), now + HIGHLIGHT_MS));
+        }
+        loaded
     }
 
     /// The message to draw highlighted at `now`.
@@ -1872,20 +1863,20 @@ impl Chat {
 
     /// A jump to message `id`: highlights and locates it if loaded, else asks for its page.
     pub fn jump_to(&mut self, channel: &ChannelId, id: &MessageId, now: Millis) -> Jump {
-        self.timelines
-            .get_mut(channel)
-            .and_then(|t| t.mark(id, now))
-            .map_or(Jump::Load, Jump::Scroll)
+        match self.timelines.get_mut(channel).map(|t| t.mark(id, now)) {
+            Some(true) => Jump::Show,
+            _ => Jump::Load,
+        }
     }
 
-    /// The page around `id` arrived. `None` if it is not in it (deleted or unreachable).
+    /// The page around `id` arrived. `false` if it is not in it (deleted or unreachable).
     pub fn on_around(
         &mut self,
         channel: &ChannelId,
         id: &MessageId,
         page: AroundPage,
         now: Millis,
-    ) -> Option<f32> {
+    ) -> bool {
         self.timelines
             .entry(channel.clone())
             .or_default()

@@ -66,12 +66,6 @@ fn a_row_out_of_view_is_scrolled_to() {
     assert_eq!(keep_in_view(100.0, 10.0, 30.0, 50.0), Some(10.0));
 }
 
-#[test]
-fn a_timeline_is_scrolled_from_its_end() {
-    assert!((jump_offset(0.0) - 1.0).abs() < f32::EPSILON);
-    assert!((jump_offset(0.75) - 0.25).abs() < f32::EPSILON);
-}
-
 fn user(id: &str, name: &str) -> User {
     User {
         id: UserId::new(id),
@@ -408,10 +402,103 @@ fn picking_a_thread_message_shows_the_thread_at_it() {
 }
 
 #[test]
-fn a_jump_that_is_asked_for_is_still_there() {
+fn a_jump_to_a_loaded_message_highlights_it_and_scrolls() {
     let mut app = app();
-    let _ = app.update(Msg::Locate(JumpMsg::To(MessageId::new("m1"))));
+    let task = app.update(Msg::Locate(JumpMsg::To(MessageId::new("m1"))));
     assert_eq!(highlighted(&app, "c1"), Some("m1"));
+    assert_eq!(task.units(), 1, "the list is asked to scroll");
+}
+
+/// Where the list is scrolled to, from its top, and where the row stands in it.
+#[derive(Default)]
+struct Seen {
+    offset: f32,
+    content_top: f32,
+    row: Option<iced::Rectangle>,
+}
+
+impl iced::advanced::widget::Operation for Seen {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
+        if id == Some(&row_id(&MessageId::new("t"))) {
+            self.row = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        content_bounds: iced::Rectangle,
+        translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.content_top = content_bounds.y;
+        self.offset = translation.y;
+    }
+}
+
+/// Ten high messages and forty low ones in a list that starts at its end, as a timeline does.
+#[test]
+fn a_jump_goes_by_where_the_message_is() {
+    use iced::advanced::widget::operation::{self, Outcome};
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Layout, layout};
+    use iced::widget::{Column, container, scrollable, space};
+    use iced::{Element, Size, Theme};
+
+    const VIEW: f32 = 600.0;
+    for target in [0, 4, 10, 30, 49] {
+        let mut list = Column::<(), Theme, ()>::new();
+        for i in 0..50 {
+            let row = space().height(if i < 10 { 300 } else { 24 }).width(10);
+            list = list.push(if i == target {
+                Element::from(container(row).id(row_id(&MessageId::new("t"))))
+            } else {
+                row.into()
+            });
+        }
+        let mut list: Element<'_, (), Theme, ()> = scrollable(list)
+            .id(crate::app::TIMELINE)
+            .anchor_bottom()
+            .into();
+        let mut tree = Tree::new(&list);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(100.0, VIEW));
+        let node = list.as_widget_mut().layout(&mut tree, &(), &limits);
+        let mut run = |op: &mut dyn Operation| {
+            list.as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &(), op);
+        };
+        let mut reach = Reach::new(
+            crate::app::TIMELINE.into(),
+            row_id(&MessageId::new("t")),
+        );
+        run(&mut operation::black_box(&mut reach));
+        let Outcome::Some(y) = reach.finish() else {
+            panic!("the message was not found");
+        };
+        run(&mut operation::scrollable::scroll_to::<()>(
+            crate::app::TIMELINE.into(),
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        ));
+        let mut seen = Seen::default();
+        run(&mut seen);
+        let row = seen.row.unwrap();
+        let top = row.y - seen.content_top - seen.offset;
+        assert!(
+            top >= -0.5 && top + row.height <= VIEW + 0.5,
+            "message {target} is at {top} of the view"
+        );
+        if target == 49 {
+            assert!(y.abs() < 0.5, "the newest message keeps the list at its end");
+        }
+    }
 }
 
 /// The list is laid out without a window and asked what the app asks it.

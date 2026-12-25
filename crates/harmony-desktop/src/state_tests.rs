@@ -2592,10 +2592,8 @@ fn a_message_already_loaded_is_scrolled_to_and_highlighted() {
         page(&[("1", T0), ("2", T0 + MIN), ("3", T0 + 2 * MIN)]),
         false,
     );
-    let Jump::Scroll(y) = c.jump_to(&"c1".into(), &"2".into(), T0) else {
-        panic!("loaded message must not be fetched");
-    };
-    assert!((y - 0.5).abs() < 1e-6, "{y}");
+    // A loaded message is not fetched.
+    assert_eq!(c.jump_to(&"c1".into(), &"2".into(), T0), Jump::Show);
     let tl = c.timeline(&"c1".into()).unwrap();
     assert_eq!(tl.highlighted(T0 + 1000), Some(&MessageId::new("2")));
 }
@@ -2622,7 +2620,7 @@ fn the_around_page_replaces_the_loaded_window_and_keeps_paging() {
         around(&["1", "2", "3", "4"], true, true),
         T0 + 5 * MIN,
     );
-    assert!(y.is_some());
+    assert!(y);
     let tl = c.timeline(&"c1".into()).unwrap();
     let ids: Vec<&str> = tl.messages.iter().map(|m| m.id.0.as_str()).collect();
     assert_eq!(ids, ["1", "2", "3", "4"]);
@@ -2661,7 +2659,7 @@ fn an_around_page_without_the_message_means_it_is_gone() {
         around(&["5", "6"], true, true),
         T0,
     );
-    assert!(y.is_none());
+    assert!(!y);
     // The loaded window is left alone.
     let tl = c.timeline(&"c1".into()).unwrap();
     assert_eq!(tl.messages.len(), 1);

@@ -384,19 +384,21 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .highlight
             .as_ref()
             .is_some_and(|(id, until)| id == &m.id && app.now < *until);
-        let mut layered = stack![
-            container(body)
-                .width(Length::Fill)
-                .padding(2)
-                .style(move |_| container::Style {
-                    background: if jumped {
-                        Some(theme::t().warning.scale_alpha(0.22).into())
-                    } else {
-                        hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into())
-                    },
-                    ..container::Style::default()
-                })
-        ];
+        let mut base = container(body)
+            .width(Length::Fill)
+            .padding(2)
+            .style(move |_| container::Style {
+                background: if jumped {
+                    Some(theme::t().warning.scale_alpha(0.22).into())
+                } else {
+                    hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into())
+                },
+                ..container::Style::default()
+            });
+        if jumped {
+            base = base.id(crate::search::row_id(&m.id));
+        }
+        let mut layered = stack![base];
         if hovered && editing.is_none() && m.delivery == crate::backend::Delivery::Sent {
             layered = layered.push(
                 container(crate::view::timeline::toolbar(app, chat, m, None))
