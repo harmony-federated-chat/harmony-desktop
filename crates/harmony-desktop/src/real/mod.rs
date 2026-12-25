@@ -103,6 +103,9 @@ fn describe(err: &ChatError) -> BackendError {
         }
         ChatError::ChannelOpened => crate::backend::CHANNEL_OPENED.to_owned(),
         ChatError::BackupReplaced => "This recovery code is from before a device was lost, so it approves nothing any more. Approve this device from another one, or start fresh and then restore with the same code.".to_owned(),
+        ChatError::VaultKeyWrong => {
+            "That recovery code is not right. Check it and try again.".to_owned()
+        }
         ChatError::BackupKeyMissing => "The new backup key has not arrived on this device yet.".to_owned(),
         ChatError::BackupForeign => "The backup on the server is not the right one. Delete it under Settings, Security.".to_owned(),
         ChatError::RootAlready => "Sign out and in again, then start fresh.".to_owned(),
@@ -3975,6 +3978,14 @@ mod fault_tests {
         drop(held);
         save.join().unwrap().unwrap();
         assert_eq!(saved_id(&profile).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn a_wrong_recovery_code_is_said_as_that() {
+        assert_eq!(
+            describe(&ChatError::VaultKeyWrong).0,
+            "That recovery code is not right. Check it and try again."
+        );
     }
 
     #[test]
