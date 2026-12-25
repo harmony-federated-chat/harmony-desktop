@@ -19,7 +19,7 @@ pub(crate) fn members<'a>(app: &'a App, chat: &'a Chat, g: &'a CommunityId) -> E
         col = col.push(
             container(
                 text(format!(
-                    "{} - {}",
+                    "{} {}",
                     group.title.to_uppercase(),
                     group.members.len()
                 ))
