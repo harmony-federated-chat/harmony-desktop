@@ -203,7 +203,7 @@ impl App {
                     Msg::Ignored,
                 );
             }
-            Msg::ShowReaders(id) => self.dialog = Some(Dialog::Readers(id)),
+            Msg::ShowReaders(c, id) => self.dialog = Some(Dialog::Readers(c, id)),
             Msg::Scrolled(vp) => {
                 if vp.absolute_offset_reversed().y < 160.0 {
                     if let Some(chat) = &mut self.chat {

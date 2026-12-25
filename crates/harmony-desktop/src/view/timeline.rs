@@ -434,8 +434,9 @@ pub(crate) fn hidden_line<'a>(run: &[Message]) -> El<'a> {
 /// Wraps the author's name or avatar so a right click opens the menu on them.
 pub(crate) fn author_menu<'a>(m: &Message, content: impl Into<El<'a>>) -> El<'a> {
     iced::widget::mouse_area(content)
-        .on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(
+        .on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::OpenIn(
             m.author.clone(),
+            m.channel.clone(),
         )))
         .into()
 }
@@ -458,6 +459,7 @@ pub(super) fn message<'a>(
     readers: Option<&[crate::receipts::Reader]>,
     extra: Option<u32>,
 ) -> El<'a> {
+    let nav = chat.nav_of(&m.channel);
     let hovered = app.hovered.as_ref() == Some(&m.id);
     let jumped = chat
         .timeline(&m.channel)
@@ -498,7 +500,7 @@ pub(super) fn message<'a>(
             button(
                 row![
                     text("↳").size(13).color(theme::t().text_faint),
-                    text(chat.user_name(&r.author))
+                    text(chat.user_name_in(&nav, &r.author))
                         .size(12)
                         .font(BOLD)
                         .color(theme::t().text_muted),
@@ -525,13 +527,13 @@ pub(super) fn message<'a>(
             author_menu(
                 m,
                 button(
-                    text(chat.user_name(&m.author))
+                    text(chat.user_name_in(&nav, &m.author))
                         .size(14)
                         .font(BOLD)
                         .color(name_color),
                 )
                 .padding(0)
-                .on_press(Msg::OpenProfile(m.author.clone()))
+                .on_press(Msg::OpenProfileIn(m.author.clone(), m.channel.clone()))
                 .style(theme::flat(false, 0.0)),
             )
         };
@@ -543,7 +545,7 @@ pub(super) fn message<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        if chat.user(&m.author).is_some_and(|u| u.bot) {
+        if chat.user_in(&nav, &m.author).is_some_and(|u| u.bot) {
             h = h.push(crate::view_profile::chip("BOT", accent));
         }
         if m.webhook.is_some() {
@@ -553,7 +555,10 @@ pub(super) fn message<'a>(
                     .color(theme::t().warning),
             );
         }
-        if let Some(p) = chat.user(&m.author).and_then(|u| u.persona.as_ref()) {
+        if let Some(p) = chat
+            .user_in(&nav, &m.author)
+            .and_then(|u| u.persona.clone())
+        {
             h = h.push(crate::view_profile::chip(
                 format!("persona {}", p.pid),
                 accent,
@@ -573,9 +578,13 @@ pub(super) fn message<'a>(
     }
     if let Some(c) = &m.command {
         body = body.push(
-            text(format!("/{} used by {}", c.name, chat.user_name(&m.author)))
-                .size(12)
-                .color(theme::t().text_muted),
+            text(format!(
+                "/{} used by {}",
+                c.name,
+                chat.user_name_in(&nav, &m.author)
+            ))
+            .size(12)
+            .color(theme::t().text_muted),
         );
     }
     match &m.delivery {
@@ -594,6 +603,7 @@ pub(super) fn message<'a>(
             };
             let ctx = crate::mdview::Ctx {
                 chat,
+                nav: nav.clone(),
                 images: &app.images,
                 message: &m.id,
                 revealed: &app.revealed,
@@ -642,7 +652,7 @@ pub(super) fn message<'a>(
         body = body.push(reactions_row(app, chat, m, accent));
     }
     if let Some(readers) = readers {
-        body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
+        body = body.push(crate::view_receipts::row_under(app, chat, m, readers));
     }
 
     let left: El<'a> = if header {
@@ -652,16 +662,17 @@ pub(super) fn message<'a>(
         } else {
             author_menu(
                 m,
-                button(face(
+                button(face_in(
                     app,
                     chat,
+                    &nav,
                     &m.author,
-                    &chat.user_name(&m.author),
+                    &chat.user_name_in(&nav, &m.author),
                     40.0,
                     None,
                 ))
                 .padding(0)
-                .on_press(Msg::OpenProfile(m.author.clone()))
+                .on_press(Msg::OpenProfileIn(m.author.clone(), m.channel.clone()))
                 .style(theme::flat(false, 20.0)),
             )
         };
@@ -769,7 +780,7 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
                 ..iced::widget::button::Style::default()
             }
         });
-        let who = chat.reactor_names(r);
+        let who = chat.reactor_names(&chat.nav_of(&m.channel), r);
         let tip = container(if who.is_empty() {
             text("Nobody").size(12).into()
         } else {

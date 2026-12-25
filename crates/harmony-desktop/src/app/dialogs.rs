@@ -211,7 +211,7 @@ impl App {
                     move |r| Msg::DialogDone(r.map(|()| DialogOk::Left(g.clone()))),
                 )
             }
-            Some(Dialog::Block(user, f)) if !f.busy => {
+            Some(Dialog::Block(user, f, _)) if !f.busy => {
                 f.busy = true;
                 let user = user.clone();
                 self.call(
@@ -570,7 +570,7 @@ impl App {
                         | Dialog::DeleteChannel { form: f, .. }
                         | Dialog::DeleteCommunity(_, _, f)
                         | Dialog::Leave(_, f)
-                        | Dialog::Block(_, f)
+                        | Dialog::Block(_, f, _)
                         | Dialog::Avatar(f)
                         | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }

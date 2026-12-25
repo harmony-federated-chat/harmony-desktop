@@ -119,7 +119,7 @@ fn thread_entry<'a>(chat: &Chat, t: &ThreadInfo, now: i64) -> El<'a> {
     }
     let mut note = format!(
         "{} \u{b7} {} \u{b7} {}",
-        chat.user_name(&t.owner),
+        chat.user_name_in(&chat.nav_of(&t.channel), &t.owner),
         replies(reply_count(t)),
         format_ago(now, t.last_activity)
     );
@@ -297,8 +297,10 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             }
             continue;
         }
+        let nav = chat.nav_of(&m.channel);
         let ctx = crate::mdview::Ctx {
             chat,
+            nav: nav.clone(),
             images: &app.images,
             message: &m.id,
             revealed: &app.revealed,
@@ -343,9 +345,9 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         let mut name_line = row![
             crate::view::timeline::author_menu(
                 m,
-                button(text(chat.user_name(&m.author)).size(12).font(BOLD))
+                button(text(chat.user_name_in(&nav, &m.author)).size(12).font(BOLD))
                     .padding(0)
-                    .on_press(Msg::OpenProfile(m.author.clone()))
+                    .on_press(Msg::OpenProfileIn(m.author.clone(), m.channel.clone()))
                     .style(theme::flat(false, 0.0)),
             ),
             muted(format_ago(app.now, m.timestamp)).size(11),
@@ -362,20 +364,21 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             body = body.push(crate::view::timeline::reactions_row(app, chat, m, accent));
         }
         if let Some(readers) = readers.get(&m.id) {
-            body = body.push(crate::view_receipts::row_under(app, chat, &m.id, readers));
+            body = body.push(crate::view_receipts::row_under(app, chat, m, readers));
         }
         let face = crate::view::timeline::author_menu(
             m,
-            button(crate::view::face(
+            button(crate::view::face_in(
                 app,
                 chat,
+                &nav,
                 &m.author,
-                &chat.user_name(&m.author),
+                &chat.user_name_in(&nav, &m.author),
                 28.0,
                 None,
             ))
             .padding(0)
-            .on_press(Msg::OpenProfile(m.author.clone()))
+            .on_press(Msg::OpenProfileIn(m.author.clone(), m.channel.clone()))
             .style(theme::flat(false, 14.0)),
         );
         let body = row![face, body.width(Length::Fill)].spacing(8);
@@ -470,6 +473,10 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         Some(pop) => container(crate::view::mention_list(
             app,
             chat,
+            &chat
+                .threads
+                .open_info()
+                .map_or_else(|| chat.nav.clone(), |t| chat.nav_of(&t.channel)),
             pop,
             |i| msg(T::MentionPick(i)),
             f32::MAX,
@@ -572,7 +579,7 @@ fn post_card<'a>(app: &'a App, chat: &'a Chat, t: &ThreadInfo) -> El<'a> {
     }
     let mut note = format!(
         "{} \u{b7} {} \u{b7} active {}",
-        chat.user_name(&t.owner),
+        chat.user_name_in(&chat.nav_of(&t.channel), &t.owner),
         replies(reply_count(t)),
         format_ago(app.now, t.last_activity)
     );

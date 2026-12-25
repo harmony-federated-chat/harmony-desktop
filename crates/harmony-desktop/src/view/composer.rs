@@ -98,10 +98,10 @@ pub(super) fn composer<'a>(
             col = col.push(
                 container(
                     row![
-                        text(format!("Replying to {}", chat.user_name(&m.author)))
+                        text(format!("Replying to {}", chat.author_name(m)))
                             .size(12)
                             .color(theme::t().text_muted),
-                        text(chat.snippet(&m.content))
+                        text(chat.snippet_of(m))
                             .size(12)
                             .color(theme::t().text_faint)
                             .width(Length::Fill),
@@ -309,13 +309,14 @@ pub(crate) fn composer_box<'a>(
 pub(crate) fn mention_list<'a>(
     app: &'a App,
     chat: &'a Chat,
+    nav: &crate::state::Nav,
     pop: &'a crate::app::MentionPopup,
     pick: impl Fn(usize) -> Msg,
     max_width: f32,
 ) -> El<'a> {
     let mut list = Column::new().spacing(2);
     for (i, c) in pop.commands.iter().enumerate() {
-        let bot = chat.user_name(&c.bot);
+        let bot = chat.user_name_in(nav, &c.bot);
         let line = row![
             text(format!("/{}", c.name)).size(13).font(BOLD),
             text(c.description.as_str())
@@ -359,7 +360,7 @@ pub(crate) fn mention_list<'a>(
     for (i, c) in pop.candidates.iter().enumerate() {
         let line = match &c.kind {
             MentionKind::User(id) => row![
-                face(app, chat, id, &c.name, 22.0, None),
+                face_in(app, chat, nav, id, &c.name, 22.0, None),
                 text(c.name.as_str()).size(13),
                 text(id.0.as_str()).size(11).color(theme::t().text_faint),
             ],
@@ -413,7 +414,7 @@ pub(crate) fn mention_list<'a>(
 /// its focus.
 pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let suggestions: El<'a> = if let Some(pop) = &app.mention {
-        mention_list(app, chat, pop, Msg::MentionPick, f32::MAX)
+        mention_list(app, chat, &chat.nav, pop, Msg::MentionPick, f32::MAX)
     } else {
         space::vertical().height(0).into()
     };

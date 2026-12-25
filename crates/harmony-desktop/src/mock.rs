@@ -2613,6 +2613,7 @@ impl Backend for MockBackend {
                 members: vec![Member {
                     user: me.id.clone(),
                     roles: vec![mock_role_id(&community.id.0, "admin")],
+                    nick: None,
                 }],
                 users: vec![me],
                 perms: ModPerms {
@@ -3547,6 +3548,7 @@ fn seed(now: Millis) -> State {
                 .map(|(u, r)| Member {
                     user: UserId::new(format!("u-{u}")),
                     roles: vec![mock_role_id(spec.id, r)],
+                    nick: None,
                 })
                 .collect(),
             users: spec.members.iter().map(|(u, _)| find(u)).collect(),

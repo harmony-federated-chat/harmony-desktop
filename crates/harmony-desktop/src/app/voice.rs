@@ -584,6 +584,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_names_in_a_call_follow_the_members() {
+        let (mut app, b) = signed_in().await;
+        b.voice_join(ChannelId::new(LOUNGE)).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        let room = ChannelId::new(LOUNGE);
+        let who = app.voice.snap.rooms[&room][0].user.clone();
+        let chat = app.chat.as_ref().unwrap();
+        let crate::state::Nav::Channel(g, _) = chat.nav_of(&room) else {
+            panic!("no community");
+        };
+        let mut detail = chat.detail(&g).unwrap().clone();
+        let member = detail.members.iter_mut().find(|m| m.user == who);
+        member.expect("a member").nick = Some("Countess".into());
+        let _ = app.update(Msg::DetailLoaded(Ok(detail), false));
+        assert_eq!(app.voice.snap.rooms[&room][0].name, "Countess");
+    }
+
+    #[tokio::test]
     async fn a_failed_join_says_so_and_stays_in_the_chat() {
         let (mut app, _) = signed_in().await;
         let _ = app.update(Msg::Voice(VoiceMsg::Join(ChannelId::new(LOUNGE))));

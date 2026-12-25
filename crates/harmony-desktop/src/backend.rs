@@ -170,6 +170,8 @@ pub struct Member {
     pub user: UserId,
     /// The member's roles, in no particular order; @everyone is implied.
     pub roles: Vec<RoleId>,
+    /// The nickname in this community, if set: it wins over a persona's name and the profile's.
+    pub nick: Option<String>,
 }
 
 /// What a channel holds (harmony-chat §2.18): a timeline, announcements, forum posts, or a voice

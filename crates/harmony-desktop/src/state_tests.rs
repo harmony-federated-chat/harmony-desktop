@@ -873,18 +873,22 @@ fn member_groups_by_hoisted_role_then_online_then_offline() {
             Member {
                 user: uid("zed"),
                 roles: vec!["admin".into()],
+                nick: None,
             },
             Member {
                 user: uid("amy"),
                 roles: vec!["member".into()],
+                nick: None,
             },
             Member {
                 user: uid("bo"),
                 roles: vec!["admin".into()],
+                nick: None,
             },
             Member {
                 user: uid("cy"),
                 roles: vec!["admin".into()],
+                nick: None,
             },
         ],
         users,
@@ -946,14 +950,17 @@ fn a_member_is_grouped_under_their_highest_hoisted_role_even_below_an_unhoisted_
             Member {
                 user: uid("amy"),
                 roles: vec!["vip".into(), "staff".into()],
+                nick: None,
             },
             Member {
                 user: uid("bo"),
                 roles: vec!["helper".into()],
+                nick: None,
             },
             Member {
                 user: uid("cy"),
                 roles: vec![],
+                nick: None,
             },
         ],
         users: vec![user("amy"), user("bo"), user("cy")],
@@ -1116,12 +1123,12 @@ fn reaction_names_say_you_for_me() {
         emoji: "x".into(),
         users: vec![uid("me"), uid("bob"), uid("someone-t-0")],
     };
-    assert_eq!(c.reactor_names(&r), "You, bob and 1 other");
+    assert_eq!(c.reactor_names(&c.nav, &r), "You, bob and 1 other");
     let r = Reaction {
         emoji: "x".into(),
         users: vec![uid("bob")],
     };
-    assert_eq!(c.reactor_names(&r), "bob");
+    assert_eq!(c.reactor_names(&c.nav, &r), "bob");
 }
 
 // ---- leaving a community ----
@@ -1770,6 +1777,7 @@ fn role_chat(perms: ModPerms) -> Chat {
     d.members = vec![Member {
         user: uid("me"),
         roles: vec![RoleId::new("r1")],
+        nick: None,
     }];
     d.perms = perms;
     c.set_detail(d);
@@ -3986,6 +3994,102 @@ fn a_ring_and_a_call_name_the_persona() {
         .iter()
         .map(|m| m.name.as_str())
         .collect();
-    assert_eq!(names, ["Ada (work)", "account bob"]);
+    assert_eq!(names, ["Ada (work)", "bob"]);
     assert_eq!(snap.tiles[0].name, "Ada (work)");
+}
+
+// ---- a chat beside the main one, people who left, and nicks ----
+
+/// [`masked`] with ada also in a conversation `d1`, where she is herself, and `g1` open.
+fn beside() -> Chat {
+    let mut chat = masked();
+    open(&mut chat, "g1", "c1");
+    chat
+}
+
+fn detail_of(chat: &Chat, g: &str) -> CommunityDetail {
+    chat.detail(&CommunityId::new(g)).unwrap().clone()
+}
+
+fn in_g1() -> Nav {
+    Nav::Channel(CommunityId::new("g1"), ChannelId::new("c1"))
+}
+
+#[test]
+fn a_message_beside_the_main_chat_names_people_by_its_own_place() {
+    let chat = beside();
+    let mut m = msg("m1", "ada", T0);
+    m.channel = ChannelId::new("d1");
+    assert_eq!(chat.author_name(&m), "ada");
+    m.content = "hi <@ada>".into();
+    assert_eq!(chat.snippet_of(&m), "hi @ada");
+}
+
+#[test]
+fn whoever_leaves_keeps_the_persona_last_seen() {
+    let mut chat = beside();
+    let mut detail = detail_of(&chat, "g1");
+    detail.users.retain(|u| u.id != uid("ada"));
+    chat.set_detail(detail);
+    assert_eq!(chat.user_name_in(&in_g1(), &uid("ada")), "Ada (work)");
+    assert_eq!(chat.seed_of(&uid("ada")), "persona:work");
+    assert_eq!(chat.avatar_of(&uid("ada")), Some("pic-work"));
+}
+
+#[test]
+fn somebody_of_whom_a_place_knows_nothing_shows_by_address() {
+    let mut chat = beside();
+    let mut zed = user("zed@x.org");
+    zed.name = "Zed Account".into();
+    zed.avatar = Some("pic-zed".into());
+    chat.add_dm(crate::app::test_dm_of("d9", vec![zed]));
+    assert_eq!(chat.user_name_in(&in_g1(), &uid("zed@x.org")), "zed");
+    assert_eq!(chat.avatar_of(&uid("zed@x.org")), None);
+    // In the conversation with them they are there, and so is one's own name everywhere.
+    let dm = Nav::Dm(ChannelId::new("d9"));
+    assert_eq!(chat.user_name_in(&dm, &uid("zed@x.org")), "Zed Account");
+    assert_eq!(chat.user_name_in(&in_g1(), &uid("me")), "me");
+}
+
+#[test]
+fn somebody_who_left_a_group_keeps_the_persona_last_seen() {
+    let mut chat = chat();
+    let group = |who: Vec<User>| {
+        let mut d = crate::app::test_dm_of("gr", who);
+        d.group = true;
+        d
+    };
+    let ada = as_persona(user("ada"), "work", "Ada (work)", "pic-work");
+    chat.set_dms(vec![group(vec![ada, user("bob")])]);
+    chat.set_dms(vec![group(vec![user("bob")])]);
+    let nav = Nav::Dm(ChannelId::new("gr"));
+    assert_eq!(chat.user_name_in(&nav, &uid("ada")), "Ada (work)");
+}
+
+#[test]
+fn a_nick_belongs_to_the_member_in_its_community() {
+    let mut chat = beside();
+    let mut detail = detail_of(&chat, "g1");
+    detail.members = vec![
+        Member {
+            user: uid("ada"),
+            roles: vec![],
+            nick: Some("Countess".into()),
+        },
+        Member {
+            user: uid("bob"),
+            roles: vec![],
+            nick: Some("Bobby".into()),
+        },
+    ];
+    chat.set_detail(detail);
+    // Over the persona's name, with the persona's picture and colour.
+    assert_eq!(chat.user_name_in(&in_g1(), &uid("ada")), "Countess");
+    assert_eq!(chat.seed_of(&uid("ada")), "persona:work");
+    assert_eq!(chat.avatar_of(&uid("ada")), Some("pic-work"));
+    assert_eq!(chat.user_name_in(&in_g1(), &uid("bob")), "Bobby");
+    // Nowhere else.
+    let g2 = Nav::Channel(CommunityId::new("g2"), ChannelId::new("c3"));
+    assert_eq!(chat.user_name_in(&g2, &uid("bob")), "bob");
+    assert_eq!(chat.user_name_in(&Nav::Home, &uid("bob")), "bob");
 }

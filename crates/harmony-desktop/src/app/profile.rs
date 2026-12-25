@@ -96,6 +96,34 @@ impl App {
         }
     }
 
+    /// Opens the profile of `user` as the conversation `nav` shows them.
+    pub(crate) fn open_profile(&mut self, user: UserId, nav: &Nav) -> Task<Msg> {
+        let scope = match nav {
+            Nav::Channel(g, _) => crate::backend::ProfileScope {
+                community: Some(g.clone()),
+                dm: None,
+            },
+            Nav::Dm(c) => crate::backend::ProfileScope {
+                community: None,
+                dm: Some(c.clone()),
+            },
+            Nav::Home => crate::backend::ProfileScope::default(),
+        };
+        self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
+            user: user.clone(),
+            at: Some(crate::pointer::position()),
+            scope: scope.clone(),
+            view: None,
+            error: None,
+            roles: None,
+        })));
+        let who = user.clone();
+        self.call(
+            move |b| Box::pin(async move { b.profile_of(user, scope).await }),
+            move |r| Msg::ProfileLoaded(who.clone(), r),
+        )
+    }
+
     pub(super) fn update_profile(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::BioEdit(action) => self.bio_editor.perform(action),
@@ -133,33 +161,16 @@ impl App {
                 return self.update(Msg::SelectCommunity(g));
             }
             Msg::OpenProfile(user) => {
-                let Some(chat) = &self.chat else {
+                let Some(nav) = self.chat.as_ref().map(|c| c.nav.clone()) else {
                     return Task::none();
                 };
-                let scope = match &chat.nav {
-                    Nav::Channel(g, _) => crate::backend::ProfileScope {
-                        community: Some(g.clone()),
-                        dm: None,
-                    },
-                    Nav::Dm(c) => crate::backend::ProfileScope {
-                        community: None,
-                        dm: Some(c.clone()),
-                    },
-                    Nav::Home => crate::backend::ProfileScope::default(),
+                return self.open_profile(user, &nav);
+            }
+            Msg::OpenProfileIn(user, channel) => {
+                let Some(nav) = self.chat.as_ref().map(|c| c.nav_of(&channel)) else {
+                    return Task::none();
                 };
-                self.dialog = Some(Dialog::Profile(Box::new(ProfilePage {
-                    user: user.clone(),
-                    at: Some(crate::pointer::position()),
-                    scope: scope.clone(),
-                    view: None,
-                    error: None,
-                    roles: None,
-                })));
-                let who = user.clone();
-                return self.call(
-                    move |b| Box::pin(async move { b.profile_of(user, scope).await }),
-                    move |r| Msg::ProfileLoaded(who.clone(), r),
-                );
+                return self.open_profile(user, &nav);
             }
             Msg::ProfileLoaded(user, result) => {
                 if let Some(Dialog::Profile(page)) = &mut self.dialog

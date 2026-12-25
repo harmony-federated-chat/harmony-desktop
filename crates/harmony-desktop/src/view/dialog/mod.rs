@@ -57,10 +57,12 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::SignOutRisk(risk) => crate::view_devices::sign_out_risk(app, *risk),
         Dialog::NewWay => crate::view_devices::new_way(app),
         Dialog::Image(..) | Dialog::Switcher { .. } => viewer::dialog(app, chat, d),
-        Dialog::Readers(id) => crate::view_receipts::readers_dialog(app, chat, id),
+        Dialog::Readers(channel, id) => {
+            crate::view_receipts::readers_dialog(app, chat, channel, id)
+        }
         Dialog::StartThread(..) | Dialog::NewPost(..) => thread::dialog(app, chat, d),
         Dialog::ChannelPerms(e) => crate::view_chanperms::dialog(app, e),
-        Dialog::UserMenu(user, at) => crate::view_usermenu::menu(chat, user, *at),
+        Dialog::UserMenu(user, at, nav) => crate::view_usermenu::menu(chat, nav, user, *at),
         Dialog::ModConfirm(what, f) => crate::view_usermenu::confirm(app, what, f),
         Dialog::Status(f) => crate::view_status::dialog(app, chat, f),
         Dialog::Notifications(scope, id) => crate::view_notif::dialog(app, chat, *scope, id),

@@ -246,7 +246,7 @@ pub enum Msg {
     /// The DM's own choice: `None` follows the setting.
     SetDmReceipts(ChannelId, Option<bool>),
     /// Everyone who read up to this message, in a dialog.
-    ShowReaders(MessageId),
+    ShowReaders(ChannelId, MessageId),
     Scrolled(scrollable::Viewport),
     Event(Event),
     Tick,
@@ -373,6 +373,8 @@ pub enum Msg {
     ShotTaken(iced::window::Screenshot),
     /// Opens the profile page of somebody (from a name, an avatar or the member list).
     OpenProfile(UserId),
+    /// The profile as the conversation of this channel shows the person.
+    OpenProfileIn(UserId, ChannelId),
     /// A community in common on a profile was clicked: close the profile and open it.
     ProfileCommunity(CommunityId),
     ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
@@ -473,13 +475,13 @@ pub struct Form {
 pub enum Dialog {
     Add,
     /// Whether to block somebody.
-    Block(UserId, Form),
+    Block(UserId, Form, crate::state::Nav),
     /// Whether to leave a community.
     Leave(CommunityId, Form),
     /// Logging out would lose the messages, or may.
     SignOutRisk(crate::wayout::LogoutRisk),
     /// Who read up to a message, with the times (read receipts).
-    Readers(MessageId),
+    Readers(ChannelId, MessageId),
     Create(Form),
     Join(Form),
     NewChannel(CommunityId, Form),
@@ -528,7 +530,7 @@ pub enum Dialog {
     /// Asks before a sensitive action; the browser confirms it afterwards.
     Confirm(Confirm, Form),
     /// The menu on a user (right click), opened at the point.
-    UserMenu(UserId, iced::Point),
+    UserMenu(UserId, iced::Point, crate::state::Nav),
     /// Asks before a kick, ban, timeout or somebody else's message is deleted; `a` is the reason.
     ModConfirm(crate::usermenu::Target, Form),
     /// Name a folder (`a` is the name).
@@ -1079,13 +1081,23 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // Who is in a call is named by what these bring: the members and the conversations.
+        let names = matches!(
+            msg,
+            Msg::Initial(Ok(_)) | Msg::DetailLoaded(Ok(_), _) | Msg::DmsLoaded(Ok(_))
+        );
         let task = self.update_msg(msg);
+        let voice = if names {
+            self.voice_refresh()
+        } else {
+            Task::none()
+        };
         let relayer = self.sync_voice();
         self.sync_lanes();
         self.sync_readers();
         let extras = self.sync_extras();
         let records = self.records_task();
-        Task::batch([task, relayer, extras, records, self.fetch_images()])
+        Task::batch([task, voice, relayer, extras, records, self.fetch_images()])
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
@@ -1275,6 +1287,7 @@ impl App {
             Msg::Shot(..)
             | Msg::ShotTaken(..)
             | Msg::OpenProfile(..)
+            | Msg::OpenProfileIn(..)
             | Msg::ProfileCommunity(..)
             | Msg::ProfileLoaded(..)
             | Msg::AskPersona(..)

@@ -39,6 +39,8 @@ pub enum MdLink {
 /// What the renderer needs to know about the message and the viewer.
 pub struct Ctx<'c> {
     pub chat: &'c Chat,
+    /// Where the content stands: people are named as that place shows them.
+    pub nav: crate::state::Nav,
     /// The loaded pictures, for custom emoji.
     pub images: &'c crate::images::ImageCache,
     pub message: &'c MessageId,
@@ -476,7 +478,10 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
         Inline::Mention(fid) => {
             let id = crate::backend::UserId::new(fid.clone());
             let mine = id == ctx.chat.me.id;
-            out.push(chip(format!("@{}", ctx.chat.user_name(&id)), mine));
+            out.push(chip(
+                format!("@{}", ctx.chat.user_name_in(&ctx.nav, &id)),
+                mine,
+            ));
         }
         Inline::Everyone => out.push(chip("@everyone".to_owned(), true)),
         Inline::Role(id) => {
@@ -633,6 +638,7 @@ mod tests {
         let message = MessageId::new("m1");
         let ctx = Ctx {
             chat: &chat,
+            nav: crate::state::Nav::Home,
             images: &crate::images::ImageCache::default(),
             message: &message,
             revealed,

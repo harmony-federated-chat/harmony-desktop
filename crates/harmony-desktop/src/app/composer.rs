@@ -79,7 +79,9 @@ impl App {
             return;
         }
         if let Some(m) = chat.take_back(channel, client_id) {
-            self.composer = text_editor::Content::with_text(&chat.mention_text(&m.content));
+            self.composer = text_editor::Content::with_text(
+                &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
+            );
             self.composer
                 .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
             self.reply_to = m.reply_to.map(|r| r.id);
@@ -310,7 +312,7 @@ impl App {
                 };
                 if let Some(m) = chat.threads.message(&id) {
                     // A message of the open thread is edited in the panel.
-                    let text = chat.mention_text(&m.content);
+                    let text = chat.mention_text_in(&chat.nav_of(&m.channel), &m.content);
                     self.thread_ui.edit = Some((id, text));
                     return Task::none();
                 }
@@ -318,7 +320,9 @@ impl App {
                     return Task::none();
                 };
                 if let Some(m) = chat.timeline(ch).and_then(|t| t.get(&id)) {
-                    self.composer = text_editor::Content::with_text(&chat.mention_text(&m.content));
+                    self.composer = text_editor::Content::with_text(
+                        &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
+                    );
                     self.composer
                         .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                     self.editing = Some(id);

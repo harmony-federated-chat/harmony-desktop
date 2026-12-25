@@ -6,6 +6,7 @@
 
 use crate::refresh::Refresh;
 use harmony_e2ee::B64;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -690,12 +691,46 @@ const MAX_PLACES: usize = 30;
 /// How many marks for the devices of messages are kept.
 const MAX_MARKS: usize = 5000;
 
+/// A place people show in: a community or a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Spot {
+    Community(CommunityId),
+    Dm(ChannelId),
+}
+
+/// What [`Chat::lookup`] finds of somebody in a place.
+enum Looked<'a> {
+    /// As the place shows them (a persona or a nick).
+    Face(&'a User),
+    /// As `users` has them, if it has.
+    Root(Option<&'a User>),
+    /// Nothing is known of them there.
+    Stranger,
+}
+
+/// Somebody a place says nothing of: the name in their address, which shows anyway, and nothing
+/// of their account.
+fn by_address(id: &UserId) -> User {
+    User {
+        id: id.clone(),
+        name: id.0.split('@').next().unwrap_or_default().to_owned(),
+        handle: id.0.clone(),
+        presence: Presence::Offline,
+        status: crate::status::UserStatus::default(),
+        avatar: None,
+        bot: false,
+        persona: None,
+    }
+}
+
 pub struct Chat {
     pub me: User,
     users: HashMap<UserId, User>,
-    /// Who shows as a persona in which community (harmony-chat §2.11): the persona's name and
-    /// picture, where `users` has the root identity. Only members that present a persona.
-    persona_users: HashMap<CommunityId, HashMap<UserId, User>>,
+    /// Who was last seen in which community or conversation, also after leaving it: how they
+    /// show there if not as `users` has them (a persona, harmony-chat §2.11, or a nick), else
+    /// `None`. Whoever is not in here is not known to have been there. Never holds a nick
+    /// outside its community, and goes with the session.
+    seen: HashMap<Spot, HashMap<UserId, Option<User>>>,
     pub communities: Vec<Community>,
     /// How the rail is arranged: communities and folders, and the folder that is open.
     pub rail: Rail,
@@ -757,7 +792,7 @@ impl Chat {
         Self {
             me,
             users,
-            persona_users: HashMap::new(),
+            seen: HashMap::new(),
             communities: vec![],
             rail: Rail::default(),
             details: HashMap::new(),
@@ -903,8 +938,19 @@ impl Chat {
     }
 
     /// The picture of a user, if there is one: the persona's where one is presented.
+    #[cfg(test)]
     pub fn avatar_of(&self, user: &UserId) -> Option<&str> {
-        self.user(user).and_then(|u| u.avatar.as_deref())
+        self.avatar_of_in(&self.nav, user)
+    }
+
+    /// As [`Chat::avatar_of`], for the conversation `nav`.
+    pub fn avatar_of_in(&self, nav: &Nav, id: &UserId) -> Option<&str> {
+        match self.lookup(nav, id) {
+            Looked::Face(f) if f.persona.is_some() => f.avatar.as_deref(),
+            Looked::Face(f) => self.users.get(id).unwrap_or(f).avatar.as_deref(),
+            Looked::Root(u) => u.and_then(|u| u.avatar.as_deref()),
+            Looked::Stranger => None,
+        }
     }
 
     /// Where the pictures of `user` are kept: `None` for the home server, else a scope naming
@@ -936,11 +982,11 @@ impl Chat {
         }
         let mut people: Vec<&User> = self.users.values().collect();
         // Persona pictures: in the places that show them (communities and DMs).
-        people.extend(self.persona_users.values().flat_map(HashMap::values));
         people.extend(
-            self.dms
-                .iter()
-                .flat_map(|d| d.participants.iter())
+            self.seen
+                .values()
+                .flat_map(HashMap::values)
+                .flatten()
                 .filter(|u| u.persona.is_some()),
         );
         people.sort_by(|a, b| (&a.id, &a.avatar).cmp(&(&b.id, &b.avatar)));
@@ -971,10 +1017,10 @@ impl Chat {
         &self.blocked
     }
 
-    /// The blocked people, by name.
+    /// The blocked people, by address.
     pub fn blocked_people(&self) -> Vec<&UserId> {
         let mut out: Vec<&UserId> = self.blocked.iter().collect();
-        out.sort_by_key(|u| (self.user_name(u), u.0.as_str()));
+        out.sort_by_key(|u| u.0.as_str());
         out
     }
 
@@ -1079,17 +1125,26 @@ impl Chat {
         for u in &detail.users {
             self.users.insert(u.id.clone(), u.as_root());
         }
-        let personas: HashMap<UserId, User> = detail
-            .users
+        let nicks: HashMap<&UserId, &str> = detail
+            .members
             .iter()
-            .filter(|u| u.persona.is_some())
-            .map(|u| (u.id.clone(), u.clone()))
+            .filter_map(|m| Some((&m.user, m.nick.as_deref()?.trim())))
+            .filter(|(_, n)| !n.is_empty())
             .collect();
-        if personas.is_empty() {
-            self.persona_users.remove(&detail.community.id);
-        } else {
-            self.persona_users
-                .insert(detail.community.id.clone(), personas);
+        let seen = self
+            .seen
+            .entry(Spot::Community(detail.community.id.clone()))
+            .or_default();
+        for u in &detail.users {
+            let nick = nicks.get(&u.id);
+            let face = (u.persona.is_some() || nick.is_some()).then(|| {
+                let mut face = u.clone();
+                if let Some(n) = nick {
+                    (*n).clone_into(&mut face.name);
+                }
+                face
+            });
+            seen.insert(u.id.clone(), face);
         }
         // Unread counters are local state once loaded; keep them across refreshes.
         let old = self.details.get(&detail.community.id);
@@ -1140,17 +1195,31 @@ impl Chat {
             .cloned()
             .collect();
         dms.extend(kept);
-        for u in dms.iter().flat_map(|d| d.participants.iter()) {
-            self.users.insert(u.id.clone(), u.as_root());
+        for d in &dms {
+            self.see_dm(d);
         }
         self.dms = dms;
         self.dms_loaded = true;
         self.leave_blocked_dm();
     }
 
-    pub fn add_dm(&mut self, dm: DmChannel) {
+    /// Notes who is in a conversation, and how it shows them.
+    fn see_dm(&mut self, dm: &DmChannel) {
+        let seen = self.seen.entry(Spot::Dm(dm.id.clone())).or_default();
         for u in &dm.participants {
             self.users.insert(u.id.clone(), u.as_root());
+            seen.insert(u.id.clone(), u.persona.is_some().then(|| u.clone()));
+        }
+    }
+
+    pub fn add_dm(&mut self, dm: DmChannel) {
+        // One that is there already stays as it is.
+        if self.dm(&dm.id).is_none() {
+            self.see_dm(&dm);
+        } else {
+            for u in &dm.participants {
+                self.users.insert(u.id.clone(), u.as_root());
+            }
         }
         // The first message turned a draft into the real conversation.
         if dm.status != crate::backend::DmStatus::Draft {
@@ -1184,7 +1253,7 @@ impl Chat {
     }
 
     /// "You, Ada and 2 others": who reacted, for a tooltip.
-    pub fn reactor_names(&self, r: &Reaction) -> String {
+    pub fn reactor_names(&self, nav: &Nav, r: &Reaction) -> String {
         let mut names: Vec<String> = vec![];
         let mut unnamed = 0;
         for u in &r.users {
@@ -1193,7 +1262,7 @@ impl Chat {
             } else if is_placeholder(u) {
                 unnamed += 1;
             } else {
-                names.push(self.user_name(u));
+                names.push(self.user_name_in(nav, u));
             }
         }
         match (names.as_slice(), unnamed) {
@@ -1279,15 +1348,20 @@ impl Chat {
         users
             .into_iter()
             .filter(|u| u.id != self.me.id)
-            .map(|u| Mentionable::user(u.id.clone(), u.name.clone()))
+            .map(|u| Mentionable::user(u.id.clone(), self.user_name_in(nav, &u.id)))
             .collect()
     }
 
     /// Message text for editing: `<@fid>` shown as `@Name`.
     pub fn mention_text(&self, content: &str) -> String {
+        self.mention_text_in(&self.nav, content)
+    }
+
+    /// As [`Chat::mention_text`], for the conversation `nav`.
+    pub fn mention_text_in(&self, nav: &Nav, content: &str) -> String {
         richtext::to_display(
             content,
-            |u| self.user(u).map(|x| x.name.clone()),
+            |u| self.user_in(nav, u).map(|x| x.name.clone()),
             |r| self.role_name(r),
         )
     }
@@ -1354,21 +1428,44 @@ impl Chat {
 
     /// The user as shown where the user is looking: a member who presents a persona in the
     /// community in view (or the participant of the DM in view) appears as it.
-    pub fn user(&self, id: &UserId) -> Option<&User> {
+    pub fn user(&self, id: &UserId) -> Option<Cow<'_, User>> {
         self.user_in(&self.nav, id)
     }
 
-    /// As [`Chat::user`], for the conversation `nav`.
-    pub fn user_in(&self, nav: &Nav, id: &UserId) -> Option<&User> {
-        let scoped = match nav {
-            Nav::Channel(g, _) => self.persona_users.get(g).and_then(|m| m.get(id)),
-            Nav::Dm(c) => self
-                .dm(c)
-                .and_then(|d| d.participants.iter().find(|u| &u.id == id))
-                .filter(|u| u.persona.is_some()),
-            Nav::Home => None,
+    /// As [`Chat::user`], for the conversation `nav`. Somebody who is no longer there is
+    /// shown as last seen; see [`by_address`] for one never seen there.
+    pub fn user_in(&self, nav: &Nav, id: &UserId) -> Option<Cow<'_, User>> {
+        match self.lookup(nav, id) {
+            Looked::Face(face) => Some(self.users.get(id).map_or_else(
+                || Cow::Borrowed(face),
+                |root| {
+                    let mut u = root.clone();
+                    u.name.clone_from(&face.name);
+                    if face.persona.is_some() {
+                        u.avatar.clone_from(&face.avatar);
+                        u.persona.clone_from(&face.persona);
+                    }
+                    Cow::Owned(u)
+                },
+            )),
+            Looked::Root(u) => u.map(Cow::Borrowed),
+            Looked::Stranger => Some(Cow::Owned(by_address(id))),
+        }
+    }
+
+    fn lookup(&self, nav: &Nav, id: &UserId) -> Looked<'_> {
+        let spot = match nav {
+            Nav::Channel(g, _) => Spot::Community(g.clone()),
+            Nav::Dm(c) => Spot::Dm(c.clone()),
+            Nav::Home => return Looked::Root(self.users.get(id)),
         };
-        scoped.or_else(|| self.users.get(id))
+        match self.seen.get(&spot).and_then(|m| m.get(id)) {
+            Some(Some(face)) => Looked::Face(face),
+            Some(None) => Looked::Root(self.users.get(id)),
+            // One's own name may always show.
+            None if *id == self.me.id => Looked::Root(self.users.get(id)),
+            None => Looked::Stranger,
+        }
     }
 
     /// Who rings, as the conversation that rings shows them.
@@ -1376,16 +1473,14 @@ impl Chat {
         self.user_name_in(&self.nav_of(&ring.channel), &ring.from)
     }
 
-    /// The voice snapshot names people by their account: where somebody presents a persona, the
-    /// rooms and the pictures name the persona.
+    /// The voice snapshot names people by their account: the rooms and the pictures name them
+    /// as the call's place does.
     pub fn name_participants(&self, snap: &mut crate::voice::VoiceSnapshot) {
         let mut named = HashMap::new();
         for (channel, members) in &mut snap.rooms {
             let nav = self.nav_of(channel);
             for m in members {
-                if let Some(u) = self.user_in(&nav, &m.user)
-                    && u.persona.is_some()
-                {
+                if let Some(u) = self.user_in(&nav, &m.user) {
                     m.name.clone_from(&u.name);
                     named.insert(m.connection_id.clone(), u.name.clone());
                 }
@@ -1399,8 +1494,15 @@ impl Chat {
     }
 
     /// What the colour of somebody without a picture is made from, where the user is looking.
+    #[cfg(test)]
     pub fn seed_of(&self, id: &UserId) -> String {
-        self.user(id).map_or_else(|| id.0.clone(), colour_seed)
+        self.seed_of_in(&self.nav, id)
+    }
+
+    /// As [`Chat::seed_of`], for the conversation `nav`.
+    pub fn seed_of_in(&self, nav: &Nav, id: &UserId) -> String {
+        self.user_in(nav, id)
+            .map_or_else(|| id.0.clone(), |u| colour_seed(&u))
     }
 
     /// The slash commands usable in the open community: those of bots that are still members.
@@ -1448,7 +1550,21 @@ impl Chat {
     pub fn author_name(&self, m: &Message) -> String {
         match &m.webhook {
             Some(w) => w.name.clone(),
-            None => self.user_name(&m.author),
+            None => self.user_name_in(&self.nav_of(&m.channel), &m.author),
+        }
+    }
+
+    /// The account's name, for lists of people that belong to no place (writing to somebody).
+    pub fn account_name(&self, id: &UserId) -> String {
+        self.user_name_in(&Nav::Home, id)
+    }
+
+    /// The conversation a profile page was opened from, as far as names go.
+    pub fn scope_nav(&self, scope: &crate::backend::ProfileScope) -> Nav {
+        match (&scope.community, &scope.dm) {
+            (Some(g), _) => Nav::Channel(g.clone(), ChannelId::new(String::new())),
+            (None, Some(c)) => Nav::Dm(c.clone()),
+            (None, None) => Nav::Home,
         }
     }
 
@@ -3170,7 +3286,7 @@ impl Chat {
         if m.sticker.is_some() && m.content.is_empty() {
             return "[sticker]".to_owned();
         }
-        self.snippet(&m.content)
+        self.snippet_in(&self.nav_of(&m.channel), &m.content)
     }
 
     /// Whether this account may pin and unpin in `channel`: everybody in a DM, else with the
@@ -3225,9 +3341,15 @@ impl Chat {
     }
 
     /// A one-line preview of message text with the names of mentioned users.
+    #[cfg(test)]
     pub fn snippet(&self, content: &str) -> String {
+        self.snippet_in(&self.nav, content)
+    }
+
+    /// As [`Chat::snippet`], for the conversation `nav`.
+    pub fn snippet_in(&self, nav: &Nav, content: &str) -> String {
         snippet_with(content, &|fid| {
-            self.user(&UserId::new(fid)).map(|u| u.name.clone())
+            self.user_in(nav, &UserId::new(fid)).map(|u| u.name.clone())
         })
     }
 

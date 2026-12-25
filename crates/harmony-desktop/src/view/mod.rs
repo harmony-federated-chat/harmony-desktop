@@ -232,8 +232,23 @@ pub(crate) fn face<'a>(
     size: f32,
     presence: Option<Presence>,
 ) -> El<'a> {
-    let pic = chat.avatar_of(user).and_then(|id| app.images.get(id));
-    avatar(pic, name, &chat.seed_of(user), size, presence)
+    face_in(app, chat, &chat.nav, user, name, size, presence)
+}
+
+/// [`face`] as the conversation `nav` shows the person.
+pub(crate) fn face_in<'a>(
+    app: &App,
+    chat: &Chat,
+    nav: &crate::state::Nav,
+    user: &UserId,
+    name: &str,
+    size: f32,
+    presence: Option<Presence>,
+) -> El<'a> {
+    let pic = chat
+        .avatar_of_in(nav, user)
+        .and_then(|id| app.images.get(id));
+    avatar(pic, name, &chat.seed_of_in(nav, user), size, presence)
 }
 
 /// [`face`] of a person as a conversation lists them (their persona there, if any), which may

@@ -388,6 +388,7 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
     } else {
         let ctx = crate::mdview::Ctx {
             chat,
+            nav: chat.nav_of(&m.channel),
             images: &app.images,
             message: &m.id,
             revealed: &app.revealed,
@@ -398,7 +399,11 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
         crate::mdview::render(&ctx, &m.content)
     };
     let mut foot = row![
-        muted(format!("Pinned by {}", chat.user_name(&p.pinned_by))).size(11),
+        muted(format!(
+            "Pinned by {}",
+            chat.user_name_in(&chat.nav_of(&m.channel), &p.pinned_by)
+        ))
+        .size(11),
         space::horizontal()
     ]
     .align_y(Alignment::Center);
@@ -412,7 +417,7 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
     }
     let head = button(
         row![
-            text(chat.user_name(&m.author)).size(13).font(BOLD),
+            text(chat.author_name(m)).size(13).font(BOLD),
             text(crate::state::format_time(m.timestamp, app.tz_offset_min))
                 .size(11)
                 .color(theme::t().text_faint),

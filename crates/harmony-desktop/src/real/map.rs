@@ -63,23 +63,6 @@ pub fn as_persona(user: User, shown: Option<&PersonaShown>) -> User {
     }
 }
 
-/// The member's nickname in this community, if set, replaces whatever name would show: it wins
-/// over a persona's name (harmony-chat §2.6) and over the profile name.
-fn with_nick(user: User, member: &sdk::Member) -> User {
-    match member
-        .nick
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        Some(n) => User {
-            name: n.to_owned(),
-            ..user
-        },
-        None => user,
-    }
-}
-
 impl People {
     pub fn user(&self, fid: &str) -> User {
         User {
@@ -459,6 +442,7 @@ pub fn detail_as(
                 .filter(|id| roles.iter().any(|r| r.id.0 == **id))
                 .map(RoleId::new)
                 .collect(),
+            nick: m.nick.clone().filter(|n| !n.trim().is_empty()),
         })
         .collect();
     CommunityDetail {
@@ -468,7 +452,7 @@ pub fn detail_as(
         roles,
         users: members
             .iter()
-            .map(|m| with_nick(as_persona(people.user(&m.fid), personas.get(&m.fid)), m))
+            .map(|m| as_persona(people.user(&m.fid), personas.get(&m.fid)))
             .collect(),
         members: ui_members,
         my_persona: members
@@ -1230,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nickname_wins_over_a_persona_name_and_the_profile_name() {
+    fn a_nickname_stays_with_the_member_not_with_the_user() {
         let people = People {
             names: HashMap::from([
                 ("ada@x.org".to_owned(), "Ada L".to_owned()),
@@ -1245,10 +1229,12 @@ mod tests {
         let personas =
             Personas::from([("ada@x.org".to_owned(), shown("work", Some("Ada (work)")))]);
         let d = detail_as(&view(), &[ada, bob], &people, &Counts::new(), "", &personas);
-        assert_eq!(d.users[0].name, "Countess");
+        assert_eq!(d.members[0].nick.as_deref(), Some("Countess"));
+        assert_eq!(d.members[1].nick, None, "a blank nickname counts as none");
+        assert_ne!(d.users[0].name, "Countess");
         // The persona is still marked, so the page can say what it is.
         assert_eq!(d.users[0].persona.as_ref().unwrap().pid, "work");
-        assert_eq!(d.users[1].name, "Bob B", "a blank nickname counts as none");
+        assert_eq!(d.users[1].name, "Bob B");
     }
 
     #[test]

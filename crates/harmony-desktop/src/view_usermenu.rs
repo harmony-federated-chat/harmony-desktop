@@ -8,7 +8,7 @@ use iced::{Element, Length, Padding, Point};
 
 use crate::app::{App, Form, Msg};
 use crate::backend::UserId;
-use crate::state::Chat;
+use crate::state::{Chat, Nav};
 use crate::theme::{self};
 use crate::usermenu::{Item, Target, UserMenuMsg, items};
 
@@ -39,10 +39,10 @@ fn label(item: Item) -> String {
 }
 
 /// The menu on `user`, with its top left corner near `at` (moved so it stays in the window).
-pub fn menu<'a>(chat: &'a Chat, user: &UserId, at: Point) -> El<'a> {
-    let lines = items(&chat.menu_subject(user));
+pub fn menu<'a>(chat: &'a Chat, nav: &Nav, user: &UserId, at: Point) -> El<'a> {
+    let lines = items(&chat.menu_subject_in(nav, user));
     let mut col = column![
-        text(chat.user_name(user))
+        text(chat.user_name_in(nav, user))
             .size(12)
             .font(BOLD)
             .color(theme::t().text_faint)

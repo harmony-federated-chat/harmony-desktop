@@ -169,7 +169,7 @@ pub fn is_blocked_dm(dm: &DmChannel, blocked: &HashSet<UserId>) -> bool {
 #[derive(Debug, Clone)]
 pub enum BlockMsg {
     /// Ask before blocking.
-    Ask(UserId),
+    Ask(UserId, crate::state::Nav),
     Unblock(UserId),
     Unblocked(UserId, Res<()>),
     /// "Show" on a hidden message, or on the line of several.
@@ -231,8 +231,8 @@ impl App {
 
     pub(crate) fn update_blocks(&mut self, msg: BlockMsg) -> Task<Msg> {
         match msg {
-            BlockMsg::Ask(user) => {
-                self.dialog = Some(Dialog::Block(user, Form::default()));
+            BlockMsg::Ask(user, nav) => {
+                self.dialog = Some(Dialog::Block(user, Form::default(), nav));
                 // The keyboard is not the message box's while this asks.
                 return iced::widget::operation::focus("no-field");
             }
@@ -549,13 +549,19 @@ mod app_tests {
     fn blocking_asks_first_and_unblocking_does_not() {
         let (mut app, _) = app();
         let ada = UserId::new("ada");
-        let _ = app.update(Msg::Block(BlockMsg::Ask(ada.clone())));
-        assert!(matches!(&app.dialog, Some(Dialog::Block(u, _)) if *u == ada));
+        let _ = app.update(Msg::Block(BlockMsg::Ask(
+            ada.clone(),
+            crate::state::Nav::Home,
+        )));
+        assert!(matches!(&app.dialog, Some(Dialog::Block(u, ..)) if *u == ada));
         let _ = app.update(Msg::Escape);
         assert!(app.dialog.is_none());
-        let _ = app.update(Msg::Block(BlockMsg::Ask(ada.clone())));
+        let _ = app.update(Msg::Block(BlockMsg::Ask(
+            ada.clone(),
+            crate::state::Nav::Home,
+        )));
         let _ = app.update(Msg::DialogSubmit);
-        assert!(matches!(&app.dialog, Some(Dialog::Block(_, f)) if f.busy));
+        assert!(matches!(&app.dialog, Some(Dialog::Block(_, f, _)) if f.busy));
         let _ = app.update(Msg::DialogDone(Ok(DialogOk::Blocked(ada.clone()))));
         assert!(app.dialog.is_none());
         assert!(app.chat.as_ref().unwrap().is_blocked(&ada));
@@ -580,7 +586,11 @@ mod app_tests {
         let _ = app.update(Msg::Event(Event::VoiceChanged));
         assert_eq!(app.voice.snap.rings.len(), 1);
         // Blocked while it rings: the card, the sound and the notification go.
-        app.dialog = Some(Dialog::Block(UserId::new("u-ada"), Form::default()));
+        app.dialog = Some(Dialog::Block(
+            UserId::new("u-ada"),
+            Form::default(),
+            crate::state::Nav::Home,
+        ));
         let _ = app.update(Msg::DialogDone(Ok(DialogOk::Blocked(UserId::new("u-ada")))));
         assert!(app.voice.snap.rings.is_empty() && !b.ring_sound_on());
         let _ = app.update(Msg::Event(Event::VoiceChanged));

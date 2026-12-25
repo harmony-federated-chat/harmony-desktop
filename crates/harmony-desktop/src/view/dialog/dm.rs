@@ -158,14 +158,10 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 col = col.push(muted("You have not blocked anybody."));
             }
             for user in blocked {
-                let name = chat
-                    .user(user)
-                    .map_or_else(|| user.0.clone(), |u| u.name.clone());
+                // By address only: a block made from a persona would tell whose it is.
                 col = col.push(
                     row![
-                        row![text(name).size(14), muted(user.0.clone()).size(12)]
-                            .spacing(6)
-                            .width(Length::Fill),
+                        text(user.0.clone()).size(14).width(Length::Fill),
                         button(text("Unblock").size(13))
                             .padding([4, 12])
                             .on_press(crate::wayout::BlockMsg::Unblock(user.clone()).into())

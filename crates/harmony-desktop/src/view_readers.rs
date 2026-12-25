@@ -10,7 +10,7 @@ use crate::app::{App, Msg, ReadersMsg};
 use crate::readers::{Open, People};
 use crate::state::Chat;
 use crate::theme::{self};
-use crate::view::{BOLD, El, face, muted};
+use crate::view::{BOLD, El, face_in, muted};
 
 const WIDTH: f32 = 260.0;
 const ROW: f32 = 32.0;
@@ -32,12 +32,13 @@ pub(crate) fn list<'a>(app: &'a App, chat: &'a Chat, open: &'a Open) -> El<'a> {
         People::Asking => {}
         People::Unknown => col = col.push(muted("Not known yet.")),
         People::Known(people) => {
+            let nav = chat.nav_of(&open.channel);
             let mut names = Column::new();
             for user in people {
-                let name = chat.user_name(user);
+                let name = chat.user_name_in(&nav, user);
                 names = names.push(
                     row![
-                        face(app, chat, user, &name, 24.0, None),
+                        face_in(app, chat, &nav, user, &name, 24.0, None),
                         text(name).size(13)
                     ]
                     .spacing(8)

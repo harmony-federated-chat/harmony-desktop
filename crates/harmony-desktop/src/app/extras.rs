@@ -250,7 +250,9 @@ impl App {
                 else {
                     return Task::none();
                 };
-                x.ui.draft = text_editor::Content::with_text(&chat.mention_text(&m.content));
+                x.ui.draft = text_editor::Content::with_text(
+                    &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
+                );
                 x.ui.draft
                     .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                 x.ui.editing = Some(mid);

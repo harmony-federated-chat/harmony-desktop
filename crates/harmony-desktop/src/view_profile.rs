@@ -53,7 +53,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         .view
         .as_ref()
         .map(|v| v.user.clone())
-        .or_else(|| chat.user(&page.user).cloned());
+        .or_else(|| chat.user(&page.user).map(std::borrow::Cow::into_owned));
     let Some(user) = known else {
         return popout(page.at, muted("Loading...").into());
     };
@@ -136,6 +136,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         let key = crate::backend::MessageId::new(format!("bio:{}", user.id.0));
         let ctx = crate::mdview::Ctx {
             chat,
+            nav: chat.scope_nav(&page.scope),
             images: &app.images,
             message: &key,
             revealed: &app.revealed,
@@ -250,7 +251,10 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
                 crate::wayout::BlockMsg::Unblock(page.user.clone()),
             )
         } else {
-            ("Block", crate::wayout::BlockMsg::Ask(page.user.clone()))
+            (
+                "Block",
+                crate::wayout::BlockMsg::Ask(page.user.clone(), chat.scope_nav(&page.scope)),
+            )
         };
         actions = actions.push(
             button(text(label))

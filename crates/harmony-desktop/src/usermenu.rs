@@ -189,8 +189,14 @@ pub async fn run(b: Arc<dyn Backend>, what: Target, reason: String) -> Res<Dialo
 
 impl Chat {
     /// What decides the menu of `user`, in the open community (or DM).
+    #[cfg(test)]
     pub fn menu_subject(&self, user: &UserId) -> Subject {
-        let Nav::Channel(g, _) = &self.nav else {
+        self.menu_subject_in(&self.nav, user)
+    }
+
+    /// As [`Chat::menu_subject`], for the conversation `nav`.
+    pub fn menu_subject_in(&self, nav: &Nav, user: &UserId) -> Subject {
+        let Nav::Channel(g, _) = nav else {
             return Subject {
                 is_me: *user == self.me.id,
                 in_community: false,
@@ -235,6 +241,8 @@ impl Chat {
 pub enum UserMenuMsg {
     /// Right click on somebody.
     Open(UserId),
+    /// Right click on somebody in the conversation of this channel.
+    OpenIn(UserId, ChannelId),
     /// A line was chosen.
     Pick(UserId, Item),
     /// "Delete" on somebody else's message was pressed.
@@ -248,7 +256,12 @@ impl App {
         };
         match msg {
             UserMenuMsg::Open(user) => {
-                self.dialog = Some(Dialog::UserMenu(user, crate::pointer::position()));
+                let nav = chat.nav.clone();
+                self.dialog = Some(Dialog::UserMenu(user, crate::pointer::position(), nav));
+            }
+            UserMenuMsg::OpenIn(user, channel) => {
+                let nav = chat.nav_of(&channel);
+                self.dialog = Some(Dialog::UserMenu(user, crate::pointer::position(), nav));
             }
             UserMenuMsg::DeleteMessage(channel, id) => {
                 if chat.can_delete_others(&channel) {
@@ -259,13 +272,21 @@ impl App {
                 }
             }
             UserMenuMsg::Pick(user, item) => {
+                // Where the menu was opened.
+                let nav = match &self.dialog {
+                    Some(Dialog::UserMenu(_, _, nav)) => nav.clone(),
+                    _ => chat.nav.clone(),
+                };
                 // Checked again: the menu may be stale (roles change while it is open).
-                if !items(&chat.menu_subject(&user)).contains(&item) {
+                if !items(&chat.menu_subject_in(&nav, &user)).contains(&item) {
                     self.dialog = None;
                     return Task::none();
                 }
-                let name = chat.user_name(&user);
-                let community = chat.current_community().cloned();
+                let name = chat.user_name_in(&nav, &user);
+                let community = match &nav {
+                    Nav::Channel(g, _) => Some(g.clone()),
+                    _ => None,
+                };
                 self.dialog = None;
                 let member = |action| {
                     community.clone().map(|community| Target::Member {
@@ -276,15 +297,15 @@ impl App {
                     })
                 };
                 let target = match item {
-                    Item::Profile => return self.update(Msg::OpenProfile(user)),
+                    Item::Profile => return self.open_profile(user, &nav),
                     Item::Message => return self.update(Msg::OpenDm(user)),
-                    Item::Mention => return self.insert_mention(&name),
-                    Item::Block => return self.update(BlockMsg::Ask(user).into()),
+                    Item::Mention => return self.insert_mention(&nav, &name),
+                    Item::Block => return self.update(BlockMsg::Ask(user, nav).into()),
                     Item::Unblock => return self.update(BlockMsg::Unblock(user).into()),
                     Item::Roles => {
                         // The checklist opens once the profile has loaded (see `Msg::Tick`).
                         self.demo_member_roles = Some(user.clone());
-                        return self.update(Msg::OpenProfile(user));
+                        return self.open_profile(user, &nav);
                     }
                     Item::Timeout(secs) => member(MemberAction::Timeout(secs)),
                     Item::Kick => member(MemberAction::Kick),
@@ -299,12 +320,18 @@ impl App {
     }
 
     /// Puts `@name ` into the composer, at the cursor.
-    fn insert_mention(&mut self, name: &str) -> Task<Msg> {
+    fn insert_mention(&mut self, nav: &Nav, name: &str) -> Task<Msg> {
         use iced::widget::{operation, text_editor};
-        self.composer
-            .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                Arc::new(format!("@{name} ")),
-            )));
+        let paste =
+            text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(format!("@{name} "))));
+        // A chat beside the main one has its own box.
+        if let Some(id) = self.extras.find(nav)
+            && let Some(x) = self.extras.get_mut(id)
+        {
+            x.ui.draft.perform(paste);
+            return Task::none();
+        }
+        self.composer.perform(paste);
         operation::focus("composer")
     }
 
@@ -458,6 +485,7 @@ mod tests {
         let member = |u: &str, r: &[&str]| Member {
             user: UserId::new(u),
             roles: r.iter().map(|r| RoleId::new(*r)).collect(),
+            nick: None,
         };
         chat.set_detail(CommunityDetail {
             voice: vec![],
@@ -492,6 +520,33 @@ mod tests {
         });
         chat.nav = Nav::Channel(g, ChannelId::new("c1"));
         chat
+    }
+
+    /// A community is the main chat and a conversation with ada is open beside it: what is
+    /// opened from that conversation is about its place.
+    #[test]
+    fn the_menu_and_profile_of_a_chat_beside_are_of_its_conversation() {
+        let mut c = chat(ModPerms::all());
+        c.add_dm(crate::app::test_dm_of("d1", vec![user("ada")]));
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(c);
+        let (ada, d1) = (UserId::new("ada"), ChannelId::new("d1"));
+        let _ = app.update(Msg::UserMenu(UserMenuMsg::OpenIn(ada.clone(), d1.clone())));
+        let Some(Dialog::UserMenu(_, _, nav)) = &app.dialog else {
+            panic!("no menu");
+        };
+        assert_eq!(*nav, Nav::Dm(d1.clone()));
+        // Kick is a line of the community's menu, not of this one.
+        let _ = app.update(Msg::UserMenu(UserMenuMsg::Pick(ada.clone(), Item::Kick)));
+        assert!(app.dialog.is_none());
+        let _ = app.update(Msg::OpenProfileIn(ada, d1.clone()));
+        let Some(Dialog::Profile(page)) = &app.dialog else {
+            panic!("no profile");
+        };
+        assert_eq!((&page.scope.community, &page.scope.dm), (&None, &Some(d1)));
     }
 
     #[test]
@@ -532,7 +587,7 @@ mod tests {
     fn the_menu_opens_and_each_line_leads_where_it_says() {
         let mut app = app_with(chat(mod_perms()));
         let _ = app.update(Msg::UserMenu(UserMenuMsg::Open(UserId::new("ada"))));
-        assert!(matches!(&app.dialog, Some(Dialog::UserMenu(u, _)) if u.0 == "ada"));
+        assert!(matches!(&app.dialog, Some(Dialog::UserMenu(u, ..)) if u.0 == "ada"));
         pick(&mut app, "ada", Item::Profile);
         assert!(matches!(&app.dialog, Some(Dialog::Profile(p)) if p.user.0 == "ada"));
         pick(&mut app, "ada", Item::Mention);

@@ -8,11 +8,11 @@ use iced::widget::{Column, Row, button, column, container, row, text, toggler, t
 use iced::{Alignment, Length};
 
 use crate::app::Msg;
-use crate::backend::{ChannelId, MessageId};
+use crate::backend::{ChannelId, Message, MessageId};
 use crate::receipts::{self, Reader};
 use crate::state::{Chat, Nav, format_ago};
 use crate::theme;
-use crate::view::{BOLD, El, SERIF, face, modal, muted};
+use crate::view::{BOLD, El, SERIF, face_in, modal, muted};
 
 const AVATAR: f32 = 16.0;
 
@@ -28,18 +28,20 @@ fn when(app: &crate::app::App, r: &Reader) -> String {
 pub(crate) fn row_under<'a>(
     app: &'a crate::app::App,
     chat: &'a Chat,
-    id: &MessageId,
+    m: &Message,
     readers: &[Reader],
 ) -> El<'a> {
-    let community = matches!(chat.nav, Nav::Channel(..));
+    let nav = chat.nav_of(&m.channel);
+    let community = matches!(nav, Nav::Channel(..));
     let (shown, more) = receipts::split(readers, community);
     let mut faces = Row::new().spacing(3).align_y(Alignment::Center);
     for r in shown {
-        faces = faces.push(face(
+        faces = faces.push(face_in(
             app,
             chat,
+            &nav,
             &r.user,
-            &chat.user_name(&r.user),
+            &chat.user_name_in(&nav, &r.user),
             AVATAR,
             None,
         ));
@@ -49,14 +51,21 @@ pub(crate) fn row_under<'a>(
     }
     let mut tip = Column::new().spacing(2);
     for r in readers.iter().take(12) {
-        tip = tip.push(text(format!("{} {}", chat.user_name(&r.user), when(app, r))).size(12));
+        tip = tip.push(
+            text(format!(
+                "{} {}",
+                chat.user_name_in(&nav, &r.user),
+                when(app, r)
+            ))
+            .size(12),
+        );
     }
     if readers.len() > 12 {
         tip = tip.push(muted(format!("and {} more", readers.len() - 12)));
     }
     let chip = button(faces)
         .padding([2, 0])
-        .on_press(Msg::ShowReaders(id.clone()))
+        .on_press(Msg::ShowReaders(m.channel.clone(), m.id.clone()))
         .style(theme::flat(false, 8.0));
     tooltip(
         chip,
@@ -71,12 +80,13 @@ pub(crate) fn row_under<'a>(
 pub(crate) fn readers_dialog<'a>(
     app: &'a crate::app::App,
     chat: &'a Chat,
+    channel: &ChannelId,
     id: &MessageId,
 ) -> El<'a> {
+    let nav = chat.nav_of(channel);
     let readers = chat
-        .current_channel()
-        .map(|c| chat.readers_under(c))
-        .and_then(|mut m| m.remove(id))
+        .readers_under(channel)
+        .remove(id)
         .or_else(|| chat.thread_readers_under().remove(id))
         .unwrap_or_default();
     let mut list = Column::new().spacing(8);
@@ -84,10 +94,10 @@ pub(crate) fn readers_dialog<'a>(
         list = list.push(muted("Nobody stopped here any more."));
     }
     for r in &readers {
-        let name = chat.user_name(&r.user);
+        let name = chat.user_name_in(&nav, &r.user);
         list = list.push(
             row![
-                face(app, chat, &r.user, &name, 28.0, None),
+                face_in(app, chat, &nav, &r.user, &name, 28.0, None),
                 text(name).font(BOLD).width(Length::Fill),
                 muted(when(app, r)),
             ]

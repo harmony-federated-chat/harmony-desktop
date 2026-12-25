@@ -200,7 +200,8 @@ fn messages_are_found_newest_first_with_who_where_and_when() {
     assert_eq!(ids(&hits), ["m2", "m1"]);
     assert_eq!(
         (hits[0].author.as_str(), hits[0].place.as_str()),
-        ("Bob", "Ada")
+        // Bob is not in the conversation with Ada: nothing of his account is taken for it.
+        ("bob", "Ada")
     );
     assert_eq!(hits[0].piece, "more tea, @Ada?");
     assert_eq!(hits[1].place, "#c1, One");

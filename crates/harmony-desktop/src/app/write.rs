@@ -118,7 +118,7 @@ impl App {
                     &found,
                     &chat.me.id,
                     chat.blocked(),
-                    |u| chat.user_name(u),
+                    |u| chat.account_name(u),
                 );
                 match step {
                     Step::Nothing => {}
@@ -132,7 +132,7 @@ impl App {
                             .iter()
                             .map(|u| {
                                 if chat.knows(u) {
-                                    chat.user_name(u)
+                                    chat.account_name(u)
                                 } else {
                                     u.0.clone()
                                 }
@@ -487,7 +487,7 @@ mod tests {
         let farid = UserId::new("u-farid");
         let chat = app.chat.as_mut().unwrap();
         chat.set_block(&farid, true);
-        let name = chat.user_name(&farid);
+        let name = chat.account_name(&farid);
         send(&mut app, WriteMsg::Choose(farid));
         send(&mut app, WriteMsg::Submit);
         assert_eq!(

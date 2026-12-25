@@ -351,8 +351,8 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             }
             modal(col.spacing(12).into())
         }
-        Dialog::Block(user, f) => {
-            let (title, body) = crate::wayout::block_words(&chat.user_name(user));
+        Dialog::Block(user, f, nav) => {
+            let (title, body) = crate::wayout::block_words(&chat.user_name_in(nav, user));
             let col = column![text(title).size(20).font(SERIF), muted(body)]
                 .extend(err(f).map(Element::from))
                 .push(buttons("Block", f.busy));

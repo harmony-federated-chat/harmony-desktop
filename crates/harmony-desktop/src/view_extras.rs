@@ -198,6 +198,7 @@ fn mention_layer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat) -> El<'a> {
         Some(pop) => crate::view::mention_list(
             app,
             chat,
+            &x.nav,
             pop,
             |i| msg(ExtraMsg::MentionPickFocused(i)),
             340.0,
@@ -285,10 +286,10 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         col = col.push(
             container(
                 row![
-                    text(format!("Replying to {}", chat.user_name(&m.author)))
+                    text(format!("Replying to {}", chat.author_name(m)))
                         .size(12)
                         .color(theme::t().text_muted),
-                    text(chat.snippet(&m.content))
+                    text(chat.snippet_of(m))
                         .size(12)
                         .color(theme::t().text_faint)
                         .width(Length::Fill),
