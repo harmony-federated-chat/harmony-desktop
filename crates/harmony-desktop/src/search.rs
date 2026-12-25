@@ -184,12 +184,9 @@ impl Operation<f32> for Reach {
 
     fn finish(&self) -> Outcome<f32> {
         match (self.seen_list, self.seen_row) {
-            (Some((view, top, content)), Some(row)) => Outcome::Some(middle_from_end(
-                view,
-                content,
-                row.y - top,
-                row.height,
-            )),
+            (Some((view, top, content)), Some(row)) => {
+                Outcome::Some(middle_from_end(view, content, row.y - top, row.height))
+            }
             _ => Outcome::None,
         }
     }
@@ -289,8 +286,10 @@ impl Chat {
             .filter_map(|(m, place)| {
                 // People are named as where the message is, not as where the user is.
                 let nav = self.nav_of(&m.channel);
-                let name_of =
-                    |fid: &str| self.user_in(&nav, &UserId::new(fid)).map(|u| u.name.clone());
+                let name_of = |fid: &str| {
+                    self.user_in(&nav, &UserId::new(fid))
+                        .map(|u| u.name.clone())
+                };
                 let text = harmony_markdown::parse(&m.content).to_plain_text_with(&name_of);
                 if matches(&text, query).is_empty() {
                     return None;

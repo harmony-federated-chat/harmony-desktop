@@ -472,10 +472,7 @@ fn a_jump_goes_by_where_the_message_is() {
             list.as_widget_mut()
                 .operate(&mut tree, Layout::new(&node), &(), op);
         };
-        let mut reach = Reach::new(
-            crate::app::TIMELINE.into(),
-            row_id(&MessageId::new("t")),
-        );
+        let mut reach = Reach::new(crate::app::TIMELINE.into(), row_id(&MessageId::new("t")));
         run(&mut operation::black_box(&mut reach));
         let Outcome::Some(y) = reach.finish() else {
             panic!("the message was not found");
@@ -496,7 +493,10 @@ fn a_jump_goes_by_where_the_message_is() {
             "message {target} is at {top} of the view"
         );
         if target == 49 {
-            assert!(y.abs() < 0.5, "the newest message keeps the list at its end");
+            assert!(
+                y.abs() < 0.5,
+                "the newest message keeps the list at its end"
+            );
         }
     }
 }
