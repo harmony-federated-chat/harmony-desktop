@@ -313,6 +313,8 @@ fn a_signed_out_device_keeps_listening_and_says_who_did_it() {
     };
     let _ = app.update(Msg::Event(Event::SignedOut(by.clone())));
     assert_eq!(app.devices.signed_out, Some(by));
+    // The real backend fills in the server last signed in to.
+    let _ = app.update(Msg::ServerInput("chat.example.org".into()));
     send(&mut app, DevicesMsg::SignInAgain);
     assert!(!app.devices.listening && app.devices.signed_out.is_none());
     assert!(matches!(&app.screen, Screen::Login(l) if l.busy));
@@ -330,6 +332,8 @@ fn every_way_of_signing_in_again_brings_a_new_event_stream() {
         assert!(before.is_some());
         let _ = app.update(Msg::Event(Event::SessionEnded("Sign in again.".into())));
         assert_eq!(app.event_stream_id(), before, "it goes on listening");
+        // The real backend fills in the server last signed in to.
+        let _ = app.update(Msg::ServerInput("chat.example.org".into()));
         match way {
             "browser" => drop(app.update(Msg::SignIn)),
             "code" => {

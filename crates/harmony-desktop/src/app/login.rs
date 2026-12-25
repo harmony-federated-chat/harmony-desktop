@@ -74,6 +74,10 @@ impl App {
         self.approval.comparing = None;
         self.approval.waiting = false;
         self.approval.comparison += 1;
+        if self.approval.confirming.take().is_some() {
+            self.approval.busy = false;
+        }
+        self.approval.confirm_run += 1;
         if self
             .toast
             .as_ref()

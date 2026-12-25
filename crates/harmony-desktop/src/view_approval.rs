@@ -8,7 +8,7 @@ use iced::widget::{Column, button, center, column, container, row, text, text_in
 use iced::{Alignment, Length};
 
 use crate::app::{App, Msg};
-use crate::approval::{ApprovalMsg as M, FRESH_WARNING};
+use crate::approval::{ApprovalMsg as M, Confirming, FRESH_WARNING};
 use crate::backend::SignInNotice;
 use crate::state::format_ago;
 use crate::theme;
@@ -21,6 +21,20 @@ fn spaced(code: &str) -> String {
     } else {
         code.to_owned()
     }
+}
+
+/// Said while the browser asks for the confirmation, with the way out.
+fn confirm_line<'a>() -> El<'a> {
+    row![
+        muted("Confirm in the browser window that just opened."),
+        button(text("Cancel").size(13))
+            .padding([6, 12])
+            .on_press(Msg::Approval(M::CancelConfirmation))
+            .style(theme::secondary),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// New sign-ins shown at once; older ones wait until these are dismissed.
@@ -79,6 +93,9 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
     }
     if app.approval.waiting && app.approval.comparing.as_deref() == Some(n.session.as_str()) {
         info = info.push(muted("Waiting for the new device..."));
+    }
+    if app.approval.confirming == Some(Confirming::Approve(n.session.clone())) {
+        info = info.push(confirm_line());
     }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !n.approved {
@@ -200,6 +217,9 @@ pub fn waiting(app: &App) -> El<'_> {
         .on_press_maybe((!ui.busy).then_some(Msg::Approval(M::StartFresh)))
         .style(theme::danger),
     );
+    if ui.confirming == Some(Confirming::Fresh) {
+        col = col.push(confirm_line());
+    }
     container(center(
         container(col).padding(28).max_width(620).style(theme::card),
     ))

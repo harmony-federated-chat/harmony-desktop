@@ -91,6 +91,8 @@ struct State {
     at_risk: bool,
     /// How often a confirmation was cancelled.
     cancelled: usize,
+    /// The page of the last of those.
+    cancelled_page: Option<crate::backend::Page>,
     personas: Vec<PersonaInfo>,
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
     approval: crate::backend::Approval,
@@ -465,6 +467,11 @@ const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
     #[cfg(test)]
+    pub fn cancelled_page(&self) -> Option<crate::backend::Page> {
+        self.lock().cancelled_page
+    }
+
+    #[cfg(test)]
     pub fn cancelled(&self) -> usize {
         self.lock().cancelled
     }
@@ -758,7 +765,7 @@ impl Backend for MockBackend {
         })
     }
 
-    fn start_fresh(&self) -> Fut<'_, ()> {
+    fn start_fresh(&self, _page: crate::backend::Page) -> Fut<'_, ()> {
         Box::pin(async move {
             self.latency().await;
             self.lock().approval = crate::backend::Approval::Approved;
@@ -800,8 +807,10 @@ impl Backend for MockBackend {
         })
     }
 
-    fn cancel_confirmation(&self, _page: Option<crate::backend::Page>) {
-        self.lock().cancelled += 1;
+    fn cancel_confirmation(&self, page: Option<crate::backend::Page>) {
+        let mut s = self.lock();
+        s.cancelled += 1;
+        s.cancelled_page = page;
     }
 
     fn logout(&self) -> Fut<'_, KeyRemoval> {
@@ -3400,6 +3409,7 @@ fn seed(now: Millis) -> State {
         pending: Vec::new(),
         at_risk: false,
         cancelled: 0,
+        cancelled_page: None,
         personas: vec![],
         approval: mock_approval(),
         sign_ins: mock_sign_ins(now),

@@ -365,7 +365,11 @@ impl App {
                     Confirm::StartFresh => {
                         self.devices.cancelled = false;
                         self.call(
-                            |b| Box::pin(async move { b.start_fresh().await }),
+                            |b| {
+                                Box::pin(async move {
+                                    b.start_fresh(crate::backend::Page::Devices).await
+                                })
+                            },
                             |r| crate::devices::DevicesMsg::FreshDone(r).into(),
                         )
                     }

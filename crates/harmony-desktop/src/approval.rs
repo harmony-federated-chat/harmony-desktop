@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use iced::Task;
 
 use crate::app::{App, Msg};
-use crate::backend::{AdminLinkInfo, Approval, BackendError, Event, SignInNotice};
+use crate::backend::{AdminLinkInfo, Approval, BackendError, Event, Page, SignInNotice};
 
 type Res<T> = Result<T, BackendError>;
 
@@ -27,12 +27,25 @@ pub const FRESH_WARNING: &str = "Starting fresh makes this device the only one y
     Your other devices are signed out of your messages, and your contacts see that you started \
     fresh. Old messages stay unreadable unless your key backup or other people have them.";
 
+/// What waits for the user's confirmation in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirming {
+    /// "It matches, approve" of this sign-in.
+    Approve(String),
+    /// "Start fresh" on the waiting screen.
+    Fresh,
+}
+
 #[derive(Default)]
 pub struct ApprovalUi {
     /// Whether this device may read.
     pub state: Approval,
     /// New sign-ins to show, newest first.
     pub notices: Vec<SignInNotice>,
+    /// The request that may be waiting for a confirmation in the browser.
+    pub confirming: Option<Confirming>,
+    /// Counts those requests and their cancels: a late answer is dropped.
+    pub confirm_run: u64,
     /// The recovery code as typed.
     pub recovery: String,
     pub busy: bool,
@@ -66,7 +79,9 @@ pub enum ApprovalMsg {
     CompareAgain(u64, String),
     /// Approve it, once its code is shown.
     Approve(String),
-    Approved(String, Res<()>),
+    Approved(u64, String, Res<()>),
+    /// "Cancel" while the browser confirmation is waited for.
+    CancelConfirmation,
     NotMe(String),
     Rejected(String, Res<()>),
     Dismiss(String),
@@ -74,7 +89,7 @@ pub enum ApprovalMsg {
     UseRecovery,
     RecoveryDone(Res<()>),
     StartFresh,
-    FreshDone(Res<()>),
+    FreshDone(u64, Res<()>),
     AdminLinksLoaded(Res<Vec<AdminLinkInfo>>),
 }
 
@@ -135,6 +150,17 @@ impl App {
         match notices.iter_mut().find(|x| x.session == n.session) {
             Some(old) => old.approved |= n.approved,
             None => notices.insert(0, n),
+        }
+    }
+
+    /// Ends the wait for the browser: nothing is approved, and its answer is dropped.
+    fn cancel_approval_confirmation(&mut self) {
+        let ui = &mut self.approval;
+        if ui.confirming.take().is_some() {
+            ui.confirm_run += 1;
+            ui.busy = false;
+            ui.fresh_armed = false;
+            self.backend.cancel_confirmation(Some(Page::Approval));
         }
     }
 
@@ -227,19 +253,26 @@ impl App {
                     return Task::none();
                 }
                 ui.busy = true;
-                let s2 = session.clone();
+                ui.confirm_run += 1;
+                ui.confirming = Some(Confirming::Approve(session.clone()));
+                let (run, s2) = (ui.confirm_run, session.clone());
                 return self.call(
                     move |b| Box::pin(async move { b.approve_device(session).await }),
-                    move |r| Msg::Approval(M::Approved(s2.clone(), r)),
+                    move |r| Msg::Approval(M::Approved(run, s2.clone(), r)),
                 );
             }
-            M::Approved(session, r) => {
+            M::Approved(run, session, r) => {
+                if run != ui.confirm_run {
+                    return Task::none();
+                }
                 ui.busy = false;
+                ui.confirming = None;
                 match r {
                     Ok(()) => self.mark_approved(&session),
                     Err(e) => self.toast(e.0),
                 }
             }
+            M::CancelConfirmation => self.cancel_approval_confirmation(),
             M::NotMe(session) => {
                 self.stop_comparing(&session);
                 let ui = &mut self.approval;
@@ -259,6 +292,10 @@ impl App {
             }
             M::Dismiss(session) => {
                 self.stop_comparing(&session);
+                // "Later" must not leave its approval waiting in the browser.
+                if self.approval.confirming == Some(Confirming::Approve(session.clone())) {
+                    self.cancel_approval_confirmation();
+                }
                 let ui = &mut self.approval;
                 ui.notices.retain(|n| n.session != session);
                 ui.codes.remove(&session);
@@ -299,12 +336,19 @@ impl App {
                     return Task::none();
                 }
                 ui.busy = true;
+                ui.confirm_run += 1;
+                ui.confirming = Some(Confirming::Fresh);
+                let run = ui.confirm_run;
                 return self.call(
-                    |b| Box::pin(async move { b.start_fresh().await }),
-                    |r| Msg::Approval(M::FreshDone(r)),
+                    |b| Box::pin(async move { b.start_fresh(Page::Approval).await }),
+                    move |r| Msg::Approval(M::FreshDone(run, r)),
                 );
             }
-            M::FreshDone(r) => {
+            M::FreshDone(run, r) => {
+                if run != ui.confirm_run {
+                    return Task::none();
+                }
+                ui.confirming = None;
                 ui.busy = false;
                 ui.fresh_armed = false;
                 match r {
@@ -388,7 +432,11 @@ mod tests {
         );
         let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
         assert!(app.approval.busy);
-        let _ = app.update(Msg::Approval(ApprovalMsg::Approved("s1".into(), Ok(()))));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Approved(
+            app.approval.confirm_run,
+            "s1".into(),
+            Ok(()),
+        )));
         assert!(!app.approval.busy);
         assert!(app.approval.notices.iter().all(|n| n.approved));
         // Another device approved it: the same.
@@ -473,7 +521,10 @@ mod tests {
         assert!(app.approval.fresh_armed && !app.approval.busy, "asks first");
         let _ = app.update(Msg::Approval(ApprovalMsg::StartFresh));
         assert!(app.approval.busy);
-        let _ = app.update(Msg::Approval(ApprovalMsg::FreshDone(Ok(()))));
+        let _ = app.update(Msg::Approval(ApprovalMsg::FreshDone(
+            app.approval.confirm_run,
+            Ok(()),
+        )));
         assert_eq!(app.approval.state, Approval::Approved);
         assert!(!app.approval.fresh_armed);
     }
@@ -551,5 +602,63 @@ mod tests {
             let again = app.update(Msg::Approval(ApprovalMsg::CompareAgain(run, "s1".into())));
             assert_eq!(again.units(), 0);
         }
+    }
+
+    /// A backend that records cancels, signed in, with a compared code for "s1".
+    fn comparing_done() -> (App, Arc<MockBackend>) {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            backend.clone(),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoggedIn(Ok(crate::mock::seed_user())));
+        let run = compare(&mut app);
+        answer(&mut app, run, Ok("471902"));
+        (app, backend)
+    }
+
+    #[test]
+    fn cancelling_an_approval_leaves_the_code_and_drops_the_late_answer() {
+        let (mut app, backend) = comparing_done();
+        let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
+        assert_eq!(
+            app.approval.confirming,
+            Some(Confirming::Approve("s1".into()))
+        );
+        let run = app.approval.confirm_run;
+        let _ = app.update(Msg::Approval(ApprovalMsg::CancelConfirmation));
+        assert!(!app.approval.busy && app.approval.confirming.is_none());
+        assert_eq!(backend.cancelled_page(), Some(Page::Approval));
+        assert!(app.approval.codes.contains_key("s1"));
+        for late in [Ok(()), Err(BackendError("cancelled".into()))] {
+            let _ = app.update(Msg::Approval(ApprovalMsg::Approved(run, "s1".into(), late)));
+            assert!(!app.approval.notices[0].approved);
+            assert!(app.toast.is_none());
+        }
+    }
+
+    #[test]
+    fn later_on_the_sign_in_being_confirmed_cancels_the_confirmation() {
+        let (mut app, backend) = comparing_done();
+        let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Dismiss("s1".into())));
+        assert!(!app.approval.busy && app.approval.confirming.is_none());
+        assert_eq!(backend.cancelled_page(), Some(Page::Approval));
+    }
+
+    #[test]
+    fn cancelling_start_fresh_drops_the_late_answer() {
+        let (mut app, backend) = comparing_done();
+        let _ = app.update(Msg::Approval(ApprovalMsg::Loaded(Ok(Approval::Waiting))));
+        let _ = app.update(Msg::Approval(ApprovalMsg::StartFresh));
+        assert!(app.approval.confirming.is_none(), "asked once: only armed");
+        let _ = app.update(Msg::Approval(ApprovalMsg::StartFresh));
+        assert_eq!(app.approval.confirming, Some(Confirming::Fresh));
+        let run = app.approval.confirm_run;
+        let _ = app.update(Msg::Approval(ApprovalMsg::CancelConfirmation));
+        assert!(!app.approval.busy && !app.approval.fresh_armed);
+        assert_eq!(backend.cancelled_page(), Some(Page::Approval));
+        let _ = app.update(Msg::Approval(ApprovalMsg::FreshDone(run, Ok(()))));
+        assert_eq!(app.approval.state, Approval::Waiting);
     }
 }

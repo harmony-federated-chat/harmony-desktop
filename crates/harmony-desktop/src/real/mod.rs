@@ -265,6 +265,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The entry every server lists in its capabilities: core itself.
+const CORE_NAMESPACE: &str = "urn:oid:1.3.6.1.4.1.61536.1.1";
 /// How long a server has to answer the look before the browser opens.
 const CHECK_WAIT: Duration = Duration::from_secs(8);
 /// What is said when nothing says which server to use.
@@ -856,12 +858,12 @@ impl Backend for RealBackend {
 
     fn check_server(&self, server: String) -> Fut<'_, ()> {
         Box::pin(async move {
-            // The look the one-time code needs too: does the server send a sign-in on to
-            // its sign-in page.
+            // Every server says what it can do, without a session (core §13).
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
             let url = normalize_server(&server);
-            match tokio::time::timeout(CHECK_WAIT, idp_origin(&http, &url)).await {
-                Ok(Ok(_)) => Ok(()),
+            let asked = harmony_client::extensions::fetch(&http, &url);
+            match tokio::time::timeout(CHECK_WAIT, asked).await {
+                Ok(Ok(c)) if c.extension(CORE_NAMESPACE).is_some() => Ok(()),
                 _ => fail(unreachable_server(&server)),
             }
         })
@@ -2010,7 +2012,7 @@ impl Backend for RealBackend {
             sdk(self
                 .live()?
                 .client
-                .approve_device(&session, &self.cancellable_step_up(Page::Devices))
+                .approve_device(&session, &self.cancellable_step_up(Page::Approval))
                 .await)
         })
     }
@@ -2038,12 +2040,12 @@ impl Backend for RealBackend {
         Box::pin(async move { sdk(self.live()?.client.approve_with_recovery_code(&code).await) })
     }
 
-    fn start_fresh(&self) -> Fut<'_, ()> {
+    fn start_fresh(&self, page: Page) -> Fut<'_, ()> {
         Box::pin(async move {
             sdk(self
                 .live()?
                 .client
-                .start_fresh(&self.cancellable_step_up(Page::Devices))
+                .start_fresh(&self.cancellable_step_up(page))
                 .await)
         })
     }

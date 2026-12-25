@@ -3744,3 +3744,43 @@ async fn a_server_that_does_not_answer_is_named() {
         "Could not reach localhost:1. Check the address and try again."
     );
 }
+
+/// A local web server that answers every request with `response`; its address.
+async fn answering(
+    response: impl axum::response::IntoResponse + Clone + Send + Sync + 'static,
+) -> String {
+    let app = axum::Router::new().fallback(move || std::future::ready(response.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn only_what_answers_with_capabilities_is_a_server() {
+    use axum::http::{StatusCode, header};
+    let dir = tempfile::tempdir().unwrap();
+    let backend = RealBackend::new(Profile::new(dir.path(), "alice"), None);
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    // Nothing here sends a sign-in elsewhere: the sign-in page may be on the server itself.
+    let server = answering((
+        json.clone(),
+        r#"{"capabilities":[{"namespace":"urn:oid:1.3.6.1.4.1.61536.1.1","versions":["1.0.0"]}],"endpoints":[]}"#,
+    ))
+    .await;
+    backend.check_server(server).await.unwrap();
+    let website = answering((
+        [(header::CONTENT_TYPE, "text/html")],
+        "<html>Welcome</html>",
+    ))
+    .await;
+    let moved = answering((StatusCode::FOUND, [(header::LOCATION, website.clone())])).await;
+    let other_json = answering((json, "{}")).await;
+    let missing = answering(StatusCode::NOT_FOUND).await;
+    for not_one in [website, moved, other_json, missing] {
+        assert!(
+            backend.check_server(not_one.clone()).await.is_err(),
+            "{not_one}"
+        );
+    }
+}

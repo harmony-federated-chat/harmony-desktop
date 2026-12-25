@@ -1053,6 +1053,8 @@ pub enum Page {
     Admin,
     /// Devices, keys and their dialogs.
     Devices,
+    /// "Approve" of the new-sign-in banner and "Start fresh" of the waiting screen.
+    Approval,
     /// Bots and programs; no "Cancel" of another page ends theirs.
     Automation,
 }
@@ -1936,7 +1938,7 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Makes this device the account's new first device (a sensitive action).
-    fn start_fresh(&self) -> Fut<'_, ()> {
+    fn start_fresh(&self, _page: Page) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Login links server administrators made for this account.
