@@ -420,6 +420,18 @@ impl Profile {
         }
     }
 
+    /// Stores another address of the server, only into the session it belongs to.
+    pub fn move_server(&self, session_id: &str, server: &str) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        match self.load_locked()? {
+            Some(mut saved) if saved.session_id == session_id => {
+                server.clone_into(&mut saved.server);
+                self.write(&saved)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Writes the session file; [`Self::exclusive`] is held.
     fn write(&self, session: &SavedSession) -> Result<(), String> {
         use std::io::Write as _;

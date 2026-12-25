@@ -3935,6 +3935,97 @@ async fn a_saved_session_on_a_plain_http_server_stays_as_it_is() {
     nothing_was_sent(&listener);
 }
 
+/// A session saved for an address that is refused now is taken over to the accepted address of
+/// the same machine: the same device with the same keys, no new sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_saved_session_resumes_at_the_secure_address_of_the_same_host() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (alice, _) = world.desktop("alice").await;
+    let old = SavedSession {
+        server: world.url.replace("localhost", "127.0.0.1"),
+        ..alice.saved.clone()
+    };
+    let profile = alice.backend.profile.clone();
+    profile.save(&old).unwrap();
+    let keys = profile.ensure_keys_dir().unwrap();
+    let file = FileStore::path_for(&keys, &old.fid, &old.session_id);
+    assert_eq!(
+        alice.backend.login_status().await.unwrap_err().0,
+        INSECURE_WORDS
+    );
+
+    let signed_in = tokio::time::timeout(
+        WAIT,
+        alice.backend.start_login(Some(world.url.to_uppercase())),
+    )
+    .await
+    .expect("no browser sign-in")
+    .unwrap();
+    assert_eq!(signed_in.id, UserId::new(&old.fid));
+    let kept = profile.load().unwrap().unwrap();
+    assert_eq!(kept.server, world.url);
+    assert_eq!(kept.session_id, old.session_id);
+    assert!(file.exists(), "{}", file.display());
+}
+
+#[tokio::test]
+async fn a_saved_token_goes_to_no_other_host() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        log.lock().unwrap().push(format!("{request:?}"));
+        std::future::ready(axum::http::StatusCode::NOT_FOUND)
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::new(dir.path(), "d");
+    let saved = profile::SavedSession {
+        server: "http://192.168.1.10:8080".into(),
+        fid: "ada@a.test".into(),
+        session_id: "s1".into(),
+        hsat: "hsat_not_for_others".into(),
+        key_pem: "k".into(),
+        cert_pem: "c".into(),
+    };
+    profile.save(&saved).unwrap();
+    let backend = RealBackend::new(profile.clone(), None);
+    // It goes on to the sign-in in the browser, which nobody completes here.
+    let asked = tokio::time::timeout(Duration::from_secs(3), backend.start_login(Some(url)));
+    assert!(!matches!(asked.await, Ok(Ok(_))));
+    for request in seen.lock().unwrap().iter() {
+        assert!(!request.contains("hsat_not_for_others"), "{request}");
+    }
+    assert_eq!(
+        profile.load().unwrap().unwrap().server,
+        "http://192.168.1.10:8080"
+    );
+}
+
+#[test]
+fn only_the_same_host_is_taken_for_the_same_server() {
+    for (saved, typed) in [
+        ("http://192.168.1.10:8080", "https://192.168.1.10"),
+        ("http://Chat.example.org", "https://chat.example.org:8443"),
+        ("http://127.0.0.1:1", "http://localhost:2"),
+        ("http://[::1]:1", "https://127.0.0.1"),
+    ] {
+        assert!(same_host(saved, typed), "{saved} {typed}");
+    }
+    for (saved, typed) in [
+        ("http://chat.example.org", "https://chat.example.com"),
+        ("http://192.168.1.10", "http://localhost"),
+        ("http://127.0.0.2", "http://localhost"),
+        ("http://a.localhost", "http://localhost"),
+        ("nonsense", "nonsense"),
+    ] {
+        assert!(!same_host(saved, typed), "{saved} {typed}");
+    }
+}
+
 /// A server that sends on to plain http is refused in the same words as a typed address.
 #[tokio::test]
 async fn a_redirect_to_plain_http_says_to_use_https() {

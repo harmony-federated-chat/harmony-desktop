@@ -351,6 +351,19 @@ fn with_scheme(s: &str) -> String {
     format!("{}://{s}", if local { "http" } else { "https" })
 }
 
+/// Whether two addresses name the same host, whatever the scheme and port. This machine's
+/// names count as one.
+fn same_host(saved: &str, typed: &str) -> bool {
+    let host = |server: &str| {
+        let url = reqwest::Url::parse(server).ok()?;
+        Some(match url.host_str()? {
+            "127.0.0.1" | "[::1]" => "localhost".to_owned(),
+            host => host.to_owned(),
+        })
+    };
+    matches!((host(saved), host(typed)), (Some(a), Some(b)) if a == b)
+}
+
 /// The words for what a sign-in failed with: a refusal from further in, as by a redirect, is
 /// said like that of a typed address.
 fn login_text(error: &LoginError) -> String {
@@ -823,6 +836,35 @@ impl RealBackend {
         Ok((outcome.hsat, fid))
     }
 
+    /// Signs in with the saved session, if `server` is where it is from. A saved address that
+    /// is refused now may be given up for an accepted one of the same host, which is kept once
+    /// the session resumes there. Its token goes to no other host.
+    async fn resume_saved(
+        &self,
+        saved: SavedSession,
+        server: &str,
+        attempt: &SignIn,
+    ) -> Option<User> {
+        let moved = normalize_server(&saved.server) != server;
+        if moved
+            && !(check_server_url(&saved.server) == Err(AddressError::Insecure)
+                && check_server_url(server).is_ok()
+                && same_host(&saved.server, server))
+        {
+            return None;
+        }
+        let session_id = saved.session_id.clone();
+        let saved = SavedSession {
+            server: server.to_owned(),
+            ..saved
+        };
+        let me = self.sign_in_as(saved, Some(attempt)).await.ok()?;
+        if moved && let Err(e) = self.profile.move_server(&session_id, server) {
+            eprintln!("harmony-desktop: warning: cannot store the new server address: {e}");
+        }
+        Some(me)
+    }
+
     /// Who signed out the device of a session that does not resume, asked before its keys are
     /// deleted. A statement that says so ends the profile.
     async fn who_signed_out(&self, saved: &SavedSession) -> Option<SignedOutBy> {
@@ -1120,8 +1162,7 @@ impl Backend for RealBackend {
                 .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
             check_address(&server)?;
             if let Ok(Some(saved)) = self.profile.load()
-                && saved.server == server
-                && let Ok(me) = self.sign_in_as(saved, Some(&attempt)).await
+                && let Some(me) = self.resume_saved(saved, &server, &attempt).await
             {
                 return Ok(me);
             }
