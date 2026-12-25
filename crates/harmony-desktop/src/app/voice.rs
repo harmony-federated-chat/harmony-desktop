@@ -55,7 +55,7 @@ impl App {
     fn talk(&self, channel: &ChannelId) -> Option<Talk> {
         let dm = self.chat.as_ref()?.dm(channel)?;
         Some(Talk {
-            group: dm.is_group(),
+            group: dm.group,
             name: dm.title(),
         })
     }
@@ -64,7 +64,12 @@ impl App {
     fn watch_call(&mut self) -> Task<Msg> {
         let (Some(me), Some(channel)) = (
             self.chat.as_ref().map(|c| c.me.id.clone()),
-            self.voice.snap.channel.clone(),
+            // Also once the host has taken this device out of the call: it may say why.
+            self.voice
+                .snap
+                .channel
+                .clone()
+                .or_else(|| self.voice.watch.channel().cloned()),
         ) else {
             return Task::none();
         };
@@ -107,7 +112,7 @@ impl App {
                 .chat
                 .as_ref()
                 .and_then(|c| c.dm(&r.channel))
-                .filter(|d| d.is_group())
+                .filter(|d| d.group)
                 .map(crate::backend::DmChannel::title);
             self.notifier.show(
                 &r.call_id,
@@ -356,7 +361,7 @@ impl App {
                 let talk = self.talk(&channel);
                 match self.voice.watch.unanswered(&channel, talk.as_ref()) {
                     Some(Step::End(channel, text)) => self.end_call(channel, text),
-                    _ => Task::none(),
+                    _ => self.watch_call(),
                 }
             }
             VoiceMsg::LeftFor(..) | VoiceMsg::Unanswered(..) => Task::none(),
@@ -906,6 +911,73 @@ mod tests {
         assert_eq!(notice(&app), Some("Ada did not answer."));
         let _ = app.update(Msg::Voice(VoiceMsg::Join(dm)));
         assert_eq!(notice(&app), None);
+    }
+
+    /// Calls `dm` (nobody else is in the call yet).
+    async fn call(app: &mut App, b: &MockBackend, dm: &str) {
+        let dm = ChannelId::new(dm);
+        let _ = app.update(Msg::SelectDm(dm.clone()));
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(dm.clone())));
+        b.voice_join(dm).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+    }
+
+    #[tokio::test]
+    async fn a_group_waits_for_others_when_the_ringing_stops_and_says_when_nobody_came() {
+        let (mut app, b, _rec) = with_dms().await;
+        call(&mut app, &b, "dm-trip").await;
+        b.other_rung("dm-trip", "carol");
+        event(&mut app);
+        assert_eq!(status(&app), "Calling...");
+        b.other_declines("dm-trip", "carol");
+        event(&mut app);
+        assert_eq!(status(&app), "Waiting for others");
+        assert_eq!(notice(&app), None);
+        // Given up after 65 s only between two.
+        let n = app.voice.join_n;
+        let trip = ChannelId::new("dm-trip");
+        let _ = app.update(Msg::Voice(VoiceMsg::Unanswered(n, trip)));
+        assert_eq!(status(&app), "Waiting for others");
+        b.host_ends_call("dm-trip");
+        event(&mut app);
+        assert_eq!(notice(&app), Some("Nobody answered."));
+        assert!(!app.voice.view);
+    }
+
+    #[tokio::test]
+    async fn a_group_where_nothing_is_heard_of_the_ringing_waits_after_a_while() {
+        let (mut app, b, _rec) = with_dms().await;
+        call(&mut app, &b, "dm-trip").await;
+        b.other_rung("dm-trip", "carol");
+        event(&mut app);
+        let n = app.voice.join_n;
+        let trip = ChannelId::new("dm-trip");
+        let _ = app.update(Msg::Voice(VoiceMsg::Unanswered(n, trip)));
+        assert_eq!(status(&app), "Waiting for others");
+        assert_eq!(app.voice.snap.channel, Some(ChannelId::new("dm-trip")));
+    }
+
+    // S5: what was made as a group stays one with one other person left.
+    #[tokio::test]
+    async fn a_group_with_one_other_person_left_is_called_as_a_group() {
+        let (mut app, b, _rec) = with_dms().await;
+        let mut dms = b.list_dms().await.unwrap();
+        for d in &mut dms {
+            if d.id.0 == "dm-trip" {
+                d.participants.truncate(1);
+            }
+        }
+        app.chat.as_mut().unwrap().set_dms(dms);
+        call(&mut app, &b, "dm-trip").await;
+        b.other_rung("dm-trip", "carol");
+        event(&mut app);
+        assert_eq!(status(&app), "Calling...");
+        let chat = app.chat.as_ref().unwrap();
+        let trip = ChannelId::new("dm-trip");
+        assert_eq!(
+            crate::view_lanes::ctx(chat, &trip, true),
+            crate::lanes::Ctx::Group
+        );
     }
 
     #[tokio::test]

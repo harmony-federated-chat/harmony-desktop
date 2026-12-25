@@ -35,6 +35,7 @@ struct Inner {
     calls: Vec<CallInfo>,
     /// Connections of others that left on purpose.
     left: Vec<crate::voice::LeftRoom>,
+    ended: Vec<CallInfo>,
     rings: Vec<Ring>,
     records: HashMap<ChannelId, Vec<CallInfo>>,
     ring_sound: bool,
@@ -108,6 +109,7 @@ impl MockVoice {
             screen_volume: HashMap::new(),
             calls: vec![],
             left: vec![],
+            ended: vec![],
             rings: vec![],
             records: HashMap::new(),
             ring_sound: false,
@@ -189,6 +191,7 @@ impl MockVoice {
             rings: v.rings.clone(),
             calls: v.calls.clone(),
             left: v.left.clone(),
+            ended: v.ended.clone(),
             ..VoiceSnapshot::default()
         }
     }
@@ -293,8 +296,33 @@ impl MockVoice {
     pub fn other_declines(&self, dm: &ChannelId, who: &str) {
         let mut v = self.lock();
         if let Some(c) = v.calls.iter_mut().find(|c| &c.channel == dm) {
-            c.declined.push(UserId::new(format!("u-{who}")));
+            let who = UserId::new(format!("u-{who}"));
+            c.ringing.retain(|u| *u != who);
+            c.declined.push(who);
         }
+    }
+
+    /// The host rings `who` for the call of `dm` (tests).
+    #[cfg(test)]
+    pub fn other_rung(&self, dm: &ChannelId, who: &str) {
+        let mut v = self.lock();
+        if let Some(c) = v.calls.iter_mut().find(|c| &c.channel == dm) {
+            c.ringing.push(UserId::new(format!("u-{who}")));
+        }
+    }
+
+    /// The host ends the call of `dm`: this device's connection goes, and the call is told as
+    /// over (tests).
+    #[cfg(test)]
+    pub fn host_ends_call(&self, dm: &ChannelId) {
+        let mut v = self.lock();
+        if let Some(i) = v.calls.iter().position(|c| &c.channel == dm) {
+            let call = v.calls.remove(i);
+            v.ended.push(call);
+        }
+        v.channel = None;
+        v.rooms.remove(dm);
+        v.dirty = true;
     }
 
     /// The ended calls of `dm`, newest first.

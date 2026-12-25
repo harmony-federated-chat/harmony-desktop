@@ -541,6 +541,8 @@ pub struct VoiceSnapshot {
     pub calls: Vec<crate::calls::CallInfo>,
     /// The connections that were last left on purpose, oldest first.
     pub left: Vec<LeftRoom>,
+    /// The calls the host last told as over, oldest first.
+    pub ended: Vec<crate::calls::CallInfo>,
     /// Set by the app while somebody is being called: it stands for the connection's state.
     pub calling: Option<String>,
 }

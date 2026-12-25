@@ -543,6 +543,16 @@ impl MockBackend {
         self.voice.other_declines(&ChannelId::new(dm), who);
     }
 
+    #[cfg(test)]
+    pub fn other_rung(&self, dm: &str, who: &str) {
+        self.voice.other_rung(&ChannelId::new(dm), who);
+    }
+
+    #[cfg(test)]
+    pub fn host_ends_call(&self, dm: &str) {
+        self.voice.host_ends_call(&ChannelId::new(dm));
+    }
+
     /// The ring in `dm` ends without an answer (tests).
     #[cfg(test)]
     pub fn ring_ends_unanswered(&self, dm: &str) {

@@ -778,7 +778,7 @@ pub(crate) fn incoming_overlay(app: &App) -> Option<El<'_>> {
     for r in rings {
         let group = chat
             .dm(&r.channel)
-            .filter(|d| d.is_group())
+            .filter(|d| d.group)
             .map(crate::backend::DmChannel::title);
         let mut who = column![
             text(format!("{} is calling", chat.user_name(&r.from)))

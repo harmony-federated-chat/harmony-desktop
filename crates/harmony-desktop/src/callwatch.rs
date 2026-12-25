@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What becomes of a call this device rang or is in with one other person: who is being called,
-//! and the end with a line when nobody answers, the call is declined or the other one leaves.
-//! The same rules as the web's `VoiceUi`.
+//! What becomes of a call this device rang or is in: who is being called, the end with a line
+//! when nobody answers, the call is declined or the other one of two leaves, and a group's call
+//! that waits for others. The same rules as the web's `VoiceUi`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -40,11 +40,17 @@ pub struct CallWatch {
     channel: Option<ChannelId>,
     /// This device rang somebody, and nobody else has been in the call yet.
     calling: bool,
+    /// The group call this device started, once heard of.
+    group_call: Option<String>,
+    /// Its ringing has stopped, and nobody has come.
+    waiting: bool,
+    /// The time a ring takes has passed, whatever was heard of it.
+    rang_out: bool,
     /// The connections of others this call has had.
     others: HashSet<String>,
     /// The calls that were ended here: what is still told about them does not count.
     over: HashSet<String>,
-    /// Why a call between two was ended, to be read in that conversation.
+    /// Why a call ended, to be read in that conversation.
     pub notice: Option<(ChannelId, String)>,
 }
 
@@ -53,8 +59,16 @@ impl CallWatch {
     pub fn join(&mut self, channel: ChannelId, rings: bool) {
         self.channel = Some(channel);
         self.calling = rings;
+        self.group_call = None;
+        self.waiting = false;
+        self.rang_out = false;
         self.others.clear();
         self.notice = None;
+    }
+
+    /// The call joined here.
+    pub fn channel(&self) -> Option<&ChannelId> {
+        self.channel.as_ref()
     }
 
     /// The user left, or the join failed.
@@ -70,6 +84,7 @@ impl CallWatch {
         }
         Some(match talk {
             Some(t) if !t.group => format!("Calling {}...", t.name),
+            _ if self.waiting => "Waiting for others".to_owned(),
             _ => "Calling...".to_owned(),
         })
     }
@@ -79,6 +94,17 @@ impl CallWatch {
         let Some(channel) = self.channel.clone() else {
             return vec![];
         };
+        // The host ended a group's call that nobody had come into while it waited.
+        if self.calling
+            && self.waiting
+            && snap.ended.iter().any(|c| {
+                Some(&c.id) == self.group_call.as_ref() && c.joined.iter().all(|u| u == me)
+            })
+        {
+            self.left();
+            self.notice = Some((channel, "Nobody answered.".to_owned()));
+            return vec![];
+        }
         if snap.channel.as_ref() != Some(&channel) {
             return vec![];
         }
@@ -95,9 +121,19 @@ impl CallWatch {
         if live.is_some_and(|c| c.joined.iter().any(|u| u != me)) {
             self.calling = false;
         }
-        let Some(talk) = talk.filter(|t| !t.group) else {
+        let Some(talk) = talk else {
             return vec![];
         };
+        if talk.group {
+            if self.calling
+                && let Some(c) = live
+                && &c.started_by == me
+            {
+                self.group_call = Some(c.id.clone());
+                self.waiting = self.rang_out || c.ringing.is_empty();
+            }
+            return vec![];
+        }
         // Declined or not answered: the caller does not stay in it alone.
         if self.calling
             && let Some(c) = live
@@ -140,11 +176,22 @@ impl CallWatch {
         (here && !back).then(|| Step::End(channel.clone(), format!("{} left the call.", talk.name)))
     }
 
-    /// [`UNANSWERED_WAIT`] after the join: still alone, the call is given up.
-    pub fn unanswered(&self, channel: &ChannelId, talk: Option<&Talk>) -> Option<Step> {
-        let talk = talk.filter(|t| !t.group)?;
-        (self.calling && self.channel.as_ref() == Some(channel))
-            .then(|| Step::End(channel.clone(), format!("{} did not answer.", talk.name)))
+    /// [`UNANSWERED_WAIT`] after the join: still alone, a call between two is given up, and a
+    /// group's (where nothing was heard of the ringing) waits.
+    pub fn unanswered(&mut self, channel: &ChannelId, talk: Option<&Talk>) -> Option<Step> {
+        let talk = talk?;
+        if !self.calling || self.channel.as_ref() != Some(channel) {
+            return None;
+        }
+        if talk.group {
+            self.rang_out = true;
+            self.waiting = true;
+            return None;
+        }
+        Some(Step::End(
+            channel.clone(),
+            format!("{} did not answer.", talk.name),
+        ))
     }
 
     /// The call is ended from here, with `text` to be read in the conversation.

@@ -251,10 +251,8 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
 /// What kind of conversation the lanes sit beside.
 pub fn ctx(chat: &Chat, channel: &ChannelId, is_dm: bool) -> Ctx {
     if is_dm {
-        if chat
-            .dm(channel)
-            .is_some_and(crate::backend::DmChannel::is_group)
-        {
+        // Made as a group: it stays one with two people left.
+        if chat.dm(channel).is_some_and(|d| d.group) {
             Ctx::Group
         } else {
             Ctx::Dm
