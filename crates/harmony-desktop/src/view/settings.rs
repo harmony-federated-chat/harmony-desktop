@@ -52,7 +52,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             text(if app.devices.checking {
                 "Checking..."
             } else {
-                "Log out"
+                "Sign out"
             })
             .color(theme::t().danger),
         )
@@ -470,7 +470,7 @@ pub(crate) fn presence_picker<'a>(current: Presence) -> Row<'a, Msg> {
     ] {
         presence = presence.push(
             button(
-                row![presence_mark(p, 12.0), text(p.label()).size(13)]
+                row![presence_mark(p, 12.0), text(p.own_label()).size(13)]
                     .spacing(8)
                     .align_y(Alignment::Center),
             )

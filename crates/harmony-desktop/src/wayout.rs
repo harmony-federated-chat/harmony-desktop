@@ -81,19 +81,19 @@ pub fn logout_words(risk: LogoutRisk) -> Option<(&'static str, &'static str)> {
         LogoutRisk::None => None,
         LogoutRisk::Lose => Some((
             "You will lose your messages",
-            "This is your only device and you have no key backup. If you log out, you cannot read your messages again.",
+            "This is your only device and you have no key backup. If you sign out, you cannot read your messages again.",
         )),
         LogoutRisk::Unopened => Some((
             "This device is not using your key backup",
-            "This is your only device and it does not have the key of your backup. If you log out, you may not be able to read your messages again.",
+            "This is your only device and it does not have the key of your backup. If you sign out, you may not be able to read your messages again.",
         )),
         LogoutRisk::Unsaved => Some((
             "Your newest messages may not be in the backup yet",
-            "They could not be added to it just now. If you log out, you may not be able to read them again.",
+            "They could not be added to it just now. If you sign out, you may not be able to read them again.",
         )),
         LogoutRisk::Unknown => Some((
-            "Log out?",
-            "Harmony does not know whether you have another device or a key backup. Without either, you lose your messages when you log out.",
+            "Sign out?",
+            "Harmony does not know whether you have another device or a key backup. Without either, you lose your messages when you sign out.",
         )),
     }
 }

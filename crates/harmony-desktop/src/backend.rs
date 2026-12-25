@@ -64,9 +64,17 @@ impl Presence {
     pub fn label(self) -> &'static str {
         match self {
             Self::Online => "Online",
-            Self::Idle => "Away",
+            Self::Idle => "Idle",
             Self::Dnd => "Do not disturb",
             Self::Offline => "Offline",
+        }
+    }
+
+    /// The word for one's own choice: what others see as offline is chosen as invisible.
+    pub fn own_label(self) -> &'static str {
+        match self {
+            Self::Offline => "Invisible",
+            other => other.label(),
         }
     }
 }

@@ -48,7 +48,7 @@ pub(super) fn community_face<'a>(
             .color(if selected {
                 theme::t().rail_icon_selected_fg
             } else {
-                theme::INK
+                theme::t().rail_icon_hover
             }),
     ))
     .width(size)

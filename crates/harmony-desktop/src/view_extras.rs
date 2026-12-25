@@ -17,7 +17,7 @@ use crate::fonts::EMOJI;
 use crate::lanes::Lane;
 use crate::state::{Chat, Nav};
 use crate::theme;
-use crate::view::{El, SERIF, avatar, face, muted};
+use crate::view::{El, SERIF, avatar, face_of, muted};
 
 /// What the keys of lane `id`'s composer do (Enter sends, Esc cancels, …).
 pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
@@ -52,8 +52,7 @@ fn picture<'a>(app: &App, chat: &Chat, x: &ExtraChat, size: f32) -> El<'a> {
         },
         Nav::Dm(c) => match chat.dm(c) {
             Some(d) if !d.is_group() && !d.participants.is_empty() => {
-                let u = &d.participants[0];
-                face(app, chat, &u.id, &u.name, size, None)
+                face_of(app, &d.participants[0], size, None)
             }
             Some(d) => avatar(None, &d.title(), &d.id.0, size, None),
             None => avatar(None, "?", "?", size, None),

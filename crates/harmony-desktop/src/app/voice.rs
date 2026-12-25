@@ -37,6 +37,10 @@ impl App {
                 snap.channel_name = dm.title();
             }
         }
+        // Who is in a call is named as the call's place shows them (a persona there).
+        if let Some(chat) = &self.chat {
+            chat.name_participants(&mut snap);
+        }
         // A call that is no longer live has a record now: ask for the DM's records again.
         for ch in ended {
             if !snap.calls.iter().any(|c| c.channel == ch) {
@@ -107,7 +111,7 @@ impl App {
             let who = self
                 .chat
                 .as_ref()
-                .map_or_else(|| "Someone".to_owned(), |c| c.user_name(&r.from));
+                .map_or_else(|| "Someone".to_owned(), |c| c.caller_name(r));
             let group = self
                 .chat
                 .as_ref()

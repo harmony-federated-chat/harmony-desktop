@@ -7,6 +7,7 @@
 use crate::refresh::Refresh;
 use harmony_e2ee::B64;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use crate::backend::LOCAL_ID;
 use crate::backend::{
@@ -79,9 +80,44 @@ pub fn format_day(day: i64, today: i64) -> String {
     }
 }
 
+/// The time of day as the system writes it: with AM and PM, or in 24 hours.
 pub fn format_time(ts: Millis, offset_min: i32) -> String {
+    static TWELVE: LazyLock<bool> = LazyLock::new(|| {
+        // Tests read the same everywhere.
+        !cfg!(test)
+            && twelve_hour_locale(
+                ["LC_ALL", "LC_TIME", "LANG"]
+                    .map(|k| std::env::var(k).ok())
+                    .each_ref()
+                    .map(Option::as_deref),
+            )
+    });
     let ms = (ts + Millis::from(offset_min) * 60_000).rem_euclid(DAY_MS);
-    format!("{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60)
+    clock(ms, *TWELVE)
+}
+
+/// Whether the locale in force writes a 12-hour clock: the first set of `LC_ALL`, `LC_TIME` and
+/// `LANG`. The list is the places that do so by custom; unknown is 24 hours.
+pub fn twelve_hour_locale(vars: [Option<&str>; 3]) -> bool {
+    const TWELVE: [&str; 16] = [
+        "en_US", "en_CA", "en_AU", "en_NZ", "en_IN", "en_PH", "en_PK", "es_US", "es_MX", "es_CO",
+        "hi_IN", "bn_BD", "ur_PK", "ko_KR", "zh_TW", "el_GR",
+    ];
+    let Some(locale) = vars.into_iter().flatten().find(|v| !v.is_empty()) else {
+        return false;
+    };
+    let name = locale.split(['.', '@']).next().unwrap_or_default();
+    name.starts_with("ar_") || TWELVE.contains(&name)
+}
+
+/// `ms` after midnight as `09:10`, or as `9:10 AM`.
+pub fn clock(ms: Millis, twelve: bool) -> String {
+    let (hour, minute) = (ms / 3_600_000, ms / 60_000 % 60);
+    if !twelve {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
 }
 
 /// "5 minutes ago" style label.
@@ -547,6 +583,15 @@ pub(crate) fn apply_reaction_to(m: &mut Message, emoji: &str, user: &UserId, add
 #[derive(Debug, Default)]
 struct Typing {
     seen: HashMap<(ChannelId, UserId), Millis>,
+}
+
+/// What a person's colour is made from: the persona where one is presented (the account would
+/// tell whose it is), else the account's address. The web app uses the same (`personaSeed`).
+pub fn colour_seed(user: &User) -> String {
+    match &user.persona {
+        Some(p) => format!("persona:{}", p.pid),
+        None => user.id.0.clone(),
+    }
 }
 
 pub fn typing_text(names: &[String]) -> Option<String> {
@@ -1295,7 +1340,9 @@ impl Chat {
             .find(|(_, d)| {
                 d.categories
                     .iter()
-                    .any(|c| c.channels.iter().any(|ch| &ch.id == channel))
+                    .flat_map(|c| &c.channels)
+                    .chain(&d.voice)
+                    .any(|ch| &ch.id == channel)
             })
             .map_or_else(
                 || self.nav.clone(),
@@ -1322,6 +1369,38 @@ impl Chat {
             Nav::Home => None,
         };
         scoped.or_else(|| self.users.get(id))
+    }
+
+    /// Who rings, as the conversation that rings shows them.
+    pub fn caller_name(&self, ring: &crate::calls::Ring) -> String {
+        self.user_name_in(&self.nav_of(&ring.channel), &ring.from)
+    }
+
+    /// The voice snapshot names people by their account: where somebody presents a persona, the
+    /// rooms and the pictures name the persona.
+    pub fn name_participants(&self, snap: &mut crate::voice::VoiceSnapshot) {
+        let mut named = HashMap::new();
+        for (channel, members) in &mut snap.rooms {
+            let nav = self.nav_of(channel);
+            for m in members {
+                if let Some(u) = self.user_in(&nav, &m.user)
+                    && u.persona.is_some()
+                {
+                    m.name.clone_from(&u.name);
+                    named.insert(m.connection_id.clone(), u.name.clone());
+                }
+            }
+        }
+        for t in &mut snap.tiles {
+            if let Some(name) = named.get(&t.tile.connection_id) {
+                t.name.clone_from(name);
+            }
+        }
+    }
+
+    /// What the colour of somebody without a picture is made from, where the user is looking.
+    pub fn seed_of(&self, id: &UserId) -> String {
+        self.user(id).map_or_else(|| id.0.clone(), colour_seed)
     }
 
     /// The slash commands usable in the open community: those of bots that are still members.
@@ -2258,7 +2337,10 @@ impl Chat {
             .map(|((_, u), at)| (u, *at))
             .collect();
         who.sort_by_key(|(_, at)| *at);
-        who.into_iter().map(|(u, _)| self.user_name(u)).collect()
+        let nav = self.nav_of(channel);
+        who.into_iter()
+            .map(|(u, _)| self.user_name_in(&nav, u))
+            .collect()
     }
 
     /// Drops expired typing entries.
@@ -3145,7 +3227,7 @@ impl Chat {
     /// A one-line preview of message text with the names of mentioned users.
     pub fn snippet(&self, content: &str) -> String {
         snippet_with(content, &|fid| {
-            self.users.get(&UserId::new(fid)).map(|u| u.name.clone())
+            self.user(&UserId::new(fid)).map(|u| u.name.clone())
         })
     }
 

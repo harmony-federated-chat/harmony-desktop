@@ -250,13 +250,26 @@ pub fn presence_shape(p: Presence) -> PresenceShape {
     }
 }
 
-/// A stable, pleasant colour per user for avatars.
+/// A stable hue per seed: the web app's `hueFor` (the first UTF-16 unit of each character).
+pub fn hue_of(seed: &str) -> u16 {
+    let h = seed.chars().fold(0_u32, |h, c| {
+        let unit = c.encode_utf16(&mut [0; 2])[0];
+        h.wrapping_mul(31).wrapping_add(u32::from(unit))
+    });
+    (h % 360) as u16
+}
+
+/// A stable, pleasant colour per user for avatars: the web app's `hsl(hue 45% 38%)`. Letters on
+/// it are [`Tokens::rail_icon_hover`], as there.
 pub fn avatar_color(seed: &str) -> Color {
-    let h = seed
-        .bytes()
-        .fold(5381_u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-    let palette = &t().avatars;
-    palette[h as usize % palette.len()]
+    let (s, l) = (0.45_f32, 0.38_f32);
+    let hue = f32::from(hue_of(seed));
+    let a = s * l.min(1.0 - l);
+    let part = |n: f32| {
+        let k = (n + hue / 30.0) % 12.0;
+        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    Color::from_rgb(part(0.0), part(8.0), part(4.0))
 }
 
 pub fn bg(color: Color) -> impl Fn(&Theme) -> container::Style {
@@ -559,6 +572,25 @@ pub fn rail_nav(_: &Theme, status: button::Status) -> button::Style {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    // The same vectors are in the web's `members.spec.ts`: the same person has the same colour
+    // in both apps.
+    #[test]
+    fn a_person_has_the_colour_the_web_gives() {
+        for (seed, hue) in [
+            ("alice@chat.example", 284),
+            ("zo\u{eb}@b\u{fc}cher.example", 210),
+            ("\u{1f98a}fox@chat.example", 131),
+            ("persona:work", 55),
+        ] {
+            assert_eq!(hue_of(seed), hue, "{seed}");
+        }
+        // hsl(284 45% 38%)
+        assert_eq!(
+            avatar_color("alice@chat.example").into_rgba8(),
+            [117, 53, 141, 255]
+        );
+    }
 
     #[test]
     fn every_toast_is_readable_in_both_themes() {

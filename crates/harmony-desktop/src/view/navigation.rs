@@ -83,14 +83,7 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         let face = if d.is_group() {
             avatar(None, &d.title(), &d.id.0, 32.0, None)
         } else if let Some(u) = first {
-            face(
-                app,
-                chat,
-                &u.id,
-                &u.name,
-                32.0,
-                Some(chat.presence_of(&u.id)),
-            )
+            face_of(app, u, 32.0, Some(chat.presence_of(&u.id)))
         } else {
             avatar(None, "?", "?", 32.0, None)
         };
@@ -370,7 +363,7 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
     let status = me
         .status
         .line(app.now)
-        .unwrap_or_else(|| me.presence.label().to_owned());
+        .unwrap_or_else(|| me.presence.own_label().to_owned());
     let _ = accent;
     container(
         row![

@@ -520,7 +520,7 @@ pub fn sign_out_risk<'a>(app: &'a App, risk: crate::wayout::LogoutRisk) -> El<'a
                 choice("Cancel")
                     .on_press(Msg::CloseDialog)
                     .style(theme::flat(false, 8.0)),
-                choice("Log out anyway")
+                choice("Sign out anyway")
                     .on_press(Msg::Devices(M::SignOutAnyway))
                     .style(theme::secondary),
             ]

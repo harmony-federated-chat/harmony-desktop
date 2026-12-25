@@ -16,10 +16,10 @@ use iced::widget::{
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, font};
 
 use crate::app::{App, Msg, Screen, initials};
-use crate::backend::{Presence, UserId};
+use crate::backend::{Presence, User, UserId};
 use crate::fonts::EMOJI;
 use crate::richtext::{self, Token};
-use crate::state::Chat;
+use crate::state::{Chat, colour_seed};
 use crate::theme::{self, PresenceShape};
 
 mod attachments;
@@ -226,7 +226,14 @@ pub(crate) fn face<'a>(
     presence: Option<Presence>,
 ) -> El<'a> {
     let pic = chat.avatar_of(user).and_then(|id| app.images.get(id));
-    avatar(pic, name, &user.0, size, presence)
+    avatar(pic, name, &chat.seed_of(user), size, presence)
+}
+
+/// [`face`] of a person as a conversation lists them (their persona there, if any), which may
+/// not be the one that is open.
+pub(crate) fn face_of<'a>(app: &App, user: &User, size: f32, presence: Option<Presence>) -> El<'a> {
+    let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
+    avatar(pic, &user.name, &colour_seed(user), size, presence)
 }
 
 pub(crate) fn avatar<'a>(
@@ -248,7 +255,7 @@ pub(crate) fn avatar<'a>(
             text(initials(name))
                 .size(size * 0.4)
                 .font(BOLD)
-                .color(theme::INK),
+                .color(theme::t().rail_icon_hover),
         )
         .width(size)
         .height(size)

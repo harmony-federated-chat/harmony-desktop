@@ -734,7 +734,8 @@ pub(crate) fn call_lines_of(
     chat: &crate::state::Chat,
     dm: &ChannelId,
 ) -> Vec<crate::calls::CallLine> {
-    let name = |u: &crate::backend::UserId| chat.user_name(u);
+    let nav = crate::state::Nav::Dm(dm.clone());
+    let name = |u: &crate::backend::UserId| chat.user_name_in(&nav, u);
     let mut lines = app.voice.records.get(dm).map_or_else(Vec::new, |r| {
         crate::calls::call_lines(r, &chat.me.id, &name)
     });
@@ -781,7 +782,7 @@ pub(crate) fn incoming_overlay(app: &App) -> Option<El<'_>> {
             .filter(|d| d.group)
             .map(crate::backend::DmChannel::title);
         let mut who = column![
-            text(format!("{} is calling", chat.user_name(&r.from)))
+            text(format!("{} is calling", chat.caller_name(r)))
                 .size(14)
                 .font(BOLD)
         ]

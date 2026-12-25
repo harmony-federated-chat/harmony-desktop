@@ -8,7 +8,7 @@ use iced::widget::{Column, button, column, container, image, row, scrollable, sp
 use iced::{Alignment, Color, ContentFit, Length};
 
 use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
-use crate::backend::{PersonaInfo, ProfileView};
+use crate::backend::{PersonaInfo, PersonaMark, ProfileView};
 use crate::state::{Chat, civil_from_days, day_number};
 use crate::theme;
 use crate::view::{El, SEMI, SERIF, avatar, modal, muted};
@@ -33,6 +33,19 @@ fn date(ms: i64, offset: i32) -> String {
 
 /// Corner radius of the profile banner.
 const BANNER_RADIUS: f32 = 16.0;
+
+/// What the profile page says about a persona. Whose account it is shows by its address (core
+/// §8.1); the account's own name only to its owner.
+fn persona_note(mark: &PersonaMark, address: &str, own: bool) -> String {
+    if own {
+        format!(
+            "Here this is a persona of {} (the account {address}).",
+            mark.root_name
+        )
+    } else {
+        format!("Here this is a persona of the account {address}.")
+    }
+}
 
 pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a> {
     let accent = theme::accent(app.accent);
@@ -79,7 +92,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             avatar(
                 pic,
                 &user.name,
-                &user.handle,
+                &crate::state::colour_seed(&user),
                 64.0,
                 Some(chat.presence_of(&user.id))
             ),
@@ -93,10 +106,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             container(
                 column![
                     text("A persona").font(SEMI).size(13),
-                    muted(format!(
-                        "Here this is a persona of {} (the account {}).",
-                        p.root_name, user.handle
-                    )),
+                    muted(persona_note(p, &user.handle, user.id == chat.me.id)),
                 ]
                 .spacing(2),
             )
@@ -433,4 +443,21 @@ pub fn edit<'a>(app: &'a App, d: &'a Dialog) -> Option<El<'a>> {
         .spacing(8),
     );
     Some(modal(c.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn somebody_elses_persona_does_not_name_the_account() {
+        let mark = PersonaMark {
+            pid: "work".into(),
+            root_name: "Ada Lovelace".into(),
+            root_avatar: None,
+        };
+        assert!(!persona_note(&mark, "ada@x.org", false).contains("Lovelace"));
+        assert!(persona_note(&mark, "ada@x.org", false).contains("ada@x.org"));
+        assert!(persona_note(&mark, "ada@x.org", true).contains("Ada Lovelace"));
+    }
 }

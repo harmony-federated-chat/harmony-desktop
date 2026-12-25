@@ -3858,3 +3858,134 @@ fn the_quick_search_offers_to_write_to_an_address_first() {
     assert_eq!(hits[0].write.as_deref(), Some("zed@x.org"));
     assert!(c.switcher_results("c3").iter().all(|h| h.write.is_none()));
 }
+
+// ---- somebody else's persona: nothing of the account shows where it is presented ----
+
+/// `g1` presents ada as "Ada (work)", and it has a voice channel.
+fn masked() -> Chat {
+    let mut chat = chat();
+    let mut detail = chat.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.users = vec![
+        as_persona(user("ada"), "work", "Ada (work)", "pic-work"),
+        user("bob"),
+    ];
+    detail.voice = vec![channel("v1")];
+    chat.set_detail(detail);
+    chat
+}
+
+#[test]
+fn a_voice_channel_belongs_to_its_community() {
+    let chat = masked();
+    let v = ChannelId::new("v1");
+    assert_eq!(
+        chat.user_name_in(&chat.nav_of(&v), &uid("ada")),
+        "Ada (work)"
+    );
+}
+
+#[test]
+fn typing_and_snippets_name_the_persona() {
+    let mut chat = masked();
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.snippet("hi <@ada>"), "hi @Ada (work)");
+    chat.on_event(
+        Event::Typing {
+            channel: ChannelId::new("c1"),
+            user: uid("ada"),
+        },
+        T0,
+    );
+    // Asked for while somewhere else is open, as for a lane beside the main chat.
+    open(&mut chat, "g2", "c3");
+    assert_eq!(
+        chat.typing_names(&ChannelId::new("c1"), T0),
+        ["Ada (work)".to_owned()]
+    );
+}
+
+#[test]
+fn the_colour_of_a_persona_is_its_own() {
+    let mut chat = masked();
+    open(&mut chat, "g1", "c1");
+    assert_eq!(chat.seed_of(&uid("ada")), "persona:work");
+    assert_eq!(chat.seed_of(&uid("bob")), "bob");
+}
+
+#[test]
+fn the_time_is_written_as_the_locale_does() {
+    // LC_ALL wins over LC_TIME, which wins over LANG; an empty one is unset.
+    let twelve = |a, t, l| twelve_hour_locale([a, t, l].map(|v: Option<&str>| v));
+    assert!(twelve(None, None, Some("en_US.UTF-8")));
+    assert!(!twelve(None, Some("de_DE.UTF-8"), Some("en_US.UTF-8")));
+    assert!(!twelve(Some("nb_NO.UTF-8"), Some("en_US.UTF-8"), None));
+    assert!(twelve(Some(""), Some("en_AU@euro"), None));
+    // Unknown is 24 hours.
+    assert!(!twelve(None, None, None));
+    assert!(!twelve(None, None, Some("C.UTF-8")));
+    assert!(!twelve(None, None, Some("en_DK.UTF-8")));
+
+    assert_eq!(clock(9 * 3_600_000 + 10 * 60_000, true), "9:10 AM");
+    assert_eq!(clock(5 * 60_000, true), "12:05 AM");
+    assert_eq!(clock(12 * 3_600_000, true), "12:00 PM");
+    assert_eq!(clock(23 * 3_600_000 + 59 * 60_000, true), "11:59 PM");
+    assert_eq!(clock(9 * 3_600_000 + 10 * 60_000, false), "09:10");
+}
+
+#[test]
+fn one_word_for_each_presence() {
+    assert_eq!(Presence::Idle.label(), "Idle");
+    assert_eq!(Presence::Offline.label(), "Offline");
+    assert_eq!(Presence::Offline.own_label(), "Invisible");
+    assert_eq!(Presence::Dnd.own_label(), "Do not disturb");
+}
+
+#[test]
+fn a_ring_and_a_call_name_the_persona() {
+    let mut chat = masked();
+    let ring = crate::calls::Ring {
+        call_id: "k".into(),
+        channel: ChannelId::new("v1"),
+        from: uid("ada"),
+        muted: false,
+    };
+    open(&mut chat, "g2", "c3");
+    assert_eq!(chat.caller_name(&ring), "Ada (work)");
+
+    let member = |user: &str, connection: &str| crate::voice::RoomMember {
+        user: uid(user),
+        connection_id: connection.into(),
+        name: format!("account {user}"),
+        speaking: false,
+        muted: false,
+        deafened: false,
+        server_muted: false,
+        server_deaf: false,
+        camera: true,
+        screen: false,
+        unverified: false,
+        is_me: false,
+    };
+    let mut snap = crate::voice::VoiceSnapshot::default();
+    snap.rooms.insert(
+        ChannelId::new("v1"),
+        vec![member("ada", "1"), member("bob", "2")],
+    );
+    snap.tiles.push(crate::voice::VideoTile {
+        tile: crate::voice::TileRef {
+            id: "t".into(),
+            kind: crate::voice::TileKind::Camera,
+            connection_id: "1".into(),
+            local: false,
+        },
+        name: "account ada".into(),
+        picture: None,
+    });
+    chat.name_participants(&mut snap);
+    let names: Vec<&str> = snap.rooms[&ChannelId::new("v1")]
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(names, ["Ada (work)", "account bob"]);
+    assert_eq!(snap.tiles[0].name, "Ada (work)");
+}
