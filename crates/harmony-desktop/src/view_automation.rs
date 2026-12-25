@@ -172,7 +172,7 @@ pub fn approve_page(app: &App) -> El<'_> {
     let mut col = column![
         text("Approve a sign-in").size(22).font(SERIF),
         muted(
-            "Another device that is not signed in shows a code. Enter it here to sign that device in to your account."
+            r#"On a device that is not signed in, choose "Show a code to approve on my other device". Enter the code it shows here to sign that device in to your account."#
         ),
         text(APPROVE_WARNING).size(13).color(theme::t().danger),
         text_input("BCDF-GHJK", &a.code)
