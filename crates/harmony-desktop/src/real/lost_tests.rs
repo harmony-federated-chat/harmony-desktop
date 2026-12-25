@@ -504,3 +504,123 @@ async fn a_start_with_a_dead_session_shows_who_ended_it() {
         }
     }
 }
+
+/// Runs `sign_in` up to the first of its waits at which `there` holds, and leaves it there,
+/// as "Cancel" does.
+async fn stop_at<T: std::fmt::Debug>(
+    sign_in: impl Future<Output = T>,
+    what: &str,
+    mut there: impl FnMut() -> bool,
+) {
+    let mut sign_in = std::pin::pin!(sign_in);
+    let stopped = std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(done) = sign_in.as_mut().poll(cx) {
+            panic!("it was over before {what}: {done:?}");
+        }
+        if there() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    });
+    tokio::time::timeout(WAIT, stopped)
+        .await
+        .unwrap_or_else(|_| panic!("never: {what}"));
+}
+
+impl World {
+    fn sessions(&self, token: &str) -> SessionsClient {
+        let token = harmony_client::login::Hsat::new(token);
+        SessionsClient::new(reqwest::Client::new(), &self.url, token).unwrap()
+    }
+}
+
+/// "Cancel" while the server makes the device, while the client waits for the account's state,
+/// and after the sign-in was over: nothing stays behind, and the next sign-in works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_sign_in_leaves_nothing_behind() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let backend = w.start("laptop");
+    for when in [
+        "the device is made",
+        "the client waits",
+        "the sign-in is over",
+    ] {
+        let token = w.token("laptop").await;
+        let sessions = w.sessions(&token);
+        let hsat = harmony_client::login::Hsat::new(&token);
+        let attempt = backend.new_sign_in();
+        let sign_in = Box::pin(backend.finish_login(&w.url, &hsat, FID, &attempt));
+        match when {
+            "the device is made" => {
+                stop_at(sign_in, when, || lock(&attempt).token.is_some()).await;
+            }
+            "the client waits" => stop_at(sign_in, when, || lock(&attempt).live.is_some()).await,
+            _ => {
+                sign_in.await.unwrap();
+            }
+        }
+        backend.cancel_sign_in();
+        assert!(backend.live().is_err(), "{when}: signed in");
+        assert!(backend.profile.load().unwrap().is_none(), "{when}: stored");
+        assert!(!backend.profile.keys_in_use(None), "{when}: keys locked");
+        until("the session is ended", async || {
+            sessions.list().await.is_err()
+        })
+        .await;
+    }
+    // And "Sign in" again, without closing the app.
+    let token = w.token("laptop").await;
+    let hsat = harmony_client::login::Hsat::new(&token);
+    let attempt = backend.new_sign_in();
+    Box::pin(backend.finish_login(&w.url, &hsat, FID, &attempt))
+        .await
+        .unwrap();
+    backend.sign_in_done();
+    backend.cancel_sign_in();
+    assert!(backend.live().is_ok(), "a taken answer is not cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_keeps_the_session_that_was_stored_before() {
+    let Some(w) = World::new().await else {
+        return;
+    };
+    let first = w.sign_in(w.start("laptop"), "laptop").await;
+    let before = first.id();
+    first.backend.logout_keep_profile();
+    let backend = w.start("laptop");
+    let stored = |b: &RealBackend| b.profile.load().unwrap().map(|s| s.session_id);
+    // Resuming it, from "Sign in" with its server.
+    stop_at(
+        backend.start_login(Some(w.url.clone())),
+        "the client waits",
+        || {
+            lock(&backend.signing_in)
+                .as_ref()
+                .is_some_and(|a| lock(a).live.is_some())
+        },
+    )
+    .await;
+    backend.cancel_sign_in();
+    assert!(backend.live().is_err());
+    assert_eq!(stored(&backend).as_ref(), Some(&before));
+    // A new session that was about to replace it.
+    let token = w.token("laptop").await;
+    let hsat = harmony_client::login::Hsat::new(&token);
+    let attempt = backend.new_sign_in();
+    stop_at(
+        Box::pin(backend.finish_login(&w.url, &hsat, FID, &attempt)),
+        "the client waits",
+        || lock(&attempt).live.is_some(),
+    )
+    .await;
+    backend.cancel_sign_in();
+    assert_eq!(stored(&backend), Some(before));
+    assert!(matches!(
+        backend.login_status().await.unwrap(),
+        LoginStatus::SignedIn(_)
+    ));
+}

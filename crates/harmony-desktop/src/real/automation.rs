@@ -225,7 +225,7 @@ impl RealBackend {
             let Some(fid) = outcome.session.fid.clone() else {
                 return fail("This server does not tell clients the account name; it is too old.");
             };
-            let saved = self.enrol(&server, &outcome.hsat, &fid).await?;
+            let saved = self.enrol(&server, &outcome.hsat, &fid, None).await?;
             self.sign_in_with(saved).await
         })
     }

@@ -93,6 +93,7 @@ struct State {
     cancelled: usize,
     /// The page of the last of those.
     cancelled_page: Option<crate::backend::Page>,
+    sign_in_ends: Vec<&'static str>,
     personas: Vec<PersonaInfo>,
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
     approval: crate::backend::Approval,
@@ -466,6 +467,12 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    /// How the sign-ins ended, as the app said.
+    #[cfg(test)]
+    pub fn sign_in_ends(&self) -> Vec<&'static str> {
+        self.lock().sign_in_ends.clone()
+    }
+
     #[cfg(test)]
     pub fn cancelled_page(&self) -> Option<crate::backend::Page> {
         self.lock().cancelled_page
@@ -805,6 +812,14 @@ impl Backend for MockBackend {
             s.signed_in = true;
             Ok(s.me.clone())
         })
+    }
+
+    fn cancel_sign_in(&self) {
+        self.lock().sign_in_ends.push("cancelled");
+    }
+
+    fn sign_in_done(&self) {
+        self.lock().sign_in_ends.push("done");
     }
 
     fn cancel_confirmation(&self, page: Option<crate::backend::Page>) {
@@ -3410,6 +3425,7 @@ fn seed(now: Millis) -> State {
         at_risk: false,
         cancelled: 0,
         cancelled_page: None,
+        sign_in_ends: Vec::new(),
         personas: vec![],
         approval: mock_approval(),
         sign_ins: mock_sign_ins(now),

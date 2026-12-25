@@ -140,6 +140,9 @@ fn describe(err: &ChatError) -> BackendError {
     })
 }
 
+/// The error of a sign-in that was cancelled; nobody reads it.
+const CANCELLED: &str = "Cancelled.";
+
 /// The error of a sign-in while another program has the encryption state open.
 const ALREADY_RUNNING: &str = "Harmony is already running.";
 
@@ -241,7 +244,9 @@ pub struct RealBackend {
     device_epoch: std::sync::atomic::AtomicU64,
     /// The secret of the new-device link pasted at sign-in (its fragment, §4.2.7), proven once
     /// the chat client runs.
-    link_secret: Mutex<Option<String>>,
+    link_secret: Mutex<Option<(String, String)>>,
+    /// The sign-in from the sign-in screen, until the app has taken its answer or cancels it.
+    signing_in: Mutex<Option<SignIn>>,
     /// The media engine and what it reported (voice, V1j).
     voice: voice::VoiceHost,
     /// `true` once the user cancelled the confirmation that is waited for.
@@ -385,6 +390,7 @@ impl RealBackend {
             device: Mutex::new(None),
             device_epoch: std::sync::atomic::AtomicU64::new(0),
             link_secret: Mutex::new(None),
+            signing_in: Mutex::new(None),
             voice: voice::VoiceHost::default(),
             confirm_stops: stops::Stops::default(),
         }
@@ -403,6 +409,52 @@ impl RealBackend {
         Ok(self.live()?.client.clone())
     }
 
+    /// A sign-in from the sign-in screen begins.
+    fn new_sign_in(&self) -> SignIn {
+        let attempt = SignIn::default();
+        lock(&attempt).runtime = tokio::runtime::Handle::try_current().ok();
+        *lock(&self.signing_in) = Some(Arc::clone(&attempt));
+        attempt
+    }
+
+    /// The secret of the pasted new-device link, if its code was opened for `server`.
+    fn take_link_secret(&self, server: &str) -> Option<String> {
+        let mut kept = lock(&self.link_secret);
+        kept.take_if(|(of, _)| of == server)
+            .map(|(_, secret)| secret)
+    }
+
+    /// Undoes the saving of `new`: the profile has the session of before again, or none.
+    fn take_back(&self, new: &SavedSession, was: Option<&SavedSession>) {
+        let done = match was {
+            Some(was) => self
+                .profile
+                .replace(Some(&new.session_id), was, None)
+                .map(|back| {
+                    if back {
+                        self.profile.drop_keys(&self.key_file(was));
+                        self.profile.remember_server(&was.server);
+                    }
+                }),
+            None => self.profile.forget(Some(&new.session_id), None).map(drop),
+        };
+        if let Err(e) = done {
+            eprintln!("harmony-desktop: warning: {e}");
+        }
+    }
+
+    /// What follows the browser: the device is made and the client started.
+    async fn finish_login(
+        &self,
+        server: &str,
+        hsat: &harmony_client::login::Hsat,
+        fid: &str,
+        attempt: &SignIn,
+    ) -> Result<User> {
+        let saved = self.enrol(server, hsat, fid, Some(attempt)).await?;
+        self.sign_in_as(saved, Some(attempt)).await
+    }
+
     fn server_or_default(&self) -> String {
         Backend::default_server(self).unwrap_or_default()
     }
@@ -416,6 +468,11 @@ impl RealBackend {
     /// Starts the chat client with a session's credentials and waits until the server has sent
     /// the account's state.
     pub async fn sign_in_with(&self, saved: SavedSession) -> Result<User> {
+        self.sign_in_as(saved, None).await
+    }
+
+    /// [`Self::sign_in_with`], as part of a sign-in that "Cancel" can take back.
+    async fn sign_in_as(&self, saved: SavedSession, attempt: Option<&SignIn>) -> Result<User> {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         self.profile.ensure_keys_dir().map_err(BackendError)?;
         // First of all: a second app learns here that another one has the state.
@@ -426,6 +483,13 @@ impl RealBackend {
                 BackendError(format!("the key storage: {e}"))
             }
         })?;
+        if let Some(attempt) = attempt {
+            let mut attempt = lock(attempt);
+            if attempt.cancelled {
+                return fail(CANCELLED);
+            }
+            attempt.keys = Some(store.stopper());
+        }
         let creds = saved.credentials().map_err(BackendError)?;
         let url = reqwest::Url::parse(&saved.server)
             .map_err(|e| BackendError(format!("server address: {e}")))?;
@@ -476,6 +540,14 @@ impl RealBackend {
             renewals,
             keys,
         );
+        if let Some(attempt) = attempt {
+            let mut attempt = lock(attempt);
+            if attempt.cancelled {
+                live.shutdown();
+                return fail(CANCELLED);
+            }
+            attempt.live = Some(Arc::clone(&live));
+        }
         let ready = tokio::time::timeout(Duration::from_secs(30), first_rx).await;
         match ready {
             Ok(Ok(Ok(()))) => {}
@@ -491,7 +563,7 @@ impl RealBackend {
         let me = live.me();
         // Signed in with a pasted new-device link: prove its secret, so that the device that
         // made the link approves this one without a prompt.
-        let secret = lock(&self.link_secret).take();
+        let secret = self.take_link_secret(&saved.server);
         if let Some(secret) = secret
             && let Err(err) = live.client.request_approval(Some(&secret)).await
         {
@@ -508,6 +580,12 @@ impl RealBackend {
                 let backend = RealBackend::new(profile, None);
                 backend.maybe_nudge(&live).await;
             });
+        }
+        // Held until the client is in place: "Cancel" comes before all of this, or after it.
+        let attempt = attempt.map(|a| lock(a));
+        if attempt.as_ref().is_some_and(|a| a.cancelled) {
+            live.shutdown();
+            return fail(CANCELLED);
         }
         // The server accepts the session, whatever it said before.
         self.profile.drop_end_check();
@@ -653,7 +731,7 @@ impl RealBackend {
         Ok(out)
     }
 
-    async fn browser_login(&self, server: &str) -> Result<SavedSession> {
+    async fn browser_login(&self, server: &str) -> Result<(harmony_client::login::Hsat, String)> {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let login = LoopbackLogin::start(server, Some("Harmony desktop"))
             .await
@@ -666,7 +744,7 @@ impl RealBackend {
         let Some(fid) = outcome.session.fid.clone() else {
             return fail("This server does not tell clients the account name; it is too old.");
         };
-        self.enrol(server, &outcome.hsat, &fid).await
+        Ok((outcome.hsat, fid))
     }
 
     /// Who signed out the device of a session that does not resume, asked before its keys are
@@ -776,7 +854,15 @@ impl RealBackend {
         server: &str,
         hsat: &harmony_client::login::Hsat,
         fid: &str,
+        attempt: Option<&SignIn>,
     ) -> Result<SavedSession> {
+        if let Some(attempt) = attempt {
+            let mut attempt = lock(attempt);
+            if attempt.cancelled {
+                return fail(CANCELLED);
+            }
+            attempt.token = Some((server.to_owned(), hsat.clone()));
+        }
         self.end_previous();
         let (was, claim) = self.claim_keys()?;
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
@@ -792,10 +878,19 @@ impl RealBackend {
             &enrolled.cert,
         )
         .and_then(|saved| {
+            let mut attempt = attempt.map(|a| lock(a));
+            if attempt.as_ref().is_some_and(|a| a.cancelled) {
+                return Err(CANCELLED.to_owned());
+            }
             // Another app may have signed in while the server was asked.
             let ours = claim.as_ref().and(was.as_ref()).map(|s| self.key_file(s));
-            let was = was.as_ref().map(|s| s.session_id.as_str());
-            if self.profile.replace(was, &saved, ours.as_deref())? {
+            let was_id = was.as_ref().map(|s| s.session_id.as_str());
+            if self.profile.replace(was_id, &saved, ours.as_deref())? {
+                // Before the files of the session before go: one of them is its lock.
+                drop(claim);
+                if let Some(attempt) = &mut attempt {
+                    attempt.saved = Some((saved.clone(), was));
+                }
                 Ok(saved)
             } else {
                 Err(ALREADY_RUNNING.to_owned())
@@ -805,19 +900,14 @@ impl RealBackend {
             Ok(saved) => saved,
             Err(e) => {
                 // The server has the new device already, which nobody will have.
-                let ended = match SessionsClient::new(http, server, hsat.clone()) {
-                    Ok(sessions) => sessions.logout().await,
-                    Err(e) => Err(e),
-                };
-                if let Err(e) = ended {
-                    eprintln!("harmony-desktop: warning: cannot end the new session: {e}");
-                }
+                end_new_session(server.to_owned(), hsat.clone()).await;
                 return fail(e);
             }
         };
-        // Before the files go: one of them is its lock.
-        drop(claim);
-        self.profile.drop_keys(&self.key_file(&saved));
+        // A sign-in that can still be cancelled keeps them until its answer is taken.
+        if attempt.is_none() {
+            self.profile.drop_keys(&self.key_file(&saved));
+        }
         Ok(saved)
     }
 
@@ -838,10 +928,39 @@ impl RealBackend {
         let Some(fid) = records.into_iter().find(|r| r.current).and_then(|r| r.fid) else {
             return fail("The server did not name the account of this token.");
         };
-        let saved = self.enrol(&server, &hsat, &fid).await?;
+        let saved = self.enrol(&server, &hsat, &fid, None).await?;
         self.sign_in_with(saved).await
     }
 }
+
+/// Ends, at the server, a session whose sign-in came to nothing.
+async fn end_new_session(server: String, hsat: harmony_client::login::Hsat) {
+    let ended = async {
+        let http = harmony_client::tls::http_client()?;
+        let sessions = SessionsClient::new(http, &server, hsat).map_err(|e| e.to_string())?;
+        sessions.logout().await.map_err(|e| e.to_string())
+    };
+    if let Err(e) = ended.await {
+        eprintln!("harmony-desktop: warning: cannot end the new session: {e}");
+    }
+}
+
+/// What the sign-in under way has made so far, for "Cancel" to take back.
+#[derive(Default)]
+struct Attempt {
+    cancelled: bool,
+    /// Gives up the key file.
+    keys: Option<sdk::FileStoreStop>,
+    /// The client, from its start on.
+    live: Option<Arc<Live>>,
+    /// The token of the session the browser made, and its server.
+    token: Option<(String, harmony_client::login::Hsat)>,
+    /// The session this sign-in saved, and the one that was saved before it.
+    saved: Option<(SavedSession, Option<SavedSession>)>,
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+type SignIn = Arc<Mutex<Attempt>>;
 
 /// Whether a message request for this conversation is on the list.
 async fn request_listed(live: &Live, channel: &str) -> Result<bool> {
@@ -903,6 +1022,7 @@ impl Backend for RealBackend {
 
     fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
         Box::pin(async move {
+            let attempt = self.new_sign_in();
             lock(&self.uploads).clear();
             self.end_previous();
             // Another app's session is not to be replaced: not after a browser step either.
@@ -912,17 +1032,55 @@ impl Backend for RealBackend {
                 .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
             if let Ok(Some(saved)) = self.profile.load()
                 && saved.server == server
-                && let Ok(me) = self.sign_in_with(saved).await
+                && let Ok(me) = self.sign_in_as(saved, Some(&attempt)).await
             {
                 return Ok(me);
             }
-            let saved = self.browser_login(&server).await?;
-            self.sign_in_with(saved).await
+            let (hsat, fid) = self.browser_login(&server).await?;
+            self.finish_login(&server, &hsat, &fid, &attempt).await
         })
     }
 
     fn cancel_confirmation(&self, page: Option<Page>) {
         self.confirm_stops.stop(page);
+    }
+
+    fn cancel_sign_in(&self) {
+        let Some(attempt) = lock(&self.signing_in).take() else {
+            return;
+        };
+        // The sign-in may still run until its task sees that it was stopped: it finds this.
+        let mut attempt = lock(&attempt);
+        attempt.cancelled = true;
+        if let Some(keys) = attempt.keys.take() {
+            keys.close();
+        }
+        if let Some(live) = attempt.live.take() {
+            let mut current = lock(&self.live);
+            if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &live)) {
+                *current = None;
+                *lock(&self.events) = None;
+            }
+            live.shutdown();
+        }
+        if let Some((new, was)) = attempt.saved.take() {
+            self.take_back(&new, was.as_ref());
+        }
+        // Best effort: the account keeps no device that nobody has.
+        if let Some((server, hsat)) = attempt.token.take()
+            && let Some(runtime) = &attempt.runtime
+        {
+            runtime.spawn(end_new_session(server, hsat));
+        }
+    }
+
+    fn sign_in_done(&self) {
+        let Some(attempt) = lock(&self.signing_in).take() else {
+            return;
+        };
+        if let Some((saved, _)) = &lock(&attempt).saved {
+            self.profile.drop_keys(&self.key_file(saved));
+        }
     }
 
     fn logout(&self) -> Fut<'_, KeyRemoval> {
@@ -1330,7 +1488,7 @@ impl Backend for RealBackend {
             let server = typed
                 .as_deref()
                 .map_or_else(|| self.server_or_default(), normalize_server);
-            *lock(&self.link_secret) = link_secret(&input);
+            *lock(&self.link_secret) = link_secret(&input).map(|s| (server.clone(), s));
             let input = parse_one_time(&input).map_err(|e| BackendError(e.to_string()))?;
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
             let unreachable =
@@ -3780,5 +3938,45 @@ mod link_secret_tests {
         assert_eq!(link_secret("https://id.example/lc/ABCD1234"), None);
         assert_eq!(link_secret("ABCD1234"), None);
         assert_eq!(link_secret("https://id.example/lc/X#harmony-pair="), None);
+    }
+}
+
+#[cfg(test)]
+mod link_secret_server_tests {
+    use super::*;
+
+    #[test]
+    fn the_pairing_secret_goes_only_to_the_server_its_code_was_opened_for() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = RealBackend::new(Profile::new(root.path(), "d"), None);
+        *lock(&backend.link_secret) = Some(("https://a.example".into(), "s".into()));
+        assert_eq!(backend.take_link_secret("https://b.example"), None);
+        assert_eq!(
+            backend.take_link_secret("https://a.example").as_deref(),
+            Some("s")
+        );
+    }
+
+    #[test]
+    fn the_server_of_a_stored_session_is_remembered_before_it_resumes() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile::new(root.path(), "d");
+        profile
+            .save(&SavedSession {
+                server: "http://127.0.0.1:1".into(),
+                fid: "alice@a.test".into(),
+                session_id: "s1".into(),
+                hsat: "hsat_x".into(),
+                key_pem: "k".into(),
+                cert_pem: "c".into(),
+            })
+            .unwrap();
+        let backend = RealBackend::new(profile.clone(), None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(runtime.block_on(backend.login_status()).is_err());
+        assert_eq!(profile.last_server().as_deref(), Some("http://127.0.0.1:1"));
     }
 }

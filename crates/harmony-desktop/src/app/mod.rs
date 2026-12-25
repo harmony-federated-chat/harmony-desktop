@@ -648,6 +648,10 @@ pub struct Login {
     pub busy: bool,
     /// Looking whether a server answers, before the browser is opened.
     pub checking: bool,
+    /// The server this sign-in goes to, kept from the press.
+    pub signing_server: String,
+    /// The server the pasted code's link was opened for: "Continue" signs in there.
+    pub code_server: Option<String>,
     /// Counts sign-ins and their cancels: a late answer is dropped.
     pub attempt: u64,
     /// The browser sign-in that is waited for.

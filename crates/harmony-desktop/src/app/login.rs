@@ -17,6 +17,13 @@ fn typed_server(l: &Login) -> Option<String> {
     Some(l.server.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+/// Another server: the code's link has to be opened there again.
+fn forget_opened_code(l: &mut Login) {
+    if l.code_step != CodeStep::Closed {
+        l.code_step = CodeStep::Entering;
+    }
+}
+
 impl App {
     /// The sign-in screen. A backend with a default server starts with it filled in and shown.
     pub(super) fn new_login(&self, error: Option<String>) -> Login {
@@ -33,7 +40,7 @@ impl App {
         let Screen::Login(l) = &self.screen else {
             return Task::none();
         };
-        let (n, server) = (l.attempt, typed_server(l));
+        let (n, server) = (l.attempt, Some(l.signing_server.clone()));
         let (task, handle) = self
             .call(
                 move |b| Box::pin(async move { b.start_login(server).await }),
@@ -127,6 +134,9 @@ impl App {
             }
             Msg::ServerInput(s) => {
                 if let Screen::Login(l) = &mut self.screen {
+                    if l.server != s {
+                        forget_opened_code(l);
+                    }
                     l.server = s;
                 }
             }
@@ -167,7 +177,11 @@ impl App {
                     match result {
                         Ok(info) => {
                             // The account is made on the invite's server: sign in there.
-                            l.server.clone_from(&info.server);
+                            // A sign-in under way keeps its own.
+                            if !l.busy && l.server != info.server {
+                                forget_opened_code(l);
+                                l.server.clone_from(&info.server);
+                            }
                             l.invite = Some(info);
                         }
                         Err(e) => {
@@ -219,6 +233,7 @@ impl App {
                     };
                     l.code_step = CodeStep::Opening;
                     l.error = None;
+                    l.code_server = Some(server.clone());
                     let input = l.code_input.clone();
                     return self.call(
                         move |b| {
@@ -245,7 +260,9 @@ impl App {
                 if let Screen::Login(l) = &mut self.screen
                     && l.code_step == CodeStep::Opened
                     && !l.busy
+                    && let Some(server) = l.code_server.clone()
                 {
+                    l.signing_server = server;
                     self.devices.listening = false;
                     self.devices.signed_out = None;
                     l.busy = true;
@@ -273,6 +290,8 @@ impl App {
                     // Listening to the ended session stops before the next one begins.
                     self.devices.listening = false;
                     self.devices.signed_out = None;
+                    l.signing_server.clone_from(&server);
+                    l.waiting = None;
                     l.busy = true;
                     l.checking = true;
                     l.via_code = false;
@@ -281,7 +300,10 @@ impl App {
                     l.pending = l
                         .invite
                         .as_ref()
-                        .map(|_| l.invite_input.trim().to_owned())
+                        .map(|_| ())
+                        // Still being looked at: it is meant all the same.
+                        .or(l.invite_busy.then_some(()))
+                        .map(|()| l.invite_input.trim().to_owned())
                         .filter(|c| !c.is_empty());
                     let n = l.attempt;
                     return self.call(
@@ -310,6 +332,7 @@ impl App {
                     && l.busy
                     && l.attempt == n
                 {
+                    self.backend.sign_in_done();
                     return self.update_login(Msg::LoggedIn(result));
                 }
             }
@@ -324,6 +347,8 @@ impl App {
                     l.pending = None;
                     if let Some(wait) = l.waiting.take() {
                         wait.abort();
+                        // Also after it is over: its answer is dropped now.
+                        self.backend.cancel_sign_in();
                     }
                 }
             }
@@ -800,5 +825,137 @@ mod tests {
         let login = Login::default();
         assert!(login.sign_in_again_note().is_none());
         assert!(login.unsent_note().is_none());
+    }
+}
+
+#[cfg(test)]
+mod one_sign_in_tests {
+    use super::*;
+    use crate::backend::Event;
+    use crate::mock::MockBackend;
+
+    const A: &str = "https://a.example";
+    const B: &str = "https://b.example";
+
+    fn signed_out() -> (App, Arc<MockBackend>) {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            backend.clone(),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        (app, backend)
+    }
+
+    fn login(app: &App) -> &Login {
+        match &app.screen {
+            Screen::Login(l) => l,
+            _ => panic!("not on the sign-in screen"),
+        }
+    }
+
+    fn invite_of_b() -> InviteInfo {
+        InviteInfo {
+            dm: true,
+            title: "Bob".into(),
+            detail: String::new(),
+            signup_available: false,
+            server: B.into(),
+            page_url: format!("{B}/invite/x"),
+        }
+    }
+
+    fn press(app: &mut App, server: &str) {
+        let _ = app.update(Msg::ServerInput(server.into()));
+        let _ = app.update(Msg::SignIn);
+    }
+
+    #[test]
+    fn a_second_end_of_the_session_keeps_the_sign_in_and_the_unsent_texts() {
+        let (mut app, _) = signed_out();
+        let mut chat = Chat::new(crate::mock::seed_user());
+        chat.nav = Nav::Dm(ChannelId::new("d1"));
+        let out = chat.send("not sent yet", None, vec![], 1).unwrap();
+        chat.send_result(
+            &out.channel,
+            &out.client_id,
+            Err(crate::backend::BackendError("down".into())),
+        );
+        app.chat = Some(chat);
+        let _ = app.update(Msg::Event(Event::SessionEnded("removed".into())));
+        press(&mut app, A);
+        let _ = app.update(Msg::Event(Event::SessionEnded("closed".into())));
+        let l = login(&app);
+        assert!(l.busy && l.checking);
+        assert_eq!(l.server, A);
+        assert_eq!(l.unsent, ["not sent yet"]);
+    }
+
+    #[test]
+    fn an_invite_answer_during_the_sign_in_does_not_change_its_server() {
+        let (mut app, _) = signed_out();
+        let _ = app.update(Msg::LoginInviteInput(format!("{B}/invite/x")));
+        let _ = app.update(Msg::LoginInviteCheck);
+        press(&mut app, A);
+        let _ = app.update(Msg::LoginInviteChecked(Ok(invite_of_b())));
+        let _ = app.update(Msg::ServerChecked(1, Ok(())));
+        let l = login(&app);
+        assert_eq!(l.server, A);
+        assert_eq!(l.signing_server, A);
+        assert_eq!(l.pending, Some(format!("{B}/invite/x")));
+    }
+
+    fn open_code(app: &mut App, server: &str) {
+        let _ = app.update(Msg::ServerInput(server.into()));
+        let _ = app.update(Msg::LoginCodeToggle);
+        let _ = app.update(Msg::LoginCodeInput("BBmjB5".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        let _ = app.update(Msg::LoginCodeOpened(Ok(())));
+    }
+
+    #[test]
+    fn continue_after_a_code_goes_to_the_server_the_code_was_opened_for() {
+        let (mut app, _) = signed_out();
+        open_code(&mut app, A);
+        let _ = app.update(Msg::LoginCodeContinue);
+        assert_eq!(login(&app).signing_server, A);
+    }
+
+    #[test]
+    fn another_server_in_the_field_asks_for_the_code_to_be_opened_again() {
+        for change in [
+            Msg::ServerInput(B.into()),
+            Msg::ServerInput(String::new()),
+            Msg::LoginInviteChecked(Ok(invite_of_b())),
+        ] {
+            let (mut app, _) = signed_out();
+            open_code(&mut app, A);
+            let _ = app.update(change);
+            assert!(matches!(login(&app).code_step, CodeStep::Entering));
+            let _ = app.update(Msg::LoginCodeContinue);
+            assert!(!login(&app).busy);
+        }
+    }
+
+    #[test]
+    fn cancel_and_a_taken_answer_are_said_to_the_backend() {
+        let (mut app, backend) = signed_out();
+        press(&mut app, A);
+        // Nothing has been started while the server is looked at.
+        let _ = app.update(Msg::SignInCancel);
+        assert!(backend.sign_in_ends().is_empty());
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        let _ = app.update(Msg::SignInCancel);
+        assert_eq!(backend.sign_in_ends(), ["cancelled"]);
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        let _ = app.update(Msg::LoginAnswered(
+            n,
+            Err(crate::backend::BackendError("no".into())),
+        ));
+        assert_eq!(backend.sign_in_ends(), ["cancelled", "done"]);
     }
 }

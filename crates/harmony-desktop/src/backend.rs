@@ -1681,6 +1681,11 @@ pub trait Backend: Send + Sync + 'static {
     /// for on `page` (None: all of them): the requests that wait for them fail. One that was
     /// sent already goes on.
     fn cancel_confirmation(&self, _page: Option<Page>) {}
+    /// "Cancel" of the sign-in that [`Self::start_login`] began, whether it is over or not:
+    /// what it made is taken back.
+    fn cancel_sign_in(&self) {}
+    /// The app has taken the answer of [`Self::start_login`]: nothing is taken back any more.
+    fn sign_in_done(&self) {}
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
 

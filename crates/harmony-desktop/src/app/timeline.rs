@@ -229,8 +229,8 @@ impl App {
                 }
             }
             Msg::Event(Event::SessionEnded(why)) => {
-                // Said twice: the first one is on screen already.
-                if self.chat.is_none() && self.devices.listening {
+                // Said twice: the first one is on screen already, and a sign-in may be under way.
+                if self.chat.is_none() && matches!(self.screen, Screen::Login(_)) {
                     return Task::none();
                 }
                 self.devices.reset();
