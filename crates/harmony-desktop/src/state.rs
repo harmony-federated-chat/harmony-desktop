@@ -2476,10 +2476,10 @@ impl Chat {
             notes.push(match mode {
                 HostMode::Normal => continue,
                 HostMode::Restricted => format!(
-                    "{host} is read-only right now, because your home server can't be reached from there."
+                    "{host} is read-only right now, because your server can't be reached from there."
                 ),
                 HostMode::Availability => format!(
-                    "Your home server can't be reached. Messages you send on {host} show as unverified until it is back."
+                    "Your server can't be reached. Messages you send on {host} show as unverified until it is back."
                 ),
                 HostMode::Baseline => format!(
                     "{host} can't confirm your session right now. You can still move your messages."

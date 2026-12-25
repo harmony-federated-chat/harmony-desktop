@@ -545,7 +545,8 @@ impl App {
                 );
             }
             M::ManagePasskeys => {
-                self.account.notice = Some("Opening your identity provider in the browser.".into());
+                self.account.notice =
+                    Some("Opening your server's sign-in page in the browser.".into());
                 return self.account_call(
                     |b| Box::pin(async move { b.manage_passkeys().await }),
                     |r| AccountMsg::OwnDone(r).into(),

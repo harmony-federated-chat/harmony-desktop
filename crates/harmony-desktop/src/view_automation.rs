@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The widgets of Settings → Bots, Settings → Approve a sign-in and the sign-in screen's
-//! "Sign in with another device". State and messages are in [`crate::automation`].
+//! "Show a code to approve on my other device". State and messages are in [`crate::automation`].
 
 use iced::widget::{Column, button, center, column, container, image, row, text, text_input};
 use iced::{Alignment, Color, ContentFit, Length};
@@ -232,9 +232,9 @@ pub fn approve_page(app: &App) -> El<'_> {
 
 // ---- the sign-in screen ----
 
-/// "Sign in with another device", under the sign-in button.
+/// "Show a code to approve on my other device", under the sign-in button.
 pub fn other_device_button<'a>(busy: bool) -> El<'a> {
-    button(text("Sign in with another device").size(13))
+    button(text("Show a code to approve on my other device").size(13))
         .on_press_maybe((!busy).then_some(M::DeviceStart.into()))
         .style(theme::flat(false, 6.0))
         .into()
@@ -243,7 +243,7 @@ pub fn other_device_button<'a>(busy: bool) -> El<'a> {
 /// The code and QR code the new device shows while it waits for an approval.
 pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     let mut col = column![
-        text("Sign in with another device").size(22).font(SERIF),
+        text("Show a code to approve on my other device").size(22).font(SERIF),
         muted(
             "On a device where you are already signed in, open Settings, then Approve a sign-in, and enter this code."
         ),

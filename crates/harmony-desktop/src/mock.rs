@@ -1346,9 +1346,7 @@ impl Backend for MockBackend {
         Box::pin(async move {
             // Anything with "bad" in it stands for a code the identity provider refuses.
             if input.contains("bad") {
-                return err(
-                    "This link is for another identity provider than the one of this server.",
-                );
+                return err("This link is for another server than the one above.");
             }
             Ok(())
         })

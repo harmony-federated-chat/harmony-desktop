@@ -128,7 +128,7 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
         col = col.push(text("Code").size(12).color(theme::t().text_muted));
         col = col.push(text(shown.link.code.as_str()).size(22).font(BOLD));
         col = col.push(muted(
-            "On the new device, open Harmony, choose \"Sign in with a code from another device\" and paste the link below: this device then approves it by itself. Or enter this code, and compare the code both devices show afterwards. It works once.",
+            "On the new device, open Harmony, choose \"Enter a code from my other device\" and paste the link below: this device then approves it by itself. Or enter this code, and compare the code both devices show afterwards. It works once.",
         ));
     }
     col = col.push(
@@ -181,7 +181,7 @@ pub fn account_extras(app: &App) -> El<'_> {
     // New device
     let mut device = column![
         text("Add another device").font(SEMI),
-        muted("1. On the new device, open Harmony and choose \"Sign in with a code from another device\"."),
+        muted("1. On the new device, open Harmony and choose \"Enter a code from my other device\"."),
         muted("2. Paste the link that is shown here (this device then approves the new one by itself), or enter the code and compare the code both devices show. It works once and expires in 15 minutes."),
         muted("The QR code opens the same link on a phone's browser, where you can sign in to your account and add a passkey."),
     ]
@@ -241,7 +241,7 @@ pub fn account_extras(app: &App) -> El<'_> {
         );
     }
     keys = keys.push(muted(
-        "Adding or renaming a passkey needs your browser: it opens your identity provider.",
+        "Adding or renaming a passkey needs your browser: it opens your server's sign-in page.",
     ));
     keys = keys.push(small("Add or rename passkeys", AccountMsg::ManagePasskeys));
     col = col.push(card(keys));
