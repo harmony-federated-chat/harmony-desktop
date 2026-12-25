@@ -41,8 +41,8 @@ use harmony_client::chat::{
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource, api_error_text,
 };
 use harmony_client::login::{
-    EndVerdict, LoopbackLogin, SessionsClient, StepUpPrompt, enroll, idp_origin, link_to_open,
-    parse_one_time, passkeys_page,
+    EndVerdict, LoopbackLogin, OneTimeError, SessionsClient, StepUpPrompt, enroll, idp_origin,
+    link_to_open, parse_one_time, passkeys_page,
 };
 use harmony_core::certs::IdCert;
 use harmony_e2ee::CertResolver;
@@ -58,7 +58,7 @@ use crate::backend::{
     Fut, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
     NewGroup, OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Restored, Result,
     RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode,
-    SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId,
+    SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
 };
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
@@ -229,7 +229,8 @@ impl Uploads {
 /// The backend of a real session. One per process and profile.
 pub struct RealBackend {
     profile: Profile,
-    default_server: String,
+    /// `--server`: it wins over the server last signed in to.
+    default_server: Option<String>,
     /// Replaces the HTTP certificate resolver (tests use an in-memory directory).
     resolver: Option<Arc<dyn CertResolver + Send + Sync>>,
     live: Mutex<Option<Arc<Live>>>,
@@ -263,6 +264,11 @@ pub fn link_secret(input: &str) -> Option<String> {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// How long a server has to answer the look before the browser opens.
+const CHECK_WAIT: Duration = Duration::from_secs(8);
+/// What is said when nothing says which server to use.
+pub const NO_SERVER: &str = "Enter your server's address";
 
 /// `localhost:8080` becomes `http://localhost:8080`, `chat.example.org` `https://...`.
 pub fn normalize_server(input: &str) -> String {
@@ -364,11 +370,12 @@ fn mime_of(name: &str) -> &'static str {
 }
 
 impl RealBackend {
-    /// A backend for `profile`; `default_server` is what the sign-in screen starts with.
-    pub fn new(profile: Profile, default_server: &str) -> Self {
+    /// A backend for `profile`; the sign-in screen starts with `default_server`, or without
+    /// one with the server last signed in to.
+    pub fn new(profile: Profile, default_server: Option<&str>) -> Self {
         Self {
             profile,
-            default_server: normalize_server(default_server),
+            default_server: default_server.map(normalize_server),
             resolver: None,
             live: Mutex::new(None),
             events: Mutex::new(None),
@@ -392,6 +399,10 @@ impl RealBackend {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn chat_client(&self) -> Result<Client> {
         Ok(self.live()?.client.clone())
+    }
+
+    fn server_or_default(&self) -> String {
+        Backend::default_server(self).unwrap_or_default()
     }
 
     fn live(&self) -> Result<Arc<Live>> {
@@ -492,12 +503,13 @@ impl RealBackend {
                 // Later than the sign-in, so the first screen is not crowded.
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 let Some(live) = live.upgrade() else { return };
-                let backend = RealBackend::new(profile, "http://localhost");
+                let backend = RealBackend::new(profile, None);
                 backend.maybe_nudge(&live).await;
             });
         }
         // The server accepts the session, whatever it said before.
         self.profile.drop_end_check();
+        self.profile.remember_server(&saved.server);
         *lock(&self.events) = Some(ui_rx);
         if let Some(old) = lock(&self.live).replace(live) {
             old.shutdown();
@@ -837,7 +849,22 @@ async fn request_listed(live: &Live, channel: &str) -> Result<bool> {
 
 impl Backend for RealBackend {
     fn default_server(&self) -> Option<String> {
-        Some(self.default_server.clone())
+        self.default_server
+            .clone()
+            .or_else(|| self.profile.last_server())
+    }
+
+    fn check_server(&self, server: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            // The look the one-time code needs too: does the server send a sign-in on to
+            // its sign-in page.
+            let http = harmony_client::tls::http_client().map_err(BackendError)?;
+            let url = normalize_server(&server);
+            match tokio::time::timeout(CHECK_WAIT, idp_origin(&http, &url)).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => fail(unreachable_server(&server)),
+            }
+        })
     }
 
     fn profile_name(&self) -> Option<String> {
@@ -878,7 +905,7 @@ impl Backend for RealBackend {
             drop(self.claim_keys()?);
             let server = server
                 .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+                .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
             if let Ok(Some(saved)) = self.profile.load()
                 && saved.server == server
                 && let Ok(me) = self.sign_in_with(saved).await
@@ -1295,16 +1322,27 @@ impl Backend for RealBackend {
 
     fn open_signin_code(&self, server: Option<String>, input: String) -> Fut<'_, ()> {
         Box::pin(async move {
-            let server = server
-                .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+            let typed = server.filter(|s| !s.trim().is_empty());
+            let server = typed
+                .as_deref()
+                .map_or_else(|| self.server_or_default(), normalize_server);
             *lock(&self.link_secret) = link_secret(&input);
             let input = parse_one_time(&input).map_err(|e| BackendError(e.to_string()))?;
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
-            let origin = idp_origin(&http, &server)
+            let unreachable =
+                || BackendError(unreachable_server(typed.as_deref().unwrap_or(&server)));
+            let origin = tokio::time::timeout(CHECK_WAIT, idp_origin(&http, &server))
                 .await
-                .map_err(|_| BackendError("Cannot reach that server.".to_owned()))?;
-            let link = link_to_open(&input, &origin).map_err(|e| BackendError(e.to_string()))?;
+                .map_err(|_| unreachable())?
+                .map_err(|_| unreachable())?;
+            let link = link_to_open(&input, &origin).map_err(|e| {
+                BackendError(match e {
+                    OneTimeError::WrongHost => {
+                        "This link is for another server than the one above.".to_owned()
+                    }
+                    e => e.to_string(),
+                })
+            })?;
             open_in_browser(&link);
             Ok(())
         })
@@ -3382,10 +3420,13 @@ impl RealBackend {
                     || {
                         server
                             .filter(|s| !s.trim().is_empty())
-                            .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s))
+                            .map_or_else(|| self.server_or_default(), |s| normalize_server(&s))
                     },
                     |l| l.saved.server.clone(),
                 );
+                if server.is_empty() {
+                    return Err(BackendError(NO_SERVER.to_owned()));
+                }
                 Ok((server, code))
             }
         }
@@ -3394,7 +3435,7 @@ impl RealBackend {
     /// A backend whose certificate lookups go to `resolver`, for tests.
     #[cfg(test)]
     pub fn with_resolver(profile: Profile, resolver: Arc<dyn CertResolver + Send + Sync>) -> Self {
-        let mut b = Self::new(profile, "http://localhost");
+        let mut b = Self::new(profile, Some("http://localhost"));
         b.resolver = Some(resolver);
         b
     }
@@ -3450,7 +3491,7 @@ mod fault_tests {
         std::fs::write(&path, "secret").unwrap();
         let backend = Arc::new(RealBackend::new(
             Profile::new(dir.path(), "default"),
-            "http://localhost",
+            Some("http://localhost"),
         ));
         let picker = Arc::new(crate::picker::FixedPicker::default());
         let (mut app, _) = App::boot(backend.clone(), picker);
@@ -3480,7 +3521,7 @@ mod fault_tests {
         // The first app's client has the key storage.
         let keys = profile.ensure_keys_dir().unwrap();
         let first = FileStore::open_device(&keys, &saved.fid, &saved.session_id).unwrap();
-        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let second = RealBackend::new(profile.clone(), Some("http://localhost:9"));
         assert_eq!(second.login_status().await, Ok(LoginStatus::AlreadyRunning));
         // Nothing of the first app's was taken away.
         assert!(profile.load().unwrap().is_some());
@@ -3506,7 +3547,7 @@ mod fault_tests {
         first.persist().unwrap();
         let file = FileStore::path_for(&keys, &saved.fid, &saved.session_id);
         let before = std::fs::read(&file).unwrap();
-        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let second = RealBackend::new(profile.clone(), Some("http://localhost:9"));
         let refused = Err(BackendError(ALREADY_RUNNING.into()));
         // The same server, another one in the field, and a script.
         assert_eq!(second.start_login(None).await, refused);
@@ -3537,7 +3578,7 @@ mod fault_tests {
         let keys = profile.ensure_keys_dir().unwrap();
         let first = FileStore::open_device(&keys, "ada@localhost", "d1").unwrap();
         std::fs::write(profile.dir().join("session.json"), "not readable").unwrap();
-        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let second = RealBackend::new(profile.clone(), Some("http://localhost:9"));
         let script = second.enrol_with_hsat("http://localhost:9", "hsat_x").await;
         assert_eq!(script, Err(BackendError(ALREADY_RUNNING.into())));
         // A sign-in with another device is refused before a code is shown.
@@ -3650,7 +3691,7 @@ mod fault_tests {
         let profile = Profile::new(dir.path(), "default");
         profile.save(&session("theirs")).unwrap();
         let theirs = running(&profile, "theirs");
-        let second = RealBackend::new(profile.clone(), "http://localhost:9");
+        let second = RealBackend::new(profile.clone(), Some("http://localhost:9"));
         assert_eq!(
             second.logout().await.err(),
             Some(BackendError(KEYS_IN_USE.into()))

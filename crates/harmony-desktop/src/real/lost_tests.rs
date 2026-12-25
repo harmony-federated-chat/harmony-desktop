@@ -152,7 +152,7 @@ impl World {
     /// The app of `device` starts.
     fn start(&self, device: &str) -> RealBackend {
         let (profile, _) = Profile::protected(self.root.path(), device, self.vault.clone());
-        RealBackend::new(profile, &self.url)
+        RealBackend::new(profile, Some(&self.url))
     }
 
     /// What the sign-in page does: a session, whose token the app gets.

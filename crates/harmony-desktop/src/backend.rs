@@ -1057,6 +1057,14 @@ pub enum Page {
     Automation,
 }
 
+/// What is said when no server answers at the address as it was typed.
+pub fn unreachable_server(server: &str) -> String {
+    format!(
+        "Could not reach {}. Check the address and try again.",
+        server.trim()
+    )
+}
+
 /// Which device signed this one out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedOutBy {
@@ -1651,6 +1659,11 @@ pub trait Backend: Send + Sync + 'static {
         None
     }
 
+    /// Whether a Harmony server answers at `server`, asked before the browser is opened.
+    fn check_server(&self, _server: String) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Name of the profile, shown in the window title when it is not the default.
     fn profile_name(&self) -> Option<String> {
         None
@@ -2071,7 +2084,7 @@ pub trait Backend: Send + Sync + 'static {
     fn cancel_new_device_link(&self, _code: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// First step of "Sign in with a code from another device": opens the one-time link of the
+    /// First step of "Enter a code from my other device": opens the one-time link of the
     /// pasted code or link in the browser, which signs the browser in at the identity provider.
     /// The normal [`Backend::start_login`] then finishes without a passkey.
     fn open_signin_code(&self, _server: Option<String>, _input: String) -> Fut<'_, ()> {
@@ -2196,7 +2209,7 @@ pub trait Backend: Send + Sync + 'static {
     fn deny_sign_in(&self, _code: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// The sign-in screen's "Sign in with another device": asks the server for a code to show.
+    /// The sign-in screen's "Show a code to approve on my other device": asks the server for a code to show.
     fn start_device_sign_in(&self, _server: Option<String>) -> Fut<'_, SignInCode> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

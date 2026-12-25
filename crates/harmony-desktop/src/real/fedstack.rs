@@ -15,7 +15,7 @@ fn var(name: &str) -> String {
 }
 
 async fn desktop(root: &std::path::Path, name: &str, server: &str) -> (RealBackend, User) {
-    let backend = RealBackend::new(Profile::new(root, name), server);
+    let backend = RealBackend::new(Profile::new(root, name), Some(server));
     let LoginStatus::SignedIn(me) = backend.login_status().await.unwrap() else {
         panic!("{name} is not signed in");
     };

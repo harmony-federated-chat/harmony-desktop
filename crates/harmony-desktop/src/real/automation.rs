@@ -167,7 +167,7 @@ impl RealBackend {
         Box::pin(async move {
             let server = server
                 .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| self.default_server.clone(), |s| normalize_server(&s));
+                .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
             // Refused before a code is shown, not after the other device approved it.
             self.end_previous();
             drop(self.claim_keys()?);

@@ -18,7 +18,7 @@ fn var(name: &str) -> String {
 }
 
 async fn desktop(root: &std::path::Path, name: &str, server: &str) -> (RealBackend, User) {
-    let backend = RealBackend::new(Profile::new(root, name), server);
+    let backend = RealBackend::new(Profile::new(root, name), Some(server));
     let LoginStatus::SignedIn(me) = backend.login_status().await.unwrap() else {
         panic!("{name} is not signed in");
     };
@@ -433,7 +433,7 @@ async fn zz_personal_invite_link_opens_a_dm_on_the_real_stack() {
     let (alice, a_me) = desktop(&root, "alice", &server).await;
     let (bob, _) = desktop(&root, "bob", &server).await;
     let invite = alice.create_dm_invite().await.unwrap();
-    let signed_out = RealBackend::new(Profile::new(&root, "nobody"), &server);
+    let signed_out = RealBackend::new(Profile::new(&root, "nobody"), Some(&server));
     let info = signed_out
         .preview_invite(invite.link.clone(), None)
         .await

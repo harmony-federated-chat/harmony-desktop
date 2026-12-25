@@ -109,7 +109,12 @@ pub enum Msg {
     /// Closes the app.
     Quit,
     ServerInput(String),
-    ToggleServerField,
+    /// The server answered the look before the browser (or did not), for this attempt.
+    ServerChecked(u64, Res<()>),
+    /// The browser sign-in of this attempt came to an end.
+    LoginAnswered(u64, Res<User>),
+    /// "Cancel" while the server is looked at or the browser is waited for.
+    SignInCancel,
     /// Copies the messages that were not sent when the session ended.
     CopyUnsent,
     SignIn,
@@ -341,7 +346,7 @@ pub enum Msg {
     SettingsTab(SettingsTab),
     /// Account self-service and administration.
     Account(crate::account::AccountMsg),
-    /// Bots, approving sign-ins and signing in with another device.
+    /// Bots, approving sign-ins and showing a code to approve on another device.
     Automation(crate::automation::AutomationMsg),
     /// The moderation screen of a community.
     Moderation(crate::moderation::ModMsg),
@@ -640,8 +645,13 @@ pub struct Login {
     /// The texts of messages that were not sent when the session ended.
     pub unsent: Vec<String>,
     pub server: String,
-    pub show_server: bool,
     pub busy: bool,
+    /// Looking whether a server answers, before the browser is opened.
+    pub checking: bool,
+    /// Counts sign-ins and their cancels: a late answer is dropped.
+    pub attempt: u64,
+    /// The browser sign-in that is waited for.
+    pub waiting: Option<iced::task::Handle>,
     pub error: Option<String>,
     /// The "Join with an invite" box is open.
     pub invite_open: bool,
@@ -653,14 +663,14 @@ pub struct Login {
     pub note: Option<String>,
     /// The invite to join right after signing in.
     pub pending: Option<String>,
-    /// "Sign in with a code from another device".
+    /// "Enter a code from my other device".
     pub code_step: CodeStep,
     pub code_input: String,
     /// The login in progress follows a code, so a passkey is offered afterwards.
     pub via_code: bool,
 }
 
-/// Where "Sign in with a code from another device" is.
+/// Where "Enter a code from my other device" is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CodeStep {
     #[default]
@@ -1058,7 +1068,9 @@ impl App {
             Msg::LoginChecked(..)
             | Msg::Quit
             | Msg::ServerInput(..)
-            | Msg::ToggleServerField
+            | Msg::ServerChecked(..)
+            | Msg::LoginAnswered(..)
+            | Msg::SignInCancel
             | Msg::CopyUnsent
             | Msg::SignIn
             | Msg::LoggedIn(..)

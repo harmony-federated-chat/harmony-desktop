@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Settings → Bots, Settings → Approve a sign-in, and the sign-in screen's "Sign in with
-//! another device": the state, its messages and what they do. The widgets are in
+//! Settings → Bots, Settings → Approve a sign-in, and the sign-in screen's "Show a code
+//! to approve on my other device": the state, its messages and what they do. The widgets are in
 //! [`crate::view_automation`].
 //!
 //! A bot's key is shown once, right after it is made, and is dropped from the state as soon as
@@ -101,7 +101,7 @@ pub enum AutomationMsg {
     Approve,
     Deny,
     Answered(bool, Res<()>),
-    // sign in with another device
+    // show a code to approve on the other device
     DeviceStart,
     DeviceCode(Res<SignInCode>),
     DeviceDone(Res<User>),
@@ -299,10 +299,14 @@ impl App {
                 a.busy = false;
                 a.notice = Some(e.0);
             }
-            // sign in with another device
+            // show a code to approve on the other device
             M::DeviceStart => {
                 let server = match &mut self.screen {
                     Screen::Login(l) => {
+                        if l.server.trim().is_empty() {
+                            l.error = Some(crate::real::NO_SERVER.to_owned());
+                            return Task::none();
+                        }
                         l.error = None;
                         Some(l.server.trim().to_owned()).filter(|s| !s.is_empty())
                     }
@@ -370,6 +374,7 @@ mod tests {
             Arc::new(crate::picker::FixedPicker::default()),
         );
         let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        let _ = app.update(Msg::ServerInput("chat.example.org".into()));
         app
     }
 

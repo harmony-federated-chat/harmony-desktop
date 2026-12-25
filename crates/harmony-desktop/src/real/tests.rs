@@ -3708,3 +3708,39 @@ async fn a_dm_call_rings_is_declined_and_then_answered_through_the_backend() {
     )
     .await;
 }
+
+#[test]
+fn the_sign_in_screen_starts_with_the_given_or_the_last_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = || Profile::new(dir.path(), "alice");
+    assert_eq!(RealBackend::new(profile(), None).default_server(), None);
+    profile().remember_server("https://chat.example.org");
+    // Signing out keeps it.
+    profile().forget(None, None).unwrap();
+    assert_eq!(
+        RealBackend::new(profile(), None)
+            .default_server()
+            .as_deref(),
+        Some("https://chat.example.org")
+    );
+    assert_eq!(
+        RealBackend::new(profile(), Some("localhost:8080"))
+            .default_server()
+            .as_deref(),
+        Some("http://localhost:8080")
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = RealBackend::new(Profile::new(dir.path(), "alice"), None);
+    let err = backend
+        .check_server("localhost:1".into())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.0,
+        "Could not reach localhost:1. Check the address and try again."
+    );
+}

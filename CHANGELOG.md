@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- The sign-in screen always shows "Your server", empty for a newcomer and filled with the server you last signed in to (`--server` still wins); it looks that a server answers before it opens the browser and names it when it does not, and "Cancel" ends the wait.
+- "Sign in with another device" is now "Show a code to approve on my other device", and "Sign in with a code from another device" is "Enter a code from my other device"; texts say "your server" and "your server's sign-in page".
+- "Approve" pressed before the new device has asked tries again for up to 10 seconds instead of showing an error; "This wasn't me" and "Later" stay usable meanwhile.
+- No "Connection lost" line stays on the sign-in screen.
 - An account without conversations and communities starts with "Join with an invite", "Create a community" and "Write to somebody"; "Write to somebody" also stands above the conversations and takes an address (`name@server`), several of them for a group with an optional name, and Ctrl+K offers "Write to" an address.
 - The messages icon carries a dot while a message request waits, and the sender reads in the conversation that it is a request until accepted.
 - You can leave a community, from the menu of its icon or its settings, and block or unblock people from their profile and the member menu; blocked people are listed under "Who can message me".

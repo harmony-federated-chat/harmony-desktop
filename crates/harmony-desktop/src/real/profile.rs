@@ -19,6 +19,8 @@ use harmony_core::keys::SigningKey;
 use serde::{Deserialize, Serialize};
 
 const SESSION_FILE: &str = "session.json";
+/// The server last signed in to; signing out keeps it.
+const SERVER_FILE: &str = "server.txt";
 const KEYS_DIR: &str = "keys";
 const SIGNED_OUT_FILE: &str = "signed-out.json";
 const END_FILE: &str = "session-end.json";
@@ -443,6 +445,21 @@ impl Profile {
         if let Err(e) = done {
             eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
         }
+    }
+
+    /// Keeps `server` for the sign-in screen; a failure is only logged.
+    pub fn remember_server(&self, server: &str) {
+        let path = self.dir.join(SERVER_FILE);
+        let done = create_private_dir(&self.dir).and_then(|()| std::fs::write(&path, server));
+        if let Err(e) = done {
+            eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
+        }
+    }
+
+    /// The server of [`Self::remember_server`], if there is one.
+    pub fn last_server(&self) -> Option<String> {
+        let server = std::fs::read_to_string(self.dir.join(SERVER_FILE)).ok()?;
+        Some(server.trim().to_owned()).filter(|s| !s.is_empty())
     }
 
     /// The note of [`Self::note_signed_out`], if there is one.

@@ -42,13 +42,22 @@ pub(super) fn already_running<'a>(accent: Color) -> El<'a> {
 pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     let mut form = column![
         lockup(),
-        text("Sign in to start chatting.").color(theme::t().text_muted),
+        text("Chat with your communities and friends.").color(theme::t().text_muted),
         space::vertical().height(8),
     ]
     .spacing(6)
     .align_x(Alignment::Center);
+    let mut server = text_input("chat.example.org", &l.server)
+        .padding(10)
+        .style(theme::input(accent));
+    if !l.busy {
+        server = server.on_input(Msg::ServerInput).on_submit(Msg::SignIn);
+    }
+    form = form.push(column![text("Your server").size(13), server].spacing(4));
     let mut sign_in = button(center(
-        text(if l.busy {
+        text(if l.checking {
+            "Checking the server..."
+        } else if l.busy {
             "Waiting for your browser..."
         } else {
             "Sign in"
@@ -61,28 +70,14 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     if !l.busy {
         sign_in = sign_in.on_press(Msg::SignIn);
     }
-    if l.show_server {
+    form = form.push(sign_in);
+    if l.busy {
         form = form.push(
-            text_input("https://chat.example.org", &l.server)
-                .on_input(Msg::ServerInput)
-                .on_submit(Msg::SignIn)
-                .padding(10)
-                .style(theme::input(accent)),
+            button(text("Cancel").size(13))
+                .on_press(Msg::SignInCancel)
+                .style(theme::secondary),
         );
     }
-    form = form.push(sign_in);
-    form = form.push(
-        button(
-            text(if l.show_server {
-                "Use the default server"
-            } else {
-                "Use a different server"
-            })
-            .size(13),
-        )
-        .on_press(Msg::ToggleServerField)
-        .style(theme::flat(false, 6.0)),
-    );
     if let Some(e) = &l.error {
         form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
@@ -97,7 +92,7 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
                 .style(theme::secondary),
         );
     }
-    if l.busy {
+    if l.busy && !l.checking {
         form = form.push(muted(
             "Finish signing in with your browser, then come back here.",
         ));
@@ -113,7 +108,7 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     .into()
 }
 
-/// "Sign in with a code from another device": the code or link made in Settings → Account of a
+/// "Enter a code from my other device": the code or link made in Settings → Account of a
 /// signed-in device. The browser opens the link first, then the user continues here.
 pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
     let open = l.code_step != CodeStep::Closed;
@@ -121,7 +116,7 @@ pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
         text(if open {
             "Hide the code box"
         } else {
-            "Sign in with a code from another device"
+            "Enter a code from my other device"
         })
         .size(13),
     )

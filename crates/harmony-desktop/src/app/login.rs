@@ -8,19 +8,42 @@ use std::sync::Arc;
 use iced::Task;
 
 use crate::backend::LoginStatus;
+use crate::real::NO_SERVER;
 
 use super::*;
+
+/// The server as typed, if something was.
+fn typed_server(l: &Login) -> Option<String> {
+    Some(l.server.trim().to_owned()).filter(|s| !s.is_empty())
+}
 
 impl App {
     /// The sign-in screen. A backend with a default server starts with it filled in and shown.
     pub(super) fn new_login(&self, error: Option<String>) -> Login {
         let server = self.backend.default_server();
         Login {
-            show_server: server.is_some(),
             server: server.unwrap_or_default(),
             error,
             ..Login::default()
         }
+    }
+
+    /// Waits for the browser, so that "Cancel" can end the wait.
+    fn browser_sign_in(&mut self) -> Task<Msg> {
+        let Screen::Login(l) = &self.screen else {
+            return Task::none();
+        };
+        let (n, server) = (l.attempt, typed_server(l));
+        let (task, handle) = self
+            .call(
+                move |b| Box::pin(async move { b.start_login(server).await }),
+                move |r| Msg::LoginAnswered(n, r),
+            )
+            .abortable();
+        if let Screen::Login(l) = &mut self.screen {
+            l.waiting = Some(handle);
+        }
+        task
     }
 
     /// Shows an error toast.
@@ -48,6 +71,16 @@ impl App {
     pub(super) fn reset_session(&mut self) {
         // Nothing waits for the browser on behalf of the account that left.
         self.backend.cancel_confirmation(None);
+        self.approval.comparing = None;
+        self.approval.waiting = false;
+        self.approval.comparison += 1;
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.0.starts_with("Connection lost"))
+        {
+            self.toast = None;
+        }
         // A new epoch: late answers are dropped.
         self.account = crate::account::AccountState {
             epoch: self.account.epoch + 1,
@@ -98,11 +131,6 @@ impl App {
                     return iced::clipboard::write(l.unsent.join("\n\n"));
                 }
             }
-            Msg::ToggleServerField => {
-                if let Screen::Login(l) = &mut self.screen {
-                    l.show_server = !l.show_server;
-                }
-            }
             Msg::LoginInviteToggle => {
                 if let Screen::Login(l) = &mut self.screen {
                     l.invite_open = !l.invite_open;
@@ -122,10 +150,7 @@ impl App {
                     l.invite_busy = true;
                     l.error = None;
                     l.note = None;
-                    let (input, server) = (
-                        l.invite_input.clone(),
-                        Some(l.server.trim().to_owned()).filter(|s| !s.is_empty()),
-                    );
+                    let (input, server) = (l.invite_input.clone(), typed_server(l));
                     return self.call(
                         move |b| Box::pin(async move { b.preview_invite(input, server).await }),
                         Msg::LoginInviteChecked,
@@ -139,7 +164,6 @@ impl App {
                         Ok(info) => {
                             // The account is made on the invite's server: sign in there.
                             l.server.clone_from(&info.server);
-                            l.show_server = true;
                             l.invite = Some(info);
                         }
                         Err(e) => {
@@ -185,14 +209,17 @@ impl App {
                     && l.code_step == CodeStep::Entering
                     && !l.code_input.trim().is_empty()
                 {
+                    let Some(server) = typed_server(l) else {
+                        l.error = Some(NO_SERVER.to_owned());
+                        return Task::none();
+                    };
                     l.code_step = CodeStep::Opening;
                     l.error = None;
-                    let (input, server) = (
-                        l.code_input.clone(),
-                        Some(l.server.trim().to_owned()).filter(|s| !s.is_empty()),
-                    );
+                    let input = l.code_input.clone();
                     return self.call(
-                        move |b| Box::pin(async move { b.open_signin_code(server, input).await }),
+                        move |b| {
+                            Box::pin(async move { b.open_signin_code(Some(server), input).await })
+                        },
                         Msg::LoginCodeOpened,
                     );
                 }
@@ -220,11 +247,8 @@ impl App {
                     l.busy = true;
                     l.via_code = true;
                     l.error = None;
-                    let server = Some(l.server.trim().to_owned()).filter(|s| !s.is_empty());
-                    return self.call(
-                        move |b| Box::pin(async move { b.start_login(server).await }),
-                        Msg::LoggedIn,
-                    );
+                    l.attempt += 1;
+                    return self.browser_sign_in();
                 }
             }
             Msg::PasskeyOfferAccept => {
@@ -235,22 +259,68 @@ impl App {
                 );
             }
             Msg::SignIn => {
-                if let Screen::Login(l) = &mut self.screen {
+                if let Screen::Login(l) = &mut self.screen
+                    && !l.busy
+                {
+                    let Some(server) = typed_server(l) else {
+                        l.error = Some(NO_SERVER.to_owned());
+                        return Task::none();
+                    };
                     // Listening to the ended session stops before the next one begins.
                     self.devices.listening = false;
                     self.devices.signed_out = None;
                     l.busy = true;
+                    l.checking = true;
+                    l.via_code = false;
                     l.error = None;
+                    l.attempt += 1;
                     l.pending = l
                         .invite
                         .as_ref()
                         .map(|_| l.invite_input.trim().to_owned())
                         .filter(|c| !c.is_empty());
-                    let server = Some(l.server.trim().to_owned()).filter(|s| !s.is_empty());
+                    let n = l.attempt;
                     return self.call(
-                        move |b| Box::pin(async move { b.start_login(server).await }),
-                        Msg::LoggedIn,
+                        move |b| Box::pin(async move { b.check_server(server).await }),
+                        move |r| Msg::ServerChecked(n, r),
                     );
+                }
+            }
+            Msg::ServerChecked(n, result) => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.checking
+                    && l.attempt == n
+                {
+                    l.checking = false;
+                    match result {
+                        Ok(()) => return self.browser_sign_in(),
+                        Err(e) => {
+                            l.busy = false;
+                            l.error = Some(e.0);
+                        }
+                    }
+                }
+            }
+            Msg::LoginAnswered(n, result) => {
+                if let Screen::Login(l) = &self.screen
+                    && l.busy
+                    && l.attempt == n
+                {
+                    return self.update_login(Msg::LoggedIn(result));
+                }
+            }
+            Msg::SignInCancel => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.busy
+                {
+                    l.attempt += 1;
+                    l.busy = false;
+                    l.checking = false;
+                    l.via_code = false;
+                    l.pending = None;
+                    if let Some(wait) = l.waiting.take() {
+                        wait.abort();
+                    }
                 }
             }
             Msg::LoggedIn(Err(e)) => {
@@ -417,6 +487,7 @@ mod code_tests {
             Arc::new(crate::picker::FixedPicker::default()),
         );
         let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        let _ = app.update(Msg::ServerInput("chat.example.org".into()));
         app
     }
 
@@ -528,6 +599,114 @@ mod code_tests {
         app.dialog = Some(Dialog::PasskeyOffer);
         let _ = app.update(Msg::PasskeyOfferAccept);
         assert!(app.dialog.is_none());
+    }
+}
+
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+    use crate::mock::MockBackend;
+
+    fn signed_out() -> App {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::SignedOut)));
+        app
+    }
+
+    fn login(app: &App) -> &Login {
+        match &app.screen {
+            Screen::Login(l) => l,
+            _ => panic!("not on the sign-in screen"),
+        }
+    }
+
+    fn typed(server: &str) -> App {
+        let mut app = signed_out();
+        let _ = app.update(Msg::ServerInput(server.into()));
+        app
+    }
+
+    #[test]
+    fn an_empty_field_asks_for_the_address() {
+        let mut app = signed_out();
+        assert!(login(&app).server.is_empty(), "a newcomer starts empty");
+        for msg in [
+            Msg::SignIn,
+            Msg::Automation(crate::automation::AutomationMsg::DeviceStart),
+        ] {
+            let _ = app.update(msg);
+            let l = login(&app);
+            assert!(!l.busy && app.automation.device.is_none());
+            assert_eq!(l.error.as_deref(), Some("Enter your server's address"));
+        }
+        let _ = app.update(Msg::LoginCodeToggle);
+        let _ = app.update(Msg::LoginCodeInput("BBmjB5".into()));
+        let _ = app.update(Msg::LoginCodeOpen);
+        assert_eq!(login(&app).code_step, CodeStep::Entering);
+        assert_eq!(
+            login(&app).error.as_deref(),
+            Some("Enter your server's address")
+        );
+    }
+
+    #[test]
+    fn the_server_is_looked_at_before_the_browser() {
+        let mut app = typed("nowhere.example");
+        let _ = app.update(Msg::SignIn);
+        let l = login(&app);
+        assert!(l.busy && l.checking && l.waiting.is_none());
+        let n = l.attempt;
+        let _ = app.update(Msg::ServerChecked(n, Err(BackendError("x".into()))));
+        let l = login(&app);
+        assert!(!l.busy && !l.checking);
+        assert_eq!(l.error.as_deref(), Some("x"));
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        let l = login(&app);
+        assert!(l.busy && !l.checking && l.waiting.is_some());
+    }
+
+    #[test]
+    fn late_answers_after_cancel_are_ignored() {
+        let mut app = typed("chat.example.org");
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::SignInCancel);
+        assert!(!login(&app).busy && !login(&app).checking);
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        assert!(!login(&app).busy && login(&app).waiting.is_none());
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        let _ = app.update(Msg::SignInCancel);
+        assert!(!login(&app).busy && login(&app).waiting.is_none());
+        let _ = app.update(Msg::LoginAnswered(n, Err(BackendError("late".into()))));
+        assert!(login(&app).error.is_none());
+        let _ = app.update(Msg::LoginAnswered(n, Ok(crate::mock::seed_user())));
+        assert!(matches!(app.screen, Screen::Login(_)));
+    }
+
+    #[test]
+    fn the_answer_of_the_current_attempt_signs_in() {
+        let mut app = typed("chat.example.org");
+        let _ = app.update(Msg::SignIn);
+        let n = login(&app).attempt;
+        let _ = app.update(Msg::ServerChecked(n, Ok(())));
+        let _ = app.update(Msg::LoginAnswered(n, Ok(crate::mock::seed_user())));
+        assert!(matches!(app.screen, Screen::Main));
+    }
+
+    #[test]
+    fn no_connection_line_on_the_sign_in_screen() {
+        let mut app = signed_out();
+        let _ = app.update(Msg::Event(crate::backend::Event::Notice(
+            "Connection lost. Reconnecting...".into(),
+        )));
+        assert!(app.toast.is_none());
     }
 }
 

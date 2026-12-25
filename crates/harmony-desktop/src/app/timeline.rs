@@ -208,6 +208,8 @@ impl App {
             Msg::Event(ev) if crate::approval::is_approval_event(&ev) => {
                 return self.approval_event(ev);
             }
+            // Late words of the account that left have no place on the sign-in screen.
+            Msg::Event(Event::Notice(_)) if matches!(self.screen, Screen::Login(_)) => {}
             Msg::Event(Event::Notice(text)) => {
                 self.toast_as(crate::theme::ToastKind::Warning, text);
             }

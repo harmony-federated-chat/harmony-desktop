@@ -119,7 +119,8 @@ const HELP: &str = "harmony-desktop [--profile NAME] [--server URL] [--mock]
   --profile NAME   keep this session apart from others (or set HARMONY_PROFILE); two profiles
                    run side by side as two users. Default: \"default\"
   --server URL     the server the sign-in screen starts with (or set HARMONY_SERVER).
-                   Default: http://localhost:8080, where `podman compose up` serves it
+                   Default: the one last signed in to, else none (`podman compose up` serves
+                   one at localhost:8080, which is also what --enrol uses)
   --enrol          no window: turn the access token in HARMONY_HSAT into a session of this
                    profile (key, ID-Cert) and exit. For scripts that did the browser step
   --mock           use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)
@@ -173,7 +174,7 @@ fn enrol(args: &Args) -> i32 {
     let root = real::data_home().join("harmony-desktop");
     let backend = real::RealBackend::new(
         real::open_profile(&root, &args.profile),
-        args.server.as_deref().unwrap_or("http://localhost:8080"),
+        Some(args.server.as_deref().unwrap_or("http://localhost:8080")),
     );
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -220,10 +221,7 @@ fn main() -> iced::Result {
         let root = real::data_home().join("harmony-desktop");
         let profile = real::open_profile(&root, &args.profile);
         prefs::set_dir(profile.dir().to_path_buf());
-        Arc::new(real::RealBackend::new(
-            profile,
-            args.server.as_deref().unwrap_or("http://localhost:8080"),
-        ))
+        Arc::new(real::RealBackend::new(profile, args.server.as_deref()))
     };
     let picker: Arc<dyn FilePicker> = match env_nonempty("HARMONY_DESKTOP_FAKE_PICK") {
         // A test hook: every file dialog "picks" this file (screenshots in a virtual display).
