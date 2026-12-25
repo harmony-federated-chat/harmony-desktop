@@ -808,7 +808,8 @@ pub(super) fn message<'a>(
     };
     let row_ = row![left, body].spacing(0).width(Length::Fill);
     let row_pad = Padding {
-        top: if header { 6.0 } else { 1.0 },
+        // More air between the messages of different people, as in the web.
+        top: if header { 14.0 } else { 1.0 },
         bottom: 1.0,
         right: 20.0,
         left: 0.0,
