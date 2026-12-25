@@ -17,14 +17,16 @@ use crate::refresh::Part;
 pub enum JumpMsg {
     /// Go to this message of the open channel.
     To(MessageId),
+    /// Go to this message of a chat on screen: the main one or one beside it.
+    In(ChannelId, MessageId),
     /// The page around the message arrived.
     Around {
         channel: ChannelId,
         id: MessageId,
         result: Res<AroundPage>,
     },
-    /// Back to the latest messages.
-    Present,
+    /// Back to the latest messages of a chat.
+    Present(ChannelId),
     PresentLoaded(ChannelId, Res<MessagePage>),
     /// The test hook `HARMONY_MOCK_OPEN=jump`: go to the message in the middle of the page.
     Demo,
@@ -34,9 +36,23 @@ pub enum JumpMsg {
 const AROUND_SIZE: usize = 50;
 
 impl App {
-    /// Scrolls the main timeline to a message that was highlighted there.
-    fn show_message(id: &MessageId) -> Task<Msg> {
-        crate::search::go_to(TIMELINE.into(), id)
+    /// The list on screen that shows `channel`: the main chat's, or that of a chat beside it.
+    fn list_of(&self, channel: &ChannelId) -> Option<iced::widget::Id> {
+        if self.chat.as_ref()?.current_channel() == Some(channel) {
+            return Some(TIMELINE.into());
+        }
+        let beside = self
+            .extras
+            .list
+            .iter()
+            .find(|x| x.channel() == Some(channel))?;
+        Some(crate::extras::timeline_id(beside.id).into())
+    }
+
+    /// Scrolls the chat that shows `channel` to a message that was highlighted there.
+    fn show_message(&self, channel: &ChannelId, id: &MessageId) -> Task<Msg> {
+        self.list_of(channel)
+            .map_or_else(Task::none, |list| crate::search::go_to(list, id))
     }
 
     pub(crate) fn message_gone(&mut self) {
@@ -50,12 +66,12 @@ impl App {
         let Some(chat) = &mut self.chat else {
             return Task::none();
         };
-        let Some(channel) = chat.current_channel().cloned() else {
+        let Some(main) = chat.current_channel().cloned() else {
             return Task::none();
         };
         match msg {
             JumpMsg::Demo => {
-                let Some(tl) = chat.timeline(&channel) else {
+                let Some(tl) = chat.timeline(&main) else {
                     return Task::none();
                 };
                 let Some(m) = tl.messages.get(tl.messages.len() / 2) else {
@@ -64,8 +80,9 @@ impl App {
                 let id = m.id.clone();
                 return self.update_jump(JumpMsg::To(id));
             }
-            JumpMsg::To(id) => match chat.jump_to(&channel, &id, self.now) {
-                crate::state::Jump::Show => return Self::show_message(&id),
+            JumpMsg::To(id) => return self.update_jump(JumpMsg::In(main, id)),
+            JumpMsg::In(channel, id) => match chat.jump_to(&channel, &id, self.now) {
+                crate::state::Jump::Show => return self.show_message(&channel, &id),
                 crate::state::Jump::Load => {
                     return self.call(
                         {
@@ -87,20 +104,22 @@ impl App {
                 }
             },
             JumpMsg::Around {
-                channel: ch,
+                channel,
                 id,
                 result,
             } => {
                 let now = self.now;
-                match result.map(|p| chat.on_around(&ch, &id, p, now)) {
-                    Ok(true) if ch == channel => {
-                        return Task::batch([Self::show_message(&id), self.fetch_previews()]);
+                match result.map(|p| chat.on_around(&channel, &id, p, now)) {
+                    Ok(true) => {
+                        return Task::batch([
+                            self.show_message(&channel, &id),
+                            self.fetch_previews(),
+                        ]);
                     }
-                    Ok(true) => {}
                     Ok(false) | Err(_) => self.message_gone(),
                 }
             }
-            JumpMsg::Present => {
+            JumpMsg::Present(channel) => {
                 return self.call(
                     {
                         let ch = channel.clone();
@@ -112,15 +131,14 @@ impl App {
             JumpMsg::PresentLoaded(ch, result) => match result {
                 Ok(page) => {
                     let fx = chat.apply_latest(&ch, page);
-                    return Task::batch([
-                        self.run_effects(fx),
-                        self.fetch_previews(),
-                        // Its end, which is where the list starts.
+                    // Its end, which is where the list starts.
+                    let end = self.list_of(&ch).map_or_else(Task::none, |list| {
                         iced::widget::operation::snap_to(
-                            TIMELINE,
+                            list,
                             scrollable::RelativeOffset { x: 0.0, y: 0.0 },
-                        ),
-                    ]);
+                        )
+                    });
+                    return Task::batch([self.run_effects(fx), self.fetch_previews(), end]);
                 }
                 Err(e) => self.toast(format!("Could not load messages: {e}")),
             },
@@ -659,5 +677,125 @@ mod retry_tests {
         });
         let due = app.retries.due(crate::backend::now_ms() + RETRY_FIRST);
         assert!(due.contains(&Part::Page(channel)), "{due:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::{Delivery, DmChannel, DmStatus, Message};
+    use crate::mock::MockBackend;
+    use crate::state::Chat;
+
+    fn msg(channel: &str, id: &str) -> Message {
+        Message {
+            id: MessageId::new(id),
+            channel: ChannelId::new(channel),
+            author: crate::mock::seed_user().id,
+            content: id.into(),
+            timestamp: 1,
+            edited: false,
+            reply_to: None,
+            reactions: vec![],
+            attachments: vec![],
+            delivery: Delivery::Sent,
+            device: None,
+            sticker: None,
+            thread: None,
+            webhook: None,
+            command: None,
+        }
+    }
+
+    /// The main chat on DM "a", DM "b" in a lane beside it with one message loaded.
+    fn beside() -> (App, ChannelId) {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let mut chat = Chat::new(crate::mock::seed_user());
+        chat.set_dms(
+            ["a", "b"]
+                .map(|id| DmChannel {
+                    host: None,
+                    id: ChannelId::new(id),
+                    participants: vec![],
+                    group: false,
+                    name: Some(id.into()),
+                    unread: 0,
+                    last_activity: 0,
+                    status: DmStatus::Open,
+                    pending: vec![],
+                    my_persona: None,
+                })
+                .into(),
+        );
+        app.chat = Some(chat);
+        app.lane_memory = crate::lanes::Memory::default();
+        app.pending_extras.clear();
+        let _ = app.update(Msg::SelectDm(ChannelId::new("a")));
+        let _ = app.update(Msg::OpenBeside(Nav::Dm(ChannelId::new("b"))));
+        let b = ChannelId::new("b");
+        let page = MessagePage {
+            messages: vec![msg("b", "m1")],
+            has_more: true,
+        };
+        let _ = app.chat.as_mut().unwrap().on_page(&b, page, false);
+        (app, b)
+    }
+
+    fn around(id: &str) -> AroundPage {
+        AroundPage {
+            messages: vec![msg("b", id), msg("b", "later")],
+            has_older: true,
+            has_newer: true,
+        }
+    }
+
+    fn lit(app: &App, c: &ChannelId) -> Option<MessageId> {
+        let tl = app.chat.as_ref().unwrap().timeline(c)?;
+        tl.highlighted(app.now).cloned()
+    }
+
+    #[test]
+    fn a_quote_beside_jumps_to_the_loaded_message_there() {
+        let (mut app, b) = beside();
+        let task = app.update(Msg::Locate(JumpMsg::In(b.clone(), MessageId::new("m1"))));
+        assert_eq!(lit(&app, &b), Some(MessageId::new("m1")));
+        assert!(task.units() > 0);
+        assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn a_quote_beside_loads_around_a_message_that_is_not_there() {
+        let (mut app, b) = beside();
+        let id = MessageId::new("old");
+        let task = app.update(Msg::Locate(JumpMsg::In(b.clone(), id.clone())));
+        assert!(task.units() > 0);
+        assert!(app.toast.is_none());
+        let task = app.update(Msg::Locate(JumpMsg::Around {
+            channel: b.clone(),
+            id: id.clone(),
+            result: Ok(around("old")),
+        }));
+        assert_eq!(lit(&app, &b), Some(id));
+        assert!(task.units() > 0);
+        assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn the_lane_goes_back_to_its_own_present() {
+        let (mut app, b) = beside();
+        let task = app.update(Msg::Locate(JumpMsg::Present(b.clone())));
+        assert!(task.units() > 0);
+        let page = MessagePage {
+            messages: vec![msg("b", "newest")],
+            has_more: true,
+        };
+        let _ = app.update(Msg::Locate(JumpMsg::PresentLoaded(b.clone(), Ok(page))));
+        let tl = app.chat.as_ref().unwrap().timeline(&b).unwrap();
+        assert_eq!(tl.messages[0].id, MessageId::new("newest"));
     }
 }

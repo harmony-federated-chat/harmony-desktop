@@ -169,17 +169,8 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     } else {
         timeline_col.push(timeline(app, chat, channel, accent))
     };
-    if !forum && chat.timeline(channel).is_some_and(|t| t.has_newer) {
-        timeline_col = timeline_col.push(
-            container(
-                button(text("Jump to present").size(12))
-                    .padding([5, 12])
-                    .on_press(Msg::Locate(crate::app::JumpMsg::Present))
-                    .style(theme::secondary),
-            )
-            .center_x(Length::Fill)
-            .padding([4, 0]),
-        );
+    if !forum && let Some(back) = jump_to_present(chat, channel) {
+        timeline_col = timeline_col.push(back);
     }
     if let Nav::Dm(c) = &chat.nav
         && let Some((of, said)) = &app.voice.watch.notice
@@ -285,6 +276,22 @@ fn conversation_menu<'a>(chat: &Chat, channel: &ChannelId) -> El<'a> {
         container(card).align_right(Length::Fill).padding([4, 12])
     ]
     .into()
+}
+
+/// The way back to the latest messages, under a chat that shows older ones after a jump.
+pub(crate) fn jump_to_present<'a>(chat: &Chat, channel: &ChannelId) -> Option<El<'a>> {
+    chat.timeline(channel).filter(|t| t.has_newer)?;
+    Some(
+        container(
+            button(text("Jump to present").size(12))
+                .padding([5, 12])
+                .on_press(Msg::Locate(crate::app::JumpMsg::Present(channel.clone())))
+                .style(theme::secondary),
+        )
+        .center_x(Length::Fill)
+        .padding([4, 0])
+        .into(),
+    )
 }
 
 pub(super) fn timeline<'a>(
@@ -508,7 +515,10 @@ pub(super) fn message<'a>(
                 .spacing(6),
             )
             .padding(0)
-            .on_press(Msg::Locate(crate::app::JumpMsg::To(r.id.clone())))
+            .on_press(Msg::Locate(crate::app::JumpMsg::In(
+                m.channel.clone(),
+                r.id.clone(),
+            )))
             .style(theme::flat(false, 0.0)),
         );
     }

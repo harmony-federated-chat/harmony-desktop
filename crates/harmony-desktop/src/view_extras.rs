@@ -160,6 +160,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
     }
     let timeline = crate::view::timeline::timeline_in(app, chat, channel, accent, Some(id));
     col = col.push(timeline);
+    col = col.extend(crate::view::timeline::jump_to_present(chat, channel));
     col = col.push(composer(app, chat, x, accent));
     let flashing = app
         .extras
