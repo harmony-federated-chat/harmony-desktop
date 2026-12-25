@@ -126,6 +126,8 @@ pub enum ExtraMsg {
     Reply(u32, MessageId),
     /// Escape in the composer: the reply, else the switcher.
     Cancel(u32),
+    /// Arrow up in the lane's empty message field.
+    EditLast(u32),
     /// The channel switcher: show or hide it.
     Menu(u32),
     /// Show another channel of the same community in the lane.

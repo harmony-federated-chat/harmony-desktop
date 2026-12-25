@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- A refusal by the server is said without codes, statuses or permission names, and a refused pin or unpin says that only moderators can do it.
 - The sign-in screen always shows "Your server", empty for a newcomer and filled with the server you last signed in to (`--server` still wins); it looks that a server answers before it opens the browser and names it when it does not, and "Cancel" ends the wait.
 - "Sign in with another device" is now "Show a code to approve on my other device", and "Sign in with a code from another device" is "Enter a code from my other device"; texts say "your server" and "your server's sign-in page".
 - "Approve" pressed before the new device has asked tries again for up to 10 seconds instead of showing an error; "This wasn't me" and "Later" stay usable meanwhile.
@@ -73,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Signing in again says what it costs, and keeps the texts of unsent messages for copying.
 
 ### Added
+- Arrow up in an empty message field edits your own last message of that conversation (main chat, lane or thread); Escape goes back to the empty field.
 
 - Desktop DM and group-DM calls (V1j2): a Call / Join call button in the DM header, an incoming-call card (Accept, Decline) with a ring sound (silent for muted rings) and a system notification (freedesktop notifications on Linux, withdrawn when the ring stops), and call lines ("Call, 5 minutes", "Missed call from ...") in the DM timeline.
 - Desktop voice and video (V1j): voice channels in the channel list with their people and speaking rings, join by click, call panel (mute, deafen, camera, screen share with optional system sound, leave, connection state), call view with video grid, speaker view and layer choice by tile size, device choice (microphone, speakers, camera) that takes effect during the call, a preview tile of the own camera and screen, volume and mute for a received screen share's sound, moderator actions in the member menu (server mute and deafen, move, disconnect), "not verified" after repeated sender-check failures, and a Voice kind in the New channel dialog. Escape closes the device popover and the member menu. Screen-share sound no longer carries the call itself (echo cancellation against what the speakers play). DM calls and ringing wait for V1h.

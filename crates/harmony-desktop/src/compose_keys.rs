@@ -9,6 +9,7 @@ use std::sync::Arc;
 use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Motion};
 
 use crate::app::{MentionPopup, Msg};
+use crate::backend::{Delivery, Message, UserId};
 use crate::state::Chat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,10 @@ pub struct Keys {
     pub step: fn(isize) -> Msg,
     pub format: fn(Fmt) -> Msg,
     pub cancel: Msg,
+    /// Arrow up in an empty field: edit one's own last message of the conversation.
+    pub edit_last: Msg,
+    /// The composer holds no text.
+    pub empty: bool,
     /// Text is selected in the composer: Ctrl+Backspace / Ctrl+Delete delete just that.
     pub selected: bool,
 }
@@ -87,6 +92,9 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         }
         Key::Named(Named::ArrowUp) if popup.is_some() => Some(Binding::Custom((keys.step)(-1))),
         Key::Named(Named::ArrowDown) if popup.is_some() => Some(Binding::Custom((keys.step)(1))),
+        Key::Named(Named::ArrowUp) if keys.empty && kp.modifiers.is_empty() => {
+            Some(Binding::Custom(keys.edit_last.clone()))
+        }
         Key::Character(c) if kp.modifiers.command() => match Fmt::from_key(c) {
             Some(f) => Some(Binding::Custom((keys.format)(f))),
             None => Binding::from_key_press(kp),
@@ -110,6 +118,19 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         Key::Named(Named::Escape) => Some(Binding::Custom(keys.cancel.clone())),
         _ => Binding::from_key_press(kp),
     }
+}
+
+/// Whether the composer holds no text at all.
+pub fn is_empty(content: &Content) -> bool {
+    content.line_count() <= 1 && content.line(0).is_none_or(|l| l.text.is_empty())
+}
+
+/// The message arrow up edits: one's own last one, if it may be edited (not an older one
+/// instead).
+pub fn last_own_to_edit<'a>(messages: &'a [Message], me: &UserId) -> Option<&'a Message> {
+    let last = messages.iter().rfind(|m| &m.author == me)?;
+    let sent = matches!(last.delivery, Delivery::Sent | Delivery::Unverified);
+    (sent && last.webhook.is_none() && last.sticker.is_none()).then_some(last)
 }
 
 /// The suggestions for the `@name` or `/command` before the cursor of a composer.
@@ -231,6 +252,8 @@ mod tests {
             step: Msg::MentionStep,
             format: |_| Msg::Submit,
             cancel: Msg::Escape,
+            edit_last: Msg::EditLast,
+            empty: false,
             selected: false,
         }
     }
@@ -264,6 +287,35 @@ mod tests {
         assert_eq!(pop.selected, 2);
         step_selection(&mut pop, 1);
         assert_eq!(pop.selected, 0);
+    }
+
+    #[test]
+    fn arrow_up_in_an_empty_field_edits_the_last_message_and_else_moves_the_cursor() {
+        use iced::keyboard::key::Named;
+        let up = || KeyPress {
+            modifiers: iced::keyboard::Modifiers::empty(),
+            ..word_key(Named::ArrowUp)
+        };
+        let empty = Keys {
+            empty: true,
+            ..keys()
+        };
+        assert!(matches!(
+            binding(up(), None, &empty),
+            Some(Binding::Custom(Msg::EditLast))
+        ));
+        assert!(!matches!(
+            binding(up(), None, &keys()),
+            Some(Binding::Custom(_))
+        ));
+        // With suggestions open the arrows step through them.
+        assert!(matches!(
+            binding(up(), Some(0), &empty),
+            Some(Binding::Custom(Msg::MentionStep(-1)))
+        ));
+        assert!(is_empty(&Content::new()));
+        assert!(!is_empty(&Content::with_text("a")));
+        assert!(!is_empty(&Content::with_text("\n")));
     }
 
     #[test]

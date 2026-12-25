@@ -326,6 +326,24 @@ impl App {
                     return operation::focus("composer");
                 }
             }
+            Msg::EditLast => {
+                if self.editing.is_some()
+                    || !crate::compose_keys::is_empty(&self.composer)
+                    || !self.attachments.is_empty()
+                    || self.uploading > 0
+                {
+                    return Task::none();
+                }
+                let id = self.chat.as_ref().and_then(|chat| {
+                    let t = chat.timeline(chat.current_channel()?)?;
+                    let messages = (!t.has_newer).then_some(&t.messages)?;
+                    let m = crate::compose_keys::last_own_to_edit(messages, &chat.me.id)?;
+                    Some(m.id.clone())
+                });
+                if let Some(id) = id {
+                    return self.update_composer(Msg::Edit(id));
+                }
+            }
             Msg::Delete(id) => {
                 if self.shift {
                     return self.delete_message(id);
@@ -360,9 +378,12 @@ impl App {
                     return Task::none();
                 }
                 self.reply_to = None;
-                self.thread_ui.edit = None;
+                let in_thread = self.thread_ui.edit.take().is_some();
                 if self.editing.take().is_some() {
                     self.composer = text_editor::Content::new();
+                } else if in_thread {
+                    // Back to the field the thread is written in.
+                    return operation::focus("thread-composer");
                 }
             }
 

@@ -1390,6 +1390,11 @@ impl Chat {
         self.timelines.get(id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn timeline_mut(&mut self, id: &ChannelId) -> Option<&mut Timeline> {
+        self.timelines.get_mut(id)
+    }
+
     pub fn channel(&self, id: &ChannelId) -> Option<&Channel> {
         self.details
             .values()

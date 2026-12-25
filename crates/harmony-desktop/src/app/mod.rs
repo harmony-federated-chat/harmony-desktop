@@ -323,6 +323,8 @@ pub enum Msg {
     Delete(MessageId),
     React(MessageId, String),
     CancelCompose,
+    /// Arrow up in the empty message field.
+    EditLast,
     /// A typing notice was sent. Typing is best effort, so a failure shows no error.
     TypingSent(Res<()>),
     // dialogs
@@ -1205,6 +1207,7 @@ impl App {
             | Msg::MentionStep(..)
             | Msg::Reply(..)
             | Msg::Edit(..)
+            | Msg::EditLast
             | Msg::Delete(..)
             | Msg::React(..)
             | Msg::CancelCompose

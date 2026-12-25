@@ -224,6 +224,27 @@ impl App {
                     return operation::focus(composer_id(id));
                 }
             }
+            ExtraMsg::EditLast(id) => {
+                let (Some(chat), Some(x)) = (&self.chat, self.extras.get(id)) else {
+                    return Task::none();
+                };
+                if x.ui.editing.is_some()
+                    || !crate::compose_keys::is_empty(&x.ui.draft)
+                    || !x.ui.attachments.is_empty()
+                    || x.ui.uploading > 0
+                {
+                    return Task::none();
+                }
+                let mid = x
+                    .channel()
+                    .and_then(|ch| chat.timeline(ch))
+                    .filter(|t| !t.has_newer)
+                    .and_then(|t| crate::compose_keys::last_own_to_edit(&t.messages, &chat.me.id))
+                    .map(|m| m.id.clone());
+                if let Some(mid) = mid {
+                    return self.update_extra(ExtraMsg::Edit(id, mid));
+                }
+            }
             ExtraMsg::Cancel(id) => {
                 let Some(x) = self.extras.get_mut(id) else {
                     return Task::none();
@@ -948,6 +969,87 @@ mod tests {
             "{}",
             t.messages[0].content
         );
+    }
+
+    fn mine<'a>(app: &'a mut App, channel: &ChannelId) -> &'a mut crate::state::Timeline {
+        app.chat.as_mut().unwrap().timeline_mut(channel).unwrap()
+    }
+
+    #[test]
+    fn arrow_up_edits_ones_own_last_message_and_escape_empties_the_field() {
+        let mut app = app();
+        app.composer = text_editor::Content::with_text("first");
+        let _ = app.update(Msg::Submit);
+        app.composer = text_editor::Content::with_text("second");
+        let _ = app.update(Msg::Submit);
+        let channel = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .current_channel()
+            .cloned()
+            .unwrap();
+        let last = {
+            let t = mine(&mut app, &channel);
+            for m in &mut t.messages {
+                m.delivery = crate::backend::Delivery::Sent;
+            }
+            t.messages.last().unwrap().id.clone()
+        };
+        // With a file attached nothing changes.
+        app.attachments.push(crate::backend::Attachment {
+            id: String::new(),
+            name: "a.txt".into(),
+            size: 1,
+            mime: "text/plain".into(),
+        });
+        let _ = app.update(Msg::EditLast);
+        assert!(app.editing.is_none());
+        app.attachments.clear();
+        // Nor while newer messages are not loaded.
+        mine(&mut app, &channel).has_newer = true;
+        let _ = app.update(Msg::EditLast);
+        assert!(app.editing.is_none());
+        mine(&mut app, &channel).has_newer = false;
+        // A last message that cannot be edited gives nothing, not the one before it.
+        mine(&mut app, &channel)
+            .messages
+            .last_mut()
+            .unwrap()
+            .sticker = Some("s".into());
+        let _ = app.update(Msg::EditLast);
+        assert!(app.editing.is_none());
+        mine(&mut app, &channel)
+            .messages
+            .last_mut()
+            .unwrap()
+            .sticker = None;
+        let _ = app.update(Msg::EditLast);
+        assert_eq!(app.editing, Some(last));
+        assert_eq!(app.composer.text().trim(), "second");
+        let _ = app.update(Msg::CancelCompose);
+        assert!(app.editing.is_none() && app.composer.text().trim().is_empty());
+    }
+
+    #[test]
+    fn arrow_up_edits_in_the_lane_it_was_pressed_in() {
+        let mut app = app();
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(&mut app, id, "first");
+        let _ = app.update(Msg::Extra(ExtraMsg::Send(id)));
+        let chat = app.chat.as_mut().unwrap();
+        let t = chat.timeline_mut(&ChannelId::new("b")).unwrap();
+        t.messages[0].delivery = crate::backend::Delivery::Sent;
+        let mid = t.messages[0].id.clone();
+        let _ = app.update(Msg::Extra(ExtraMsg::EditLast(id)));
+        let x = app.extras.get(id).unwrap();
+        assert_eq!(x.ui.editing, Some(mid));
+        assert_eq!(x.ui.draft.text().trim(), "first");
+        assert!(app.editing.is_none() && app.composer.text().trim().is_empty());
+        let _ = app.update(Msg::Extra(ExtraMsg::Cancel(id)));
+        let x = app.extras.get(id).unwrap();
+        assert!(x.ui.editing.is_none() && x.ui.draft.text().trim().is_empty());
     }
 
     #[test]

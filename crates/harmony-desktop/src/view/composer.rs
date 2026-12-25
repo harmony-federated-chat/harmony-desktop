@@ -191,6 +191,7 @@ pub(super) fn composer<'a>(
     };
     let popup_open = app.mention.as_ref().map(|p| p.selected);
     let selected = app.composer.selection().is_some_and(|s| !s.is_empty());
+    let empty = crate::compose_keys::is_empty(&app.composer);
     let editor = text_editor(&app.composer)
         .id("composer")
         .placeholder(placeholder)
@@ -212,6 +213,8 @@ pub(super) fn composer<'a>(
                     step: Msg::MentionStep,
                     format: Msg::Format,
                     cancel: Msg::CancelCompose,
+                    edit_last: Msg::EditLast,
+                    empty,
                     selected,
                 },
             )
@@ -430,6 +433,7 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
 pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Color) -> El<'a> {
     use crate::threads::ThreadMsg as T;
     let popup_open = app.thread_ui.mention.as_ref().map(|p| p.selected);
+    let empty = crate::compose_keys::is_empty(&app.thread_ui.draft);
     let selected = app
         .thread_ui
         .draft
@@ -457,6 +461,8 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                     step: |d| T::MentionStep(d).into(),
                     format: |f| T::Format(f).into(),
                     cancel: T::Cancel.into(),
+                    edit_last: T::EditLast.into(),
+                    empty,
                     selected,
                 },
             )

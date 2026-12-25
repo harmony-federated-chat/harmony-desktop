@@ -109,7 +109,10 @@ fn describe(err: &ChatError) -> BackendError {
         ChatError::Api {
             code: ChatErrorCode::MissingPermission,
             ..
-        } => "You do not have permission to do that.".to_owned(),
+        } => {
+            eprintln!("refused: {err}");
+            "You may not do that here.".to_owned()
+        }
         ChatError::Api {
             code: ChatErrorCode::SlowMode,
             ..
@@ -133,6 +136,15 @@ fn describe(err: &ChatError) -> BackendError {
             code: ChatErrorCode::NotFound,
             ..
         } => "That does not exist, or you cannot see it.".to_owned(),
+        // Without words of the server's own, the SDK's sentence would name the status or code.
+        ChatError::Api { code, message, .. }
+            if message.is_empty()
+                && !matches!(code, ChatErrorCode::RateLimited)
+                && !matches!(code, ChatErrorCode::Other(c) if c.starts_with("HTTP_5")) =>
+        {
+            eprintln!("refused: {err}");
+            "The server refused this.".to_owned()
+        }
         ChatError::Api { code, message, .. } => {
             api_error_text(code, message, err.retry_after_seconds())
         }
@@ -157,6 +169,21 @@ fn resume_failed(e: BackendError) -> BackendError {
     BackendError(format!(
         "Could not resume your session ({e}). Sign in again to continue."
     ))
+}
+
+/// As [`describe`], for pinning (`pinned`) or unpinning a message.
+fn describe_pin(err: &ChatError, pinned: bool) -> BackendError {
+    match err {
+        ChatError::Api {
+            code: ChatErrorCode::MissingPermission,
+            ..
+        } => {
+            let pin = if pinned { "pin" } else { "unpin" };
+            eprintln!("{pin} refused: {err}");
+            BackendError(format!("Only moderators can {pin} messages here."))
+        }
+        _ => describe(err),
+    }
 }
 
 fn sdk<T>(r: std::result::Result<T, ChatError>) -> Result<T> {
@@ -2886,10 +2913,11 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let client = &self.live()?.client;
             if pinned {
-                sdk(client.pin_message(&channel.0, &id.0).await)?;
+                client.pin_message(&channel.0, &id.0).await.map(drop)
             } else {
-                sdk(client.unpin_message(&channel.0, &id.0).await)?;
+                client.unpin_message(&channel.0, &id.0).await
             }
+            .map_err(|e| describe_pin(&e, pinned))?;
             Ok(())
         })
     }
@@ -3738,6 +3766,45 @@ mod fault_tests {
             retry_after: None,
         };
         assert_eq!(describe(&refused).0, "Your attachment storage is full.");
+    }
+
+    fn api(status: u16, code: ChatErrorCode, message: &str) -> ChatError {
+        ChatError::Api {
+            status,
+            code,
+            message: message.into(),
+            details: serde_json::Value::Null,
+            retry_after: None,
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_no_code_status_or_permission() {
+        let no = api(
+            403,
+            ChatErrorCode::MissingPermission,
+            "missing permission PIN_MESSAGES",
+        );
+        assert_eq!(describe(&no).0, "You may not do that here.");
+        assert_eq!(
+            describe_pin(&no, true).0,
+            "Only moderators can pin messages here."
+        );
+        assert_eq!(
+            describe_pin(&no, false).0,
+            "Only moderators can unpin messages here."
+        );
+        for bare in [
+            api(403, ChatErrorCode::Other("HTTP_403".into()), ""),
+            api(401, ChatErrorCode::Unauthorized, ""),
+        ] {
+            assert_eq!(describe(&bare).0, "The server refused this.");
+        }
+        let down = api(502, ChatErrorCode::Other("HTTP_502".into()), "");
+        assert_eq!(
+            describe_pin(&down, true).0,
+            "The server did not answer properly. Try again in a moment."
+        );
     }
 
     #[tokio::test]

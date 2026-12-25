@@ -419,6 +419,8 @@ pub enum ThreadMsg {
     EditDraft(String),
     EditSave,
     EditCancel,
+    /// Arrow up in the thread's empty message field.
+    EditLast,
     Send,
     Sent(Res<Message>),
     /// A message was not sent: the thread, the message and why.
@@ -527,6 +529,25 @@ impl App {
                 }
             }
             T::EditCancel => self.thread_ui.edit = None,
+            T::EditLast => {
+                if self.thread_ui.edit.is_some()
+                    || !crate::compose_keys::is_empty(&self.thread_ui.draft)
+                    || !self.thread_ui.attachments.is_empty()
+                    || self.thread_ui.uploading > 0
+                {
+                    return Task::none();
+                }
+                let open = chat.threads.open.as_ref();
+                let last = open
+                    .and_then(|o| crate::compose_keys::last_own_to_edit(&o.messages, &chat.me.id));
+                if let Some(m) = last {
+                    self.thread_ui.edit = Some((m.id.clone(), chat.mention_text(&m.content)));
+                    return Task::batch([
+                        iced::widget::operation::focus("thread-edit"),
+                        iced::widget::operation::move_cursor_to_end("thread-edit"),
+                    ]);
+                }
+            }
             T::EditSave => {
                 let Some((id, text)) = self.thread_ui.edit.take() else {
                     return Task::none();
@@ -1138,6 +1159,18 @@ mod tests {
     }
 
     #[test]
+    fn arrow_up_in_the_thread_field_edits_ones_last_thread_message() {
+        let mut app = app_with_thread();
+        let _ = app.update(ThreadMsg::EditLast.into());
+        assert_eq!(
+            app.thread_ui.edit,
+            Some((MessageId::new("m1"), "m1".to_owned()))
+        );
+        let _ = app.update(Msg::Escape);
+        assert!(app.thread_ui.edit.is_none());
+    }
+
+    #[test]
     fn escape_cancels_a_thread_edit_and_an_empty_one_saves_nothing() {
         let mut app = app_with_thread();
         let _ = app.update(Msg::Edit(MessageId::new("m1")));
@@ -1564,6 +1597,8 @@ mod tests {
             step: |d| ThreadMsg::MentionStep(d).into(),
             format: |f| ThreadMsg::Format(f).into(),
             cancel: ThreadMsg::Cancel.into(),
+            edit_last: ThreadMsg::EditLast.into(),
+            empty: false,
             selected: false,
         }
     }

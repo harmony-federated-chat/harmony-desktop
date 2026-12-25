@@ -315,6 +315,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         let content: El<'a> = if let Some(draft) = editing {
             column![
                 text_input("Edit message", draft)
+                    .id("thread-edit")
                     .on_input(|s| msg(T::EditDraft(s)))
                     .on_submit(msg(T::EditSave))
                     .padding(6)

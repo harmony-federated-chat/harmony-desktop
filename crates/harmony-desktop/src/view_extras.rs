@@ -27,6 +27,8 @@ pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
         step: |d| msg(ExtraMsg::MentionStepFocused(d)),
         format: |f| msg(ExtraMsg::FormatFocused(f)),
         cancel: msg(ExtraMsg::Cancel(id)),
+        edit_last: msg(ExtraMsg::EditLast(id)),
+        empty: false,
         selected: false,
     }
 }
@@ -333,6 +335,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     let placeholder = format!("Message {}", name_of(chat, x));
     let popup_open = x.ui.mention.as_ref().map(|p| p.selected);
     let selected = x.ui.draft.selection().is_some_and(|s| !s.is_empty());
+    let empty = crate::compose_keys::is_empty(&x.ui.draft);
     let editor = text_editor(&x.ui.draft)
         .id(composer_id(id))
         .placeholder(placeholder)
@@ -352,6 +355,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
                 kp,
                 popup_open,
                 &crate::compose_keys::Keys {
+                    empty,
                     selected,
                     ..composer_keys(id)
                 },
