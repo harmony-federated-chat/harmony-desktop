@@ -67,6 +67,7 @@ pub struct ApproveState {
 
 /// The sign-in screen's other-device sign-in in progress.
 pub struct DeviceSignIn {
+    pub number: u64,
     pub code: Option<SignInCode>,
     pub qr: Option<Handle>,
     pub error: Option<String>,
@@ -77,6 +78,8 @@ pub struct AutomationState {
     pub bots: BotsState,
     pub approve: ApproveState,
     pub device: Option<DeviceSignIn>,
+    /// How many of them there were.
+    pub device_count: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -103,8 +106,9 @@ pub enum AutomationMsg {
     Answered(bool, Res<()>),
     // show a code to approve on the other device
     DeviceStart,
-    DeviceCode(Res<SignInCode>),
-    DeviceDone(Res<User>),
+    /// The answers to the sign-in with this number: one that was cancelled is over.
+    DeviceCode(u64, Res<SignInCode>),
+    DeviceDone(u64, Res<User>),
     DeviceCancel,
 }
 
@@ -312,17 +316,26 @@ impl App {
                     }
                     _ => None,
                 };
+                self.automation.device_count += 1;
+                let number = self.automation.device_count;
                 self.automation.device = Some(DeviceSignIn {
+                    number,
                     code: None,
                     qr: None,
                     error: None,
                 });
                 return self.call(
                     move |b| Box::pin(async move { b.start_device_sign_in(server).await }),
-                    |r| M::DeviceCode(r).into(),
+                    move |r| M::DeviceCode(number, r).into(),
                 );
             }
-            M::DeviceCode(Ok(code)) => {
+            M::DeviceCode(n, _) | M::DeviceDone(n, _)
+                if self
+                    .automation
+                    .device
+                    .as_ref()
+                    .is_none_or(|d| d.number != n) => {}
+            M::DeviceCode(number, Ok(code)) => {
                 let Some(d) = &mut self.automation.device else {
                     return Task::none();
                 };
@@ -330,23 +343,30 @@ impl App {
                 d.code = Some(code);
                 return self.call(
                     |b| Box::pin(async move { b.finish_device_sign_in().await }),
-                    |r| M::DeviceDone(r).into(),
+                    move |r| M::DeviceDone(number, r).into(),
                 );
             }
-            M::DeviceCode(Err(e)) | M::DeviceDone(Err(e)) => {
+            M::DeviceCode(_, Err(e)) => {
                 if let Some(d) = &mut self.automation.device {
                     d.error = Some(e.0);
                 }
             }
-            M::DeviceDone(Ok(me)) => {
-                // A cancelled attempt that was approved anyway is ignored.
-                if self.automation.device.take().is_some() {
-                    return self.update(Msg::LoggedIn(Ok(me)));
+            M::DeviceDone(_, Err(e)) => {
+                self.backend.sign_in_done();
+                if let Some(d) = &mut self.automation.device {
+                    d.error = Some(e.0);
                 }
+            }
+            M::DeviceDone(_, Ok(me)) => {
+                self.backend.sign_in_done();
+                self.automation.device = None;
+                return self.update(Msg::LoggedIn(Ok(me)));
             }
             M::DeviceCancel => {
                 self.automation.device = None;
                 self.backend.cancel_device_sign_in();
+                // Also after the approval, while the account is loaded.
+                self.backend.cancel_sign_in();
             }
         }
         Task::none()
@@ -510,11 +530,14 @@ mod tests {
         assert!(app.automation.device.is_some());
         send(
             &mut app,
-            AutomationMsg::DeviceCode(Ok(SignInCode {
-                code: "BCDF-GHJK".into(),
-                url: "https://chat.example.org/device?user_code=BCDF-GHJK".into(),
-                expires_in: 600,
-            })),
+            AutomationMsg::DeviceCode(
+                1,
+                Ok(SignInCode {
+                    code: "BCDF-GHJK".into(),
+                    url: "https://chat.example.org/device?user_code=BCDF-GHJK".into(),
+                    expires_in: 600,
+                }),
+            ),
         );
         let d = app.automation.device.as_ref().unwrap();
         assert_eq!(d.code.as_ref().unwrap().code, "BCDF-GHJK");
@@ -524,9 +547,35 @@ mod tests {
         // An approval that arrives after cancelling does not sign in.
         send(
             &mut app,
-            AutomationMsg::DeviceDone(Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
         );
         assert!(matches!(app.screen, Screen::Login(_)));
+    }
+
+    #[test]
+    fn a_cancelled_code_says_nothing_to_the_next_one() {
+        let backend = std::sync::Arc::new(crate::mock::MockBackend::new());
+        let mut app = app();
+        app.backend = backend.clone();
+        send(&mut app, AutomationMsg::DeviceStart);
+        send(&mut app, AutomationMsg::DeviceCancel);
+        assert_eq!(backend.sign_in_ends(), ["cancelled"]);
+        send(&mut app, AutomationMsg::DeviceStart);
+        let late = BackendError("The sign-in was cancelled.".into());
+        send(&mut app, AutomationMsg::DeviceDone(1, Err(late)));
+        send(
+            &mut app,
+            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
+        );
+        assert!(app.automation.device.as_ref().unwrap().error.is_none());
+        assert!(matches!(app.screen, Screen::Login(_)));
+        assert_eq!(backend.sign_in_ends(), ["cancelled"]);
+        send(
+            &mut app,
+            AutomationMsg::DeviceDone(2, Ok(crate::mock::seed_user())),
+        );
+        assert!(matches!(app.screen, Screen::Main));
+        assert_eq!(backend.sign_in_ends(), ["cancelled", "done"]);
     }
 
     #[test]
@@ -535,7 +584,7 @@ mod tests {
         send(&mut app, AutomationMsg::DeviceStart);
         send(
             &mut app,
-            AutomationMsg::DeviceDone(Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
         );
         assert!(matches!(app.screen, Screen::Main));
         assert!(app.automation.device.is_none());
@@ -547,7 +596,7 @@ mod tests {
         send(&mut app, AutomationMsg::DeviceStart);
         send(
             &mut app,
-            AutomationMsg::DeviceDone(Err(BackendError("The sign-in was denied.".into()))),
+            AutomationMsg::DeviceDone(1, Err(BackendError("The sign-in was denied.".into()))),
         );
         let d = app.automation.device.as_ref().unwrap();
         assert_eq!(d.error.as_deref(), Some("The sign-in was denied."));

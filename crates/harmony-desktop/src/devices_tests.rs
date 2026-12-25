@@ -345,7 +345,7 @@ fn every_way_of_signing_in_again_brings_a_new_event_stream() {
             _ => drop(app.update(Msg::Automation(AutomationMsg::DeviceStart))),
         }
         let _ = app.update(match way {
-            "approved elsewhere" => Msg::Automation(AutomationMsg::DeviceDone(Ok(me()))),
+            "approved elsewhere" => Msg::Automation(AutomationMsg::DeviceDone(1, Ok(me()))),
             _ => Msg::LoggedIn(Ok(me())),
         });
         assert!(app.chat.is_some());

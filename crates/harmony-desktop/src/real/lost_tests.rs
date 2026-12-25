@@ -571,6 +571,14 @@ async fn a_cancelled_sign_in_leaves_nothing_behind() {
         })
         .await;
     }
+    // Approved in the moment of the cancel.
+    let token = w.token("laptop").await;
+    let hsat = harmony_client::login::Hsat::new(&token);
+    let attempt = backend.new_sign_in();
+    backend.cancel_sign_in();
+    let late = Box::pin(backend.finish_login(&w.url, &hsat, FID, &attempt)).await;
+    assert!(late.is_err());
+    assert!(w.sessions(&token).list().await.is_err(), "session kept");
     // And "Sign in" again, without closing the app.
     let token = w.token("laptop").await;
     let hsat = harmony_client::login::Hsat::new(&token);

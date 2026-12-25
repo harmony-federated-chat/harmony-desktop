@@ -202,6 +202,7 @@ impl RealBackend {
                 };
                 (attempt.server.clone(), login)
             };
+            let attempt = self.new_sign_in();
             let deadline = tokio::time::Instant::now() + APPROVAL_WAIT;
             let outcome = loop {
                 tokio::time::sleep(login.interval()).await;
@@ -225,8 +226,8 @@ impl RealBackend {
             let Some(fid) = outcome.session.fid.clone() else {
                 return fail("This server does not tell clients the account name; it is too old.");
             };
-            let saved = self.enrol(&server, &outcome.hsat, &fid, None).await?;
-            self.sign_in_with(saved).await
+            self.finish_login(&server, &outcome.hsat, &fid, &attempt)
+                .await
         })
     }
 

@@ -857,11 +857,18 @@ impl RealBackend {
         attempt: Option<&SignIn>,
     ) -> Result<SavedSession> {
         if let Some(attempt) = attempt {
-            let mut attempt = lock(attempt);
-            if attempt.cancelled {
+            let cancelled = {
+                let mut attempt = lock(attempt);
+                if !attempt.cancelled {
+                    attempt.token = Some((server.to_owned(), hsat.clone()));
+                }
+                attempt.cancelled
+            };
+            if cancelled {
+                // Approved in the same moment: "Cancel" did not know of the session yet.
+                end_new_session(server.to_owned(), hsat.clone()).await;
                 return fail(CANCELLED);
             }
-            attempt.token = Some((server.to_owned(), hsat.clone()));
         }
         self.end_previous();
         let (was, claim) = self.claim_keys()?;
