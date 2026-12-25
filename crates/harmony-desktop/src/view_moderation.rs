@@ -16,6 +16,9 @@ use crate::theme;
 use crate::view::dialog::{dialog_input, picture_chooser};
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
+/// Below this window width the reports have no room beside their list.
+const NARROW: f32 = 900.0;
+
 fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content)
         .padding(12)
@@ -239,7 +242,14 @@ fn reports<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
                 .on_toggle(|v| M::OnlyOpen(v).into()),
         ]
         .align_y(Alignment::Center),
-        row![list, container(detail).width(Length::Fill)].spacing(20),
+        // Side by side, or in a narrow window the report under the list.
+        if crate::pointer::window().width < NARROW {
+            El::from(column![list.width(Length::Fill), detail].spacing(20))
+        } else {
+            row![list, container(detail).width(Length::Fill)]
+                .spacing(20)
+                .into()
+        },
     ]
     .spacing(14)
     .into()
@@ -301,7 +311,7 @@ fn report_detail<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState, r: &'a Repor
                     .style(theme::danger),
             );
         }
-        col = col.push(acts).push(harsh);
+        col = col.push(acts.wrap()).push(harsh.wrap());
         if m.busy {
             col = col.push(muted("Working..."));
         }
