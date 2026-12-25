@@ -77,6 +77,9 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
             .align_y(Alignment::Center),
         );
     }
+    if app.approval.waiting && app.approval.comparing.as_deref() == Some(n.session.as_str()) {
+        info = info.push(muted("Waiting for the new device..."));
+    }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !n.approved {
         // First the code to compare, then the approval (harmony-chat §4.2.7).
@@ -87,7 +90,9 @@ fn notice<'a>(app: &'a App, n: &'a SignInNotice) -> El<'a> {
         actions = actions.push(
             button(text(label).size(13))
                 .padding([6, 12])
-                .on_press_maybe((!busy).then(|| Msg::Approval(msg)))
+                .on_press_maybe(
+                    (!busy && app.approval.comparing.is_none()).then(|| Msg::Approval(msg)),
+                )
                 .style(theme::primary(accent)),
         );
     }

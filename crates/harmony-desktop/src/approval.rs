@@ -15,6 +15,13 @@ use crate::backend::{AdminLinkInfo, Approval, BackendError, Event, SignInNotice}
 
 type Res<T> = Result<T, BackendError>;
 
+/// What core answers while the new device has only announced itself (`start_verification` in
+/// `harmony-client`); it has no code of its own.
+const NOT_ASKED: &str = "that device has not asked for approval yet";
+pub const NOT_READY: &str = "The new device is not ready yet. Try again in a moment.";
+const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+const RETRIES: u32 = 10;
+
 /// What the user is told before starting fresh.
 pub const FRESH_WARNING: &str = "Starting fresh makes this device the only one you trust. \
     Your other devices are signed out of your messages, and your contacts see that you started \
@@ -29,6 +36,14 @@ pub struct ApprovalUi {
     /// The recovery code as typed.
     pub recovery: String,
     pub busy: bool,
+    /// The sign-in "Approve" was pressed for, until its code is there.
+    pub comparing: Option<String>,
+    /// That device has not asked for approval yet, and is asked again.
+    pub waiting: bool,
+    /// Counts the comparisons, so that a stopped one drops what it still hears.
+    pub comparison: u64,
+    /// How often this comparison was asked again.
+    retries: u32,
     pub error: Option<String>,
     /// "Start fresh" was clicked once and asks to be confirmed.
     pub fresh_armed: bool,
@@ -46,7 +61,9 @@ pub enum ApprovalMsg {
     WaitingLoaded(Res<Vec<SignInNotice>>),
     /// Show the comparison code of a waiting sign-in.
     Compare(String),
-    Compared(String, Res<String>),
+    Compared(u64, String, Res<String>),
+    /// Ask again: the new device had not asked yet.
+    CompareAgain(u64, String),
     /// Approve it, once its code is shown.
     Approve(String),
     Approved(String, Res<()>),
@@ -121,7 +138,26 @@ impl App {
         }
     }
 
+    fn ask_code(&self, session: String) -> Task<Msg> {
+        let (run, s2) = (self.approval.comparison, session.clone());
+        self.call(
+            move |b| Box::pin(async move { b.start_verification(session).await }),
+            move |r| Msg::Approval(ApprovalMsg::Compared(run, s2.clone(), r)),
+        )
+    }
+
+    /// Ends the comparison with `session`, if that is the one going on.
+    fn stop_comparing(&mut self, session: &str) {
+        let ui = &mut self.approval;
+        if ui.comparing.as_deref() == Some(session) {
+            ui.comparison += 1;
+            ui.comparing = None;
+            ui.waiting = false;
+        }
+    }
+
     fn mark_approved(&mut self, session: &str) {
+        self.stop_comparing(session);
         for n in self
             .approval
             .notices
@@ -146,23 +182,44 @@ impl App {
             }
             M::WaitingLoaded(Err(_)) => {}
             M::Compare(session) => {
-                if ui.busy {
+                if ui.busy || ui.comparing.is_some() {
                     return Task::none();
                 }
-                ui.busy = true;
-                let s2 = session.clone();
-                return self.call(
-                    move |b| Box::pin(async move { b.start_verification(session).await }),
-                    move |r| Msg::Approval(M::Compared(s2.clone(), r)),
-                );
+                ui.comparison += 1;
+                ui.retries = 0;
+                ui.comparing = Some(session.clone());
+                return self.ask_code(session);
             }
-            M::Compared(session, r) => {
-                ui.busy = false;
+            M::CompareAgain(run, session) => {
+                if run == ui.comparison && ui.comparing.as_ref() == Some(&session) {
+                    return self.ask_code(session);
+                }
+            }
+            M::Compared(run, session, r) => {
+                if run != ui.comparison || ui.comparing.as_ref() != Some(&session) {
+                    return Task::none();
+                }
                 match r {
                     Ok(code) => {
-                        ui.codes.insert(session, code);
+                        ui.codes.insert(session.clone(), code);
+                        self.stop_comparing(&session);
                     }
-                    Err(e) => self.toast(e.0),
+                    Err(e) if e.0.contains(NOT_ASKED) && ui.retries < RETRIES => {
+                        ui.retries += 1;
+                        ui.waiting = true;
+                        return Task::perform(
+                            async { tokio::time::sleep(RETRY_EVERY).await },
+                            move |()| Msg::Approval(M::CompareAgain(run, session.clone())),
+                        );
+                    }
+                    Err(e) => {
+                        self.stop_comparing(&session);
+                        if e.0.contains(NOT_ASKED) {
+                            self.toast(NOT_READY);
+                        } else {
+                            self.toast(e.0);
+                        }
+                    }
                 }
             }
             M::Approve(session) => {
@@ -184,6 +241,8 @@ impl App {
                 }
             }
             M::NotMe(session) => {
+                self.stop_comparing(&session);
+                let ui = &mut self.approval;
                 ui.busy = true;
                 let s2 = session.clone();
                 return self.call(
@@ -199,6 +258,8 @@ impl App {
                 }
             }
             M::Dismiss(session) => {
+                self.stop_comparing(&session);
+                let ui = &mut self.approval;
                 ui.notices.retain(|n| n.session != session);
                 ui.codes.remove(&session);
             }
@@ -314,8 +375,9 @@ mod tests {
         let _ = app.update(Msg::Approval(ApprovalMsg::Approve("s1".into())));
         assert!(!app.approval.busy, "no code shown, nothing approved");
         let _ = app.update(Msg::Approval(ApprovalMsg::Compare("s1".into())));
-        assert!(app.approval.busy);
+        assert_eq!(app.approval.comparing.as_deref(), Some("s1"));
         let _ = app.update(Msg::Approval(ApprovalMsg::Compared(
+            app.approval.comparison,
             "s1".into(),
             Ok("471902".into()),
         )));
@@ -389,6 +451,7 @@ mod tests {
         let _ = app.update(Msg::Event(Event::NewSignIn(notice("s1", false))));
         let _ = app.update(Msg::Approval(ApprovalMsg::Compare("s1".into())));
         let _ = app.update(Msg::Approval(ApprovalMsg::Compared(
+            app.approval.comparison,
             "s1".into(),
             Err(BackendError("the new device did not answer".into())),
         )));
@@ -428,5 +491,65 @@ mod tests {
             link.clone(),
         ]))));
         assert_eq!(app.approval.admin_links, Some(vec![link]));
+    }
+
+    const NOT_ASKED_ERR: &str = "unexpected answer: that device has not asked for approval yet";
+
+    fn answer(app: &mut App, run: u64, r: Result<&str, &str>) {
+        let r = r.map(str::to_owned).map_err(|e| BackendError(e.to_owned()));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compared(run, "s1".into(), r)));
+    }
+
+    fn compare(app: &mut App) -> u64 {
+        let _ = app.update(Msg::Event(Event::NewSignIn(notice("s1", false))));
+        let _ = app.update(Msg::Approval(ApprovalMsg::Compare("s1".into())));
+        app.approval.comparison
+    }
+
+    #[test]
+    fn a_device_that_has_not_asked_yet_is_asked_again_for_ten_seconds() {
+        let mut app = signed_in();
+        let run = compare(&mut app);
+        for _ in 0..10 {
+            answer(&mut app, run, Err(NOT_ASKED_ERR));
+            assert!(app.approval.waiting && app.approval.comparing.is_some());
+            assert!(!app.approval.busy, "This wasn't me and Later stay usable");
+            assert!(app.toast.is_none());
+            let _ = app.update(Msg::Approval(ApprovalMsg::CompareAgain(run, "s1".into())));
+        }
+        answer(&mut app, run, Err(NOT_ASKED_ERR));
+        assert!(!app.approval.waiting && app.approval.comparing.is_none());
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("The new device is not ready yet. Try again in a moment.")
+        );
+        // The next "Approve" has its ten seconds again.
+        app.toast = None;
+        let run = compare(&mut app);
+        answer(&mut app, run, Err(NOT_ASKED_ERR));
+        assert!(app.approval.waiting && app.toast.is_none());
+        answer(&mut app, run, Ok("471902"));
+        assert!(!app.approval.waiting && app.approval.comparing.is_none());
+        assert!(app.approval.codes.contains_key("s1"));
+    }
+
+    #[test]
+    fn stopping_a_comparison_drops_what_it_still_hears() {
+        for stop in [
+            Msg::Approval(ApprovalMsg::Dismiss("s1".into())),
+            Msg::Approval(ApprovalMsg::NotMe("s1".into())),
+            Msg::Event(Event::SignInApproved("s1".into())),
+            Msg::SignedOut,
+        ] {
+            let mut app = signed_in();
+            let run = compare(&mut app);
+            answer(&mut app, run, Err(NOT_ASKED_ERR));
+            let _ = app.update(stop);
+            assert!(app.approval.comparing.is_none() && !app.approval.waiting);
+            answer(&mut app, run, Ok("471902"));
+            assert!(app.approval.codes.is_empty());
+            let again = app.update(Msg::Approval(ApprovalMsg::CompareAgain(run, "s1".into())));
+            assert_eq!(again.units(), 0);
+        }
     }
 }
