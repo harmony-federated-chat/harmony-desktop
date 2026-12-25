@@ -44,6 +44,21 @@ pub struct PersonaShown {
     pub avatar: Option<String>,
 }
 
+impl PersonaShown {
+    /// A persona that could not be checked: there is one, and nothing is known to show of it.
+    pub fn unchecked() -> Self {
+        Self {
+            pid: String::new(),
+            display_name: None,
+            avatar: None,
+        }
+    }
+
+    pub fn is_unchecked(&self) -> bool {
+        self.pid.is_empty()
+    }
+}
+
 /// The verified personas of a place (a community or a DM), by the FID of who presents them.
 pub type Personas = HashMap<String, PersonaShown>;
 
@@ -51,8 +66,13 @@ pub type Personas = HashMap<String, PersonaShown>;
 /// name: nothing is borrowed from the root profile) and picture. The root's stay in the mark.
 pub fn as_persona(user: User, shown: Option<&PersonaShown>) -> User {
     let Some(p) = shown else { return user };
+    let name = if p.is_unchecked() {
+        local_part(&user.handle).to_owned()
+    } else {
+        p.display_name.clone().unwrap_or_else(|| p.pid.clone())
+    };
     User {
-        name: p.display_name.clone().unwrap_or_else(|| p.pid.clone()),
+        name,
         avatar: p.avatar.clone(),
         persona: Some(PersonaMark {
             pid: p.pid.clone(),
@@ -1211,6 +1231,17 @@ mod tests {
         // Without a name the persona shows its ID, never the root's name.
         let nameless = as_persona(people.user("ada@x.org"), Some(&shown("side", None)));
         assert_eq!(nameless.name, "side");
+    }
+
+    #[test]
+    fn a_persona_that_could_not_be_checked_shows_the_address_alone() {
+        let mut people = People::default();
+        people.names.insert("ada@x.org".into(), "Ada L".into());
+        people.avatars.insert("ada@x.org".into(), "root-pic".into());
+        let ada = as_persona(people.user("ada@x.org"), Some(&PersonaShown::unchecked()));
+        assert_eq!((ada.name.as_str(), &ada.avatar), ("ada", &None));
+        assert_eq!(crate::state::colour_seed(&ada), "ada@x.org");
+        assert_eq!(ada.as_root().name, "Ada L");
     }
 
     #[test]

@@ -36,6 +36,9 @@ struct Cache {
     dms: Vec<sdk::Channel>,
     counts: Counts,
     people: People,
+    /// The personas verified last, by scope and who presents them: shown on while another check
+    /// cannot be made.
+    personas: HashMap<(String, String), profiles::Verified>,
     /// The emoji of a reaction tag, by `(message, tag)`: removals only carry the tag.
     emoji: HashMap<(String, String), String>,
     /// Author and first line of messages seen, to show what a reply refers to.

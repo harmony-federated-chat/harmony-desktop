@@ -590,8 +590,8 @@ struct Typing {
 /// tell whose it is), else the account's address. The web app uses the same (`personaSeed`).
 pub fn colour_seed(user: &User) -> String {
     match &user.persona {
-        Some(p) => format!("persona:{}", p.pid),
-        None => user.id.0.clone(),
+        Some(p) if !p.pid.is_empty() => format!("persona:{}", p.pid),
+        _ => user.id.0.clone(),
     }
 }
 
@@ -1451,6 +1451,27 @@ impl Chat {
             Looked::Root(u) => u.map(Cow::Borrowed),
             Looked::Stranger => Some(Cow::Owned(by_address(id))),
         }
+    }
+
+    /// Somebody who is not (or not known to be) in the place `nav`: what it shows of them, and
+    /// whether nothing else of their account may show beside that. `None` for whoever is there.
+    pub fn gone_as(&self, nav: &Nav, id: &UserId) -> Option<(User, bool)> {
+        let there = match nav {
+            Nav::Channel(g, _) => self
+                .details
+                .get(g)
+                .is_some_and(|d| d.users.iter().any(|u| &u.id == id)),
+            Nav::Dm(c) => self
+                .dm(c)
+                .is_some_and(|d| d.participants.iter().any(|u| &u.id == id)),
+            Nav::Home => true,
+        };
+        if there || *id == self.me.id {
+            return None;
+        }
+        let user = self.user_in(nav, id)?.into_owned();
+        let masked = user.persona.is_some() || matches!(self.lookup(nav, id), Looked::Stranger);
+        Some((user, masked))
     }
 
     fn lookup(&self, nav: &Nav, id: &UserId) -> Looked<'_> {

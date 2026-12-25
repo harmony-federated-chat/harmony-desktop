@@ -4093,3 +4093,20 @@ fn a_nick_belongs_to_the_member_in_its_community() {
     assert_eq!(chat.user_name_in(&g2, &uid("bob")), "bob");
     assert_eq!(chat.user_name_in(&Nav::Home, &uid("bob")), "bob");
 }
+
+#[test]
+fn the_profile_of_somebody_who_is_not_there_shows_what_the_place_knows() {
+    let mut chat = beside();
+    let nav = in_g1();
+    assert!(chat.gone_as(&nav, &uid("ada")).is_none(), "she is there");
+    assert!(chat.gone_as(&nav, &uid("me")).is_none());
+    let (stranger, masked) = chat.gone_as(&nav, &uid("zed@x.org")).unwrap();
+    assert_eq!((stranger.name.as_str(), masked), ("zed", true));
+    let mut detail = detail_of(&chat, "g1");
+    detail.users.clear();
+    chat.set_detail(detail);
+    let (ada, masked) = chat.gone_as(&nav, &uid("ada")).unwrap();
+    assert_eq!((ada.name.as_str(), masked), ("Ada (work)", true));
+    let (bob, masked) = chat.gone_as(&nav, &uid("bob")).unwrap();
+    assert_eq!((bob.name.as_str(), masked), ("bob", false));
+}

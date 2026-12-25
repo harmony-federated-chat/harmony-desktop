@@ -5,6 +5,9 @@
 //! other people present, the profile page, presenting and re-issuing the user's own personas.
 //! A child of `live`, so it reaches the cache.
 
+use std::collections::HashMap;
+
+use harmony_client::chat::PersonaRejected;
 use harmony_core::persona::{PersonaCert, PersonaId, PersonaProfile};
 use iced::futures::future::join_all;
 
@@ -35,18 +38,60 @@ impl Place<'_> {
     }
 }
 
-fn shown(pid: &PersonaId, profile: &PersonaProfile) -> PersonaShown {
-    PersonaShown {
-        pid: pid.to_string(),
-        display_name: profile.display_name().map(str::to_owned),
-        avatar: profile.avatar().map(str::to_owned),
+/// What is shown of a certificate: the verified persona, or that there is an unchecked one.
+#[derive(Debug, Clone)]
+pub(super) struct Verified {
+    pub shown: PersonaShown,
+    pub bio: Option<String>,
+    pub banner: Option<String>,
+}
+
+fn verified_as(pid: &PersonaId, profile: &PersonaProfile) -> Verified {
+    Verified {
+        shown: PersonaShown {
+            pid: pid.to_string(),
+            display_name: profile.display_name().map(str::to_owned),
+            avatar: profile.avatar().map(str::to_owned),
+        },
+        bio: profile.bio().map(str::to_owned),
+        banner: profile.banner().map(str::to_owned),
+    }
+}
+
+/// What to show after a check (spec §2.11.4): only a certificate that is over shows the account
+/// (`None`). While one cannot be checked, the persona verified before in that place stays.
+fn presented(
+    kept: &mut HashMap<(String, String), Verified>,
+    key: (String, String),
+    checked: std::result::Result<Verified, PersonaRejected>,
+) -> Option<Verified> {
+    match checked {
+        Ok(v) => {
+            kept.insert(key, v.clone());
+            Some(v)
+        }
+        Err(PersonaRejected::Unknown) if kept.contains_key(&key) => kept.get(&key).cloned(),
+        Err(why) => {
+            kept.remove(&key);
+            (!why.shows_account()).then(|| Verified {
+                shown: PersonaShown::unchecked(),
+                bio: None,
+                banner: None,
+            })
+        }
     }
 }
 
 impl Live {
-    /// The profile a certificate presents, if it verifies for `scope` (spec §2.11.4).
-    async fn verified(&self, cert: &PersonaCert, scope: &str) -> Option<PersonaProfile> {
-        self.client.verify_persona(cert, scope).await.ok()
+    /// What the certificate `fid` presents in `scope` shows; `None` for the account.
+    async fn verified(&self, cert: &PersonaCert, scope: &str, fid: &str) -> Option<Verified> {
+        let checked = self
+            .client
+            .verify_persona(cert, scope)
+            .await
+            .map(|profile| verified_as(cert.statement().pid(), &profile));
+        let key = (scope.to_owned(), fid.to_owned());
+        presented(&mut lock(&self.cache).personas, key, checked)
     }
 
     /// The personas the members of a community present, verified.
@@ -63,8 +108,8 @@ impl Live {
                 .map(|(fid, cert)| {
                     let scope = scope.clone();
                     async move {
-                        let profile = self.verified(cert, &scope).await?;
-                        Some((fid, shown(cert.statement().pid(), &profile)))
+                        let v = self.verified(cert, &scope, &fid).await?;
+                        Some((fid, v.shown))
                     }
                 }),
         )
@@ -81,8 +126,8 @@ impl Live {
         let found = join_all(channel.personas.iter().map(|(fid, cert)| {
             let scope = scope.clone();
             async move {
-                let profile = self.verified(cert, &scope).await?;
-                Some((fid.clone(), shown(cert.statement().pid(), &profile)))
+                let v = self.verified(cert, &scope, fid).await?;
+                Some((fid.clone(), v.shown))
             }
         }))
         .await;
@@ -127,7 +172,7 @@ impl Live {
         let mut roles = Vec::new();
         let mut joined = None;
         let mut nick: Option<String> = None;
-        let mut persona: Option<(PersonaId, PersonaProfile)> = None;
+        let mut persona: Option<Verified> = None;
         if let Some(community) = &scope.community {
             if let Ok(m) = self.client.get_member(&community.0, user).await {
                 nick = m
@@ -145,27 +190,23 @@ impl Live {
                         .collect();
                     roles.sort_by_key(|r| std::cmp::Reverse(r.rank));
                 }
-                if let Some(cert) = &m.persona
-                    && let Some(profile) =
-                        self.verified(cert, &format!("chat:{}", community.0)).await
-                {
-                    persona = Some((cert.statement().pid().clone(), profile));
+                if let Some(cert) = &m.persona {
+                    let scope = format!("chat:{}", community.0);
+                    persona = self.verified(cert, &scope, user).await;
                 }
             }
         } else if let Some(dm) = &scope.dm {
             let channel = lock(&self.cache).dms.iter().find(|d| d.id == dm.0).cloned();
-            if let Some(cert) = channel.as_ref().and_then(|c| c.personas.get(user))
-                && let Some(profile) = self.verified(cert, &format!("dm:{}", dm.0)).await
-            {
-                persona = Some((cert.statement().pid().clone(), profile));
+            if let Some(cert) = channel.as_ref().and_then(|c| c.personas.get(user)) {
+                persona = self.verified(cert, &format!("dm:{}", dm.0), user).await;
             }
         }
         // Where a persona is presented its profile is the page: nothing of the root's but the
         // address (spec §2.11.3).
-        if let Some((pid, profile)) = &persona {
-            shown_user = map::as_persona(shown_user, Some(&shown(pid, profile)));
-            banner = profile.banner().map(str::to_owned);
-            bio = profile.bio().map(str::to_owned);
+        if let Some(v) = &persona {
+            shown_user = map::as_persona(shown_user, Some(&v.shown));
+            banner.clone_from(&v.banner);
+            bio.clone_from(&v.bio);
             created = None;
         }
         // A nickname wins in the community where it was given (spec §2.6).
@@ -380,3 +421,48 @@ impl Live {
 }
 
 use super::call;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harmony_core::persona::PersonaError;
+
+    fn work() -> Verified {
+        Verified {
+            shown: PersonaShown {
+                pid: "work".into(),
+                display_name: Some("Night Owl".into()),
+                avatar: None,
+            },
+            bio: Some("owls".into()),
+            banner: None,
+        }
+    }
+
+    #[test]
+    fn a_persona_that_cannot_be_checked_never_shows_the_account() {
+        use PersonaRejected as R;
+        let mut kept = HashMap::new();
+        let key = || ("chat:g1".to_owned(), "ada@x.org".to_owned());
+        for why in [R::Unknown, R::Untrusted, R::BadSignature, R::WrongScope] {
+            let p = presented(&mut kept, key(), Err(why)).expect("not the account");
+            assert!(p.shown.is_unchecked());
+        }
+        // Verified once: it stays while the check cannot be made, not when it fails.
+        presented(&mut kept, key(), Ok(work()));
+        let p = presented(&mut kept, key(), Err(R::Unknown)).unwrap();
+        assert_eq!(
+            (p.shown.pid.as_str(), p.bio.as_deref()),
+            ("work", Some("owls"))
+        );
+        let p = presented(&mut kept, key(), Err(R::Untrusted)).unwrap();
+        assert!(p.shown.is_unchecked());
+        let p = presented(&mut kept, key(), Err(R::Unknown)).unwrap();
+        assert!(p.shown.is_unchecked());
+        // One that is over shows the account.
+        presented(&mut kept, key(), Ok(work()));
+        assert!(presented(&mut kept, key(), Err(R::Time(PersonaError::Expired))).is_none());
+        let p = presented(&mut kept, key(), Err(R::Unknown)).unwrap();
+        assert!(p.shown.is_unchecked());
+    }
+}

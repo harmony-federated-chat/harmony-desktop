@@ -7,8 +7,10 @@
 use iced::widget::{Column, button, column, container, image, row, scrollable, space, text};
 use iced::{Alignment, Color, ContentFit, Length};
 
+use std::borrow::Cow;
+
 use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
-use crate::backend::{PersonaInfo, PersonaMark, ProfileView};
+use crate::backend::{PersonaInfo, PersonaMark, ProfileView, User};
 use crate::state::{Chat, civil_from_days, day_number};
 use crate::theme;
 use crate::view::{El, SEMI, SERIF, avatar, modal, muted};
@@ -47,17 +49,40 @@ fn persona_note(mark: &PersonaMark, address: &str, own: bool) -> String {
     }
 }
 
+/// The page of somebody who is not in the place any more, named as `user`. With `masked`, nothing
+/// else of the account's profile goes with it.
+fn seen_as(view: &ProfileView, user: User, masked: bool) -> ProfileView {
+    let mut view = view.clone();
+    view.user = user;
+    if masked {
+        view.banner = None;
+        view.bio = None;
+        view.created = None;
+    }
+    view
+}
+
 pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a> {
     let accent = theme::accent(app.accent);
-    let known = page
-        .view
+    let nav = chat.scope_nav(&page.scope);
+    // Somebody who has left shows as the place last saw them, whatever the server still says.
+    let gone = chat.gone_as(&nav, &page.user);
+    let view = page.view.as_ref().map(|v| match &gone {
+        Some((user, masked)) => Cow::Owned(seen_as(v, user.clone(), *masked)),
+        None => Cow::Borrowed(v),
+    });
+    let known = view
         .as_ref()
         .map(|v| v.user.clone())
-        .or_else(|| chat.user(&page.user).map(std::borrow::Cow::into_owned));
+        .or_else(|| gone.as_ref().map(|(u, _)| u.clone()))
+        .or_else(|| {
+            chat.user_in(&nav, &page.user)
+                .map(std::borrow::Cow::into_owned)
+        });
     let Some(user) = known else {
         return popout(page.at, muted("Loading...").into());
     };
-    let v: Option<&ProfileView> = page.view.as_ref();
+    let v: Option<&ProfileView> = view.as_deref();
     let banner: El<'_> = match v
         .and_then(|v| v.banner.as_ref())
         .and_then(|id| app.images.get(id))
@@ -82,7 +107,9 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
     if user.bot {
         name_row = name_row.push(chip("BOT", accent));
     }
-    if let Some(p) = &user.persona {
+    // A persona that could not be checked has no name of its own to show.
+    let persona = user.persona.as_ref().filter(|p| !p.pid.is_empty());
+    if let Some(p) = persona {
         name_row = name_row.push(chip(format!("persona {}", p.pid), accent));
     }
     let mut col = Column::new().spacing(10);
@@ -101,7 +128,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         .spacing(12)
         .align_y(Alignment::Center),
     );
-    if let Some(p) = &user.persona {
+    if let Some(p) = persona {
         col = col.push(
             container(
                 column![

@@ -558,6 +558,7 @@ pub(super) fn message<'a>(
         if let Some(p) = chat
             .user_in(&nav, &m.author)
             .and_then(|u| u.persona.clone())
+            .filter(|p| !p.pid.is_empty())
         {
             h = h.push(crate::view_profile::chip(
                 format!("persona {}", p.pid),
