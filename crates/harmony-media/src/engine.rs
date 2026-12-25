@@ -527,6 +527,8 @@ fn receives(rtc: &Rtc, mid: Mid) -> bool {
 }
 
 struct Inner {
+    /// The call is being left: see [`PeerMedia::stop_sending`].
+    hung_up: AtomicBool,
     conn: String,
     /// The zero of the video RTP clock: a camera or share that restarts keeps counting up (its
     /// mid and SSRC stay), so receivers see no jump back in time.
@@ -675,6 +677,7 @@ impl MediaEngine {
             deafened: AtomicBool::new(false),
             negotiated: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            hung_up: AtomicBool::new(false),
             playout: Playout::default(),
             mic: Mutex::new(None),
             speakers: Mutex::new(None),
@@ -755,7 +758,7 @@ impl MediaEngine {
                 // `close` sets `closed` before it takes the stream out: under this lock a
                 // stream that finished opening after the close is dropped, not kept.
                 let mut slot = self.inner.mic.lock().unwrap();
-                if self.inner.closed.load(Ordering::SeqCst) {
+                if self.inner.over() {
                     drop(slot);
                     drop(m);
                     return Err(closed_error());
@@ -784,7 +787,7 @@ impl MediaEngine {
         match Inner::open_speakers(&self.inner) {
             Ok(s) => {
                 let mut slot = self.inner.speakers.lock().unwrap();
-                if self.inner.closed.load(Ordering::SeqCst) {
+                if self.inner.over() {
                     drop(slot);
                     drop(s);
                     return Err(closed_error());
@@ -905,7 +908,7 @@ impl MediaEngine {
         }
         let previous = {
             let mut slot = self.inner.screen_audio.lock().unwrap();
-            if self.inner.closed.load(Ordering::SeqCst) {
+            if self.inner.over() {
                 drop(slot);
                 drop((audio, pipe));
                 return Err(closed_error());
@@ -1026,7 +1029,7 @@ impl MediaEngine {
 
     /// An error once the engine is closed: nothing may be opened on it any more.
     fn ensure_open(&self) -> Result<(), MediaError> {
-        if self.inner.closed.load(Ordering::SeqCst) {
+        if self.inner.over() {
             Err(closed_error())
         } else {
             Ok(())
@@ -1038,7 +1041,7 @@ impl MediaEngine {
             let mut video = self.inner.video.lock().unwrap();
             // Checked under the lock `close` drains: a pipe that finished opening after the
             // close is dropped here (outside the lock; dropping joins its thread).
-            if self.inner.closed.load(Ordering::SeqCst) {
+            if self.inner.over() {
                 drop(video);
                 drop(pipe);
                 return Err(closed_error());
@@ -1109,6 +1112,28 @@ impl MediaEngine {
 }
 
 impl Inner {
+    /// The call is closed or being left: nothing is opened or sent any more.
+    fn over(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.hung_up.load(Ordering::SeqCst)
+    }
+
+    /// Lets go of the microphone, speakers, camera, screen and the pictures received.
+    fn drop_streams(&self) {
+        // Take the streams out before dropping them: their threads may want these locks.
+        let mic = self.mic.lock().unwrap().take();
+        let speakers = self.speakers.lock().unwrap().take();
+        let screen_audio = self.screen_audio.lock().unwrap().take();
+        let video: Vec<VideoPipe> = self
+            .video
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, p)| p)
+            .collect();
+        drop((mic, speakers, screen_audio, video));
+        self.receiving.lock().unwrap().video.clear();
+    }
+
     /// The first video track after audio alone: while only audio was sent, the estimate can
     /// fall to about the audio's rate (after any short congestion, and audio never shows more
     /// capacity), and str0m paces all packets at that rate. A video starting there would wait in
@@ -1254,7 +1279,7 @@ impl Inner {
                 // The backend's callback only hands the frame over; this runs on a worker.
                 offload_capture(move |mut frame| {
                     let Some(inner) = weak.upgrade() else { return };
-                    if inner.closed.load(Ordering::SeqCst) {
+                    if inner.over() {
                         return;
                     }
                     let active = inner.mic_active.load(Ordering::SeqCst);
@@ -1338,7 +1363,7 @@ impl Inner {
         let on = live.clone();
         let stream = backend.open_audio(Arc::new(move |frame| {
             let Some(inner) = weak.upgrade() else { return };
-            if inner.closed.load(Ordering::SeqCst) || !on.load(Ordering::SeqCst) {
+            if inner.over() || !on.load(Ordering::SeqCst) {
                 return;
             }
             let mut frame = frame;
@@ -1893,7 +1918,7 @@ fn encode_loop(
     while !stop.load(Ordering::SeqCst) {
         let captured = cell.take(&mut pace, Duration::from_millis(50));
         let Some(inner) = weak.upgrade() else { return };
-        if inner.closed.load(Ordering::SeqCst) {
+        if inner.over() {
             return;
         }
         if let Some(reason) = ended.and_then(|e| e.lock().unwrap().clone()) {
@@ -1984,7 +2009,7 @@ fn decode_loop(
     let mut asked: Option<Instant> = None;
     while let Ok((data, lost)) = rx.recv() {
         let Some(inner) = weak.upgrade() else { return };
-        if inner.closed.load(Ordering::SeqCst) {
+        if inner.over() {
             return;
         }
         if lost {
@@ -2076,6 +2101,12 @@ fn ready<T: Send + 'static>(v: T) -> CoreFuture<'static, T> {
 }
 
 impl PeerMedia for MediaEngine {
+    fn stop_sending(&self) {
+        // Set before the streams are taken out, so that none that is opening now stays.
+        self.inner.hung_up.store(true, Ordering::SeqCst);
+        self.inner.drop_streams();
+    }
+
     fn create_offer(&self, ice_restart: bool) -> CoreFuture<'_, ChatResult<LocalOffer>> {
         let inner = &self.inner;
         let mut sig = inner.sig.lock().unwrap();
@@ -2307,19 +2338,7 @@ impl PeerMedia for MediaEngine {
         // sockets once the flag is set. Nothing is waited for.
         inner.net.lock().unwrap().release_relays();
         inner.closed.store(true, Ordering::SeqCst);
-        // Take the streams out before dropping them: their threads may want these locks.
-        let mic = inner.mic.lock().unwrap().take();
-        let speakers = inner.speakers.lock().unwrap().take();
-        let screen_audio = inner.screen_audio.lock().unwrap().take();
-        let video: Vec<VideoPipe> = inner
-            .video
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, p)| p)
-            .collect();
-        drop((mic, speakers, screen_audio, video));
-        inner.receiving.lock().unwrap().video.clear();
+        inner.drop_streams();
         inner.rtc.lock().unwrap().disconnect();
         inner.set_state(MediaState::Closed);
         *inner.state.lock().unwrap() = MediaState::Closed;

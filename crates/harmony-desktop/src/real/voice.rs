@@ -388,9 +388,46 @@ async fn leave_rooms(
     }
 }
 
-/// Ends the call: releases everything here first (the engine with its microphone, camera and
-/// screen, the call's state, a join under way), and only then tells the host (for at most
-/// `wait`, also cancelling a rejoin). What is released does not wait for the host, and nothing
+/// How long the engine of a call being left stays connected for the host's answer.
+const CLOSE_AFTER: Duration = Duration::from_secs(2);
+
+/// Closes its engine when dropped.
+struct CloseEngine(Option<MediaEngine>);
+
+impl Drop for CloseEngine {
+    fn drop(&mut self) {
+        if let Some(e) = self.0.take() {
+            off_thread(move || PeerMedia::close(&e));
+        }
+    }
+}
+
+/// Lets go of the microphone, camera and screen at once (off the async threads: it joins them).
+/// The connection stays until the returned guard is closed or dropped.
+async fn hang_up(engine: Option<MediaEngine>) -> CloseEngine {
+    let guard = CloseEngine(engine);
+    if let Some(e) = guard.0.clone() {
+        let task = tokio::task::spawn_blocking(move || PeerMedia::stop_sending(&e));
+        let _ = tokio::time::timeout(CLOSE_WAIT, task).await;
+    }
+    guard
+}
+
+/// Tells the host (`leave`) and closes the engine once that is answered, or after
+/// [`CLOSE_AFTER`]: a connection that closes first is a lost one to the host, and to the others.
+async fn leave_then_close<T>(mut engine: CloseEngine, leave: impl Future<Output = T>) -> T {
+    let mut leave = std::pin::pin!(leave);
+    let answered = tokio::time::timeout(CLOSE_AFTER, leave.as_mut()).await;
+    close_engine(engine.0.take()).await;
+    match answered {
+        Ok(left) => left,
+        Err(_) => leave.await,
+    }
+}
+
+/// Ends the call: releases everything here first (the microphone, camera and screen, the call's
+/// state, a join under way), then tells the host (for at most `wait`, also cancelling a rejoin)
+/// and closes the engine ([`leave_then_close`]). What is released does not wait for the host, and nothing
 /// after the wait touches a call that began meanwhile: `seq` is bumped here (a join in flight
 /// sees it is overtaken), and if another join or leave bumped it again, that one has already
 /// left these rooms. Returns what leaving on the host gave.
@@ -410,11 +447,12 @@ async fn end_call_with(
     // connection back).
     let mut rooms: Vec<String> = host.call_channel().into_iter().collect();
     rooms.extend(joining.filter(|j| !rooms.contains(j)));
-    close_engine(engine).await;
+    let engine = hang_up(engine).await;
     if seq.load(Ordering::SeqCst) != mine {
+        leave_then_close(engine, async {}).await;
         return Ok(());
     }
-    leave_rooms(host, &rooms, wait).await
+    leave_then_close(engine, leave_rooms(host, &rooms, wait)).await
 }
 
 /// A join starts: it takes the next number (the newest join is the only one allowed to set the
@@ -728,8 +766,8 @@ impl VoiceHost {
         let (mine, older, engine) = begin_join(&self.s, &self.join_seq, &channel.0);
         let mut rooms: Vec<String> = client.call_channel().into_iter().collect();
         rooms.extend(older.filter(|o| !rooms.contains(o)));
-        close_engine(engine).await;
-        let _ = leave_rooms(&client, &rooms, LEAVE_WAIT).await;
+        let engine = hang_up(engine).await;
+        let _ = leave_then_close(engine, leave_rooms(&client, &rooms, LEAVE_WAIT)).await;
         if self.join_seq.load(Ordering::SeqCst) != mine {
             // Overtaken (a Leave or a newer join came while the old call was left): theirs.
             return Ok(());
@@ -2167,8 +2205,9 @@ mod tests {
         assert_eq!(failed, Ok(false));
     }
 
-    /// CD1: Leave releases first and asks the host afterwards: the microphone is closed by the time
-    /// the host is asked, and what a newer call put in place while the host takes its time stays.
+    /// CD1: Leave releases first: the microphone is let go of by the time the host is asked, the
+    /// connection stays for the host's answer (at most two seconds), and what a newer call put in
+    /// place while the host takes its time stays.
     #[tokio::test(flavor = "multi_thread")]
     async fn leave_with_a_slow_host_releases_first_and_never_touches_a_call_begun_meanwhile() {
         let (s, e) = in_call();
@@ -2189,9 +2228,20 @@ mod tests {
         }
         assert_eq!(
             *h.closed_when_asked.lock().unwrap(),
-            [true],
-            "the engine is closed before the host is asked"
+            [false],
+            "the connection is open when the host is asked: else it is a lost one to the others"
         );
+        assert!(
+            e.set_input_device(None).is_err(),
+            "nothing is captured any more"
+        );
+        // A host that takes long does not keep it open.
+        let asked = Instant::now();
+        while e.state() != harmony_client::chat::MediaState::Closed {
+            assert!(asked.elapsed() < Duration::from_secs(4), "never closed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!leave.is_finished());
         released(&s, &e);
         // The user joins another room while the host has not answered the Leave.
         let (mine, older, _) = begin_join(&s, &seq, "b");
@@ -2210,6 +2260,24 @@ mod tests {
         assert_eq!(v.channel.as_deref(), Some("b"));
         assert_ne!(e2.state(), harmony_client::chat::MediaState::Closed);
         PeerMedia::close(&e2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_leave_that_is_dropped_halfway_closes_the_engine() {
+        let (s, e) = in_call();
+        let h = host(Some("a"), Answer::Hang);
+        let seq = AtomicU64::new(0);
+        let leave = end_call_with(&h, &s, &seq, Duration::from_secs(30));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), leave)
+                .await
+                .is_err()
+        );
+        let end = Instant::now() + Duration::from_secs(4);
+        while e.state() != harmony_client::chat::MediaState::Closed {
+            assert!(Instant::now() < end, "never closed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// CD2: two joins, the older one's factory runs last (its host answered late).

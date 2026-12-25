@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use harmony_client::chat::PeerMedia;
+use harmony_client::chat::{MediaState, PeerMedia};
 use harmony_media::backend::BoxFuture;
 use harmony_media::fake::{FakeAudio, FakeVideo};
 use harmony_media::{
@@ -156,6 +156,25 @@ async fn close(engine: &MediaEngine) {
     tokio::task::spawn_blocking(move || PeerMedia::close(&e))
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_stops_sending_lets_go_of_its_devices_and_stays_connected() {
+    let r = rig();
+    r.engine.start_camera(None).await.unwrap();
+    let e = r.engine.clone();
+    tokio::task::spawn_blocking(move || PeerMedia::stop_sending(&e))
+        .await
+        .unwrap();
+    assert_eq!(r.audio.live.load(Ordering::SeqCst), 0, "microphone and speakers");
+    assert_eq!(r.camera.live.load(Ordering::SeqCst), 0, "the camera");
+    assert_ne!(PeerMedia::state(&r.engine), MediaState::Closed);
+    // Nothing is opened on a call that is being left.
+    assert!(r.engine.start_camera(None).await.is_err());
+    assert!(r.engine.set_input_device(Some("usb".into())).is_err());
+    assert_eq!(r.audio.live.load(Ordering::SeqCst), 0);
+    close(&r.engine).await;
+    assert_eq!(PeerMedia::state(&r.engine), MediaState::Closed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
