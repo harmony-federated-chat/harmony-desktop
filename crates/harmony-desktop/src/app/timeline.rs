@@ -46,7 +46,7 @@ impl App {
             .list
             .iter()
             .find(|x| x.channel() == Some(channel))?;
-        Some(crate::extras::timeline_id(beside.id).into())
+        Some(crate::extras::timeline_id(beside.id))
     }
 
     /// Scrolls the chat that shows `channel` to a message that was highlighted there, and

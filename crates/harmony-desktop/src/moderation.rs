@@ -240,13 +240,11 @@ impl App {
         if tabs.contains(&m.tab) {
             return Task::none();
         }
-        match tabs.first() {
-            Some(&tab) => self.update_moderation(ModMsg::Tab(tab)),
-            None => {
-                self.moderation = None;
-                Task::none()
-            }
+        if let Some(&tab) = tabs.first() {
+            return self.update_moderation(ModMsg::Tab(tab));
         }
+        self.moderation = None;
+        Task::none()
     }
 
     fn save_overview(&mut self) -> Task<Msg> {
@@ -367,12 +365,8 @@ impl App {
             return Task::none();
         };
         match msg {
-            M::Open(_)
-            | M::OpenSettings(_)
-            | M::Save
-            | M::Saved(_)
-            | M::Roles(_)
-            | M::Hooks(_) => {}
+            M::Open(_) | M::OpenSettings(_) | M::Save | M::Saved(_) | M::Roles(_) | M::Hooks(_) => {
+            }
             M::Close => self.moderation = None,
             M::Tab(t) => {
                 m.tab = t;

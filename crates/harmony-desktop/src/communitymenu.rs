@@ -36,7 +36,10 @@ pub fn actions(p: ModPerms) -> Vec<Action> {
     [
         (Action::Invite, p.create_invite),
         (Action::NewChannel, p.manage_channels),
-        (Action::Moderation, !crate::moderation::mod_tabs(p).is_empty()),
+        (
+            Action::Moderation,
+            !crate::moderation::mod_tabs(p).is_empty(),
+        ),
         (Action::Settings, true),
         (Action::Leave, true),
     ]

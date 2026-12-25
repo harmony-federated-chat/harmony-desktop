@@ -509,7 +509,10 @@ impl App {
                             .chat
                             .as_ref()
                             .and_then(|c| c.current_community().cloned())
-                            .map(|community| crate::communitymenu::Open { community, y: 138.0 });
+                            .map(|community| crate::communitymenu::Open {
+                                community,
+                                y: 138.0,
+                            });
                     }
                     Ok(name @ ("community-settings" | "moderation")) => {
                         self.demo_moderation = Some(if name == "moderation" {

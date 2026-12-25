@@ -10,9 +10,9 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length};
 
 use crate::app::{App, Dialog, Form, Msg};
-use crate::communitymenu::{Action, MenuMsg, Open};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
 use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget, Step};
+use crate::communitymenu::{Action, MenuMsg, Open};
 use crate::state::{Chat, Nav};
 use crate::theme::{self};
 

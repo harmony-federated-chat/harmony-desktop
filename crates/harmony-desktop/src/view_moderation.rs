@@ -131,10 +131,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         )
     };
     let nav = column![
-        text(title)
-            .size(12)
-            .font(BOLD)
-            .color(theme::t().text_faint),
+        text(title).size(12).font(BOLD).color(theme::t().text_faint),
         muted(name)
     ]
     .extend(tabs.into_iter().map(tab))

@@ -1074,8 +1074,7 @@ impl App {
         if self.held.is_some() {
             subs.push(event::listen_with(|event, _, _| match event {
                 iced::Event::Mouse(
-                    iced::mouse::Event::WheelScrolled { .. }
-                    | iced::mouse::Event::ButtonPressed(_),
+                    iced::mouse::Event::WheelScrolled { .. } | iced::mouse::Event::ButtonPressed(_),
                 )
                 | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
                     Some(Msg::ReleaseHold)
@@ -1373,9 +1372,7 @@ impl App {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
-                } else if self.community_menu.take().is_some()
-                    || self.conv_menu.take().is_some()
-                {
+                } else if self.community_menu.take().is_some() || self.conv_menu.take().is_some() {
                 } else if self.readers.open.is_some() {
                     self.readers.close();
                 } else if std::mem::take(&mut self.lane_menu)

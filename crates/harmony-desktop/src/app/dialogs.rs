@@ -17,7 +17,12 @@ use super::profile::bio_text;
 use super::*;
 
 /// Whether the name and description typed in the community settings are what the community has.
-pub(crate) fn details_unchanged(chat: &Chat, g: &CommunityId, name: &str, description: &str) -> bool {
+pub(crate) fn details_unchanged(
+    chat: &Chat,
+    g: &CommunityId,
+    name: &str,
+    description: &str,
+) -> bool {
     chat.detail(g).is_none_or(|d| {
         d.community.name == name.trim() && d.community.description == description.trim()
     })
@@ -765,7 +770,13 @@ impl App {
                     return crate::search::show_chosen();
                 }
             }
-            Msg::DialogSubmit if self.dialog.is_none() && self.moderation.is_some() => {
+            Msg::DialogSubmit
+                if self.dialog.is_none()
+                    && self
+                        .moderation
+                        .as_ref()
+                        .is_some_and(|m| m.tab == crate::moderation::ModTab::Overview) =>
+            {
                 return self.update_moderation(crate::moderation::ModMsg::Save);
             }
             Msg::DialogSubmit => return self.dialog_submit(),

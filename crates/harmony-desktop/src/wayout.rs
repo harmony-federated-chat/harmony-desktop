@@ -723,7 +723,13 @@ mod settings_page_tests {
         let (mut app, g) = app();
         let _ = app.update(Msg::SelectCommunity(g));
         let nav = app.chat.as_ref().unwrap().nav.clone();
-        let channel = app.chat.as_ref().unwrap().current_channel().unwrap().clone();
+        let channel = app
+            .chat
+            .as_ref()
+            .unwrap()
+            .current_channel()
+            .unwrap()
+            .clone();
         let thread = crate::backend::ThreadId::new("t");
         let _ = app.update(crate::threads::ThreadMsg::Open(channel, thread.clone()).into());
         let _ = app.update(Msg::OpenSettings);
