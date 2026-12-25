@@ -78,10 +78,13 @@ impl Style {
             } else {
                 font::Style::Normal
             },
-            ..Font::DEFAULT
+            ..crate::fonts::SANS
         }
     }
 }
+
+/// The web's line height of message text.
+const LINE: iced::widget::text::LineHeight = iced::widget::text::LineHeight::Relative(1.45);
 
 /// Message text as a widget.
 pub fn render(ctx: &Ctx<'_>, content: &str) -> El<'static> {
@@ -212,6 +215,7 @@ fn paragraph(
     }
     rich_text::<MdLink, Msg, _, _>(spans)
         .size(size)
+        .line_height(LINE)
         .wrapping(LONG_WORDS)
         .on_link_click(click(ctx.message))
         .into()
@@ -251,6 +255,7 @@ fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
             line.push(
                 rich_text::<MdLink, Msg, _, _>(std::mem::take(word))
                     .size(size)
+                    .line_height(LINE)
                     .wrapping(LONG_WORDS)
                     .on_link_click(click(ctx.message))
                     .into(),
@@ -618,6 +623,21 @@ fn highlight_runs(lang: Option<&str>, code: &str) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_text_is_in_the_apps_font_also_when_bold_or_italic() {
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let style = Style {
+                bold,
+                italic,
+                strike: false,
+                underline: false,
+                color: Color::BLACK,
+                hidden: None,
+            };
+            assert_eq!(style.font().family, crate::fonts::SANS.family);
+        }
+    }
     use crate::backend::{Presence, User, UserId};
 
     fn me() -> User {

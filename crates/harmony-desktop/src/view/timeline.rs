@@ -572,7 +572,7 @@ pub(super) fn message<'a>(
         // A webhook is not an account: no profile card and no user menu (harmony-chat §2.20.2).
         let who: El<'a> = if m.webhook.is_some() {
             text(chat.author_name(m))
-                .size(14)
+                .size(15)
                 .font(BOLD)
                 .color(name_color)
                 .into()
@@ -581,7 +581,7 @@ pub(super) fn message<'a>(
                 m,
                 button(
                     text(chat.user_name_in(&nav, &m.author))
-                        .size(14)
+                        .size(15)
                         .font(BOLD)
                         .color(name_color),
                 )
@@ -661,7 +661,7 @@ pub(super) fn message<'a>(
                 images: &app.images,
                 message: &m.id,
                 revealed: &app.revealed,
-                size: 14.0,
+                size: 15.0,
                 color,
                 accent,
             };

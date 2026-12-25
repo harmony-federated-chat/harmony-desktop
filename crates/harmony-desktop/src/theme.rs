@@ -284,9 +284,14 @@ pub fn card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(t.bg_sidebar)),
         border: Border {
-            color: t.bg_raised,
+            color: t.border_strong,
             width: 1.0,
-            radius: 12.0.into(),
+            radius: 10.0.into(),
+        },
+        shadow: iced::Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: iced::Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
         },
         ..container::Style::default()
     }

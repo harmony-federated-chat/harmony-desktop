@@ -37,7 +37,7 @@ fn choice_row<'a>(label: &'a str, on: bool, scope: Scope, id: &str, c: Choice) -
     button(
         row![
             text(if on { "\u{2713}" } else { "" }).width(18),
-            text(label).font(if on { BOLD } else { iced::Font::DEFAULT }),
+            text(label).font(if on { BOLD } else { crate::fonts::SANS }),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

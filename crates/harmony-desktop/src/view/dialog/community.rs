@@ -5,7 +5,7 @@
 
 use crate::account::AccountMsg;
 use iced::widget::{Column, button, center, column, container, row, space, text, text_input};
-use iced::{Element, Font, Length};
+use iced::{Element, Length};
 
 use crate::app::{App, Dialog, Form, Msg};
 use crate::state::Chat;
@@ -72,7 +72,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                 button(text(label).size(13).font(if f.other == other {
                     SEMI
                 } else {
-                    Font::DEFAULT
+                    crate::fonts::SANS
                 }))
                 .padding([6, 12])
                 .on_press(AccountMsg::CreateWhere(other).into())

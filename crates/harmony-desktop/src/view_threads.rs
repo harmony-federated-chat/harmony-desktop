@@ -300,7 +300,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             images: &app.images,
             message: &m.id,
             revealed: &app.revealed,
-            size: 13.0,
+            size: 14.0,
             color: theme::t().text,
             accent,
         };

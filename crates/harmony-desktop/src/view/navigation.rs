@@ -9,7 +9,7 @@ use crate::backend::ChannelId;
 use iced::widget::{
     Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
 };
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::{Alignment, Color, Element, Length};
 
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
@@ -98,7 +98,7 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         let mut label = column![
             text(d.title())
                 .size(14)
-                .font(if unread > 0 { BOLD } else { Font::DEFAULT })
+                .font(if unread > 0 { BOLD } else { crate::fonts::SANS })
                 .color(if unread > 0 || selected {
                     theme::t().text
                 } else {
@@ -640,7 +640,7 @@ fn channel_entry<'a>(
         text(ch.kind.glyph()).size(16).color(theme::t().text_faint),
         text(ch.name.as_str())
             .size(14)
-            .font(if unread > 0 { BOLD } else { Font::DEFAULT })
+            .font(if unread > 0 { BOLD } else { crate::fonts::SANS })
             .color(if muted_ch && !selected {
                 theme::t().text_faint
             } else if strong {
