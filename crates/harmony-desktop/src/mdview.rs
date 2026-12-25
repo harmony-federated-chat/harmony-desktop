@@ -78,7 +78,13 @@ impl Style {
             } else {
                 font::Style::Normal
             },
-            ..crate::fonts::SANS
+            // The app's Inter has no italic face, and the text engine does not slant one: italic
+            // words come from the system's sans-serif.
+            ..if self.italic {
+                Font::DEFAULT
+            } else {
+                crate::fonts::SANS
+            }
         }
     }
 }
@@ -625,7 +631,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_text_is_in_the_apps_font_also_when_bold_or_italic() {
+    fn message_text_is_in_the_apps_font_except_italic_which_it_has_no_face_for() {
         for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
             let style = Style {
                 bold,
@@ -635,7 +641,16 @@ mod tests {
                 color: Color::BLACK,
                 hidden: None,
             };
-            assert_eq!(style.font().family, crate::fonts::SANS.family);
+            let font = style.font();
+            let family = if italic {
+                Font::DEFAULT.family
+            } else {
+                crate::fonts::SANS.family
+            };
+            assert_eq!(
+                (font.family, font.style == font::Style::Italic),
+                (family, italic)
+            );
         }
     }
     use crate::backend::{Presence, User, UserId};
