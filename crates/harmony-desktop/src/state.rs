@@ -725,6 +725,9 @@ fn by_address(id: &UserId) -> User {
 
 pub struct Chat {
     pub me: User,
+    /// The status chosen on this computer. `me.presence` is what others see, which another
+    /// device can make different.
+    pub choice: Presence,
     users: HashMap<UserId, User>,
     /// Who was last seen in which community or conversation, also after leaving it: how they
     /// show there if not as `users` has them (a persona, harmony-chat §2.11, or a nick), else
@@ -790,6 +793,7 @@ impl Chat {
         let mut users = HashMap::new();
         users.insert(me.id.clone(), me.clone());
         Self {
+            choice: me.presence,
             me,
             users,
             seen: HashMap::new(),

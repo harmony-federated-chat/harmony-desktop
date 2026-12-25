@@ -90,6 +90,7 @@ impl App {
             }
             Msg::SetPresence(p) => {
                 if let Some(chat) = &mut self.chat {
+                    chat.choice = p;
                     let me = chat.me.id.clone();
                     chat.on_event(
                         Event::PresenceChanged {
@@ -116,5 +117,36 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::Presence;
+    use crate::mock::MockBackend;
+
+    #[test]
+    fn the_status_menu_keeps_what_was_chosen_here() {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        app.chat = Some(crate::state::Chat::new(crate::mock::seed_user()));
+        let _ = app.update(Msg::SetPresence(Presence::Offline));
+        let chat = app.chat.as_mut().unwrap();
+        // Another device is online: that is what others see.
+        let me = chat.me.id.clone();
+        chat.on_event(
+            Event::PresenceChanged {
+                user: me,
+                presence: Presence::Online,
+            },
+            0,
+        );
+        assert_eq!(chat.choice, Presence::Offline);
+        assert_eq!(chat.me.presence, Presence::Online);
     }
 }

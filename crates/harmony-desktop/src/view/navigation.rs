@@ -348,18 +348,22 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
     let status = me
         .status
         .line(app.now)
-        .unwrap_or_else(|| me.presence.own_label().to_owned());
-    let _ = accent;
+        .unwrap_or_else(|| chat.choice.own_label().to_owned());
+    let mut who = column![
+        text(me.name.as_str()).size(14).font(BOLD),
+        super::rich(chat, &status, 11.0, theme::t().text_muted, accent)
+    ];
+    if me.presence != chat.choice {
+        let others = format!("{} on another device", me.presence.label());
+        who = who.push(text(others).size(11).color(theme::t().text_muted));
+    }
     container(
         row![
             // A click on the face or name shows the own profile, where the status can be set.
             mouse_area(
                 row![
                     face(app, chat, &me.id, &me.name, 36.0, Some(me.presence)),
-                    column![
-                        text(me.name.as_str()).size(14).font(BOLD),
-                        super::rich(chat, &status, 11.0, theme::t().text_muted, accent)
-                    ]
+                    who
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)

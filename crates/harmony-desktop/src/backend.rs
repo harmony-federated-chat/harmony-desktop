@@ -1686,6 +1686,10 @@ pub trait Backend: Send + Sync + 'static {
     fn cancel_sign_in(&self) {}
     /// The app has taken the answer of [`Self::start_login`]: nothing is taken back any more.
     fn sign_in_done(&self) {}
+    /// The status chosen on this computer, which the own menu shows; `None`: what others see.
+    fn chosen_presence(&self) -> Option<Presence> {
+        None
+    }
     fn list_sessions(&self) -> Fut<'_, Vec<SessionInfo>>;
     fn revoke_session(&self, id: SessionId) -> Fut<'_, ()>;
 

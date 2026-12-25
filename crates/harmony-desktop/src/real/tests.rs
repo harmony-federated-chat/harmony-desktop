@@ -895,6 +895,14 @@ async fn a_status_survives_a_restart_and_an_invisible_person_is_not_seen_online(
             }
         }
     }
+
+    // Signing out, unlike an ended session, forgets the choice.
+    assert_eq!(
+        bob.backend.profile.status(&bob_fid.0).as_deref(),
+        Some("dnd")
+    );
+    bob.backend.logout().await.unwrap();
+    assert_eq!(bob.backend.profile.status(&bob_fid.0), None);
 }
 
 /// The group of the member list that `user` is in.

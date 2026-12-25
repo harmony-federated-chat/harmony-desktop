@@ -1114,6 +1114,12 @@ impl Backend for RealBackend {
         }
     }
 
+    fn chosen_presence(&self) -> Option<Presence> {
+        let live = lock(&self.live);
+        live.as_ref()
+            .map(|l| map::presence_from(&l.chosen_status()))
+    }
+
     fn sign_in_done(&self) {
         let Some(attempt) = lock(&self.signing_in).take() else {
             return;
@@ -1146,8 +1152,16 @@ impl Backend for RealBackend {
                 if deleted.map_err(BackendError)? == Forgot::InUse {
                     return fail(KEYS_IN_USE);
                 }
-            } else if self.profile.forget(None, None).map_err(BackendError)? == Forgot::InUse {
-                return fail(KEYS_IN_USE);
+                // Only the user's own sign-out forgets the chosen status.
+                self.profile.drop_status(&live.saved.fid);
+            } else {
+                let saved = self.profile.load().ok().flatten();
+                if self.profile.forget(None, None).map_err(BackendError)? == Forgot::InUse {
+                    return fail(KEYS_IN_USE);
+                }
+                if let Some(saved) = saved {
+                    self.profile.drop_status(&saved.fid);
+                }
             }
             Ok(key)
         })

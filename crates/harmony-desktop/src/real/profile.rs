@@ -8,6 +8,7 @@
 //! is available, encrypted with a key that lives there (chat spec §4.6.2): [`Profile::protected`].
 //! Without a keychain the files stay plaintext with owner-only rights, and the app says so.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ const SERVER_FILE: &str = "server.txt";
 const KEYS_DIR: &str = "keys";
 const SIGNED_OUT_FILE: &str = "signed-out.json";
 const END_FILE: &str = "session-end.json";
-/// The status the user chose; goes with the session.
+/// The status each account chose here; it goes only when that account signs out.
 const STATUS_FILE: &str = "status.json";
 /// Locked while the session is changed, by this app or another one.
 const LOCK_FILE: &str = "profile.lock";
@@ -32,12 +33,8 @@ const LOCK_FILE: &str = "profile.lock";
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const LOCK_BUSY: &str = "Harmony is busy with this profile elsewhere; try again in a moment";
 
-/// The presence status (as the core takes it) chosen for the account `fid`.
-#[derive(Serialize, Deserialize)]
-struct KeptStatus {
-    fid: String,
-    status: String,
-}
+/// The statuses that can be chosen, as the core takes them.
+const STATUSES: [&str; 4] = ["online", "idle", "dnd", "invisible"];
 
 /// What the server said so far of a session that may be over.
 #[derive(Serialize, Deserialize)]
@@ -504,25 +501,49 @@ impl Profile {
     }
 
     /// Keeps the status chosen for `fid`, so that a restart does not make an invisible person
-    /// visible; a failure is only logged.
-    pub fn keep_status(&self, fid: &str, status: &str) {
-        let path = self.dir.join(STATUS_FILE);
-        let kept = KeptStatus {
-            fid: fid.to_owned(),
-            status: status.to_owned(),
-        };
-        let done = create_private_dir(&self.dir)
-            .and_then(|()| std::fs::write(&path, serde_json::to_vec(&kept)?));
-        if let Err(e) = done {
-            eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
-        }
+    /// visible.
+    pub fn keep_status(&self, fid: &str, status: &str) -> Result<(), String> {
+        let mut kept = self.statuses();
+        kept.insert(fid.to_owned(), status.to_owned());
+        self.write_statuses(&kept)
     }
 
     /// The status of [`Self::keep_status`] for `fid`, if there is one.
     pub fn status(&self, fid: &str) -> Option<String> {
-        let raw = std::fs::read(self.dir.join(STATUS_FILE)).ok()?;
-        let kept: KeptStatus = serde_json::from_slice(&raw).ok()?;
-        (kept.fid == fid).then_some(kept.status)
+        self.statuses()
+            .remove(fid)
+            .filter(|s| STATUSES.contains(&s.as_str()))
+    }
+
+    /// Forgets the choice of `fid`, who signed out.
+    pub fn drop_status(&self, fid: &str) {
+        let mut kept = self.statuses();
+        if kept.remove(fid).is_some()
+            && let Err(e) = self.write_statuses(&kept)
+        {
+            eprintln!("harmony-desktop: cannot forget the status: {e}");
+        }
+    }
+
+    fn statuses(&self) -> BTreeMap<String, String> {
+        std::fs::read(self.dir.join(STATUS_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Through a temporary file, so that a crash leaves the old choice.
+    fn write_statuses(&self, kept: &BTreeMap<String, String>) -> Result<(), String> {
+        use std::io::Write as _;
+        let path = self.dir.join(STATUS_FILE);
+        let tmp = self.dir.join(format!("{STATUS_FILE}.tmp"));
+        let io = |e: std::io::Error| format!("{}: {e}", path.display());
+        create_private_dir(&self.dir).map_err(io)?;
+        let bytes = serde_json::to_vec(kept).map_err(|e| e.to_string())?;
+        let mut file = private_file_options().open(&tmp).map_err(io)?;
+        file.write_all(&bytes).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        std::fs::rename(&tmp, &path).map_err(io)
     }
 
     pub fn drop_end_check(&self) {
@@ -647,7 +668,6 @@ impl Profile {
         }
         self.drop_note();
         self.drop_end_check();
-        let _ = std::fs::remove_file(self.dir.join(STATUS_FILE));
         if let Some(sealing) = &self.sealing {
             sealing
                 .vault
@@ -666,16 +686,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_chosen_status_is_kept_for_its_account_until_sign_out() {
+    fn the_chosen_status_is_kept_per_account_until_that_account_signs_out() {
         let root = tempfile::tempdir().unwrap();
         let p = Profile::new(root.path(), "alice");
         p.save(&sample()).unwrap();
         assert_eq!(p.status("a@x"), None);
-        p.keep_status("a@x", "invisible");
-        assert_eq!(p.status("a@x").as_deref(), Some("invisible"));
-        assert_eq!(p.status("b@x"), None);
+        p.keep_status("a@x", "invisible").unwrap();
+        p.keep_status("b@x", "dnd").unwrap();
+        // The server ending the session deletes it, not the choice.
         p.delete().unwrap();
+        assert_eq!(p.status("a@x").as_deref(), Some("invisible"));
+        assert_eq!(p.status("b@x").as_deref(), Some("dnd"));
+        p.drop_status("a@x");
         assert_eq!(p.status("a@x"), None);
+        assert_eq!(p.status("b@x").as_deref(), Some("dnd"));
+    }
+
+    #[test]
+    fn a_kept_status_is_checked_and_a_failed_write_is_said() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::new(root.path(), "alice");
+        p.keep_status("a@x", "away").unwrap();
+        assert_eq!(p.status("a@x"), None);
+        std::fs::write(p.dir().join(STATUS_FILE), "{broken").unwrap();
+        assert_eq!(p.status("a@x"), None);
+        std::fs::remove_file(p.dir().join(STATUS_FILE)).unwrap();
+        std::fs::create_dir(p.dir().join(STATUS_FILE)).unwrap();
+        assert!(p.keep_status("a@x", "idle").is_err());
     }
 
     /// Signing in again without closing the app, after the session was deleted.

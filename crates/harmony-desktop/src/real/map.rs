@@ -988,6 +988,31 @@ pub fn notif_update(u: &crate::notif::Update) -> sdk::NotificationUpdate {
     out
 }
 
+/// The people whose presence `host` told before, of which its new `ready` says anew: those of
+/// its domain, or for the home server everybody but the people of the `others` servers that
+/// stayed connected. Not this account, whose status is its own.
+pub fn stale_presences(
+    known: &HashMap<String, Presence>,
+    me: &str,
+    host: &str,
+    home: bool,
+    others: &HashSet<String>,
+) -> Vec<String> {
+    known
+        .keys()
+        .filter(|fid| {
+            let domain = fid.rsplit_once('@').map_or("", |(_, d)| d);
+            *fid != me
+                && if home {
+                    !others.contains(domain)
+                } else {
+                    domain == host
+                }
+        })
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use harmony_client::chat::{Mentions, MessageBody, Pending};
@@ -1152,6 +1177,23 @@ mod tests {
             Some("Hi")
         );
         assert_eq!(people.user("bob@x.org").status, UserStatus::default());
+    }
+
+    #[test]
+    fn a_new_ready_replaces_what_was_known_of_that_host() {
+        let known = |fids: &[&str]| {
+            fids.iter()
+                .map(|f| ((*f).to_owned(), Presence::Online))
+                .collect::<HashMap<_, _>>()
+        };
+        let cache = known(&["me@a.org", "bob@a.org", "carol@b.org", "dan@c.org"]);
+        let mut gone = stale_presences(&cache, "me@a.org", "b.org", false, &HashSet::new());
+        assert_eq!(gone, ["carol@b.org"]);
+        // The home server's: all but what another connected server said.
+        let others = HashSet::from(["b.org".to_owned()]);
+        gone = stale_presences(&cache, "me@a.org", "a.org", true, &others);
+        gone.sort();
+        assert_eq!(gone, ["bob@a.org", "dan@c.org"]);
     }
 
     #[test]

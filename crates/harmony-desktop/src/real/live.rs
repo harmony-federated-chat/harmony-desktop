@@ -48,6 +48,8 @@ struct Cache {
     pending: Vec<(String, String)>,
     /// How to reach other servers, by domain.
     urls: HashMap<String, String>,
+    /// The other servers that said `ready`.
+    ready_hosts: HashSet<String>,
     /// The files of messages seen, by attachment id: they carry the keys to read them.
     attachments: HashMap<String, (String, harmony_e2ee::attachment::AttachmentRef)>,
     /// The compiled content rules of channels read so far (`None`: it has none).
@@ -101,9 +103,9 @@ pub struct Live {
     /// The servers whose connection is lost.
     offline: Mutex<HashSet<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
-    /// What the gateway forgets when the connection is replaced: the community in view, sent
-    /// again after every reconnect.
-    focus: Mutex<Option<String>>,
+    /// The status chosen on this computer, as the core takes it (also when it cannot be
+    /// written).
+    status: Mutex<String>,
     /// Saves of the rail arrangement under way; events about the space list are not ours then.
     saving: std::sync::atomic::AtomicUsize,
     /// Counts the space-list updates seen, to show only the last of a burst.
@@ -146,6 +148,7 @@ impl Live {
                 })
             })
             .unwrap_or_default();
+        let saved_fid = saved.fid.clone();
         let live = Arc::new(Self {
             client,
             saved,
@@ -153,6 +156,11 @@ impl Live {
             server_host,
             http,
             resolver: resolver.clone(),
+            status: Mutex::new(
+                profile
+                    .status(&saved_fid)
+                    .unwrap_or_else(|| "online".to_owned()),
+            ),
             profile,
             renewing,
             ui,
@@ -160,7 +168,6 @@ impl Live {
             first: Mutex::new(Some(first)),
             offline: Mutex::new(HashSet::new()),
             tasks: Mutex::new(Vec::new()),
-            focus: Mutex::new(None),
             saving: std::sync::atomic::AtomicUsize::new(0),
             rail_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             keys,
@@ -368,29 +375,63 @@ impl Live {
 
     /// Looks at `community` (typing and presence of its members are sent for it).
     pub fn set_focus(&self, community: Option<&str>) {
-        *lock(&self.focus) = community.map(str::to_owned);
         self.client.focus(community);
     }
 
     pub fn set_status(&self, status: &'static str) {
-        self.profile.keep_status(&self.saved.fid, status);
+        status.clone_into(&mut lock(&self.status));
         self.client.set_presence(status);
+        if let Err(e) = self.profile.keep_status(&self.saved.fid, status) {
+            self.notice(&format!(
+                "Your status could not be saved on this computer: {e}"
+            ));
+        }
     }
 
     /// The status chosen on this computer, as the core takes it.
-    fn chosen_status(&self) -> String {
-        self.profile
-            .status(&self.saved.fid)
-            .unwrap_or_else(|| "online".to_owned())
+    pub fn chosen_status(&self) -> String {
+        lock(&self.status).clone()
     }
 
-    /// A new connection starts with no focus: restore it, or the member list would stop
-    /// following presence after the first reconnect. The library sends the status.
-    fn restore_connection_state(&self) {
-        let focus = lock(&self.focus).clone();
-        if focus.is_some() {
-            self.client.focus(focus.as_deref());
+    /// Forgets what a server said of who is online and takes what its new `ready` says: a
+    /// break may have hidden that somebody left.
+    fn replace_presences(&self, r: &sdk::Ready) -> Vec<Event> {
+        let offline = lock(&self.offline).clone();
+        let mut c = lock(&self.cache);
+        if !r.is_home {
+            c.ready_hosts.insert(r.host.clone());
         }
+        let others = c
+            .ready_hosts
+            .iter()
+            .filter(|h| **h != self.domain && !offline.contains(*h))
+            .cloned()
+            .collect();
+        let gone = map::stale_presences(
+            &c.people.presence,
+            &self.saved.fid,
+            &r.host,
+            r.is_home,
+            &others,
+        );
+        let mut told = Vec::new();
+        for fid in gone {
+            c.people.presence.remove(&fid);
+            if !r.presences.iter().any(|p| p.fid == fid) {
+                told.push((fid, Presence::Offline));
+            }
+        }
+        for p in &r.presences {
+            let presence = map::presence_from(&p.status);
+            c.people.presence.insert(p.fid.clone(), presence);
+            told.push((p.fid.clone(), presence));
+        }
+        told.into_iter()
+            .map(|(fid, presence)| Event::PresenceChanged {
+                user: UserId::new(fid),
+                presence,
+            })
+            .collect()
     }
 
     /// Asks the UI to list its channels again, now and twice more: a message sent just before
@@ -1070,7 +1111,6 @@ impl Live {
                 if resumed {
                     return out;
                 }
-                self.restore_connection_state();
                 if was_offline && home {
                     out.push(Event::Notice("Back online.".to_owned()));
                 }
@@ -1161,7 +1201,7 @@ impl Live {
             E::Ready(ready) if !ready.is_home => {
                 // The state of another server this device is connected to (as a foreign
                 // actor): its communities join the list, the account's own state stays.
-                let mut out = Vec::new();
+                let mut out = self.replace_presences(&ready);
                 for view in ready.communities.iter().cloned() {
                     out.push(Event::CommunityChanged(CommunityId::new(
                         &view.community.id,
@@ -1174,6 +1214,7 @@ impl Live {
                 out
             }
             E::Ready(ready) => {
+                let presences = self.replace_presences(&ready);
                 let first = self.apply_ready(&ready);
                 self.learn_names(vec![me.to_owned()]).await;
                 if first {
@@ -1182,11 +1223,13 @@ impl Live {
                     }
                     return vec![];
                 }
-                let mut out: Vec<Event> = ready
-                    .communities
-                    .iter()
-                    .map(|v| Event::CommunityChanged(CommunityId::new(&v.community.id)))
-                    .collect();
+                let mut out = presences;
+                out.extend(
+                    ready
+                        .communities
+                        .iter()
+                        .map(|v| Event::CommunityChanged(CommunityId::new(&v.community.id))),
+                );
                 out.push(Event::DmsChanged);
                 out
             }

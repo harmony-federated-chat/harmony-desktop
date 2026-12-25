@@ -73,7 +73,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let content: El<'a> = match s.tab {
         SettingsTab::Account => {
             let me = &chat.me;
-            let presence = presence_picker(me.presence);
+            let presence = presence_picker(chat.choice);
             column![
                 text("My account").size(22).font(SERIF),
                 container(

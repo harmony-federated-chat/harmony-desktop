@@ -246,7 +246,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         col = col.push(
             column![
                 text("Status").font(SEMI).size(13),
-                crate::view::settings::presence_picker(chat.me.presence).wrap(),
+                crate::view::settings::presence_picker(chat.choice).wrap(),
                 button(text("Set custom status").size(13))
                     .padding([6, 12])
                     .on_press(Msg::OpenStatus)

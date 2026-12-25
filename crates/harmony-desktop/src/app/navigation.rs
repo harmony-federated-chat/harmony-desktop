@@ -55,7 +55,11 @@ impl App {
     pub(super) fn start_main(&mut self, me: User) -> Task<Msg> {
         self.sign_ins += 1;
         self.reset_session();
-        self.chat = Some(Chat::new(me));
+        let mut chat = Chat::new(me);
+        if let Some(chosen) = self.backend.chosen_presence() {
+            chat.choice = chosen;
+        }
+        self.chat = Some(chat);
         self.retries = crate::refresh::Retries::default();
         self.pins_loaded = false;
         self.screen = Screen::Main;
