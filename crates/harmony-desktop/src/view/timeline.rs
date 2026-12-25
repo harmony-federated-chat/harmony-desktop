@@ -106,13 +106,15 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .into(),
         None => text(title).size(18).font(SERIF).into(),
     };
-    let mut head = row![title_el].spacing(12).align_y(Alignment::Center);
+    let mut head = row![title_el].spacing(8).align_y(Alignment::Center);
     if let Nav::Channel(_, c) = &chat.nav
         && chat.channel(c).is_some_and(|ch| ch.private)
     {
         head = head.push(crate::view::lock_button(app, c, false));
     }
-    if !topic.is_empty() {
+    // In a narrow window the header has no room for the topic or the search box's words.
+    let narrow = crate::pointer::window().width < 900.0;
+    if !topic.is_empty() && !narrow {
         head = head.push(text("|").color(theme::t().text_faint));
         head = head.push(text(topic).size(13).color(theme::t().text_muted));
     }
@@ -168,7 +170,20 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             tooltip::Position::Bottom,
         ));
     }
-    head = head.push(
+    let search = Msg::OpenDialog(Dialog::Switcher {
+        query: String::new(),
+        selected: 0,
+    });
+    head = head.push(if narrow {
+        icon_button(
+            icons::SEARCH,
+            "Search (Ctrl+K)",
+            Some(search),
+            Look::Plain,
+            Size::Normal,
+            tooltip::Position::Bottom,
+        )
+    } else {
         button(
             row![
                 icons::icon(icons::SEARCH, 13.0, theme::t().text_muted),
@@ -177,13 +192,11 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .spacing(6)
             .align_y(Alignment::Center),
         )
-            .padding([5, 10])
-            .on_press(Msg::OpenDialog(Dialog::Switcher {
-                query: String::new(),
-                selected: 0,
-            }))
-            .style(theme::secondary),
-    );
+        .padding([5, 10])
+        .on_press(search)
+        .style(theme::secondary)
+        .into()
+    });
     if let Nav::Dm(c) = &chat.nav {
         let open = app.conv_menu.as_ref() == Some(c);
         head = head.push(icon_button(
