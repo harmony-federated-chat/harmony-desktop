@@ -220,7 +220,7 @@ pub fn new_way(app: &App) -> El<'_> {
                 .push(
                     row![
                         space::horizontal(),
-                        button(text("Copy"))
+                        button(text(app.copy_label(code)))
                             .padding([8, 18])
                             .on_press(Msg::CopyText(code.clone()))
                             .style(theme::secondary),

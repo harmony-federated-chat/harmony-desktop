@@ -694,3 +694,44 @@ pub(crate) mod app_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod settings_page_tests {
+    use super::app_tests::app;
+    use crate::app::{Msg, SettingsTab};
+
+    #[test]
+    fn personas_have_a_page_of_their_own_which_reads_what_there_is() {
+        let (mut app, _) = app();
+        let _ = app.update(Msg::OpenSettings);
+        let task = app.update(Msg::SettingsTab(SettingsTab::Personas));
+        assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::Personas);
+        assert!(task.units() > 0);
+    }
+
+    #[test]
+    fn a_copy_says_so_until_the_code_is_another() {
+        let (mut app, _) = app();
+        assert_eq!(app.copy_label("abc"), "Copy");
+        let _ = app.update(Msg::CopyText("abc".into()));
+        assert_eq!(app.copy_label("abc"), "Copied");
+        assert_eq!(app.copy_label("def"), "Copy");
+    }
+
+    #[test]
+    fn closing_the_settings_goes_back_to_the_conversation_and_thread() {
+        let (mut app, g) = app();
+        let _ = app.update(Msg::SelectCommunity(g));
+        let nav = app.chat.as_ref().unwrap().nav.clone();
+        let channel = app.chat.as_ref().unwrap().current_channel().unwrap().clone();
+        let thread = crate::backend::ThreadId::new("t");
+        let _ = app.update(crate::threads::ThreadMsg::Open(channel, thread.clone()).into());
+        let _ = app.update(Msg::OpenSettings);
+        let _ = app.update(Msg::SettingsTab(SettingsTab::Personas));
+        let _ = app.update(Msg::Escape);
+        assert!(app.settings.is_none());
+        assert_eq!(app.chat.as_ref().unwrap().nav, nav);
+        let open = app.chat.as_ref().unwrap().threads.open.as_ref();
+        assert_eq!(open.map(|o| &o.id), Some(&thread));
+    }
+}

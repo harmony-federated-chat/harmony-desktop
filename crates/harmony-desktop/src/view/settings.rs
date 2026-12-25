@@ -35,11 +35,12 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .font(BOLD)
             .color(theme::t().text_faint),
         tab("Account", SettingsTab::Account),
+        tab("Personas", SettingsTab::Personas),
         tab("Sessions", SettingsTab::Sessions),
         tab("Security", SettingsTab::Security),
         tab("Appearance", SettingsTab::Appearance),
-        tab("Bots", SettingsTab::Bots),
         tab("Approve a sign-in", SettingsTab::Approve),
+        tab("Bots", SettingsTab::Bots),
     ]
     .extend(
         app.account
@@ -79,12 +80,12 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         face(app, chat, &me.id, &me.name, 72.0, None),
                         column![
                             text(me.name.as_str()).size(20).font(SERIF),
-                            muted(me.handle.as_str())
+                            muted(me.handle.as_str()),
                         ]
-                        .spacing(2)
+                        .extend(crate::view_account::profile_fields(app))
+                        .spacing(6)
                     ]
                     .spacing(16)
-                    .align_y(Alignment::Center)
                 )
                 .padding(16)
                 .width(Length::Fill)
@@ -195,6 +196,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             col = col.push(crate::view_approval::admin_links(app));
             col.into()
         }
+        SettingsTab::Personas => personas_page(s.security.as_ref()),
         SettingsTab::Security => {
             let mut col = column![
                 text("Security").size(22).font(SERIF),
@@ -278,73 +280,6 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             .style(theme::chip),
                         );
                     }
-                    col = col.push(text("Personas").font(BOLD));
-                    col = col.push(muted(
-                        "Other sides of you, each with its own name. You show one in a community; the others stay unseen. Choose one from a community's or a conversation's menu.",
-                    ));
-                    if info.personas.is_empty() {
-                        col = col.push(muted("None yet."));
-                    }
-                    for persona in &info.personas {
-                        col = col.push(
-                            container(
-                                row![
-                                    column![
-                                        text(
-                                            persona.display_name.as_deref().unwrap_or(&persona.pid)
-                                        )
-                                        .font(SEMI),
-                                        muted(format!("@{}", persona.pid)),
-                                    ]
-                                    .width(Length::Fill),
-                                    button(text("Picture").size(13))
-                                        .padding([6, 12])
-                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
-                                            persona.pid.clone(),
-                                            false,
-                                            Form::default()
-                                        )))
-                                        .style(theme::secondary),
-                                    button(text("Banner").size(13))
-                                        .padding([6, 12])
-                                        .on_press(Msg::OpenDialog(Dialog::PersonaPicture(
-                                            persona.pid.clone(),
-                                            true,
-                                            Form::default()
-                                        )))
-                                        .style(theme::secondary),
-                                    button(text("Edit").size(13))
-                                        .padding([6, 12])
-                                        .on_press(Msg::OpenDialog(Dialog::EditPersona(
-                                            persona.pid.clone(),
-                                            Form {
-                                                a: persona.display_name.clone().unwrap_or_default(),
-                                                b: persona.bio.clone().unwrap_or_default(),
-                                                ..Form::default()
-                                            }
-                                        )))
-                                        .style(theme::secondary),
-                                    button(text("Delete").size(13))
-                                        .padding([6, 12])
-                                        .on_press(Msg::OpenDialog(Dialog::DeletePersona(
-                                            persona.pid.clone(),
-                                            Form::default()
-                                        )))
-                                        .style(theme::danger),
-                                ]
-                                .align_y(Alignment::Center),
-                            )
-                            .padding(14)
-                            .width(Length::Fill)
-                            .style(theme::chip),
-                        );
-                    }
-                    col = col.push(
-                        button(text("New persona").size(13))
-                            .padding([6, 12])
-                            .on_press(Msg::OpenDialog(Dialog::NewPersona(None, Form::default())))
-                            .style(theme::secondary),
-                    );
                     if info.backup_exists || old {
                         col = col.push(
                             button(text("Delete the key backup").size(13))
@@ -419,6 +354,80 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         container(close).padding(16),
     ])
     .style(theme::bg(theme::t().bg_main))
+    .into()
+}
+
+/// The Personas page. `info`: what the server has of them, `None` while loading.
+fn personas_page(info: Option<&crate::backend::SecurityInfo>) -> El<'_> {
+    let mut col = column![
+        text("Personas").size(22).font(SERIF),
+        muted(
+            "Other sides of you, each with its own name. You show one in a community; the others stay unseen. Choose one in a community's settings or a conversation's menu."
+        ),
+    ]
+    .spacing(10);
+    let Some(info) = info else {
+        return col.push(muted("Loading...")).into();
+    };
+    if info.personas.is_empty() {
+        col = col.push(muted("None yet."));
+    }
+    for persona in &info.personas {
+        let edit = Msg::OpenDialog(Dialog::EditPersona(
+            persona.pid.clone(),
+            Form {
+                a: persona.display_name.clone().unwrap_or_default(),
+                b: persona.bio.clone().unwrap_or_default(),
+                ..Form::default()
+            },
+        ));
+        let picture = |banner| {
+            Msg::OpenDialog(Dialog::PersonaPicture(
+                persona.pid.clone(),
+                banner,
+                Form::default(),
+            ))
+        };
+        let small = |label: &'static str, msg: Msg| {
+            button(text(label).size(13))
+                .padding([6, 12])
+                .on_press(msg)
+                .style(theme::secondary)
+        };
+        col = col.push(
+            container(
+                column![
+                    text(persona.display_name.as_deref().unwrap_or(&persona.pid)).font(SEMI),
+                    muted(format!("@{}", persona.pid)),
+                    row![
+                        small("Picture", picture(false)),
+                        small("Banner", picture(true)),
+                        small("Edit", edit),
+                        small(
+                            "Delete",
+                            Msg::OpenDialog(Dialog::DeletePersona(
+                                persona.pid.clone(),
+                                Form::default(),
+                            )),
+                        )
+                        .style(theme::danger),
+                    ]
+                    .spacing(8)
+                    .wrap(),
+                ]
+                .spacing(6),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(theme::chip),
+        );
+    }
+    col.push(
+        button(text("New persona").size(13))
+            .padding([6, 12])
+            .on_press(Msg::OpenDialog(Dialog::NewPersona(None, Form::default())))
+            .style(theme::secondary),
+    )
     .into()
 }
 

@@ -46,6 +46,12 @@ impl App {
                     if tab == SettingsTab::Bots {
                         return self.load_bots();
                     }
+                    if tab == SettingsTab::Personas {
+                        return self.call(
+                            move |b| Box::pin(async move { b.security_info().await }),
+                            Msg::SecurityLoaded,
+                        );
+                    }
                     if tab == SettingsTab::Security {
                         let info = self.call(
                             move |b| Box::pin(async move { b.security_info().await }),

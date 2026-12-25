@@ -227,7 +227,7 @@ impl App {
                 if personas.is_empty() && selected.is_none() {
                     self.toast_as(
                         crate::theme::ToastKind::Info,
-                        "You have no personas yet. Make one in Settings, Security.".to_owned(),
+                        "You have no personas yet. Make one in Settings, Personas.".to_owned(),
                     );
                     return Task::none();
                 }

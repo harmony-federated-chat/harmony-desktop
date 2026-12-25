@@ -128,7 +128,7 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
                 .style(theme::chip),
                 row![
                     space::horizontal(),
-                    button(text("Copy"))
+                    button(text(code.as_deref().map_or("Copy", |c| app.copy_label(c))))
                         .padding([8, 18])
                         .on_press_maybe(code.clone().map(Msg::CopyText))
                         .style(theme::secondary),

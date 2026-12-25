@@ -713,12 +713,10 @@ impl App {
                             crate::account::AccountMsg::Select("u1".into()),
                         )));
                     }
-                    Ok("settings") => {
-                        self.settings = Some(Settings {
-                            tab: SettingsTab::Account,
-                            sessions: None,
-                            security: None,
-                        });
+                    Ok("settings") => hook = Task::done(Msg::OpenSettings),
+                    Ok("personas") => {
+                        hook = Task::done(Msg::OpenSettings)
+                            .chain(Task::done(Msg::SettingsTab(SettingsTab::Personas)));
                     }
                     Ok("appearance") => {
                         self.settings = Some(Settings {

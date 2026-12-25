@@ -443,6 +443,8 @@ pub struct RailMenuState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
+    /// The other sides of the user, each with its own name.
+    Personas,
     Sessions,
     Security,
     Appearance,
@@ -805,6 +807,8 @@ pub struct App {
     pub rail_menu: Option<RailMenuState>,
     /// The open menu under the community's name.
     pub community_menu: Option<crate::communitymenu::Open>,
+    /// What was last copied: its button says so.
+    pub copied: Option<String>,
     /// A save of the rail is under way; changes made meanwhile are saved after it.
     rail_saving: bool,
     rail_dirty: bool,
@@ -933,6 +937,7 @@ impl App {
             drag_over: None,
             rail_menu: None,
             community_menu: None,
+            copied: None,
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,

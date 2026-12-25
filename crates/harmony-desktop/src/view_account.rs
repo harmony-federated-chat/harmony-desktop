@@ -149,18 +149,14 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     card(col)
 }
 
-/// What Settings → Account shows below the profile card.
-pub fn account_extras(app: &App) -> El<'_> {
+/// The display name and email, beside the picture at the top of Settings → Account; `None`
+/// until the account is loaded.
+pub fn profile_fields(app: &App) -> Option<El<'_>> {
     let accent = theme::accent(app.accent);
     let a = &app.account;
-    let mut col = column![text("Sign-in").size(18).font(BOLD)].spacing(12);
-    let Some(info) = &a.info else {
-        return col.push(muted("Loading...")).into();
-    };
-    // Profile
-    col = col.push(card(
+    let info = a.info.as_ref()?;
+    Some(
         column![
-            text("Profile").font(SEMI),
             field(
                 "Display name",
                 &a.profile.0,
@@ -176,8 +172,19 @@ pub fn account_extras(app: &App) -> El<'_> {
                     .style(theme::primary(accent)),
             ],
         ]
-        .spacing(8),
-    ));
+        .spacing(8)
+        .into(),
+    )
+}
+
+/// What Settings → Account shows below the profile card.
+pub fn account_extras(app: &App) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let a = &app.account;
+    let mut col = column![text("Sign-in").size(18).font(BOLD)].spacing(12);
+    let Some(info) = &a.info else {
+        return col.push(muted("Loading...")).into();
+    };
     // New device
     let mut device = column![
         text("Add another device").font(SEMI),

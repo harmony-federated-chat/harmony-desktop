@@ -24,6 +24,15 @@ pub(crate) fn details_unchanged(chat: &Chat, g: &CommunityId, name: &str, descri
 }
 
 impl App {
+    /// The words of a copy button for `text`.
+    pub(crate) fn copy_label(&self, text: &str) -> &'static str {
+        if self.copied.as_deref() == Some(text) {
+            "Copied"
+        } else {
+            "Copy"
+        }
+    }
+
     pub(super) fn dialog_submit(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
             return Task::none();
@@ -762,18 +771,24 @@ impl App {
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
             Msg::CloseDialog => {
-                let made_code = matches!(
-                    self.dialog,
-                    Some(Dialog::Recovery(Some(_), _) | Dialog::NewPersona(Some(_), _))
-                );
+                let made_code = match self.dialog {
+                    Some(Dialog::Recovery(Some(_), _)) => Some(SettingsTab::Security),
+                    Some(Dialog::NewPersona(Some(_), _)) => Some(SettingsTab::Personas),
+                    _ => None,
+                };
                 self.dialog = None;
                 self.search_hits.clear();
-                if made_code && self.settings.is_some() {
-                    // The Security page shows the new state.
-                    return self.update(Msg::SettingsTab(SettingsTab::Security));
+                if let Some(tab) = made_code
+                    && self.settings.is_some()
+                {
+                    // The page shows the new state.
+                    return self.update(Msg::SettingsTab(tab));
                 }
             }
-            Msg::CopyText(text) => return iced::clipboard::write(text),
+            Msg::CopyText(text) => {
+                self.copied = Some(text.clone());
+                return iced::clipboard::write(text);
+            }
 
             Msg::ReportReason(i) => {
                 if let Some(Dialog::Report { reason, .. }) = &mut self.dialog {
