@@ -33,6 +33,7 @@ mod automation;
 mod backend;
 mod callnotify;
 mod calls;
+mod callwatch;
 mod chanlayout;
 mod chanperms;
 mod compose_keys;

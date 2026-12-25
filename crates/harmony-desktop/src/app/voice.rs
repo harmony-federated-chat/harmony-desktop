@@ -8,13 +8,14 @@
 use iced::Task;
 
 use super::*;
+use crate::callwatch::{LEFT_WAIT, Step, Talk, UNANSWERED_WAIT};
 use crate::voice::{VoiceItem, VoiceMsg};
 
 impl App {
     /// Reads the backend's voice state again and tells it which layers to send.
-    pub(crate) fn voice_refresh(&mut self) {
+    pub(crate) fn voice_refresh(&mut self) -> Task<Msg> {
         if !self.backend.voice_available() {
-            return;
+            return Task::none();
         }
         let (w, h) = self.call_size();
         let before = std::mem::take(&mut self.voice.snap.rings);
@@ -47,6 +48,46 @@ impl App {
             self.backend.voice_subscribe(choices);
         }
         self.ring_changed(&before, &after);
+        self.watch_call()
+    }
+
+    /// The conversation `channel` is, if it is one (not a voice channel).
+    fn talk(&self, channel: &ChannelId) -> Option<Talk> {
+        let dm = self.chat.as_ref()?.dm(channel)?;
+        Some(Talk {
+            group: dm.is_group(),
+            name: dm.title(),
+        })
+    }
+
+    /// Follows the call this device rang or is in ([`crate::callwatch`]).
+    fn watch_call(&mut self) -> Task<Msg> {
+        let (Some(me), Some(channel)) = (
+            self.chat.as_ref().map(|c| c.me.id.clone()),
+            self.voice.snap.channel.clone(),
+        ) else {
+            return Task::none();
+        };
+        let talk = self.talk(&channel);
+        let steps = self.voice.watch.look(&self.voice.snap, &me, talk.as_ref());
+        self.voice.snap.calling = self
+            .voice
+            .watch
+            .calling_text(&self.voice.snap, talk.as_ref());
+        let n = self.voice.join_n;
+        Task::batch(steps.into_iter().map(|step| match step {
+            Step::End(channel, text) => self.end_call(channel, text),
+            Step::Gone(channel, user) => Task::perform(tokio::time::sleep(LEFT_WAIT), move |()| {
+                Msg::Voice(VoiceMsg::LeftFor(n, channel.clone(), user.clone()))
+            }),
+        }))
+    }
+
+    /// Ends the call from here, and says why.
+    fn end_call(&mut self, channel: ChannelId, text: String) -> Task<Msg> {
+        self.voice.watch.end(&self.voice.snap, channel, text);
+        self.voice.snap.calling = None;
+        self.update_voice(VoiceMsg::Leave)
     }
 
     /// Notifications and the ring sound follow the rings: a new ring shows a notification (not
@@ -199,6 +240,10 @@ impl App {
     pub(super) fn update_voice(&mut self, msg: VoiceMsg) -> Task<Msg> {
         match msg {
             VoiceMsg::Join(channel) => {
+                // Calling somebody: a conversation where no call goes on yet.
+                let rings = self.talk(&channel).is_some()
+                    && !self.voice.snap.calls.iter().any(|c| c.channel == channel);
+                self.voice.watch.join(channel.clone(), rings);
                 self.voice.joining = Some(channel.clone());
                 self.voice.view = true;
                 self.voice.menu = None;
@@ -222,13 +267,19 @@ impl App {
             }
             VoiceMsg::JoinAnswer(_, r) => self.update_voice(VoiceMsg::Joined(r)),
             VoiceMsg::Joined(r) => {
-                self.voice.joining = None;
+                let joined = self.voice.joining.take();
+                let mut given_up = Task::none();
                 if let Err(e) = r {
                     self.voice.view = false;
+                    self.voice.watch.left();
                     self.toast_as(crate::theme::ToastKind::Error, e.0);
+                } else if let Some(channel) = joined {
+                    let n = self.voice.join_n;
+                    given_up = Task::perform(tokio::time::sleep(UNANSWERED_WAIT), move |()| {
+                        Msg::Voice(VoiceMsg::Unanswered(n, channel.clone()))
+                    });
                 }
-                self.voice_refresh();
-                Task::none()
+                Task::batch([self.voice_refresh(), given_up])
             }
             VoiceMsg::Call(channel) => self.update_voice(VoiceMsg::Join(channel)),
             VoiceMsg::Accept(channel) => {
@@ -265,6 +316,7 @@ impl App {
                 Task::none()
             }
             VoiceMsg::Leave => {
+                self.voice.watch.left();
                 self.voice.view = false;
                 let back = self.set_fullscreen(false);
                 Task::batch([back, self.voice_task(|b| b.voice_leave())])
@@ -287,6 +339,29 @@ impl App {
                 if self.voice.preview_release() == crate::voice::PreviewEnd::Click {
                     return self.update_voice(VoiceMsg::OpenView);
                 }
+                Task::none()
+            }
+            VoiceMsg::LeftFor(n, channel, user) if n == self.voice.join_n => {
+                let talk = self.talk(&channel);
+                let step = self
+                    .voice
+                    .watch
+                    .gone(&self.voice.snap, &channel, &user, talk.as_ref());
+                match step {
+                    Some(Step::End(channel, text)) => self.end_call(channel, text),
+                    _ => Task::none(),
+                }
+            }
+            VoiceMsg::Unanswered(n, channel) if n == self.voice.join_n => {
+                let talk = self.talk(&channel);
+                match self.voice.watch.unanswered(&channel, talk.as_ref()) {
+                    Some(Step::End(channel, text)) => self.end_call(channel, text),
+                    _ => Task::none(),
+                }
+            }
+            VoiceMsg::LeftFor(..) | VoiceMsg::Unanswered(..) => Task::none(),
+            VoiceMsg::DismissNotice => {
+                self.voice.watch.notice = None;
                 Task::none()
             }
             VoiceMsg::Mute => {
@@ -317,14 +392,13 @@ impl App {
                 if let Err(e) = r {
                     self.toast_as(crate::theme::ToastKind::Error, e.0);
                 }
-                self.voice_refresh();
-                Task::none()
+                self.voice_refresh()
             }
             VoiceMsg::OpenView => {
                 self.voice.view = true;
-                self.voice_refresh();
+                let follow = self.voice_refresh();
                 self.voice_relayer();
-                Task::none()
+                follow
             }
             VoiceMsg::Focus(f) => {
                 self.voice.set_focus(f);
@@ -375,8 +449,7 @@ impl App {
                     }
                     Err(e) => self.toast_as(crate::theme::ToastKind::Error, e.0),
                 }
-                self.voice_refresh();
-                Task::none()
+                self.voice_refresh()
             }
             VoiceMsg::ScreenVolume(conn, v) => {
                 let (_, muted) = self
@@ -387,8 +460,7 @@ impl App {
                     .copied()
                     .unwrap_or((1.0, false));
                 self.backend.voice_screen_volume(conn, v, muted);
-                self.voice_refresh();
-                Task::none()
+                self.voice_refresh()
             }
             VoiceMsg::ScreenMute(conn) => {
                 let (v, muted) = self
@@ -399,8 +471,7 @@ impl App {
                     .copied()
                     .unwrap_or((1.0, false));
                 self.backend.voice_screen_volume(conn, v, !muted);
-                self.voice_refresh();
-                Task::none()
+                self.voice_refresh()
             }
             VoiceMsg::Menu(m) => {
                 self.voice.menu_at = crate::pointer::position();
@@ -776,6 +847,67 @@ mod tests {
         let _ = app.update(Msg::Event(crate::backend::Event::VoiceChanged));
     }
 
+    /// Calls Ada (nobody else is in the call yet), with the join the message started.
+    async fn calling_ada() -> (App, Arc<MockBackend>) {
+        let (mut app, b, _rec) = with_dms().await;
+        let dm = ChannelId::new(DM);
+        let _ = app.update(Msg::SelectDm(dm.clone()));
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(dm.clone())));
+        b.voice_join(dm).await.unwrap();
+        let _ = app.update(Msg::Voice(VoiceMsg::Joined(Ok(()))));
+        (app, b)
+    }
+
+    fn status(app: &App) -> String {
+        crate::voice::panel(&app.voice.snap).status
+    }
+
+    fn notice(app: &App) -> Option<&str> {
+        app.voice.watch.notice.as_ref().map(|n| n.1.as_str())
+    }
+
+    #[tokio::test]
+    async fn the_caller_sees_calling_and_then_the_end_with_a_line() {
+        let (mut app, b) = calling_ada().await;
+        assert_eq!(status(&app), "Calling Ada...");
+        b.other_declines(DM, "ada");
+        event(&mut app);
+        assert_eq!(notice(&app), Some("Ada declined the call."));
+        assert!(!app.voice.view);
+        let _ = app.update(Msg::Voice(VoiceMsg::DismissNotice));
+        assert_eq!(notice(&app), None);
+    }
+
+    #[tokio::test]
+    async fn an_answered_call_ends_when_the_other_one_leaves_it() {
+        let (mut app, b) = calling_ada().await;
+        let dm = ChannelId::new(DM);
+        b.other_joins(DM, "ada");
+        event(&mut app);
+        assert_eq!(status(&app), "Voice connected");
+        let n = app.voice.join_n;
+        // Given up only while nobody else came.
+        let _ = app.update(Msg::Voice(VoiceMsg::Unanswered(n, dm.clone())));
+        assert_eq!(notice(&app), None);
+        b.other_leaves(DM, "ada", true);
+        event(&mut app);
+        assert_eq!(notice(&app), None, "not at once");
+        let ada = UserId::new("u-ada");
+        let _ = app.update(Msg::Voice(VoiceMsg::LeftFor(n, dm, ada)));
+        assert_eq!(notice(&app), Some("Ada left the call."));
+    }
+
+    #[tokio::test]
+    async fn a_call_nobody_answers_is_given_up_and_a_new_call_takes_the_line_away() {
+        let (mut app, _b) = calling_ada().await;
+        let dm = ChannelId::new(DM);
+        let n = app.voice.join_n;
+        let _ = app.update(Msg::Voice(VoiceMsg::Unanswered(n, dm.clone())));
+        assert_eq!(notice(&app), Some("Ada did not answer."));
+        let _ = app.update(Msg::Voice(VoiceMsg::Join(dm)));
+        assert_eq!(notice(&app), None);
+    }
+
     #[tokio::test]
     async fn a_ring_shows_a_card_a_notification_and_the_sound_until_it_is_declined() {
         let (mut app, b, rec) = with_dms().await;
@@ -850,7 +982,7 @@ mod tests {
         event(&mut app);
         b.ring_ends_unanswered(DM);
         // (The snapshot only, without the message loop that would ask again at once.)
-        app.voice_refresh();
+        let _ = app.voice_refresh();
         assert!(app.voice.snap.rings.is_empty());
         assert_eq!(seen(&rec).last(), Some(&Seen::Withdraw("call-1".into())));
         assert!(

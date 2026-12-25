@@ -220,7 +220,15 @@ fn control<'a>(label: &str, on: bool, waiting: bool, msg: VoiceMsg, accent: Colo
 /// The call panel at the bottom of the sidebar while this device is in a room.
 pub(super) fn call_panel<'a>(app: &'a App, accent: Color) -> Option<El<'a>> {
     let ui = &app.voice;
-    ui.snap.channel.as_ref()?;
+    if ui.snap.channel.is_none() {
+        // Read in the conversation itself when that is open in the middle.
+        let (channel, said) = ui.watch.notice.as_ref()?;
+        let in_middle = app
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.nav == crate::state::Nav::Dm(channel.clone()));
+        return (!in_middle).then(|| call_notice(said));
+    }
     let p = panel(&ui.snap);
     let t = theme::t();
     let mut col = Column::new().spacing(6).padding(10);
@@ -672,10 +680,16 @@ pub(crate) fn dm_call_control<'a>(app: &'a App, dm: &ChannelId) -> Option<El<'a>
     }
     let accent = theme::accent(app.accent);
     Some(match crate::voice::dm_call(&app.voice.snap, dm) {
-        crate::voice::DmCall::InCall => text("In the call")
-            .size(12)
-            .color(theme::t().text_muted)
-            .into(),
+        crate::voice::DmCall::InCall => text(
+            app.voice
+                .snap
+                .calling
+                .clone()
+                .unwrap_or_else(|| "In the call".to_owned()),
+        )
+        .size(12)
+        .color(theme::t().text_muted)
+        .into(),
         crate::voice::DmCall::Join => button(text("Join call").size(12))
             .padding([5, 10])
             .on_press(v(VoiceMsg::Call(dm.clone())))
@@ -687,6 +701,31 @@ pub(crate) fn dm_call_control<'a>(app: &'a App, dm: &ChannelId) -> Option<El<'a>
             .style(theme::secondary)
             .into(),
     })
+}
+
+/// Why a call between two was ended, with a button that takes the line away.
+pub(crate) fn call_notice<'a>(said: &str) -> El<'a> {
+    row![
+        text(said.to_owned())
+            .size(13)
+            .color(theme::t().text_muted)
+            .width(Length::Fill),
+        iced::widget::tooltip(
+            button(text("\u{D7}").size(14))
+                .padding([2, 8])
+                .on_press(v(VoiceMsg::DismissNotice))
+                .style(theme::flat(false, 6.0)),
+            container(text("Dismiss").size(12))
+                .padding([4, 8])
+                .style(theme::card),
+            iced::widget::tooltip::Position::Top,
+        )
+        .gap(4),
+    ]
+    .spacing(8)
+    .padding([6, 12])
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// The lines of a DM's ended calls and of the changes of its people, oldest first.

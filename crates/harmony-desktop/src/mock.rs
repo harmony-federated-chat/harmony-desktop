@@ -527,6 +527,22 @@ impl MockBackend {
             .ring(&ChannelId::new(dm), &UserId::new(from), muted);
     }
 
+    #[cfg(test)]
+    pub fn other_joins(&self, dm: &str, who: &str) {
+        self.voice.other_joins(&ChannelId::new(dm), who);
+    }
+
+    #[cfg(test)]
+    pub fn other_leaves(&self, dm: &str, who: &str, on_purpose: bool) {
+        self.voice
+            .other_leaves(&ChannelId::new(dm), who, on_purpose);
+    }
+
+    #[cfg(test)]
+    pub fn other_declines(&self, dm: &str, who: &str) {
+        self.voice.other_declines(&ChannelId::new(dm), who);
+    }
+
     /// The ring in `dm` ends without an answer (tests).
     #[cfg(test)]
     pub fn ring_ends_unanswered(&self, dm: &str) {

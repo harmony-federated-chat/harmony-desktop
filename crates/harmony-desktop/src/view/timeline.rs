@@ -180,6 +180,12 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .padding([4, 0]),
         );
     }
+    if let Nav::Dm(c) = &chat.nav
+        && let Some((of, said)) = &app.voice.watch.notice
+        && of == c
+    {
+        timeline_col = timeline_col.push(crate::view_voice::call_notice(said));
+    }
     let timeline_col = if forum {
         timeline_col
     } else if chat.can_post_in(channel) {
@@ -922,7 +928,10 @@ mod show_as_tests {
     fn show_as_is_there_only_for_those_with_a_persona() {
         assert_eq!(show_as(None, &[]), None);
         let work = [persona("p1", "Work")];
-        assert_eq!(show_as(None, &work).as_deref(), Some("Show as: Your account"));
+        assert_eq!(
+            show_as(None, &work).as_deref(),
+            Some("Show as: Your account")
+        );
         assert_eq!(show_as(Some("p1"), &work).as_deref(), Some("Show as: Work"));
         // One still shown here, deleted since: it can still be switched off.
         assert!(show_as(Some("gone"), &[]).is_some());

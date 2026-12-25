@@ -502,6 +502,14 @@ pub struct DeviceLists {
     pub speakers: Vec<DeviceInfo>,
 }
 
+/// A connection that left its room on purpose (not one that was lost).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftRoom {
+    pub channel: ChannelId,
+    pub connection_id: String,
+    pub user: UserId,
+}
+
 /// Everything the UI shows of voice, read from the backend whenever it says voice changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VoiceSnapshot {
@@ -531,6 +539,10 @@ pub struct VoiceSnapshot {
     pub rings: Vec<crate::calls::Ring>,
     /// The live calls of this account's DMs (§8.2), to show "Join call".
     pub calls: Vec<crate::calls::CallInfo>,
+    /// The connections that were last left on purpose, oldest first.
+    pub left: Vec<LeftRoom>,
+    /// Set by the app while somebody is being called: it stands for the connection's state.
+    pub calling: Option<String>,
 }
 
 /// The call panel: the words on each control.
@@ -555,7 +567,10 @@ pub fn panel(s: &VoiceSnapshot) -> Panel {
     let on = |flag: bool, off: &str, on: &str| (if flag { on } else { off }).to_owned();
     Panel {
         title: s.channel_name.clone(),
-        status: s.phase.text().to_owned(),
+        status: match (&s.calling, s.phase) {
+            (Some(calling), CallPhase::Connecting | CallPhase::Connected) => calling.clone(),
+            _ => s.phase.text().to_owned(),
+        },
         mute: on(s.self_mute || s.self_deaf, "Mute", "Unmute"),
         mute_on: s.self_mute || s.self_deaf,
         deafen: on(s.self_deaf, "Deafen", "Undeafen"),
@@ -696,6 +711,8 @@ pub struct VoiceUi {
     pub menu_at: iced::Point,
     /// A join is under way.
     pub joining: Option<ChannelId>,
+    /// Who is being called, and why a call between two ended.
+    pub watch: crate::callwatch::CallWatch,
     /// The joins and the device choices made so far, to tell the newest one's answer.
     pub join_n: u64,
     pub choice_n: u64,
@@ -735,6 +752,12 @@ pub enum VoiceMsg {
     Camera,
     Screen,
     ShareAudio,
+    /// [`crate::callwatch::LEFT_WAIT`] after the other one left the call of join `n`.
+    LeftFor(u64, ChannelId, UserId),
+    /// [`crate::callwatch::UNANSWERED_WAIT`] after join `n`.
+    Unanswered(u64, ChannelId),
+    /// Takes the line about an ended call away.
+    DismissNotice,
     /// A call or setting change finished.
     Done(Result<(), crate::backend::BackendError>),
     /// Show the call view (the grid) in place of the chat.
@@ -806,6 +829,7 @@ impl Default for VoiceUi {
             menu: None,
             menu_at: iced::Point::ORIGIN,
             joining: None,
+            watch: crate::callwatch::CallWatch::default(),
             join_n: 0,
             choice_n: 0,
             share_audio: true,

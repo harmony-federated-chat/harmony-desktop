@@ -53,6 +53,8 @@ struct Cache {
     voice_names: HashMap<String, String>,
     /// The incoming calls ringing this account (harmony-voice §3.2).
     rings: Vec<crate::calls::Ring>,
+    /// The connections last left on purpose (not lost ones), oldest first.
+    left: Vec<crate::voice::LeftRoom>,
 }
 
 /// The statement of who signed this device out comes up to 31 s after the end of the session.
@@ -319,6 +321,11 @@ impl Live {
     /// The rings on screen now.
     pub(super) fn rings(&self) -> Vec<crate::calls::Ring> {
         lock(&self.cache).rings.clone()
+    }
+
+    /// The connections last left on purpose.
+    pub(super) fn left_rooms(&self) -> Vec<crate::voice::LeftRoom> {
+        lock(&self.cache).left.clone()
     }
 
     /// Takes a call event into the rings (the same rules as the web's `reduceIncoming`).
@@ -1479,6 +1486,14 @@ impl Live {
             E::Voice { event, .. } => {
                 if let Some(call) = super::voice::call_event(&event, || self.client.voice_calls()) {
                     self.call_event(&call);
+                }
+                if let Some(gone) = super::voice::left_room(&event) {
+                    let left = &mut lock(&self.cache).left;
+                    left.push(gone);
+                    // A few is enough: the app looks at each change.
+                    if left.len() > 16 {
+                        left.remove(0);
+                    }
                 }
                 vec![Event::VoiceChanged]
             }

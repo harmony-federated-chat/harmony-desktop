@@ -215,7 +215,7 @@ impl App {
                 }
             }
             Msg::Event(Event::VoiceChanged) => {
-                self.voice_refresh();
+                return self.voice_refresh();
             }
             Msg::Event(ev) if crate::approval::is_approval_event(&ev) => {
                 return self.approval_event(ev);

@@ -33,6 +33,8 @@ struct Inner {
     /// The live calls of the DMs, the rings on this device, the ended calls by DM, and whether
     /// the ring sound plays.
     calls: Vec<CallInfo>,
+    /// Connections of others that left on purpose.
+    left: Vec<crate::voice::LeftRoom>,
     rings: Vec<Ring>,
     records: HashMap<ChannelId, Vec<CallInfo>>,
     ring_sound: bool,
@@ -105,6 +107,7 @@ impl MockVoice {
             dirty: false,
             screen_volume: HashMap::new(),
             calls: vec![],
+            left: vec![],
             rings: vec![],
             records: HashMap::new(),
             ring_sound: false,
@@ -185,6 +188,7 @@ impl MockVoice {
             screen_volume: v.screen_volume.clone(),
             rings: v.rings.clone(),
             calls: v.calls.clone(),
+            left: v.left.clone(),
             ..VoiceSnapshot::default()
         }
     }
@@ -251,6 +255,46 @@ impl MockVoice {
             v.records.entry(dm.clone()).or_default().insert(0, c);
         }
         v.dirty = true;
+    }
+
+    /// `who` answers the call of `dm` (tests).
+    #[cfg(test)]
+    pub fn other_joins(&self, dm: &ChannelId, who: &str) {
+        let mut v = self.lock();
+        let user = UserId::new(format!("u-{who}"));
+        if let Some(c) = v.calls.iter_mut().find(|c| &c.channel == dm) {
+            c.joined.push(user);
+        }
+        v.rooms
+            .entry(dm.clone())
+            .or_default()
+            .push(member(who, &format!("c-{who}"), 200));
+    }
+
+    /// `who` is gone from the call of `dm`: left, or (not `on_purpose`) lost (tests).
+    #[cfg(test)]
+    pub fn other_leaves(&self, dm: &ChannelId, who: &str, on_purpose: bool) {
+        let mut v = self.lock();
+        let connection_id = format!("c-{who}");
+        if let Some(room) = v.rooms.get_mut(dm) {
+            room.retain(|m| m.connection_id != connection_id);
+        }
+        if on_purpose {
+            v.left.push(crate::voice::LeftRoom {
+                channel: dm.clone(),
+                connection_id,
+                user: UserId::new(format!("u-{who}")),
+            });
+        }
+    }
+
+    /// `who` declines the call of `dm` (tests).
+    #[cfg(test)]
+    pub fn other_declines(&self, dm: &ChannelId, who: &str) {
+        let mut v = self.lock();
+        if let Some(c) = v.calls.iter_mut().find(|c| &c.channel == dm) {
+            c.declined.push(UserId::new(format!("u-{who}")));
+        }
     }
 
     /// The ended calls of `dm`, newest first.

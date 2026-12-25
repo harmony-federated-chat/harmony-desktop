@@ -204,12 +204,12 @@ impl App {
             return Task::none();
         }
         self.close_blocked_lanes();
-        self.voice_refresh();
+        let voice = self.voice_refresh();
         // The open conversation may have been left for the start page.
         if self.chat.as_ref().map(|c| &c.nav) != was {
-            return self.after_navigation(vec![]);
+            return Task::batch([voice, self.after_navigation(vec![])]);
         }
-        Task::none()
+        voice
     }
 
     /// Closes the lanes beside the chat of conversations that are hidden.

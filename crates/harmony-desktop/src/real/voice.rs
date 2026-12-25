@@ -61,6 +61,24 @@ pub fn call_event(
     })
 }
 
+/// The connection a voice event says was left, if it was left on purpose (`left`, not a lost
+/// or replaced one).
+pub fn left_room(e: &harmony_client::chat::VoiceEvent) -> Option<crate::voice::LeftRoom> {
+    match e {
+        harmony_client::chat::VoiceEvent::StateRemoved {
+            channel_id,
+            connection_id,
+            fid,
+            reason,
+        } if reason == "left" => Some(crate::voice::LeftRoom {
+            channel: ChannelId::new(channel_id),
+            connection_id: connection_id.clone(),
+            user: UserId::new(fid),
+        }),
+        _ => None,
+    }
+}
+
 /// A call as the server sends it (`Call` in the voice spec §3.1).
 pub fn call_info(v: &serde_json::Value) -> Option<CallInfo> {
     let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
@@ -1251,6 +1269,7 @@ impl VoiceHost {
             screen_volume: v.volumes.clone(),
             note: v.note.clone(),
             rings: live.rings(),
+            left: live.left_rooms(),
             calls: client.voice_calls().iter().filter_map(call_info).collect(),
             ..VoiceSnapshot::default()
         }
