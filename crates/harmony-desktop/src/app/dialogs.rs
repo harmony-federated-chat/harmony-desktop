@@ -400,6 +400,12 @@ impl App {
             Some(Dialog::ModConfirm(..)) => self.submit_mod_confirm(),
             Some(Dialog::Switcher { query, selected }) => {
                 let hits = chat.switcher_results(query);
+                // The messages stand under the places.
+                if let Some(message) = selected.checked_sub(hits.len())
+                    && message < self.search_hits.len()
+                {
+                    return self.pick_hit(message);
+                }
                 let hit = hits.get(*selected);
                 if let Some(address) = hit.and_then(|h| h.write.clone()) {
                     let form = crate::write::WriteForm::new(address);
@@ -667,6 +673,10 @@ impl App {
                 } else {
                     None
                 };
+                self.search_hits.clear();
+                if let Dialog::Switcher { query, .. } = &d {
+                    self.find_messages(&query.clone());
+                }
                 self.dialog = Some(d);
                 self.rail_menu = None;
                 let mut tasks = vec![];
@@ -739,10 +749,16 @@ impl App {
             },
             Msg::SwitcherQuery(q) => {
                 if let Some(Dialog::Switcher { query, selected }) = &mut self.dialog {
-                    *query = q;
+                    query.clone_from(&q);
                     *selected = 0;
+                    self.find_messages(&q);
+                    return iced::widget::operation::snap_to(
+                        crate::search::LIST,
+                        iced::widget::scrollable::RelativeOffset::START,
+                    );
                 }
             }
+            Msg::PickHit(index) => return self.pick_hit(index),
             Msg::SwitcherMove(delta) if self.dialog.is_none() && self.mention.is_some() => {
                 if let Some(p) = &mut self.mention {
                     let n = i64::try_from(p.candidates.len()).unwrap_or(1).max(1);
@@ -756,10 +772,11 @@ impl App {
                 if let (Some(Dialog::Switcher { query, selected }), Some(chat)) =
                     (&mut self.dialog, &self.chat)
                 {
-                    let n = chat.switcher_results(query).len().max(1);
+                    let n = (chat.switcher_results(query).len() + self.search_hits.len()).max(1);
                     let next = (i64::try_from(*selected).unwrap_or(0) + i64::from(delta))
                         .rem_euclid(i64::try_from(n).unwrap_or(1));
                     *selected = usize::try_from(next).unwrap_or(0);
+                    return crate::search::show_chosen();
                 }
             }
             Msg::DialogSubmit => return self.dialog_submit(),
@@ -770,6 +787,7 @@ impl App {
                     Some(Dialog::Recovery(Some(_), _) | Dialog::NewPersona(Some(_), _))
                 );
                 self.dialog = None;
+                self.search_hits.clear();
                 if made_code && self.settings.is_some() {
                     // The Security page shows the new state.
                     return self.update(Msg::SettingsTab(SettingsTab::Security));

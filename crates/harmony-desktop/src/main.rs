@@ -69,6 +69,7 @@ mod refresh;
 mod richtext;
 mod ringer;
 mod roles;
+mod search;
 mod state;
 mod status;
 mod theme;

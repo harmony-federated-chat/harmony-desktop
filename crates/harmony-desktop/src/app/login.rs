@@ -79,6 +79,7 @@ impl App {
         // Nothing waits for the browser on behalf of the account that left.
         self.backend.cancel_confirmation(None);
         self.approval.comparing = None;
+        self.search_hits.clear();
         self.approval.waiting = false;
         self.approval.comparison += 1;
         if self.approval.confirming.take().is_some() {

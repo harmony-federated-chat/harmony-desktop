@@ -53,7 +53,7 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -647,6 +647,9 @@ pub struct SwitcherHit {
 fn host_of(handle: &str) -> &str {
     handle.rsplit_once('@').map_or("", |(_, h)| h)
 }
+
+/// How many places the search lists.
+const MAX_PLACES: usize = 30;
 
 /// How many marks for the devices of messages are kept.
 const MAX_MARKS: usize = 5000;
@@ -2887,11 +2890,13 @@ impl Chat {
             .collect()
     }
 
+    /// The places the search lists, at most [`MAX_PLACES`] besides "Write to".
     pub fn switcher_results(&self, query: &str) -> Vec<SwitcherHit> {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
-            let recent = self.recent_places();
+            let mut recent = self.recent_places();
             if !recent.is_empty() {
+                recent.truncate(MAX_PLACES);
                 return recent;
             }
         }
@@ -2936,6 +2941,8 @@ impl Chat {
                 });
             }
         }
+        let write = usize::from(out.first().is_some_and(|h| h.write.is_some()));
+        out.truncate(MAX_PLACES + write);
         out
     }
 

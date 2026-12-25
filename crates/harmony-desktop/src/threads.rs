@@ -48,6 +48,8 @@ pub struct OpenThread {
     pub loaded: bool,
     /// It is being loaded again after a break.
     pub refresh: Option<Refresh>,
+    /// The message a jump landed on, and when its highlight ends.
+    pub highlight: Option<(MessageId, Millis)>,
 }
 
 impl OpenThread {
@@ -175,6 +177,7 @@ impl Threads {
             messages: vec![],
             loaded: false,
             refresh: None,
+            highlight: None,
         });
     }
 
@@ -186,6 +189,20 @@ impl Threads {
         {
             o.refresh = Some(Refresh::of(&o.messages));
         }
+    }
+
+    /// Highlights a message of the open thread and returns where it stands in it (0 = top,
+    /// 1 = bottom), as a timeline does.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn jump_to(&mut self, thread: &ThreadId, id: &MessageId, now: Millis) -> Option<f32> {
+        let open = self.open.as_mut().filter(|o| &o.id == thread)?;
+        let i = open.messages.iter().position(|m| &m.id == id)?;
+        open.highlight = Some((id.clone(), now + crate::state::HIGHLIGHT_MS));
+        Some(if open.messages.len() < 2 {
+            1.0
+        } else {
+            i as f32 / (open.messages.len() - 1) as f32
+        })
     }
 
     pub fn close(&mut self) {

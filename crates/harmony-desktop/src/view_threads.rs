@@ -380,12 +380,20 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         );
         let body = row![face, body.width(Length::Fill)].spacing(8);
         let hovered = app.hovered.as_ref() == Some(&m.id);
+        let jumped = open
+            .highlight
+            .as_ref()
+            .is_some_and(|(id, until)| id == &m.id && app.now < *until);
         let mut layered = stack![
             container(body)
                 .width(Length::Fill)
                 .padding(2)
                 .style(move |_| container::Style {
-                    background: hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into()),
+                    background: if jumped {
+                        Some(theme::t().warning.scale_alpha(0.22).into())
+                    } else {
+                        hovered.then(|| theme::t().bg_hover.scale_alpha(0.55).into())
+                    },
                     ..container::Style::default()
                 })
         ];
@@ -484,7 +492,12 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 col = col.push(r);
             }
             col.push(tools)
-                .push(scrollable(msgs).anchor_bottom().height(Length::Fill))
+                .push(
+                    scrollable(msgs)
+                        .id(crate::search::THREAD_TIMELINE)
+                        .anchor_bottom()
+                        .height(Length::Fill),
+                )
                 .push(composer)
                 .into()
         },),

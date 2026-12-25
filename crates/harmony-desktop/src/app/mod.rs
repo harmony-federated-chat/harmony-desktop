@@ -340,6 +340,8 @@ pub enum Msg {
     CopyText(String),
     SwitcherQuery(String),
     SwitcherMove(i32),
+    /// A message picked in the search, by its place among the hits.
+    PickHit(usize),
     /// The reason chosen in the report dialog.
     ReportReason(usize),
     // settings and account
@@ -727,6 +729,8 @@ pub struct App {
     /// The spoilers the user clicked open: the message and the spoiler's number in it.
     pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
+    /// The messages the search lists, found when what is typed changes.
+    pub(crate) search_hits: Vec<crate::search::MessageHit>,
     /// The message requests, newest last.
     pub dm_requests: Vec<crate::backend::DmRequestInfo>,
     /// Numbers the attempts of "Write to somebody", so that a late answer finds no other.
@@ -862,6 +866,7 @@ impl App {
             hovered: None,
             revealed: std::collections::HashSet::new(),
             dialog: None,
+            search_hits: Vec::new(),
             dm_requests: Vec::new(),
             write_attempt: 0,
             settings: None,
@@ -1222,6 +1227,7 @@ impl App {
             | Msg::CopyText(..)
             | Msg::SwitcherQuery(..)
             | Msg::SwitcherMove(..)
+            | Msg::PickHit(..)
             | Msg::ReportReason(..) => self.update_dialogs(msg),
             Msg::OpenSettings
             | Msg::CloseSettings

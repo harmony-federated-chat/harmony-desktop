@@ -35,10 +35,11 @@ const AROUND_SIZE: usize = 50;
 
 impl App {
     fn scroll_to(y: f32) -> Task<Msg> {
+        let y = crate::search::jump_offset(y);
         iced::widget::operation::snap_to(TIMELINE, scrollable::RelativeOffset { x: 0.0, y })
     }
 
-    fn message_gone(&mut self) {
+    pub(crate) fn message_gone(&mut self) {
         self.toast_as(
             crate::theme::ToastKind::Info,
             "That message is no longer available.",
