@@ -128,8 +128,8 @@ pub(crate) fn setting<'a>(chat: &Chat) -> El<'a> {
     .into()
 }
 
-/// The DM's header button: sharing in this conversation on or off, overriding the setting.
-pub(crate) fn dm_button<'a>(chat: &Chat, channel: &ChannelId) -> El<'a> {
+/// In the DM's menu: sharing in this conversation on or off, overriding the setting.
+pub(crate) fn dm_item<'a>(chat: &Chat, channel: &ChannelId) -> El<'a> {
     let choice = chat.receipt_choice(channel);
     let on = chat.sends_receipts_in(channel);
     let label = format!(
@@ -139,9 +139,16 @@ pub(crate) fn dm_button<'a>(chat: &Chat, channel: &ChannelId) -> El<'a> {
     );
     // Press: override the setting; press again: follow it.
     let next = if choice.is_some() { None } else { Some(!on) };
-    button(text(label).size(12))
-        .padding([5, 10])
-        .on_press(Msg::SetDmReceipts(channel.clone(), next))
-        .style(theme::flat(choice.is_some(), 6.0))
-        .into()
+    iced::widget::tooltip(
+        button(text(label).size(13))
+            .padding([6, 10])
+            .on_press(Msg::SetDmReceipts(channel.clone(), next))
+            .style(theme::flat(false, 6.0)),
+        container(text("Whether others in this chat see how far you have read").size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
 }

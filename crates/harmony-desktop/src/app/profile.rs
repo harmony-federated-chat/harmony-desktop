@@ -178,12 +178,18 @@ impl App {
                     move |r| Msg::PersonasFor(p.clone(), r),
                 );
             }
+            // A list that did not come leaves the one there was.
+            Msg::MyPersonas(Ok(personas)) => self.personas = personas,
+            Msg::MyPersonas(Err(e)) => eprintln!("personas not loaded: {}", e.0),
             Msg::PersonasFor(purpose, result) => {
                 // A dialog closed in the meantime takes its attempt with it.
                 if let PersonaFor::Write(_, form) = &purpose
                     && !matches!(&self.dialog, Some(Dialog::Write(f)) if f.starting == form.starting)
                 {
                     return Task::none();
+                }
+                if let Ok(personas) = &result {
+                    self.personas.clone_from(personas);
                 }
                 let personas = result.unwrap_or_default();
                 // Only the places that change an existing choice ask even without personas.
@@ -301,6 +307,37 @@ mod persona_tests {
         ));
         assert!(app.dialog.is_none());
         assert!(app.toast.is_some());
+    }
+
+    #[test]
+    fn the_conversation_menu_opens_and_closes() {
+        let mut app = app();
+        let chat = app.chat.as_mut().unwrap();
+        chat.add_dm(crate::backend::DmChannel {
+            host: None,
+            id: ChannelId::new("d1"),
+            participants: vec![],
+            group: false,
+            name: None,
+            unread: 0,
+            last_activity: 0,
+            status: crate::backend::DmStatus::Open,
+            pending: vec![],
+            my_persona: None,
+        });
+        chat.nav = crate::state::Nav::Dm(ChannelId::new("d1"));
+        let _ = app.update(Msg::ConvMenu);
+        assert_eq!(app.conv_menu, Some(ChannelId::new("d1")));
+        let _ = app.update(Msg::ConvMenu);
+        assert_eq!(app.conv_menu, None);
+        let _ = app.update(Msg::ConvMenu);
+        let _ = app.update(Msg::Escape);
+        assert_eq!(app.conv_menu, None, "Escape closes it");
+        let _ = app.update(Msg::ConvMenu);
+        let _ = app.after_navigation(vec![]);
+        assert_eq!(app.conv_menu, None, "another chat has its own");
+        let _ = app.update(Msg::MyPersonas(Ok(vec![persona("work")])));
+        assert_eq!(app.personas.len(), 1);
     }
 
     #[test]

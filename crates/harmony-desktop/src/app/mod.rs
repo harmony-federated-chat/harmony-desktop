@@ -380,6 +380,10 @@ pub enum Msg {
     Block(crate::wayout::BlockMsg),
     /// Asks which identity to use, if the account has personas.
     AskPersona(PersonaFor),
+    /// The account's personas, asked for with each conversation ("Show as").
+    MyPersonas(Res<Vec<crate::backend::PersonaInfo>>),
+    /// Opens or closes the conversation's menu.
+    ConvMenu,
     PersonasFor(PersonaFor, Res<Vec<crate::backend::PersonaInfo>>),
     PickPersona(Option<String>),
     /// Opens the bio editor with the current bio.
@@ -762,6 +766,10 @@ pub struct App {
     pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The "+" menu at the end of the lane row is showing.
     pub lane_menu: bool,
+    /// The account's personas, as last asked for.
+    pub personas: Vec<crate::backend::PersonaInfo>,
+    /// The conversation whose menu is open.
+    pub conv_menu: Option<ChannelId>,
     /// Voice: the latest snapshot and what the user looks at.
     pub voice: crate::voice::VoiceUi,
     /// Shows the system notification of an incoming call.
@@ -878,6 +886,8 @@ impl App {
             lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
             lane_drag: None,
             lane_menu: false,
+            personas: Vec::new(),
+            conv_menu: None,
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),
             extras: crate::extras::Extras::default(),
@@ -1175,6 +1185,7 @@ impl App {
             | Msg::ReceiptSettingsLoaded(..)
             | Msg::SetReceipts(..)
             | Msg::SetDmReceipts(..)
+            | Msg::ConvMenu
             | Msg::ShowReaders(..)
             | Msg::Scrolled(..)
             | Msg::Event(..)
@@ -1263,6 +1274,7 @@ impl App {
             | Msg::ProfileCommunity(..)
             | Msg::ProfileLoaded(..)
             | Msg::AskPersona(..)
+            | Msg::MyPersonas(..)
             | Msg::PersonasFor(..)
             | Msg::PickPersona(..)
             | Msg::EditBio
@@ -1298,6 +1310,7 @@ impl App {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
+                } else if self.conv_menu.take().is_some() {
                 } else if self.readers.open.is_some() {
                     self.readers.close();
                 } else if std::mem::take(&mut self.lane_menu)

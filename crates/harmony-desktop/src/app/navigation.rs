@@ -33,7 +33,16 @@ impl App {
         }
         self.composer = text_editor::Content::new();
         self.mention = None;
+        self.conv_menu = None;
+        let personas = match self.chat.as_ref().map(|c| &c.nav) {
+            Some(crate::state::Nav::Dm(_)) => self.call(
+                |b| Box::pin(async move { b.personas().await }),
+                Msg::MyPersonas,
+            ),
+            _ => Task::none(),
+        };
         Task::batch([
+            personas,
             self.run_effects(effects),
             self.fetch_previews(),
             operation::snap_to(TIMELINE, scrollable::RelativeOffset::START),

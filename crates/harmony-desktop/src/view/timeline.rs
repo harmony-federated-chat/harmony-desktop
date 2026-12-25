@@ -115,13 +115,19 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         head = head.push(text(topic).size(13).color(theme::t().text_muted));
     }
     head = head.push(space::horizontal());
-    if let Nav::Dm(c) = &chat.nav {
-        head = head.push(
-            button(text("Persona").size(12))
+    if let Nav::Dm(c) = &chat.nav
+        && let Some(label) = show_as(
+            chat.dm(c).and_then(|d| d.my_persona.as_deref()),
+            &app.personas,
+        )
+    {
+        head = head.push(tip(
+            button(text(label).size(12))
                 .padding([5, 10])
                 .on_press(Msg::AskPersona(crate::app::PersonaFor::Dm(c.clone())))
                 .style(theme::flat(false, 6.0)),
-        );
+            "Which of your identities this chat shows",
+        ));
     }
     head = head.push(
         button(text("Search  Ctrl+K").size(12).color(theme::t().text_muted))
@@ -133,7 +139,14 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
             .style(theme::secondary),
     );
     if let Nav::Dm(c) = &chat.nav {
-        head = head.push(crate::view_receipts::dm_button(chat, c));
+        let open = app.conv_menu.as_ref() == Some(c);
+        head = head.push(tip(
+            button(text("\u{2026}").size(15))
+                .padding([3, 10])
+                .on_press(Msg::ConvMenu)
+                .style(theme::flat(open, 6.0)),
+            "Conversation menu",
+        ));
         if let Some(call) = crate::view_voice::dm_call_control(app, c) {
             head = head.push(call);
         }
@@ -174,14 +187,18 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
     } else {
         timeline_col.push(crate::view_threads::composer_note())
     };
-    let mut body = row![
-        stack![
-            timeline_col,
-            mention_layer(app, chat),
-            crate::view_expressions::picker_layer(app, chat, None)
-        ]
-        .width(Length::Fill)
-    ];
+    let mut middle = stack![
+        timeline_col,
+        mention_layer(app, chat),
+        crate::view_expressions::picker_layer(app, chat, None)
+    ]
+    .width(Length::Fill);
+    if let Nav::Dm(c) = &chat.nav
+        && app.conv_menu.as_ref() == Some(c)
+    {
+        middle = middle.push(conversation_menu(chat, c));
+    }
+    let mut body = row![middle];
     for lane in crate::view_lanes::lanes(app, chat, channel, is_dm) {
         body = body.push(lane);
     }
@@ -214,6 +231,44 @@ pub(super) fn status_banner<'a>(notes: &[String]) -> El<'a> {
             ..container::Style::default()
         })
         .into()
+}
+
+/// What the "Show as" button of a conversation reads: nothing for somebody without a persona.
+fn show_as(selected: Option<&str>, personas: &[crate::backend::PersonaInfo]) -> Option<String> {
+    if selected.is_none() && personas.is_empty() {
+        return None;
+    }
+    let name = selected
+        .and_then(|pid| personas.iter().find(|p| p.pid == pid))
+        .and_then(|p| p.display_name.as_deref());
+    Some(format!("Show as: {}", name.unwrap_or("Your account")))
+}
+
+/// `content` with its tooltip below it.
+fn tip<'a>(content: impl Into<El<'a>>, words: &'a str) -> El<'a> {
+    iced::widget::tooltip(
+        content,
+        container(text(words).size(12))
+            .padding([4, 8])
+            .style(theme::card),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
+}
+
+/// The menu of a conversation, under its heading; a click beside it closes it.
+fn conversation_menu<'a>(chat: &Chat, channel: &ChannelId) -> El<'a> {
+    let outside =
+        mouse_area(container(space::horizontal()).height(Length::Fill)).on_press(Msg::ConvMenu);
+    let card = container(crate::view_receipts::dm_item(chat, channel))
+        .padding(4)
+        .style(theme::card);
+    stack![
+        outside,
+        container(card).align_right(Length::Fill).padding([4, 12])
+    ]
+    .into()
 }
 
 pub(super) fn timeline<'a>(
@@ -846,4 +901,30 @@ fn pin_mark<'a>() -> El<'a> {
     )
     .gap(2)
     .into()
+}
+
+#[cfg(test)]
+mod show_as_tests {
+    use super::show_as;
+    use crate::backend::PersonaInfo;
+
+    fn persona(pid: &str, name: &str) -> PersonaInfo {
+        PersonaInfo {
+            pid: pid.into(),
+            display_name: Some(name.into()),
+            bio: None,
+            avatar: None,
+            banner: None,
+        }
+    }
+
+    #[test]
+    fn show_as_is_there_only_for_those_with_a_persona() {
+        assert_eq!(show_as(None, &[]), None);
+        let work = [persona("p1", "Work")];
+        assert_eq!(show_as(None, &work).as_deref(), Some("Show as: Your account"));
+        assert_eq!(show_as(Some("p1"), &work).as_deref(), Some("Show as: Work"));
+        // One still shown here, deleted since: it can still be switched off.
+        assert!(show_as(Some("gone"), &[]).is_some());
+    }
 }

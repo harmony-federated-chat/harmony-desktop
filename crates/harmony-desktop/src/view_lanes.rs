@@ -212,7 +212,8 @@ fn badge(chat: &Chat, channel: &ChannelId, lane: Lane) -> usize {
 /// The lanes to put right of the chat, left to right, fitted to the window.
 pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bool) -> Vec<El<'a>> {
     let mut set = app.lanes.clone();
-    if is_dm {
+    // Two people need no list of members; a channel and a group have one.
+    if ctx(chat, channel, is_dm) == Ctx::Dm {
         set.close(Lane::Members);
     }
     let widths = set.clone();
@@ -235,13 +236,11 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
                 Lane::Threads => crate::view_threads::panel(app, chat, channel),
                 Lane::Pins => crate::view_expressions::pins_panel(app, chat, channel),
                 Lane::Members => {
-                    let g = chat.current_community()?;
-                    frame(
-                        Lane::Members,
-                        title("Members"),
-                        None,
-                        crate::view::members::members(app, chat, g),
-                    )
+                    let list = match chat.current_community() {
+                        Some(g) => crate::view::members::members(app, chat, g),
+                        None => crate::view::members::group_members(app, chat, chat.dm(channel)?),
+                    };
+                    frame(Lane::Members, title("Members"), None, list)
                 }
             };
             Some(resizable(p.lane, widths.width(p.lane), el))
@@ -252,7 +251,11 @@ pub fn lanes<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId, is_dm: bo
 /// What kind of conversation the lanes sit beside.
 pub fn ctx(chat: &Chat, channel: &ChannelId, is_dm: bool) -> Ctx {
     if is_dm {
-        Ctx::Dm
+        if chat.dm(channel).is_some_and(crate::backend::DmChannel::is_group) {
+            Ctx::Group
+        } else {
+            Ctx::Dm
+        }
     } else if chat.kind_of(channel) == crate::backend::ChannelKind::Forum {
         Ctx::Forum
     } else {

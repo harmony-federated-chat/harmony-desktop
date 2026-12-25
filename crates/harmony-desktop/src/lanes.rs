@@ -144,6 +144,8 @@ pub enum Ctx {
     /// A forum: its posts are the list; only an open post has a thread lane.
     Forum,
     Dm,
+    /// A group conversation: it has a member list, two people need none.
+    Group,
 }
 
 /// The lanes the "+" menu lists, in menu order: those not open (a folded lane is open).
@@ -153,6 +155,7 @@ pub fn addable(lanes: &Lanes, ctx: Ctx) -> Vec<Lane> {
         Ctx::Text => &[Lane::Pins, Lane::Threads, Lane::Members],
         Ctx::Forum => &[Lane::Pins, Lane::Members],
         Ctx::Dm => &[Lane::Pins],
+        Ctx::Group => &[Lane::Pins, Lane::Members],
     };
     offered
         .iter()
@@ -618,6 +621,7 @@ mod tests {
     fn with_every_lane_open_the_plus_is_hidden() {
         assert!(addable(&lanes(&[Pins, Threads, Members]), Ctx::Text).is_empty());
         assert!(addable(&lanes(&[Pins]), Ctx::Dm).is_empty());
+        assert_eq!(addable(&lanes(&[]), Ctx::Group), [Pins, Members]);
         assert!(addable(&lanes(&[Pins, Members]), Ctx::Forum).is_empty());
     }
 

@@ -187,6 +187,13 @@ impl App {
                     Msg::Ignored,
                 );
             }
+            Msg::ConvMenu => {
+                let open = self.chat.as_ref().and_then(|c| match &c.nav {
+                    crate::state::Nav::Dm(d) => Some(d.clone()),
+                    _ => None,
+                });
+                self.conv_menu = open.filter(|_| self.conv_menu.is_none());
+            }
             Msg::SetDmReceipts(channel, send) => {
                 if let Some(chat) = &mut self.chat {
                     chat.receipts.set_choice(&channel, send);
