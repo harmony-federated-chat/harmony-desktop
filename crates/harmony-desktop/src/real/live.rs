@@ -55,6 +55,8 @@ struct Cache {
     rings: Vec<crate::calls::Ring>,
     /// The connections last left on purpose (not lost ones), oldest first.
     left: Vec<crate::voice::LeftRoom>,
+    /// The calls last told as over, oldest first.
+    ended: Vec<crate::calls::CallInfo>,
 }
 
 /// The statement of who signed this device out comes up to 31 s after the end of the session.
@@ -328,11 +330,24 @@ impl Live {
         lock(&self.cache).left.clone()
     }
 
+    /// The calls last told as over.
+    pub(super) fn ended_calls(&self) -> Vec<crate::calls::CallInfo> {
+        lock(&self.cache).ended.clone()
+    }
+
     /// Takes a call event into the rings (the same rules as the web's `reduceIncoming`).
     fn call_event(&self, e: &crate::calls::CallEvent) {
         let me = UserId::new(&self.saved.fid);
         let mut c = lock(&self.cache);
         c.rings = crate::calls::reduce_incoming(&c.rings, e, &me);
+        if let crate::calls::CallEvent::Changed { name, call } = e
+            && name == "call.end"
+        {
+            c.ended.push(call.clone());
+            if c.ended.len() > 16 {
+                c.ended.remove(0);
+            }
+        }
     }
 
     /// The name shown for someone in a voice room.

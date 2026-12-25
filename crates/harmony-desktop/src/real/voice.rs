@@ -61,8 +61,8 @@ pub fn call_event(
     })
 }
 
-/// The connection a voice event says was left, if it was left on purpose (`left`, not a lost
-/// or replaced one).
+/// The connection a voice event says was left, if it was left on purpose (`left`) or replaced
+/// by another of theirs (in another call, or this one again); not a lost one.
 pub fn left_room(e: &harmony_client::chat::VoiceEvent) -> Option<crate::voice::LeftRoom> {
     match e {
         harmony_client::chat::VoiceEvent::StateRemoved {
@@ -70,7 +70,7 @@ pub fn left_room(e: &harmony_client::chat::VoiceEvent) -> Option<crate::voice::L
             connection_id,
             fid,
             reason,
-        } if reason == "left" => Some(crate::voice::LeftRoom {
+        } if matches!(reason.as_str(), "left" | "replaced") => Some(crate::voice::LeftRoom {
             channel: ChannelId::new(channel_id),
             connection_id: connection_id.clone(),
             user: UserId::new(fid),
@@ -1270,6 +1270,7 @@ impl VoiceHost {
             note: v.note.clone(),
             rings: live.rings(),
             left: live.left_rooms(),
+            ended: live.ended_calls(),
             calls: client.voice_calls().iter().filter_map(call_info).collect(),
             ..VoiceSnapshot::default()
         }
@@ -1618,6 +1619,25 @@ fn on_event(s: &Arc<Mutex<Vs>>, live: &Arc<Live>, ev: EngineEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_left_on_purpose_or_replaced_counts_as_leaving() {
+        let gone = |reason: &str| {
+            left_room(&harmony_client::chat::VoiceEvent::StateRemoved {
+                channel_id: "c".into(),
+                connection_id: "n".into(),
+                fid: "a@x".into(),
+                reason: reason.into(),
+            })
+        };
+        // Replaced: they joined another call elsewhere (back in this one, the app sees them).
+        for reason in ["left", "replaced"] {
+            assert!(gone(reason).is_some(), "{reason}");
+        }
+        for reason in ["timeout", "disconnected", "media_failed", "permission"] {
+            assert!(gone(reason).is_none(), "{reason}");
+        }
+    }
 
     #[test]
     fn a_preview_after_stop_is_dropped() {
