@@ -35,7 +35,6 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         | Dialog::Block(..)
         | Dialog::Invite(..)
         | Dialog::CommunityBanner(..)
-        | Dialog::CommunitySettings(..)
         | Dialog::Report { .. }
         | Dialog::Confirm(..) => community::dialog(app, chat, d),
         Dialog::Write(f) => write::dialog(app, chat, f),
@@ -125,7 +124,7 @@ pub(crate) fn dialog_err(f: &Form) -> Option<iced::widget::Text<'_>> {
 
 /// The picture part of the avatar and icon dialogs: the preview of what was chosen, the button
 /// that opens the system file dialog and, only when no dialog can be shown, a field for a path.
-pub(super) fn picture_chooser<'a>(f: &'a Form, placeholder: &'a str, accent: Color) -> Vec<El<'a>> {
+pub(crate) fn picture_chooser<'a>(f: &'a Form, placeholder: &'a str, accent: Color) -> Vec<El<'a>> {
     let mut out: Vec<El<'a>> = vec![];
     if let Some(handle) = &f.preview {
         out.push(

@@ -8,12 +8,13 @@ use iced::widget::{
 };
 use iced::{Alignment, Length};
 
-use crate::app::{App, Msg};
+use crate::app::{App, Dialog, Form, Msg, PersonaFor};
 use crate::backend::{ReportAction, ReportItem};
-use crate::moderation::{ModMsg as M, ModState, ModTab};
+use crate::moderation::{ModMsg as M, ModState, ModTab, mod_tabs, settings_tabs};
 use crate::state::{Chat, format_ago};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, muted};
+use crate::view::dialog::{dialog_input, picture_chooser};
+use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
 fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
     container(content)
@@ -30,6 +31,80 @@ fn small<'a>(label: &'a str, msg: M) -> iced::widget::Button<'a, Msg> {
         .style(theme::secondary)
 }
 
+/// Name and pictures, and what concerns the user's own place in the community.
+fn overview<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
+    let g = &m.community;
+    let detail = chat.detail(g);
+    let name = detail.map_or("", |d| d.community.name.as_str());
+    let manage = detail.is_some_and(|d| d.perms.manage_community);
+    let f = &m.overview;
+    let input = dialog_input(theme::accent(app.accent));
+    let secondary = |label: &'a str, msg: Msg| {
+        button(text(label).size(13))
+            .padding([6, 12])
+            .on_press(msg)
+            .style(theme::secondary)
+    };
+    let mut col = column![text(ModTab::Overview.label()).size(22).font(SERIF)].spacing(12);
+    if manage {
+        col = col
+            .push(text("Name").font(BOLD))
+            .push(input("Community name", &f.b, 1, true))
+            .push(text("Description").font(BOLD))
+            .push(input("What is this community about?", &f.c, 2, false))
+            .push(text("Icon").font(BOLD))
+            .push(muted("PNG, JPEG or WebP, up to 2 MB."))
+            .extend(picture_chooser(
+                f,
+                "/path/to/icon.png",
+                theme::accent(app.accent),
+            ))
+            .extend(
+                f.error
+                    .as_deref()
+                    .map(|e| El::from(text(e).size(13).color(theme::t().danger))),
+            )
+            .push(
+                button(text(if f.busy { "Working..." } else { "Save" }).font(SEMI))
+                    .padding([8, 18])
+                    .on_press_maybe((!f.busy).then(|| M::Save.into()))
+                    .style(theme::primary(theme::accent(app.accent))),
+            )
+            .push(secondary(
+                "Change the banner...",
+                Msg::OpenDialog(Dialog::CommunityBanner(g.clone(), Form::default())),
+            ));
+    } else {
+        col = col.push(muted(format!(
+            "{name}. Only people who manage the community can change its icon and banner."
+        )));
+    }
+    col = col
+        .push(secondary(
+            "Show as a persona here...",
+            Msg::AskPersona(PersonaFor::Community(g.clone())),
+        ))
+        .push(secondary(
+            "Leave community",
+            Msg::OpenDialog(Dialog::Leave(g.clone(), Form::default())),
+        ));
+    if detail.is_some_and(|d| d.perms.owner) {
+        col = col
+            .push(text("Danger zone").font(BOLD).color(theme::t().danger))
+            .push(
+                button(text("Delete community...").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::OpenDialog(Dialog::DeleteCommunity(
+                        g.clone(),
+                        name.to_owned(),
+                        Form::default(),
+                    )))
+                    .style(theme::danger),
+            );
+    }
+    col.into()
+}
+
 pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let Some(m) = &app.moderation else {
         return column![].into();
@@ -41,43 +116,33 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let name = chat
         .detail(&m.community)
         .map_or("", |d| d.community.name.as_str());
-    let tab = |label: &'a str, t: ModTab, shown: bool| {
-        shown.then(|| {
-            El::from(
-                button(text(label))
-                    .width(Length::Fill)
-                    .padding([8, 12])
-                    .on_press(M::Tab(t).into())
-                    .style(theme::flat(m.tab == t, 6.0)),
-            )
-        })
+    let (title, tabs) = if m.tab.is_settings() {
+        ("Community settings", settings_tabs(perms))
+    } else {
+        ("Moderation", mod_tabs(perms))
+    };
+    let tab = |t: ModTab| {
+        El::from(
+            button(text(t.label()))
+                .width(Length::Fill)
+                .padding([8, 12])
+                .on_press(M::Tab(t).into())
+                .style(theme::flat(m.tab == t, 6.0)),
+        )
     };
     let nav = column![
-        text("Moderation")
+        text(title)
             .size(12)
             .font(BOLD)
             .color(theme::t().text_faint),
         muted(name)
     ]
-    .extend(tab("Reports", ModTab::Reports, perms.reports))
-    .extend(tab("Audit log", ModTab::Audit, perms.audit_log))
-    .extend(tab(
-        "Auto-moderation",
-        ModTab::Rules,
-        perms.manage_community,
-    ))
-    .extend(tab("Slow mode", ModTab::Channels, perms.manage_channels))
-    .extend(tab("Roles", ModTab::Roles, perms.manage_roles))
-    .extend(tab(
-        "Emoji & stickers",
-        ModTab::Expressions,
-        perms.manage_expressions,
-    ))
-    .extend(tab("Webhooks", ModTab::Webhooks, perms.manage_webhooks))
+    .extend(tabs.into_iter().map(tab))
     .spacing(4)
     .width(200)
     .height(Length::Fill);
     let body: El<'a> = match m.tab {
+        ModTab::Overview => overview(app, chat, m),
         ModTab::Reports => reports(app, chat, m),
         ModTab::Audit => audit(app, chat, m),
         ModTab::Rules => rules(m),

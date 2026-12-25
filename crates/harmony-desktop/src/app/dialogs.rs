@@ -17,7 +17,7 @@ use super::profile::bio_text;
 use super::*;
 
 /// Whether the name and description typed in the community settings are what the community has.
-fn details_unchanged(chat: &Chat, g: &CommunityId, name: &str, description: &str) -> bool {
+pub(crate) fn details_unchanged(chat: &Chat, g: &CommunityId, name: &str, description: &str) -> bool {
     chat.detail(g).is_none_or(|d| {
         d.community.name == name.trim() && d.community.description == description.trim()
     })
@@ -241,14 +241,6 @@ impl App {
                     },
                 )
             }
-            Some(Dialog::CommunitySettings(g, f))
-                if !f.busy && f.a.trim().is_empty() && details_unchanged(chat, g, &f.b, &f.c) =>
-            {
-                f.error = Some(
-                    "Nothing to save: change the name or description, or choose a picture.".into(),
-                );
-                Task::none()
-            }
             Some(
                 Dialog::Avatar(f)
                 | Dialog::Banner(f)
@@ -298,27 +290,6 @@ impl App {
                             r.map(|()| DialogOk::Note("Community banner changed.".into())),
                         )
                     },
-                )
-            }
-            Some(Dialog::CommunitySettings(g, f)) if !f.busy => {
-                f.busy = true;
-                let g = g.clone();
-                let icon = (!f.a.trim().is_empty()).then(|| PathBuf::from(f.a.trim()));
-                let details =
-                    (!details_unchanged(chat, &g, &f.b, &f.c)).then(|| (f.b.clone(), f.c.clone()));
-                self.call(
-                    move |b| {
-                        Box::pin(async move {
-                            if let Some((name, description)) = details {
-                                b.update_community(g.clone(), name, description).await?;
-                            }
-                            if let Some(path) = icon {
-                                b.set_community_icon(g, path).await?;
-                            }
-                            Ok(())
-                        })
-                    },
-                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Community saved.".into()))),
                 )
             }
             Some(Dialog::Report {
@@ -498,7 +469,6 @@ impl App {
                             | Dialog::PersonaPicture(..)
                             | Dialog::Bio(_)
                             | Dialog::EditPersona(..)
-                            | Dialog::CommunitySettings(..)
                             | Dialog::DeletePersona(..)
                     )
                 );
@@ -572,7 +542,6 @@ impl App {
                         | Dialog::Leave(_, f)
                         | Dialog::Block(_, f, _)
                         | Dialog::Avatar(f)
-                        | Dialog::CommunitySettings(_, f)
                         | Dialog::Report { form: f, .. }
                         | Dialog::Confirm(_, f)
                         | Dialog::NewPersona(_, f)
@@ -656,7 +625,6 @@ impl App {
                         | Dialog::FolderName(..)
                         | Dialog::NewPersona(None, _)
                         | Dialog::Avatar(_)
-                        | Dialog::CommunitySettings(..)
                         | Dialog::Bio(_)
                         | Dialog::EditPersona(..)
                 );
@@ -722,6 +690,16 @@ impl App {
                 }
                 return Task::batch(tasks);
             }
+            Msg::DialogInput(field, value) if self.dialog.is_none() => {
+                // The fields of community settings, name and pictures.
+                if let Some(m) = &mut self.moderation {
+                    match field {
+                        0 => m.overview.a = value,
+                        1 => m.overview.b = value,
+                        _ => m.overview.c = value,
+                    }
+                }
+            }
             Msg::DialogInput(field, value) => match &mut self.dialog {
                 Some(
                     Dialog::Create(f)
@@ -734,7 +712,6 @@ impl App {
                     | Dialog::FolderName(_, f)
                     | Dialog::NewPersona(None, f)
                     | Dialog::Avatar(f)
-                    | Dialog::CommunitySettings(_, f)
                     | Dialog::Bio(f)
                     | Dialog::EditPersona(_, f)
                     | Dialog::DeleteCommunity(_, _, f)
@@ -778,6 +755,9 @@ impl App {
                     *selected = usize::try_from(next).unwrap_or(0);
                     return crate::search::show_chosen();
                 }
+            }
+            Msg::DialogSubmit if self.dialog.is_none() && self.moderation.is_some() => {
+                return self.update_moderation(crate::moderation::ModMsg::Save);
             }
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),

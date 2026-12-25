@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_roles_tab_opens_when_it_is_all_the_user_may_do() {
+    async fn the_roles_are_in_community_settings_not_under_moderation() {
         let mut app = signed_in().await;
         let c = community(&app);
         let mut detail = app.chat.as_ref().unwrap().detail(&c).unwrap().clone();
@@ -984,7 +984,10 @@ mod tests {
         };
         assert!(detail.perms.manage_roles);
         app.chat.as_mut().unwrap().set_detail(detail);
-        mod_send(&mut app, ModMsg::Open(c));
+        mod_send(&mut app, ModMsg::Open(c.clone()));
+        assert!(app.moderation.is_none());
+        mod_send(&mut app, ModMsg::OpenSettings(c));
+        mod_send(&mut app, ModMsg::Tab(ModTab::Roles));
         assert_eq!(app.moderation.as_ref().unwrap().tab, ModTab::Roles);
     }
 

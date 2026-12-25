@@ -95,17 +95,7 @@ impl App {
                     Action::Invite => Msg::OpenDialog(Dialog::Invite(g, None)),
                     Action::NewChannel => Msg::OpenDialog(Dialog::NewChannel(g, Form::default())),
                     Action::Moderation => crate::moderation::ModMsg::Open(g).into(),
-                    Action::Settings => {
-                        let Some(d) = self.chat.as_ref().and_then(|c| c.detail(&g)) else {
-                            return Task::none();
-                        };
-                        let form = Form {
-                            b: d.community.name.clone(),
-                            c: d.community.description.clone(),
-                            ..Form::default()
-                        };
-                        Msg::OpenDialog(Dialog::CommunitySettings(g, form))
-                    }
+                    Action::Settings => crate::moderation::ModMsg::OpenSettings(g).into(),
                     Action::Leave => Msg::OpenDialog(Dialog::Leave(g, Form::default())),
                 };
                 self.update(msg)

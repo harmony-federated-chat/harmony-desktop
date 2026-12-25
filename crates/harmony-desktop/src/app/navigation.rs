@@ -511,6 +511,13 @@ impl App {
                             .and_then(|c| c.current_community().cloned())
                             .map(|community| crate::communitymenu::Open { community, y: 138.0 });
                     }
+                    Ok(name @ ("community-settings" | "moderation")) => {
+                        self.demo_moderation = Some(if name == "moderation" {
+                            crate::moderation::ModTab::Reports
+                        } else {
+                            crate::moderation::ModTab::Overview
+                        });
+                    }
                     Ok("pinned-channels") => {
                         // Two pinned channels, and the menu of the first one.
                         if let Some(chat) = &mut self.chat

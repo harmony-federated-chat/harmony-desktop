@@ -23,11 +23,15 @@ impl App {
         match &mut self.dialog {
             Some(
                 Dialog::Avatar(f)
-                | Dialog::CommunitySettings(_, f)
                 | Dialog::Banner(f)
                 | Dialog::PersonaPicture(_, _, f)
                 | Dialog::CommunityBanner(_, f),
             ) => Some(f),
+            None => self
+                .moderation
+                .as_mut()
+                .filter(|m| m.tab == crate::moderation::ModTab::Overview)
+                .map(|m| &mut m.overview),
             _ => None,
         }
     }

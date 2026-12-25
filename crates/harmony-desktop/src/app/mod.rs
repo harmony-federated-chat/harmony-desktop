@@ -35,6 +35,7 @@ mod attachments;
 mod chanperms;
 mod composer;
 mod dialogs;
+pub(crate) use dialogs::details_unchanged;
 mod dms;
 mod extras;
 mod lanes;
@@ -516,9 +517,6 @@ pub enum Dialog {
     Image(Attachment),
     /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
     Avatar(Form),
-    /// Community settings: the icon (`a` is the image's path), the name (`b`) and the
-    /// description (`c`).
-    CommunitySettings(CommunityId, Form),
     /// Asks before a community is deleted: its ID and name. `a` is what was typed; the name has
     /// to match before Delete works.
     DeleteCommunity(CommunityId, String, Form),
@@ -911,6 +909,7 @@ impl App {
                 .and_then(|v| match v.as_str() {
                     "reports" => Some(crate::moderation::ModTab::Reports),
                     "audit" => Some(crate::moderation::ModTab::Audit),
+                    "overview" => Some(crate::moderation::ModTab::Overview),
                     "rules" => Some(crate::moderation::ModTab::Rules),
                     "roles" => Some(crate::moderation::ModTab::Roles),
                     "expressions" => Some(crate::moderation::ModTab::Expressions),
@@ -1101,9 +1100,18 @@ impl App {
         self.sync_lanes();
         self.sync_readers();
         self.sync_community_menu();
+        let screen = self.sync_moderation();
         let extras = self.sync_extras();
         let records = self.records_task();
-        Task::batch([task, voice, relayer, extras, records, self.fetch_images()])
+        Task::batch([
+            task,
+            voice,
+            relayer,
+            extras,
+            screen,
+            records,
+            self.fetch_images(),
+        ])
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {

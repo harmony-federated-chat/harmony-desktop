@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The moderation screen of a community: reports, the audit log, the content rules and slow
-//! mode per channel. State, messages and what they do; the widgets are in
-//! [`crate::view_moderation`].
+//! The two screens of a community: its settings (name and pictures, roles, emoji and stickers,
+//! webhooks) and moderation (reports, the audit log, the content rules, slow mode). State,
+//! messages and what they do; the widgets are in [`crate::view_moderation`].
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use iced::Task;
+use iced::widget::operation;
 
-use crate::app::{App, Msg};
+use crate::app::{App, Form, Msg};
 use crate::backend::{
     AuditPage, BackendError, ChannelId, CommunityId, ModPerms, ReportAction, ReportItem, RuleSpec,
 };
@@ -21,6 +23,8 @@ pub const MAX_SLOWMODE: u32 = 21_600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModTab {
+    /// Name and pictures.
+    Overview,
     Reports,
     Audit,
     Rules,
@@ -32,10 +36,36 @@ pub enum ModTab {
     Webhooks,
 }
 
+impl ModTab {
+    /// Whether the tab is one of community settings; the rest are moderation.
+    pub fn is_settings(self) -> bool {
+        matches!(
+            self,
+            Self::Overview | Self::Roles | Self::Expressions | Self::Webhooks
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Name and pictures",
+            Self::Reports => "Reports",
+            Self::Audit => "Audit log",
+            Self::Rules => "Auto-moderation",
+            Self::Channels => "Slow mode",
+            Self::Roles => "Roles",
+            Self::Expressions => "Emoji & stickers",
+            Self::Webhooks => "Webhooks",
+        }
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub struct ModState {
     pub community: CommunityId,
     pub tab: ModTab,
+    /// Name and pictures: the icon (`a` is the image's path), the name (`b`) and the
+    /// description (`c`).
+    pub overview: Form,
     pub reports: Option<Vec<ReportItem>>,
     /// Only the open ones.
     pub only_open: bool,
@@ -64,6 +94,7 @@ impl ModState {
         Self {
             community,
             tab,
+            overview: Form::default(),
             reports: None,
             only_open: true,
             selected: None,
@@ -99,7 +130,13 @@ impl ModState {
 
 #[derive(Debug, Clone)]
 pub enum ModMsg {
+    /// Opens moderation, on the first of its tabs.
     Open(CommunityId),
+    /// Opens community settings, on name and pictures.
+    OpenSettings(CommunityId),
+    /// Saves name, description and a chosen icon.
+    Save,
+    Saved(Res<()>),
     Close,
     Tab(ModTab),
     ReportsLoaded(Res<Vec<ReportItem>>),
@@ -145,6 +182,20 @@ pub fn mod_tabs(p: ModPerms) -> Vec<ModTab> {
     .collect()
 }
 
+/// The tabs of community settings this user sees. Name and pictures is everybody's: it says
+/// who may change them.
+pub fn settings_tabs(p: ModPerms) -> Vec<ModTab> {
+    [
+        (ModTab::Overview, true),
+        (ModTab::Roles, p.manage_roles),
+        (ModTab::Expressions, p.manage_expressions),
+        (ModTab::Webhooks, p.manage_webhooks),
+    ]
+    .into_iter()
+    .filter_map(|(t, shown)| shown.then_some(t))
+    .collect()
+}
+
 /// The seconds typed for slow mode: empty or `0` is off.
 pub fn parse_slowmode(s: &str) -> Result<u32, String> {
     let s = s.trim();
@@ -159,6 +210,84 @@ pub fn parse_slowmode(s: &str) -> Result<u32, String> {
 }
 
 impl App {
+    fn mod_perms(&self, c: &CommunityId) -> ModPerms {
+        self.chat
+            .as_ref()
+            .and_then(|chat| chat.detail(c))
+            .map(|d| d.perms)
+            .unwrap_or_default()
+    }
+
+    /// The screen follows the permissions: a tab that was lost gives way to one that is left,
+    /// and a screen with none, or of a community that is gone, closes.
+    pub(crate) fn sync_moderation(&mut self) -> Task<Msg> {
+        let (Some(m), Some(chat)) = (&self.moderation, &self.chat) else {
+            return Task::none();
+        };
+        if !chat.communities.iter().any(|c| c.id == m.community) {
+            self.moderation = None;
+            return Task::none();
+        }
+        // (Not yet loaded again: nothing is known about the permissions.)
+        let Some(detail) = chat.detail(&m.community) else {
+            return Task::none();
+        };
+        let tabs = if m.tab.is_settings() {
+            settings_tabs(detail.perms)
+        } else {
+            mod_tabs(detail.perms)
+        };
+        if tabs.contains(&m.tab) {
+            return Task::none();
+        }
+        match tabs.first() {
+            Some(&tab) => self.update_moderation(ModMsg::Tab(tab)),
+            None => {
+                self.moderation = None;
+                Task::none()
+            }
+        }
+    }
+
+    fn save_overview(&mut self) -> Task<Msg> {
+        let Some(c) = self.moderation.as_ref().map(|m| m.community.clone()) else {
+            return Task::none();
+        };
+        let manage = self.mod_perms(&c).manage_community;
+        let (Some(m), Some(chat)) = (&mut self.moderation, &self.chat) else {
+            return Task::none();
+        };
+        let f = &mut m.overview;
+        if !manage || f.busy {
+            return Task::none();
+        }
+        let unchanged = crate::app::details_unchanged(chat, &c, &f.b, &f.c);
+        if f.a.trim().is_empty() && unchanged {
+            f.error = Some(
+                "Nothing to save: change the name or description, or choose a picture.".into(),
+            );
+            return Task::none();
+        }
+        f.busy = true;
+        f.error = None;
+        let icon = (!f.a.trim().is_empty()).then(|| PathBuf::from(f.a.trim()));
+        let details = (!unchanged).then(|| (f.b.clone(), f.c.clone()));
+        self.call(
+            move |b| {
+                Box::pin(async move {
+                    if let Some((name, description)) = details {
+                        b.update_community(c.clone(), name, description).await?;
+                    }
+                    if let Some(path) = icon {
+                        b.set_community_icon(c, path).await?;
+                    }
+                    Ok(())
+                })
+            },
+            |r| ModMsg::Saved(r).into(),
+        )
+    }
+
     fn load_mod_tab(&self) -> Task<Msg> {
         let Some(m) = &self.moderation else {
             return Task::none();
@@ -177,7 +306,7 @@ impl App {
                 move |b| Box::pin(async move { b.content_rules(c).await }),
                 |r| ModMsg::RulesLoaded(r).into(),
             ),
-            ModTab::Channels => Task::none(),
+            ModTab::Overview | ModTab::Channels => Task::none(),
             ModTab::Roles => self.load_roles(c),
             // The lists come with the community.
             ModTab::Expressions | ModTab::Webhooks => {
@@ -189,27 +318,44 @@ impl App {
     pub(crate) fn update_moderation(&mut self, msg: ModMsg) -> Task<Msg> {
         use ModMsg as M;
         if let M::Open(c) = msg {
-            let perms = self
-                .chat
-                .as_ref()
-                .and_then(|chat| chat.detail(&c))
-                .map(|d| d.perms)
-                .unwrap_or_default();
-            let tab = if perms.reports {
-                ModTab::Reports
-            } else if perms.audit_log {
-                ModTab::Audit
-            } else if perms.manage_community {
-                ModTab::Rules
-            } else if perms.manage_roles {
-                ModTab::Roles
-            } else if perms.manage_expressions {
-                ModTab::Expressions
-            } else {
-                ModTab::Webhooks
+            let Some(tab) = mod_tabs(self.mod_perms(&c)).first().copied() else {
+                return Task::none();
             };
             self.moderation = Some(ModState::new(c, tab));
             return self.load_mod_tab();
+        }
+        if let M::OpenSettings(c) = msg {
+            let Some(d) = self.chat.as_ref().and_then(|chat| chat.detail(&c)) else {
+                return Task::none();
+            };
+            let overview = Form {
+                b: d.community.name.clone(),
+                c: d.community.description.clone(),
+                ..Form::default()
+            };
+            let mut state = ModState::new(c, ModTab::Overview);
+            state.overview = overview;
+            self.moderation = Some(state);
+            return operation::focus("dialog-input");
+        }
+        if let M::Save = msg {
+            return self.save_overview();
+        }
+        if let M::Saved(result) = msg {
+            if result.is_ok() {
+                self.toast_as(crate::theme::ToastKind::Success, "Community saved.");
+            }
+            if let Some(m) = &mut self.moderation {
+                m.overview.busy = false;
+                match result {
+                    Ok(()) => {
+                        m.overview.a.clear();
+                        m.overview.preview = None;
+                    }
+                    Err(e) => m.overview.error = Some(e.0),
+                }
+            }
+            return Task::none();
         }
         if let M::Roles(r) = msg {
             return self.update_roles_tab(r);
@@ -221,7 +367,12 @@ impl App {
             return Task::none();
         };
         match msg {
-            M::Open(_) | M::Roles(_) | M::Hooks(_) => {}
+            M::Open(_)
+            | M::OpenSettings(_)
+            | M::Save
+            | M::Saved(_)
+            | M::Roles(_)
+            | M::Hooks(_) => {}
             M::Close => self.moderation = None,
             M::Tab(t) => {
                 m.tab = t;
@@ -500,5 +651,90 @@ mod tests {
         assert!(!app.moderation.as_ref().unwrap().busy);
         send(&mut app, ModMsg::Close);
         assert!(app.moderation.is_none());
+    }
+
+    fn community(app: &App) -> CommunityId {
+        app.chat.as_ref().unwrap().communities[0].id.clone()
+    }
+
+    fn set_perms(app: &mut App, c: &CommunityId, perms: ModPerms) {
+        let chat = app.chat.as_mut().unwrap();
+        let mut d = chat.detail(c).unwrap().clone();
+        d.perms = perms;
+        chat.set_detail(d);
+        let _ = app.update(Msg::Ignored(Ok(())));
+    }
+
+    #[test]
+    fn each_screen_has_its_own_tabs_by_permission() {
+        use ModTab as T;
+        let all = ModPerms::all();
+        assert_eq!(mod_tabs(all), [T::Reports, T::Audit, T::Rules, T::Channels]);
+        assert_eq!(
+            settings_tabs(all),
+            [T::Overview, T::Roles, T::Expressions, T::Webhooks]
+        );
+        assert!(mod_tabs(ModPerms::default()).is_empty());
+        // Name and pictures is everybody's: it says who may change them.
+        assert_eq!(settings_tabs(ModPerms::default()), [T::Overview]);
+    }
+
+    #[tokio::test]
+    async fn community_settings_opens_on_name_and_pictures_with_what_is_there() {
+        let mut app = signed_in().await;
+        let c = community(&app);
+        let _ = app.update(ModMsg::OpenSettings(c.clone()).into());
+        let m = app.moderation.as_ref().unwrap();
+        assert_eq!(m.tab, ModTab::Overview);
+        let d = app.chat.as_ref().unwrap().detail(&c).unwrap();
+        assert_eq!(m.overview.b, d.community.name);
+        assert_eq!(m.overview.c, d.community.description);
+    }
+
+    #[tokio::test]
+    async fn a_lost_permission_leaves_the_tab_or_closes_the_screen() {
+        let mut app = signed_in().await;
+        let c = community(&app);
+        let _ = app.update(ModMsg::OpenSettings(c.clone()).into());
+        let _ = app.update(ModMsg::Tab(ModTab::Webhooks).into());
+        set_perms(&mut app, &c, ModPerms::default());
+        assert_eq!(app.moderation.as_ref().unwrap().tab, ModTab::Overview);
+
+        set_perms(&mut app, &c, ModPerms::all());
+        let _ = app.update(ModMsg::Open(c.clone()).into());
+        let only_audit = ModPerms {
+            audit_log: true,
+            ..ModPerms::default()
+        };
+        set_perms(&mut app, &c, only_audit);
+        assert_eq!(app.moderation.as_ref().unwrap().tab, ModTab::Audit);
+        set_perms(&mut app, &c, ModPerms::default());
+        assert!(app.moderation.is_none());
+    }
+
+    #[tokio::test]
+    async fn moderation_does_not_open_without_a_tab_to_show() {
+        let mut app = signed_in().await;
+        let c = community(&app);
+        set_perms(&mut app, &c, ModPerms::default());
+        let _ = app.update(ModMsg::Open(c).into());
+        assert!(app.moderation.is_none());
+    }
+
+    #[tokio::test]
+    async fn saving_nothing_says_so_and_saving_a_name_sends_it() {
+        let mut app = signed_in().await;
+        let c = community(&app);
+        let _ = app.update(ModMsg::OpenSettings(c).into());
+        let _ = app.update(ModMsg::Save.into());
+        let f = &app.moderation.as_ref().unwrap().overview;
+        assert!(!f.busy && f.error.is_some());
+        let _ = app.update(Msg::DialogInput(1, "Another name".into()));
+        let _ = app.update(ModMsg::Save.into());
+        let f = &app.moderation.as_ref().unwrap().overview;
+        assert!(f.busy && f.error.is_none());
+        let _ = app.update(ModMsg::Saved(Ok(())).into());
+        assert!(!app.moderation.as_ref().unwrap().overview.busy);
+        assert!(app.toast.is_some());
     }
 }

@@ -424,7 +424,11 @@ impl App {
                         .filter(|g| self.chat.as_ref().is_some_and(|c| c.detail(g).is_some()));
                     if let Some(g) = first {
                         self.demo_moderation = None;
-                        let open = self.update_moderation(crate::moderation::ModMsg::Open(g));
+                        let open = self.update_moderation(if tab.is_settings() {
+                            crate::moderation::ModMsg::OpenSettings(g)
+                        } else {
+                            crate::moderation::ModMsg::Open(g)
+                        });
                         let shown = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
                         let mut tasks = vec![open, shown];
                         // `HARMONY_MOCK_OPEN=webhooks` shows a link just made.
