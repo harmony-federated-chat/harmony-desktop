@@ -795,7 +795,11 @@ async fn a_backend_without_a_session_refuses_work_and_logout_forgets_the_profile
 #[test]
 fn servers_without_a_scheme_get_one() {
     assert_eq!(normalize_server("localhost:8080"), "http://localhost:8080");
-    assert_eq!(normalize_server("LocalHost/"), "http://LocalHost");
+    assert_eq!(normalize_server("LocalHost/"), "http://localhost");
+    assert_eq!(
+        normalize_server("HTTPS://Chat.Example.org/"),
+        "https://chat.example.org"
+    );
     assert_eq!(normalize_server("a.localhost"), "http://a.localhost");
     for other in [
         "127.0.0.1:8080",
@@ -3929,4 +3933,26 @@ async fn a_saved_session_on_a_plain_http_server_stays_as_it_is() {
     backend.logout().await.unwrap();
     assert!(profile.load().unwrap().is_none());
     nothing_was_sent(&listener);
+}
+
+/// A server that sends on to plain http is refused in the same words as a typed address.
+#[tokio::test]
+async fn a_redirect_to_plain_http_says_to_use_https() {
+    use axum::http::{StatusCode, header};
+    let moved = answering((
+        StatusCode::TEMPORARY_REDIRECT,
+        [(header::LOCATION, "http://192.0.2.1/")],
+    ))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = RealBackend::new(Profile::new(dir.path(), "alice"), None);
+    let said = |r: Result<()>| r.unwrap_err().0;
+    assert_eq!(
+        said(backend.check_server(moved.clone()).await),
+        INSECURE_WORDS
+    );
+    let code = backend.open_signin_code(Some(moved.clone()), "abcd-efgh".into());
+    assert_eq!(said(code.await), INSECURE_WORDS);
+    let script = backend.enrol_with_hsat(&moved, "hsat_x").await;
+    assert_eq!(script.unwrap_err().0, INSECURE_WORDS);
 }

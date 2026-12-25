@@ -36,14 +36,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use harmony_client::address::{AddressError, check_server_url, is_local_host};
+use harmony_client::address::{AddressError, check_server_url, is_local_host, server_address};
 use harmony_client::chat::{
     self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource, api_error_text,
 };
 use harmony_client::login::{
-    EndVerdict, LoopbackLogin, OneTimeError, SessionsClient, StepUpPrompt, enroll, idp_origin,
-    link_to_open, parse_one_time, passkeys_page,
+    EndVerdict, LoginError, LoopbackLogin, OneTimeError, SessionsClient, StepUpPrompt, enroll,
+    idp_origin, link_to_open, parse_one_time, passkeys_page,
 };
 use harmony_core::certs::IdCert;
 use harmony_e2ee::CertResolver;
@@ -335,13 +335,29 @@ fn check_address(server: &str) -> Result<()> {
 /// `localhost:8080` becomes `http://localhost:8080`, `chat.example.org` `https://...`.
 pub fn normalize_server(input: &str) -> String {
     let s = input.trim().trim_end_matches('/');
-    if s.contains("://") {
-        return s.to_owned();
-    }
+    let full = if s.contains("://") {
+        s.to_owned()
+    } else {
+        with_scheme(s)
+    };
+    // The form it is kept and compared in. What is refused stays as typed, to be refused.
+    server_address(&full).unwrap_or(full)
+}
+
+fn with_scheme(s: &str) -> String {
     // The host as it will be sent to: `localhost@other.example` is not this machine.
     let local = reqwest::Url::parse(&format!("https://{s}"))
         .is_ok_and(|url| url.host_str().is_some_and(is_local_host));
     format!("{}://{s}", if local { "http" } else { "https" })
+}
+
+/// The words for what a sign-in failed with: a refusal from further in, as by a redirect, is
+/// said like that of a typed address.
+fn login_text(error: &LoginError) -> String {
+    match error {
+        LoginError::Address(refused) => address_text(*refused),
+        error => error.to_string(),
+    }
 }
 
 fn open_in_browser(url: &str) {
@@ -795,12 +811,12 @@ impl RealBackend {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let login = LoopbackLogin::start(server, Some("Harmony desktop"))
             .await
-            .map_err(|e| BackendError(e.to_string()))?;
+            .map_err(|e| BackendError(login_text(&e)))?;
         open_in_browser(login.authorize_url());
         let outcome = login
             .complete(&http, LOGIN_WAIT)
             .await
-            .map_err(|e| BackendError(e.to_string()))?;
+            .map_err(|e| BackendError(login_text(&e)))?;
         let Some(fid) = outcome.session.fid.clone() else {
             return fail("This server does not tell clients the account name; it is too old.");
         };
@@ -935,7 +951,7 @@ impl RealBackend {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let enrolled = enroll(&http, server, hsat, fid)
             .await
-            .map_err(|e| BackendError(e.to_string()))?;
+            .map_err(|e| BackendError(login_text(&e)))?;
         let kept = SavedSession::new(
             server,
             fid,
@@ -989,10 +1005,10 @@ impl RealBackend {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let hsat = harmony_client::login::Hsat::new(hsat);
         let records = SessionsClient::new(http, &server, hsat.clone())
-            .map_err(|e| BackendError(e.to_string()))?
+            .map_err(|e| BackendError(login_text(&e)))?
             .list()
             .await
-            .map_err(|e| BackendError(e.to_string()))?;
+            .map_err(|e| BackendError(login_text(&e)))?;
         let Some(fid) = records.into_iter().find(|r| r.current).and_then(|r| r.fid) else {
             return fail("The server did not name the account of this token.");
         };
@@ -1052,6 +1068,7 @@ impl Backend for RealBackend {
             let asked = harmony_client::extensions::fetch(&http, &url);
             match tokio::time::timeout(CHECK_WAIT, asked).await {
                 Ok(Ok(c)) if c.extension(CORE_NAMESPACE).is_some() => Ok(()),
+                Ok(Err(e @ LoginError::Address(_))) => fail(login_text(&e)),
                 _ => fail(unreachable_server(&server)),
             }
         })
@@ -1583,7 +1600,10 @@ impl Backend for RealBackend {
             let origin = tokio::time::timeout(CHECK_WAIT, idp_origin(&http, &server))
                 .await
                 .map_err(|_| unreachable())?
-                .map_err(|_| unreachable())?;
+                .map_err(|e| match e {
+                    LoginError::Address(_) => BackendError(login_text(&e)),
+                    _ => unreachable(),
+                })?;
             let link = link_to_open(&input, &origin).map_err(|e| {
                 BackendError(match e {
                     OneTimeError::WrongHost => {

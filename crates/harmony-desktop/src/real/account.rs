@@ -6,7 +6,8 @@
 
 use harmony_client::chat::CreationPolicy;
 use harmony_client::login::{
-    AccessLink as SdkLink, AccountClient, AccountUser, Hsat, Passkey, ServerSettings, SignupLink,
+    AccessLink as SdkLink, AccountClient, AccountUser, Hsat, LoginError, Passkey, ServerSettings,
+    SignupLink,
 };
 
 use super::{Live, RealBackend, map};
@@ -14,8 +15,11 @@ use crate::backend::{
     AccessLink, AdminSettings, AdminUser, BackendError, Millis, PasskeyInfo, SignupLinkInfo,
 };
 
-pub fn bad(err: impl std::fmt::Display) -> BackendError {
-    BackendError(err.to_string())
+pub fn bad(err: impl std::fmt::Display + 'static) -> BackendError {
+    match (&err as &dyn std::any::Any).downcast_ref::<LoginError>() {
+        Some(refused) => BackendError(super::login_text(refused)),
+        None => BackendError(err.to_string()),
+    }
 }
 
 impl RealBackend {
