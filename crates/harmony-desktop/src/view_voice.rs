@@ -11,12 +11,12 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Length, Padding};
 
-use crate::icons::{self, Look, Size, icon_button};
-use crate::voice::Panel;
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
+use crate::icons::{self, Look, Size, icon_button};
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
+use crate::voice::Panel;
 use crate::voice::{
     DeviceKind, MENU_WIDTH, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject,
     menu_origin, panel, voice_item_label, voice_items,
@@ -114,8 +114,7 @@ fn member_flags(m: &RoomMember) -> Vec<(&'static [u8], &'static str, bool)> {
             .then_some((icons::HEADPHONES_OFF, "deafened", false)),
         m.camera.then_some((icons::VIDEO, "camera", false)),
         m.screen.then_some((icons::SCREEN, "sharing", false)),
-        m.unverified
-            .then_some((icons::LOCK, "not verified", true)),
+        m.unverified.then_some((icons::LOCK, "not verified", true)),
     ]
     .into_iter()
     .flatten()
@@ -449,15 +448,15 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
         icons::icon(icons::SPEAKER, 18.0, t.text_muted),
         text(p.title.clone()).size(18).font(SERIF),
     ]
-        .push(private.map(|c| crate::view::lock_button(app, &c.id, true)))
-        .push(space::horizontal())
-        .extend([
-            text(p.status.clone()).size(12).color(t.text_faint).into(),
-            fullscreen_button(ui),
-        ])
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .padding([12, 16]);
+    .push(private.map(|c| crate::view::lock_button(app, &c.id, true)))
+    .push(space::horizontal())
+    .extend([
+        text(p.status.clone()).size(12).color(t.text_faint).into(),
+        fullscreen_button(ui),
+    ])
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .padding([12, 16]);
     container(column![header, rule::horizontal(1), call_body(app, accent)].height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)

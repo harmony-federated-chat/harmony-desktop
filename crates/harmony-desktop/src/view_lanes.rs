@@ -5,14 +5,12 @@
 //! same spot, a border), and the strip a collapsed lane becomes. The model is in
 //! [`crate::lanes`], the messages in [`crate::app`].
 
-use iced::widget::{
-    button, column, container, mouse_area, row, rule, space, stack, text, tooltip,
-};
+use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text, tooltip};
 use iced::{Alignment, Length};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, LaneMsg, Msg};
 use crate::backend::ChannelId;
+use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::{ADD_W, Ctx, Lane, STRIP, addable, plus_dot};
 use crate::state::Chat;
 use crate::theme;
@@ -36,14 +34,10 @@ pub fn send_button<'a>(
     on_press: Option<crate::app::Msg>,
     size: f32,
 ) -> El<'a> {
-    let b = iced::widget::button(icons::icon(
-        icons::SEND,
-        size,
-        theme::t().text_on_accent,
-    ))
-    .padding([(size * 0.4).round(), (size * 0.5).round()])
-    .on_press_maybe(on_press)
-    .style(theme::primary(accent));
+    let b = iced::widget::button(icons::icon(icons::SEND, size, theme::t().text_on_accent))
+        .padding([(size * 0.4).round(), (size * 0.5).round()])
+        .on_press_maybe(on_press)
+        .style(theme::primary(accent));
     iced::widget::tooltip(
         b,
         container(iced::widget::text(label).size(12))
@@ -300,11 +294,7 @@ pub fn with_add<'a>(
         return body.into();
     }
     let t = theme::t();
-    let mut plus: El<'a> = icons::icon(
-        icons::PLUS,
-        18.0,
-        t.text_muted,
-    );
+    let mut plus: El<'a> = icons::icon(icons::PLUS, 18.0, t.text_muted);
     if plus_dot(&set, ctx, chat.threads.unread_in(channel)) {
         plus = stack![
             plus,

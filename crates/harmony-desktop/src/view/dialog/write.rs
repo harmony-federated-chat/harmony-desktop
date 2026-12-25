@@ -28,10 +28,10 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a WriteForm) -> El<'
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
             )
-                .padding([4, 10])
-                .on_press(WriteMsg::Remove(u.clone()).into())
-                .style(theme::secondary)
-                .into()
+            .padding([4, 10])
+            .on_press(WriteMsg::Remove(u.clone()).into())
+            .style(theme::secondary)
+            .into()
         });
         col = col.push(row(chips).spacing(6).wrap());
     }

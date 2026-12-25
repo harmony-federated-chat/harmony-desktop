@@ -10,9 +10,9 @@ use iced::widget::{
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
-use crate::lanes::Lane;
 use crate::backend::{ChannelId, Delivery, DeviceMark, Message};
 use crate::icons::{self, Look, Size, icon_button};
+use crate::lanes::Lane;
 use crate::msgactions::{self, Action};
 use crate::state::{Chat, Item, Nav, format_day, format_time};
 use crate::theme::{self};
@@ -980,13 +980,10 @@ pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action
             Some(x) => Msg::Extra(crate::extras::ExtraMsg::Reply(x, id)),
             None => Msg::Reply(id),
         },
-        Action::StartThread => {
-            Msg::OpenDialog(Dialog::StartThread(channel, id, Form::default()))
+        Action::StartThread => Msg::OpenDialog(Dialog::StartThread(channel, id, Form::default())),
+        Action::Pin | Action::Unpin => {
+            Msg::Expr(crate::expressions::ExprMsg::SetPin(id, a == Action::Pin))
         }
-        Action::Pin | Action::Unpin => Msg::Expr(crate::expressions::ExprMsg::SetPin(
-            id,
-            a == Action::Pin,
-        )),
         Action::Edit => match extra {
             Some(x) => Msg::Extra(crate::extras::ExtraMsg::Edit(x, id)),
             None => Msg::Edit(id),
@@ -1019,10 +1016,7 @@ pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Optio
                 .width(Length::Fill)
                 .padding([6, 12])
                 .on_press(Msg::MessagePick(Box::new(action_msg(
-                    chat,
-                    m,
-                    open.extra,
-                    *a,
+                    chat, m, open.extra, *a,
                 ))))
                 .style(theme::flat(false, 6.0)),
         );
@@ -1032,7 +1026,9 @@ pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Optio
     let height = entries.len() as f32 * 31.0 + 14.0;
     let window = crate::pointer::window();
     let left = (open.at.x - WIDTH).min(window.width - WIDTH - 8.0).max(8.0);
-    let top = (open.at.y + 14.0).min(window.height - height - 8.0).max(8.0);
+    let top = (open.at.y + 14.0)
+        .min(window.height - height - 8.0)
+        .max(8.0);
     let card = container(col).width(WIDTH).style(theme::card);
     Some(iced::widget::opaque(
         mouse_area(

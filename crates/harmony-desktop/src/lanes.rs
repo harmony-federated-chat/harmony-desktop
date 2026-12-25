@@ -500,9 +500,17 @@ mod tests {
 
     #[test]
     fn the_header_has_a_button_for_every_panel_the_chat_can_have() {
-        let lanes_of = |l: &Lanes, c| header_lanes(l, c).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        let lanes_of = |l: &Lanes, c| {
+            header_lanes(l, c)
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect::<Vec<_>>()
+        };
         let mut l = Lanes::default();
-        assert_eq!(lanes_of(&l, Ctx::Text), [Lane::Threads, Lane::Pins, Lane::Members]);
+        assert_eq!(
+            lanes_of(&l, Ctx::Text),
+            [Lane::Threads, Lane::Pins, Lane::Members]
+        );
         assert_eq!(lanes_of(&l, Ctx::Forum), [Lane::Pins, Lane::Members]);
         l.close(Lane::Members);
         assert_eq!(lanes_of(&l, Ctx::Dm), [Lane::Pins]);

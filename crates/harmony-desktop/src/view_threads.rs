@@ -11,9 +11,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Length, Padding};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{ChannelId, Message, ThreadInfo};
+use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::Lane;
 use crate::state::{Chat, format_ago};
 use crate::theme;
@@ -259,17 +259,17 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     // A forum's posts are listed in the main area, whose Back is the breadcrumb.
     let back: Option<El<'a>> = (!forum).then(|| {
         button(
-                row![
-                    icons::icon(icons::LEFT, 12.0, theme::t().text_muted),
-                    text("All threads").size(12)
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-            )
-            .padding([2, 6])
-            .on_press(msg(T::ShowList))
-            .style(theme::flat(false, 6.0))
-            .into()
+            row![
+                icons::icon(icons::LEFT, 12.0, theme::t().text_muted),
+                text("All threads").size(12)
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 6])
+        .on_press(msg(T::ShowList))
+        .style(theme::flat(false, 6.0))
+        .into()
     });
 
     let mut msgs = Column::new().spacing(10).padding(Padding {
@@ -450,13 +450,13 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                             text(a.name.as_str()).size(12),
                             muted(crate::view::human_size(a.size)).size(11),
                             icon_button(
-                            icons::CLOSE,
-                            format!("Remove {}", a.name),
-                            Some(msg(T::RemoveFile(i))),
-                            Look::Plain,
-                            Size::Small,
-                            iced::widget::tooltip::Position::Top,
-                        ),
+                                icons::CLOSE,
+                                format!("Remove {}", a.name),
+                                Some(msg(T::RemoveFile(i))),
+                                Look::Plain,
+                                Size::Small,
+                                iced::widget::tooltip::Position::Top,
+                            ),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),

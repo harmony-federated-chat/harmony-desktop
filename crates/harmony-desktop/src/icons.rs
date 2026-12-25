@@ -91,7 +91,7 @@ pub fn icon_button<'a>(
     size: Size,
     at: tooltip::Position,
 ) -> Element<'a, Msg> {
-    let (side, inner) = size.sides();
+    let (square, glyph) = size.sides();
     let t = theme::t();
     let color = match look {
         Look::Plain => t.text_muted,
@@ -99,9 +99,9 @@ pub fn icon_button<'a>(
         Look::On(_) => t.text_on_accent,
         Look::Danger => t.danger,
     };
-    let face = container(icon(bytes, inner, color))
-        .center_x(side)
-        .center_y(side);
+    let face = container(icon(bytes, glyph, color))
+        .center_x(square)
+        .center_y(square);
     let b = button(face).padding(0).on_press_maybe(msg);
     let b = match look {
         Look::On(accent) => b.style(theme::primary(accent)),

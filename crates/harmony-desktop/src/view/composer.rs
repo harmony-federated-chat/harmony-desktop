@@ -6,10 +6,10 @@
 use iced::widget::{Column, Row, button, container, row, space, text, text_editor, tooltip};
 use iced::{Alignment, Color, Length, Padding};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg, WriteMsg};
 use crate::backend::ChannelId;
 use crate::fonts::EMOJI;
+use crate::icons::{self, Look, Size, icon_button};
 use crate::richtext::MentionKind;
 use crate::state::{Chat, Nav, typing_text};
 use crate::theme::{self};

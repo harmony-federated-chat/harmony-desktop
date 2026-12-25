@@ -245,7 +245,12 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
         .into()
     };
     container(row![
-        arrow(crate::icons::LEFT, "Back (Alt+Left)", Msg::NavBack, chat.can_back()),
+        arrow(
+            crate::icons::LEFT,
+            "Back (Alt+Left)",
+            Msg::NavBack,
+            chat.can_back()
+        ),
         arrow(
             crate::icons::RIGHT,
             "Forward (Alt+Right)",
@@ -301,11 +306,15 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         }
     }
     col = col.push(
-        button(center(crate::icons::icon(crate::icons::PLUS, 22.0, theme::t().success)))
-            .width(48)
-            .height(48)
-            .on_press(Msg::OpenDialog(Dialog::Add))
-            .style(theme::rail(false, theme::rail_tile(), accent)),
+        button(center(crate::icons::icon(
+            crate::icons::PLUS,
+            22.0,
+            theme::t().success,
+        )))
+        .width(48)
+        .height(48)
+        .on_press(Msg::OpenDialog(Dialog::Add))
+        .style(theme::rail(false, theme::rail_tile(), accent)),
     );
     // The empty space below the items (and between them) takes a drop: last place in the rail.
     let backdrop = mouse_area(

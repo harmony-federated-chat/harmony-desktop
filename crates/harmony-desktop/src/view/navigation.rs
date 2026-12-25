@@ -3,9 +3,9 @@
 
 //! The sidebar: direct messages, channels and the user panel.
 
+use crate::backend::ChannelId;
 use crate::chanlayout::row_actions_shown;
 use crate::icons::{self, Look, Size, icon_button};
-use crate::backend::ChannelId;
 use iced::widget::{
     Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
 };
@@ -234,12 +234,7 @@ pub(super) fn channel_list<'a>(
                 .into()
         };
         let target = MenuTarget::Category(cat.id.clone());
-        let shown = row_actions_shown(
-            &target,
-            app_hovered,
-            false,
-            chat.channel_menu.as_ref(),
-        );
+        let shown = row_actions_shown(&target, app_hovered, false, chat.channel_menu.as_ref());
         let mut header = mouse_area(
             row![toggle]
                 .extend(
@@ -478,10 +473,10 @@ pub(crate) fn lock_button<'a>(app: &App, channel: &ChannelId, voice: bool) -> El
 fn bell_off_mark<'a>() -> El<'a> {
     let color = theme::t().text_faint;
     iced::widget::svg(iced::widget::svg::Handle::from_memory(icons::BELL_OFF))
-    .width(12)
-    .height(12)
-    .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
-    .into()
+        .width(12)
+        .height(12)
+        .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+        .into()
 }
 
 /// The community's name, which opens its menu, and the invite icon for who may invite.
@@ -497,11 +492,7 @@ fn community_header<'a>(
                 .size(17)
                 .font(SERIF)
                 .width(Length::Fill),
-            icons::icon(
-                icons::CHEVRON,
-                14.0,
-                theme::t().text_muted
-            ),
+            icons::icon(icons::CHEVRON, 14.0, theme::t().text_muted),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -513,14 +504,10 @@ fn community_header<'a>(
     let invite = detail.perms.create_invite.then(|| {
         Element::from(
             iced::widget::tooltip(
-                button(icons::icon(
-                    icons::LINK,
-                    16.0,
-                    theme::t().text_muted,
-                ))
-                .padding([6, 7])
-                .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
-                .style(theme::flat(false, 6.0)),
+                button(icons::icon(icons::LINK, 16.0, theme::t().text_muted))
+                    .padding([6, 7])
+                    .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
+                    .style(theme::flat(false, 6.0)),
                 container(text("Invite people").size(12))
                     .padding([4, 8])
                     .style(theme::card),

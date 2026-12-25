@@ -10,7 +10,6 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Length, Padding};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg};
 use crate::backend::{ChannelId, Expressions, Pin};
 use crate::expressions::{
@@ -18,6 +17,7 @@ use crate::expressions::{
     MAX_STICKERS, Pick, PickTab, STICKER_BYTES, parse_token, search_emoji, search_stickers,
 };
 use crate::fonts::EMOJI;
+use crate::icons::{self, Look, Size, icon_button};
 use crate::moderation::ModState;
 use crate::state::Chat;
 use crate::theme;
@@ -103,16 +103,14 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat, lane: Option<u32>) -> El<'
     }
     let tabs = tabs
         .push(space::horizontal())
-        .push(
-            icon_button(
-                            icons::CLOSE,
-                            "Close",
-                            Some(msg(E::ClosePicker)),
-                            Look::Plain,
-                            Size::Small,
-                            iced::widget::tooltip::Position::Top,
-                        ),
-        )
+        .push(icon_button(
+            icons::CLOSE,
+            "Close",
+            Some(msg(E::ClosePicker)),
+            Look::Plain,
+            Size::Small,
+            iced::widget::tooltip::Position::Top,
+        ))
         .spacing(4)
         .align_y(Alignment::Center);
     let search = text_input(

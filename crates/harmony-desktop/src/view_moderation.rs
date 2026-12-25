@@ -8,9 +8,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Length};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Dialog, Form, Msg, PersonaFor};
 use crate::backend::{ReportAction, ReportItem};
+use crate::icons::{self, Look, Size, icon_button};
 use crate::moderation::{ModMsg as M, ModState, ModTab, mod_tabs, settings_tabs};
 use crate::state::{Chat, format_ago};
 use crate::theme;

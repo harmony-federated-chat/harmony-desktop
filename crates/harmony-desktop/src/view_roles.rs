@@ -9,9 +9,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Length};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, Msg};
 use crate::backend::{RoleInfo, RoleSet};
+use crate::icons::{self, Look, Size, icon_button};
 use crate::moderation::{ModMsg, ModState};
 use crate::roles::{
     GROUPS, MemberRoles, MemberRolesMsg, PALETTE, RoleDraft, RolesMsg as R, RolesTab,

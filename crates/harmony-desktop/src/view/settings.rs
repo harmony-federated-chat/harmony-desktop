@@ -3,8 +3,8 @@
 
 //! The settings screen.
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::account::AccountMsg;
+use crate::icons::{self, Look, Size, icon_button};
 use iced::widget::{
     Row, button, center, column, container, row, scrollable, space, text, text_input, toggler,
     tooltip,

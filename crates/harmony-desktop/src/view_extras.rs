@@ -11,10 +11,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Length};
 
-use crate::icons::{self, Look, Size, icon_button};
 use crate::app::{App, LaneMsg, Msg};
 use crate::extras::{ExtraChat, ExtraMsg, composer_id};
 use crate::fonts::EMOJI;
+use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::Lane;
 use crate::state::{Chat, Nav};
 use crate::theme;

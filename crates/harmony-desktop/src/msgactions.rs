@@ -71,11 +71,7 @@ pub fn actions(c: Caps) -> Vec<Action> {
         list.push(Action::StartThread);
     }
     if !c.in_thread && c.sent && c.can_pin {
-        list.push(if c.pinned {
-            Action::Unpin
-        } else {
-            Action::Pin
-        });
+        list.push(if c.pinned { Action::Unpin } else { Action::Pin });
     }
     if c.own {
         list.extend([Action::Edit, Action::Delete]);
@@ -171,15 +167,15 @@ mod tests {
     #[test]
     fn the_more_menu_closes_on_escape_and_when_an_entry_is_picked() {
         let (mut app, _) = crate::wayout::app_tests::app();
-        let open = || {
-            Msg::MessageMenu(Some((ChannelId::new("c"), MessageId::new("m"), None)))
-        };
+        let open = || Msg::MessageMenu(Some((ChannelId::new("c"), MessageId::new("m"), None)));
         let _ = app.update(open());
         assert!(app.message_menu.is_some());
         let _ = app.update(Msg::Escape);
         assert!(app.message_menu.is_none());
         let _ = app.update(open());
-        let _ = app.update(Msg::MessagePick(Box::new(Msg::OpenDialog(Dialog::DmRequests))));
+        let _ = app.update(Msg::MessagePick(Box::new(Msg::OpenDialog(
+            Dialog::DmRequests,
+        ))));
         assert!(app.message_menu.is_none());
         assert!(matches!(app.dialog, Some(Dialog::DmRequests)));
     }
