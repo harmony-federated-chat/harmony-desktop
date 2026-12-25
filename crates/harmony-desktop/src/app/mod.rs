@@ -353,6 +353,8 @@ pub enum Msg {
     Account(crate::account::AccountMsg),
     /// Bots, approving sign-ins and showing a code to approve on another device.
     Automation(crate::automation::AutomationMsg),
+    /// The menu under the community's name.
+    CommunityMenu(crate::communitymenu::MenuMsg),
     /// The moderation screen of a community.
     Moderation(crate::moderation::ModMsg),
     /// Custom emoji, stickers and pins.
@@ -803,6 +805,8 @@ pub struct App {
     /// The rail item the pointer is over while dragging.
     pub drag_over: Option<RailItem>,
     pub rail_menu: Option<RailMenuState>,
+    /// The open menu under the community's name.
+    pub community_menu: Option<crate::communitymenu::Open>,
     /// A save of the rail is under way; changes made meanwhile are saved after it.
     rail_saving: bool,
     rail_dirty: bool,
@@ -929,6 +933,7 @@ impl App {
             drag: None,
             drag_over: None,
             rail_menu: None,
+            community_menu: None,
             rail_saving: false,
             rail_dirty: false,
             rail_fresh: true,
@@ -1095,6 +1100,7 @@ impl App {
         let relayer = self.sync_voice();
         self.sync_lanes();
         self.sync_readers();
+        self.sync_community_menu();
         let extras = self.sync_extras();
         let records = self.records_task();
         Task::batch([task, voice, relayer, extras, records, self.fetch_images()])
@@ -1270,6 +1276,7 @@ impl App {
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Devices(m) => self.update_devices(m),
+            Msg::CommunityMenu(m) => self.update_community_menu(m),
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),
             Msg::UserMenu(m) => self.update_user_menu(m),
@@ -1327,7 +1334,9 @@ impl App {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {
                     return self.set_fullscreen(false);
-                } else if self.conv_menu.take().is_some() {
+                } else if self.community_menu.take().is_some()
+                    || self.conv_menu.take().is_some()
+                {
                 } else if self.readers.open.is_some() {
                     self.readers.close();
                 } else if std::mem::take(&mut self.lane_menu)

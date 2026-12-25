@@ -11,7 +11,7 @@ use iced::Task;
 
 use crate::app::{App, Msg};
 use crate::backend::{
-    AuditPage, BackendError, ChannelId, CommunityId, ReportAction, ReportItem, RuleSpec,
+    AuditPage, BackendError, ChannelId, CommunityId, ModPerms, ReportAction, ReportItem, RuleSpec,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -130,6 +130,19 @@ impl From<ModMsg> for Msg {
     fn from(m: ModMsg) -> Self {
         Self::Moderation(m)
     }
+}
+
+/// The tabs of the moderation screen this user sees, in their order.
+pub fn mod_tabs(p: ModPerms) -> Vec<ModTab> {
+    [
+        (ModTab::Reports, p.reports),
+        (ModTab::Audit, p.audit_log),
+        (ModTab::Rules, p.manage_community),
+        (ModTab::Channels, p.manage_channels),
+    ]
+    .into_iter()
+    .filter_map(|(t, shown)| shown.then_some(t))
+    .collect()
 }
 
 /// The seconds typed for slow mode: empty or `0` is off.

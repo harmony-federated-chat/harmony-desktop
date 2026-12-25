@@ -478,16 +478,6 @@ pub struct ModPerms {
 }
 
 impl ModPerms {
-    /// Whether the community has anything to show on the moderation screen.
-    pub fn any(self) -> bool {
-        self.audit_log
-            || self.reports
-            || self.manage_community
-            || self.manage_roles
-            || self.manage_expressions
-            || self.manage_webhooks
-    }
-
     /// Everything, for the owner and the mock.
     pub fn all() -> Self {
         Self {

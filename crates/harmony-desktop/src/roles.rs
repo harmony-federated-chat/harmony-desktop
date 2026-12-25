@@ -982,7 +982,7 @@ mod tests {
             manage_roles: true,
             ..ModPerms::default()
         };
-        assert!(detail.perms.any());
+        assert!(detail.perms.manage_roles);
         app.chat.as_mut().unwrap().set_detail(detail);
         mod_send(&mut app, ModMsg::Open(c));
         assert_eq!(app.moderation.as_ref().unwrap().tab, ModTab::Roles);

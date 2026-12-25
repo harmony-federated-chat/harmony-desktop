@@ -402,7 +402,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod app_tests {
+pub(crate) mod app_tests {
     use std::sync::Arc;
 
     use super::BlockMsg;
@@ -421,7 +421,7 @@ mod app_tests {
     }
 
     /// Signed in, with the mock's communities and DMs loaded, and the first community's id.
-    pub(super) fn app() -> (App, CommunityId) {
+    pub(crate) fn app() -> (App, CommunityId) {
         let backend = Arc::new(MockBackend::new());
         let (mut app, _) = App::boot(
             Arc::clone(&backend) as Arc<dyn Backend>,

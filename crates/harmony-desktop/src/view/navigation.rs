@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length};
 
 use crate::app::{App, Dialog, Form, Msg};
+use crate::communitymenu::{Action, MenuMsg, Open};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
 use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget, Step};
 use crate::state::{Chat, Nav};
@@ -157,47 +158,7 @@ pub(super) fn channel_list<'a>(
             .height(Length::Fill)
             .into();
     };
-    let actions = row![
-        button(text("Settings").size(12))
-            .padding([3, 8])
-            .on_press(Msg::OpenDialog(Dialog::CommunitySettings(
-                g.clone(),
-                Form {
-                    b: detail.community.name.clone(),
-                    c: detail.community.description.clone(),
-                    ..Form::default()
-                }
-            )))
-            .style(theme::flat(false, 6.0)),
-    ]
-    // Only for those who may make invites (`CREATE_INVITE`).
-    .extend(detail.perms.create_invite.then(|| {
-        Element::from(
-            button(text("Invite").size(12))
-                .padding([3, 8])
-                .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
-                .style(theme::secondary),
-        )
-    }))
-    .extend(detail.perms.any().then(|| {
-        Element::from(
-            button(text("Moderate").size(12))
-                .padding([3, 8])
-                .on_press(crate::moderation::ModMsg::Open(g.clone()).into())
-                .style(theme::flat(false, 6.0)),
-        )
-    }))
-    .spacing(4)
-    .align_y(Alignment::Center);
-    // The name gets its own line so long names aren't squeezed by the buttons.
-    let header = column![
-        text(detail.community.name.as_str())
-            .size(17)
-            .font(SERIF)
-            .width(Length::Fill),
-        actions,
-    ]
-    .spacing(6);
+    let header = community_header(app, detail, g);
     let mut col = Column::new().spacing(1).padding([0, 8]);
     if let Some(note) = chat.unavailable_note(g) {
         col = col.push(container(muted(note)).padding([8, 6]));
@@ -488,6 +449,114 @@ fn bell_off_mark<'a>() -> El<'a> {
     .height(12)
     .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
     .into()
+}
+
+/// The community's name, which opens its menu, and the invite icon for who may invite.
+fn community_header<'a>(
+    app: &App,
+    detail: &'a crate::backend::CommunityDetail,
+    g: &CommunityId,
+) -> El<'a> {
+    let open = app.community_menu.is_some();
+    let name = button(
+        row![
+            text(detail.community.name.as_str())
+                .size(17)
+                .font(SERIF)
+                .width(Length::Fill),
+            line_icon(
+                include_bytes!("../../assets/icons/chevron.svg"),
+                14.0,
+                theme::t().text_muted
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([4, 8])
+    .on_press(MenuMsg::Toggle(g.clone()).into())
+    .style(theme::flat(open, 6.0));
+    let invite = detail.perms.create_invite.then(|| {
+        Element::from(
+            iced::widget::tooltip(
+                button(line_icon(
+                    include_bytes!("../../assets/icons/link.svg"),
+                    16.0,
+                    theme::t().text_muted,
+                ))
+                .padding([6, 7])
+                .on_press(Msg::OpenDialog(Dialog::Invite(g.clone(), None)))
+                .style(theme::flat(false, 6.0)),
+                container(text("Invite people").size(12))
+                    .padding([4, 8])
+                    .style(theme::card),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .gap(4),
+        )
+    });
+    row![name]
+        .extend(invite)
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn line_icon<'a>(bytes: &'static [u8], size: f32, color: Color) -> El<'a> {
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
+        .width(size)
+        .height(size)
+        .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+        .into()
+}
+
+/// The menu under the community's name, over everything else: a click outside closes it.
+pub(super) fn community_menu<'a>(chat: &'a Chat, open: &Open) -> Option<El<'a>> {
+    let detail = chat.detail(&open.community)?;
+    let actions = crate::communitymenu::actions(detail.perms);
+    // The rail, and the column of an open folder, are left of the sidebar.
+    let left = if chat.rail.open_folder().is_some() {
+        154.0
+    } else {
+        78.0
+    };
+    let entry = |a: Action| -> El<'a> {
+        let item = button(text(a.label()).size(13))
+            .width(Length::Fill)
+            .padding([6, 12])
+            .on_press(MenuMsg::Choose(a).into());
+        if a == Action::Leave {
+            item.style(theme::danger_item).into()
+        } else {
+            item.style(theme::flat(false, 6.0)).into()
+        }
+    };
+    // Room for every entry, so the menu stays inside a low window.
+    #[allow(clippy::cast_precision_loss)]
+    let height = actions.len() as f32 * 31.0 + 16.0;
+    let window = crate::pointer::window().height;
+    let top = (open.y + 18.0).min(window - height).max(8.0);
+    let card = container(
+        Column::with_children(actions.into_iter().map(entry))
+            .spacing(2)
+            .width(228),
+    )
+    .padding(6)
+    .style(theme::card);
+    Some(
+        iced::widget::stack![
+            mouse_area(space().width(Length::Fill).height(Length::Fill))
+                .on_press(MenuMsg::Close.into())
+                .on_right_press(MenuMsg::Close.into()),
+            container(iced::widget::opaque(card)).padding(iced::Padding {
+                left,
+                top,
+                ..iced::Padding::ZERO
+            }),
+        ]
+        .into(),
+    )
 }
 
 /// The "..." button of a channel or category row.

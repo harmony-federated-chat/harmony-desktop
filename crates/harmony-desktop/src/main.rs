@@ -36,6 +36,7 @@ mod calls;
 mod callwatch;
 mod chanlayout;
 mod chanperms;
+mod communitymenu;
 mod compose_keys;
 mod devices;
 mod emoji_data;

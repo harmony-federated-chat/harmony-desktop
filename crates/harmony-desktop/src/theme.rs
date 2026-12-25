@@ -494,6 +494,13 @@ pub fn danger(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A menu entry that takes something away: quiet like the others, in the danger colour.
+pub fn danger_item(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = flat(false, 6.0)(theme, status);
+    style.text_color = t().danger;
+    style
+}
+
 pub fn input(accent: Color) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
         let t = t();

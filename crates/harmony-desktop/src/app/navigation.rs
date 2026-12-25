@@ -240,7 +240,7 @@ impl App {
                     );
                 }
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`, `chat-lanes`,
-                // `create-community`, `security`, `settings`, `channel-menu`, `category-menu`, `status`,
+                // `create-community`, `security`, `settings`, `channel-menu`, `category-menu`, `community-menu`, `status`,
                 // `first-screen` or `write`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
@@ -503,6 +503,13 @@ impl App {
                             };
                             chat.channel_menu = target;
                         }
+                    }
+                    Ok("community-menu") => {
+                        self.community_menu = self
+                            .chat
+                            .as_ref()
+                            .and_then(|c| c.current_community().cloned())
+                            .map(|community| crate::communitymenu::Open { community, y: 138.0 });
                     }
                     Ok("pinned-channels") => {
                         // Two pinned channels, and the menu of the first one.

@@ -85,6 +85,13 @@ pub fn view(app: &App) -> El<'_> {
     if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
         layers.push(rail_menu(chat, &m.item, m.y));
     }
+    if let (Some(open), Some(chat)) = (&app.community_menu, &app.chat)
+        && app.settings.is_none()
+        && app.moderation.is_none()
+        && let Some(menu) = community_menu(chat, open)
+    {
+        layers.push(menu);
+    }
     if let Some(chat) = &app.chat
         && let crate::state::Nav::Channel(g, _) = &chat.nav
         && let Some(menu) = chat
