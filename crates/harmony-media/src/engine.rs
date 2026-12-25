@@ -1123,13 +1123,7 @@ impl Inner {
         let mic = self.mic.lock().unwrap().take();
         let speakers = self.speakers.lock().unwrap().take();
         let screen_audio = self.screen_audio.lock().unwrap().take();
-        let video: Vec<VideoPipe> = self
-            .video
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, p)| p)
-            .collect();
+        let video: Vec<VideoPipe> = self.video.lock().unwrap().drain().map(|(_, p)| p).collect();
         drop((mic, speakers, screen_audio, video));
         self.receiving.lock().unwrap().video.clear();
     }

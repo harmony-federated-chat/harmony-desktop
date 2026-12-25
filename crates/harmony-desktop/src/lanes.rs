@@ -153,9 +153,8 @@ pub enum Ctx {
 pub fn addable(lanes: &Lanes, ctx: Ctx) -> Vec<Lane> {
     let offered: &[Lane] = match ctx {
         Ctx::Text => &[Lane::Pins, Lane::Threads, Lane::Members],
-        Ctx::Forum => &[Lane::Pins, Lane::Members],
+        Ctx::Forum | Ctx::Group => &[Lane::Pins, Lane::Members],
         Ctx::Dm => &[Lane::Pins],
-        Ctx::Group => &[Lane::Pins, Lane::Members],
     };
     offered
         .iter()

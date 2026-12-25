@@ -109,7 +109,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
                     text(name_of(chat, x)).size(15).font(SERIF),
                 ]
                 .push(
-                    chat.channel(&channel)
+                    chat.channel(channel)
                         .is_some_and(|c| c.private)
                         .then(crate::view::lock_mark),
                 )

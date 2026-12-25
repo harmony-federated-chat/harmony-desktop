@@ -789,7 +789,10 @@ mod tests {
         // Picked in a, which now stands beside.
         let _ = app.update(Msg::Uploaded(nav("a"), Ok(file("late"))));
         assert_eq!(app.attachments, vec![file("b")]);
-        assert_eq!(app.extras.get(id).unwrap().ui.attachments, vec![file("late")]);
+        assert_eq!(
+            app.extras.get(id).unwrap().ui.attachments,
+            vec![file("late")]
+        );
         assert_eq!(app.extras.get(id).unwrap().ui.uploading, 0);
         // Picked in one that is nowhere any more: it goes nowhere else.
         let _ = app.update(Msg::Uploaded(nav("c"), Ok(file("gone"))));

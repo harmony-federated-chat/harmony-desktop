@@ -63,9 +63,11 @@ pub(super) fn member_row<'a>(
 ) -> El<'a> {
     let name = chat.user_name(u);
     let p = chat.presence_of(u);
-    let color = g.and_then(|g| chat.role_color(g, u)).map_or(theme::t().text, |[r, g, b]| {
-        theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
-    });
+    let color = g
+        .and_then(|g| chat.role_color(g, u))
+        .map_or(theme::t().text, |[r, g, b]| {
+            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_sidebar)
+        });
     let color = if p == Presence::Offline {
         color.scale_alpha(0.5)
     } else {
@@ -95,6 +97,5 @@ pub(super) fn member_row<'a>(
     if g.is_some() {
         row = row.on_right_press(Msg::UserMenu(crate::usermenu::UserMenuMsg::Open(u.clone())));
     }
-    row
-    .into()
+    row.into()
 }

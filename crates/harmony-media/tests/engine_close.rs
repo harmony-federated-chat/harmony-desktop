@@ -166,7 +166,11 @@ async fn an_engine_that_stops_sending_lets_go_of_its_devices_and_stays_connected
     tokio::task::spawn_blocking(move || PeerMedia::stop_sending(&e))
         .await
         .unwrap();
-    assert_eq!(r.audio.live.load(Ordering::SeqCst), 0, "microphone and speakers");
+    assert_eq!(
+        r.audio.live.load(Ordering::SeqCst),
+        0,
+        "microphone and speakers"
+    );
     assert_eq!(r.camera.live.load(Ordering::SeqCst), 0, "the camera");
     assert_ne!(PeerMedia::state(&r.engine), MediaState::Closed);
     // Nothing is opened on a call that is being left.
