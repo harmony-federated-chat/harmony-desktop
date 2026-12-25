@@ -378,7 +378,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .style(theme::flat(false, 14.0)),
         );
         let body = row![face, body.width(Length::Fill)].spacing(8);
-        let hovered = app.hovered.as_ref() == Some(&m.id);
+        let hovered = app.message_marked(&m.id, None);
         let jumped = open
             .highlight
             .as_ref()

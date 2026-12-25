@@ -526,7 +526,7 @@ pub(super) fn message<'a>(
     extra: Option<u32>,
 ) -> El<'a> {
     let nav = chat.nav_of(&m.channel);
-    let hovered = app.hovered.as_ref() == Some(&m.id);
+    let hovered = app.message_marked(&m.id, extra);
     let jumped = chat
         .timeline(&m.channel)
         .and_then(|t| t.highlighted(app.now))

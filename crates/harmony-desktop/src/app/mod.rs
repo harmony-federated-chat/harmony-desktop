@@ -1141,6 +1141,7 @@ impl App {
         self.sync_lanes();
         self.sync_readers();
         self.sync_community_menu();
+        self.sync_message_menu();
         let screen = self.sync_moderation();
         let extras = self.sync_extras();
         let records = self.records_task();
