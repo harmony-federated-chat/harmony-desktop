@@ -179,7 +179,10 @@ impl App {
                 );
             }
             // A list that did not come leaves the one there was.
-            Msg::MyPersonas(Ok(personas)) => self.personas = personas,
+            Msg::MyPersonas(Ok(personas)) => {
+                self.personas = personas;
+                self.personas_listed = true;
+            }
             Msg::MyPersonas(Err(e)) => eprintln!("personas not loaded: {}", e.0),
             Msg::PersonasFor(purpose, result) => {
                 // A dialog closed in the meantime takes its attempt with it.
@@ -190,6 +193,7 @@ impl App {
                 }
                 if let Ok(personas) = &result {
                     self.personas.clone_from(personas);
+                    self.personas_listed = true;
                 }
                 let personas = result.unwrap_or_default();
                 // Only the places that change an existing choice ask even without personas.

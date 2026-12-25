@@ -769,6 +769,8 @@ pub struct App {
     pub lane_menu: bool,
     /// The account's personas, as last asked for.
     pub personas: Vec<crate::backend::PersonaInfo>,
+    /// The list has come (an empty one too).
+    pub personas_listed: bool,
     /// The conversation whose menu is open.
     pub conv_menu: Option<ChannelId>,
     /// Voice: the latest snapshot and what the user looks at.
@@ -888,6 +890,7 @@ impl App {
             lane_drag: None,
             lane_menu: false,
             personas: Vec::new(),
+            personas_listed: false,
             conv_menu: None,
             lanes_at: None,
             lane_memory: crate::prefs::load_lanes(),

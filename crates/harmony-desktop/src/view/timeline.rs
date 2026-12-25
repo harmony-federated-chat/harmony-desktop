@@ -119,6 +119,7 @@ pub(super) fn main_area<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'
         && let Some(label) = show_as(
             chat.dm(c).and_then(|d| d.my_persona.as_deref()),
             &app.personas,
+            app.personas_listed,
         )
     {
         head = head.push(tip(
@@ -240,14 +241,23 @@ pub(super) fn status_banner<'a>(notes: &[String]) -> El<'a> {
 }
 
 /// What the "Show as" button of a conversation reads: nothing for somebody without a persona.
-fn show_as(selected: Option<&str>, personas: &[crate::backend::PersonaInfo]) -> Option<String> {
-    if selected.is_none() && personas.is_empty() {
-        return None;
-    }
-    let name = selected
-        .and_then(|pid| personas.iter().find(|p| p.pid == pid))
-        .and_then(|p| p.display_name.as_deref());
-    Some(format!("Show as: {}", name.unwrap_or("Your account")))
+/// `listed`: the list of personas has come.
+fn show_as(
+    selected: Option<&str>,
+    personas: &[crate::backend::PersonaInfo],
+    listed: bool,
+) -> Option<String> {
+    let name = match selected {
+        None if personas.is_empty() => return None,
+        None => "Your account",
+        Some(_) if !listed => return Some("Show as".to_owned()),
+        Some(pid) => personas
+            .iter()
+            .find(|p| p.pid == pid)
+            .and_then(|p| p.display_name.as_deref())
+            .unwrap_or("A persona"),
+    };
+    Some(format!("Show as: {name}"))
 }
 
 /// `content` with its tooltip below it.
@@ -926,14 +936,20 @@ mod show_as_tests {
 
     #[test]
     fn show_as_is_there_only_for_those_with_a_persona() {
-        assert_eq!(show_as(None, &[]), None);
+        assert_eq!(show_as(None, &[], true), None);
+        assert_eq!(show_as(None, &[], false), None);
         let work = [persona("p1", "Work")];
-        assert_eq!(
-            show_as(None, &work).as_deref(),
-            Some("Show as: Your account")
-        );
-        assert_eq!(show_as(Some("p1"), &work).as_deref(), Some("Show as: Work"));
-        // One still shown here, deleted since: it can still be switched off.
-        assert!(show_as(Some("gone"), &[]).is_some());
+        let said = |sel, list: &[PersonaInfo], came| show_as(sel, list, came).unwrap();
+        assert_eq!(said(None, &work, true), "Show as: Your account");
+        assert_eq!(said(Some("p1"), &work, true), "Show as: Work");
+        // In use here, so never "Your account": deleted since (it can still be switched off),
+        // or without a name.
+        assert_eq!(said(Some("gone"), &work, true), "Show as: A persona");
+        assert_eq!(said(Some("gone"), &[], true), "Show as: A persona");
+        let mut nameless = persona("p2", "");
+        nameless.display_name = None;
+        assert_eq!(said(Some("p2"), &[nameless], true), "Show as: A persona");
+        // The list has not come, or did not come: no name.
+        assert_eq!(said(Some("p1"), &[], false), "Show as");
     }
 }
