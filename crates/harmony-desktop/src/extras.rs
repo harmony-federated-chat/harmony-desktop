@@ -136,7 +136,7 @@ pub enum ExtraMsg {
     MakeMain(u32),
     Pick(u32),
     Picked(u32, Result<crate::picker::Picked, crate::picker::PickError>),
-    Uploaded(u32, Res<Attachment>),
+    Uploaded(Nav, Res<Attachment>),
     /// The first message of a draft lane went out: the lane shows the real conversation.
     FirstSent(u32, Res<crate::backend::DmChannel>),
     RemoveFile(u32, usize),

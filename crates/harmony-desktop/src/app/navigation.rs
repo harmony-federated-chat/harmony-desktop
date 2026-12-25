@@ -32,8 +32,10 @@ impl App {
             self.backend.forget_upload(&dropped);
         }
         self.composer = text_editor::Content::new();
+        self.uploading = 0;
         self.mention = None;
         self.conv_menu = None;
+        self.take_from_beside();
         let personas = match self.chat.as_ref().map(|c| &c.nav) {
             Some(crate::state::Nav::Dm(_)) => self.call(
                 |b| Box::pin(async move { b.personas().await }),

@@ -124,17 +124,10 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
         }
         _ => text(name_of(chat, x)).size(15).font(SERIF).into(),
     };
-    let make_main = tooltip(
-        crate::view_lanes::head_button_with(
-            text("Make main").size(12),
-            msg(ExtraMsg::MakeMain(id)),
-        ),
-        container(text("Swap with the main chat").size(12))
-            .padding([4, 8])
-            .style(theme::card),
-        tooltip::Position::Bottom,
-    )
-    .gap(4);
+    let make_main = crate::view_lanes::head_button_with(
+        text("Open as main chat").size(12),
+        msg(ExtraMsg::MakeMain(id)),
+    );
     let head = row![
         picture(app, chat, x, 22.0),
         container(title).width(Length::Fill),

@@ -3696,7 +3696,7 @@ mod fault_tests {
         let picker = Arc::new(crate::picker::FixedPicker::default());
         let (mut app, _) = App::boot(backend.clone(), picker);
         let first = backend.upload_attachment(path.clone()).await.unwrap();
-        let _ = app.update(Msg::Uploaded(Ok(first.clone())));
+        let _ = app.update(Msg::Uploaded(crate::state::Nav::Home, Ok(first.clone())));
         let _ = app.update(Msg::RemoveAttachment(0));
         std::fs::write(&path, "public").unwrap();
         let second = backend.upload_attachment(path).await.unwrap();

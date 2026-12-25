@@ -93,15 +93,19 @@ impl App {
     /// picked files, and here for dropped ones.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
         let mut tasks = vec![];
+        let Some(nav) = self.chat.as_ref().map(|c| c.nav.clone()) else {
+            return Task::none();
+        };
         for path in paths {
             if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
                 self.toast(e);
                 break;
             }
             self.uploading += 1;
+            let nav = nav.clone();
             tasks.push(self.call(
                 move |b| Box::pin(async move { b.upload_attachment(path).await }),
-                Msg::Uploaded,
+                move |r| Msg::Uploaded(nav.clone(), r),
             ));
         }
         Task::batch(tasks)
@@ -507,13 +511,7 @@ impl App {
                 }
                 Err(e) => self.toast(e.to_string()),
             },
-            Msg::Uploaded(r) => {
-                self.uploading = self.uploading.saturating_sub(1);
-                match r {
-                    Ok(a) => self.attachments.push(a),
-                    Err(e) => self.toast(format!("Upload failed: {e}")),
-                }
-            }
+            Msg::Uploaded(nav, r) => self.upload_arrived(&nav, r),
             Msg::RemoveAttachment(i) => {
                 if i < self.attachments.len() {
                     let removed = self.attachments.remove(i);

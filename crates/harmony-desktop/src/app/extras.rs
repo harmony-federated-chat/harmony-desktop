@@ -102,39 +102,91 @@ impl App {
         self.lanes.close(Lane::Extra(id));
     }
 
-    /// Swaps an extra lane with the main chat: the old main chat takes the lane's place, and the
-    /// two drafts change places with the conversations.
+    /// A conversation stands in one place: the one in the middle now is closed beside, and what
+    /// was written for it there (text, reply, files) comes along.
+    pub(crate) fn take_from_beside(&mut self) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let Some(id) = self.extras.find(&chat.nav) else {
+            return;
+        };
+        let Some(x) = self.extras.get_mut(id) else {
+            return;
+        };
+        let ui = std::mem::take(&mut x.ui);
+        self.close_extra(id);
+        self.write_in_main(ui);
+    }
+
+    /// Puts what was written beside into the main chat's field.
+    fn write_in_main(&mut self, ui: ExtraUi) {
+        self.composer = ui.draft;
+        self.reply_to = ui.reply_to;
+        self.editing = ui.editing;
+        self.attachments = ui.attachments;
+        self.uploading = ui.uploading;
+    }
+
+    /// A file picked in the conversation `nav` has been read: it joins what is written there,
+    /// wherever that stands now, and nothing else.
+    pub(crate) fn upload_arrived(&mut self, nav: &Nav, r: Result<Attachment, BackendError>) {
+        let beside = self.extras.find(nav);
+        let (files, uploading) = if self.chat.as_ref().map_or(&Nav::Home, |c| &c.nav) == nav {
+            (&mut self.attachments, &mut self.uploading)
+        } else if let Some(x) = beside.and_then(|id| self.extras.get_mut(id)) {
+            (&mut x.ui.attachments, &mut x.ui.uploading)
+        } else {
+            if let Ok(a) = r {
+                self.backend.forget_upload(&a);
+            }
+            return;
+        };
+        *uploading = uploading.saturating_sub(1);
+        match r {
+            Ok(a) => files.push(a),
+            Err(e) => self.toast(format!("Upload failed: {e}")),
+        }
+    }
+
+    /// Swaps an extra lane with the main chat: the old main chat takes the lane's place, and what
+    /// is written for each (text, reply, files) changes places with it.
     pub(crate) fn make_main(&mut self, id: u32) -> Task<Msg> {
-        let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get(id)) else {
+        let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get_mut(id)) else {
             return Task::none();
         };
         let target = x.nav.clone();
         let old = chat.nav.clone();
-        let old_draft = std::mem::take(&mut self.composer);
-        let old_editing = self.editing.take();
+        let ui = std::mem::take(&mut x.ui);
+        // Taken before the move, which forgets what is left in the field.
+        let old_ui = ExtraUi {
+            draft: std::mem::take(&mut self.composer),
+            reply_to: self.reply_to.take(),
+            editing: self.editing.take(),
+            attachments: std::mem::take(&mut self.attachments),
+            uploading: std::mem::take(&mut self.uploading),
+            mention: None,
+        };
+        // The old main chat takes the lane before the move, so that the move finds nothing
+        // beside to take along.
+        if blank(&old) {
+            self.close_extra(id);
+        } else if let Some(x) = self.extras.get_mut(id) {
+            x.nav = old;
+            x.ui = old_ui;
+        }
         self.mention = None;
+        self.extras.menu = None;
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
         let fx = chat.visit(|c| match &target {
             Nav::Channel(g, ch) => c.select_channel(g, ch),
             Nav::Dm(d) => c.select_dm(d),
             Nav::Home => vec![],
         });
         let task = self.after_navigation(fx);
-        let Some(x) = self.extras.get_mut(id) else {
-            return task;
-        };
-        self.composer = std::mem::take(&mut x.ui.draft);
-        self.editing = x.ui.editing.take();
-        if blank(&old) {
-            self.close_extra(id);
-        } else {
-            x.nav = old;
-            x.ui = ExtraUi {
-                draft: old_draft,
-                editing: old_editing,
-                ..ExtraUi::default()
-            };
-        }
-        self.extras.menu = None;
+        self.write_in_main(ui);
         task
     }
 
@@ -278,6 +330,8 @@ impl App {
                     self.lanes.open(Lane::Extra(other));
                 } else if let Some(x) = self.extras.get_mut(id) {
                     x.nav = nav;
+                    // A file still being read was for the channel it leaves.
+                    x.ui.uploading = 0;
                     x.ui.reply_to = None;
                     x.ui.editing = None;
                     x.ui.mention = None;
@@ -290,8 +344,10 @@ impl App {
                 if let Some(chat) = &mut self.chat {
                     chat.add_dm(dm);
                 }
-                if self.extras.find(&real).is_some_and(|other| other != id) {
-                    // The conversation was open in another lane already: keep that one.
+                if self.chat.as_ref().is_some_and(|c| c.nav == real)
+                    || self.extras.find(&real).is_some_and(|other| other != id)
+                {
+                    // The conversation was open elsewhere already: keep that one.
                     self.close_extra(id);
                 } else if let Some(x) = self.extras.get_mut(id) {
                     x.nav = real;
@@ -319,15 +375,7 @@ impl App {
                 }
                 Err(e) => self.toast(e.to_string()),
             },
-            ExtraMsg::Uploaded(id, r) => {
-                if let Some(x) = self.extras.get_mut(id) {
-                    x.ui.uploading = x.ui.uploading.saturating_sub(1);
-                    match r {
-                        Ok(a) => x.ui.attachments.push(a),
-                        Err(e) => self.toast(format!("Upload failed: {e}")),
-                    }
-                }
-            }
+            ExtraMsg::Uploaded(nav, r) => self.upload_arrived(&nav, r),
             ExtraMsg::RemoveFile(id, i) => {
                 if let Some(x) = self.extras.get_mut(id)
                     && i < x.ui.attachments.len()
@@ -362,9 +410,10 @@ impl App {
                 break;
             }
             x.ui.uploading += 1;
+            let nav = x.nav.clone();
             tasks.push(self.call(
                 move |b| Box::pin(async move { b.upload_attachment(path).await }),
-                move |r| Msg::Extra(ExtraMsg::Uploaded(id, r)),
+                move |r| Msg::Extra(ExtraMsg::Uploaded(nav.clone(), r)),
             ));
         }
         Task::batch(tasks)
@@ -513,6 +562,10 @@ impl App {
                 Some(g) => Nav::Channel(CommunityId::new(g.clone()), channel),
                 None => Nav::Dm(channel),
             };
+            // The one in the middle stands there.
+            if self.chat.as_ref().is_some_and(|c| c.nav == nav) {
+                continue;
+            }
             match self.find_saved(&nav) {
                 Found::Yes => {
                     if self.extras.find(&nav).is_some() {
@@ -651,6 +704,96 @@ mod tests {
         assert!(!app.lane_menu);
         assert_eq!(extra_navs(&app), vec![nav("c")]);
         assert_eq!(ids(&app), vec!["b"]);
+    }
+
+    fn file(name: &str) -> crate::backend::Attachment {
+        crate::backend::Attachment {
+            id: format!("picked:{name}"),
+            name: name.into(),
+            size: 1,
+            mime: "text/plain".into(),
+        }
+    }
+
+    /// b beside, with a text, a reply and a file in its field.
+    fn written_beside(app: &mut App) -> u32 {
+        let _ = app.update(Msg::OpenBeside(nav("b")));
+        let id = app.lanes.extras()[0].0;
+        type_in(app, id, "draft for b");
+        let x = app.extras.get_mut(id).unwrap();
+        x.ui.reply_to = Some(crate::backend::MessageId::new("m1"));
+        x.ui.attachments.push(file("b"));
+        id
+    }
+
+    fn b_is_in_the_middle_only(app: &App) {
+        assert_eq!(main_of(app), nav("b"));
+        assert_eq!(extra_navs(app), vec![]);
+        assert_eq!(app.composer.text().trim(), "draft for b");
+        assert_eq!(app.reply_to, Some(crate::backend::MessageId::new("m1")));
+        assert_eq!(app.attachments, vec![file("b")]);
+    }
+
+    #[test]
+    fn a_link_to_a_conversation_open_beside_leaves_it_in_one_place() {
+        let mut app = app();
+        written_beside(&mut app);
+        let _ = app.update(Msg::Jump(nav("b")));
+        b_is_in_the_middle_only(&app);
+    }
+
+    #[test]
+    fn going_back_to_a_conversation_open_beside_leaves_it_in_one_place() {
+        let mut app = app();
+        let _ = app.update(Msg::SelectDm(ChannelId::new("b")));
+        let _ = app.update(Msg::SelectDm(ChannelId::new("a")));
+        written_beside(&mut app);
+        let _ = app.update(Msg::NavBack);
+        b_is_in_the_middle_only(&app);
+    }
+
+    #[test]
+    fn open_as_main_chat_takes_reply_and_files_along_both_ways() {
+        let mut app = app();
+        let id = written_beside(&mut app);
+        app.reply_to = Some(crate::backend::MessageId::new("m0"));
+        app.attachments.push(file("a"));
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(id)));
+        assert_eq!(app.reply_to, Some(crate::backend::MessageId::new("m1")));
+        assert_eq!(app.attachments, vec![file("b")]);
+        let old = app.extras.get(id).unwrap();
+        assert_eq!(old.nav, nav("a"));
+        assert_eq!(old.ui.reply_to, Some(crate::backend::MessageId::new("m0")));
+        assert_eq!(old.ui.attachments, vec![file("a")]);
+    }
+
+    #[test]
+    fn a_saved_conversation_that_is_in_the_middle_is_not_brought_back_beside_it() {
+        let mut app = app();
+        app.pending_extras = vec![SavedExtra {
+            id: 3,
+            community: None,
+            channel: "a".into(),
+            collapsed: false,
+        }];
+        let _ = app.update(Msg::Tick);
+        assert_eq!(extra_navs(&app), vec![]);
+    }
+
+    #[test]
+    fn a_file_that_is_read_late_goes_to_the_conversation_it_was_picked_in() {
+        let mut app = app();
+        let id = written_beside(&mut app);
+        app.uploading = 1;
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(id)));
+        // Picked in a, which now stands beside.
+        let _ = app.update(Msg::Uploaded(nav("a"), Ok(file("late"))));
+        assert_eq!(app.attachments, vec![file("b")]);
+        assert_eq!(app.extras.get(id).unwrap().ui.attachments, vec![file("late")]);
+        assert_eq!(app.extras.get(id).unwrap().ui.uploading, 0);
+        // Picked in one that is nowhere any more: it goes nowhere else.
+        let _ = app.update(Msg::Uploaded(nav("c"), Ok(file("gone"))));
+        assert_eq!(app.attachments, vec![file("b")]);
     }
 
     #[test]

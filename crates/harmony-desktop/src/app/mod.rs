@@ -287,7 +287,8 @@ pub enum Msg {
     /// The paperclip: ask for files to attach.
     AttachPick,
     AttachPicked(Result<Picked, PickError>),
-    Uploaded(Res<Attachment>),
+    /// A file read for the conversation it was picked in.
+    Uploaded(crate::state::Nav, Res<Attachment>),
     RemoveAttachment(usize),
     // composing, sending and message actions
     Composer(text_editor::Action),

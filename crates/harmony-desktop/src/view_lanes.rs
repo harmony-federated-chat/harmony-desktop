@@ -313,7 +313,7 @@ pub fn with_add<'a>(
             .width(ADD_W - 6.0)
             .on_press(Msg::Lane(LaneMsg::AddMenu))
             .style(theme::flat(app.lane_menu, 6.0)),
-        container(text("Open a panel or a DM beside").size(12))
+        container(text("Add a panel or a conversation beside").size(12))
             .padding([4, 8])
             .style(theme::card),
         tooltip::Position::Left,
