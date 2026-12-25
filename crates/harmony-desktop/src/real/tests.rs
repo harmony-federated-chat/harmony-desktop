@@ -184,7 +184,7 @@ impl World {
         }
         let app = harmony_server::router_with(state, extensions);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let home_key = SigningKey::generate(&mut rand::rngs::OsRng);
         let csr = IdCsr::home_server(DOMAIN, &home_key).unwrap();
@@ -795,7 +795,19 @@ async fn a_backend_without_a_session_refuses_work_and_logout_forgets_the_profile
 #[test]
 fn servers_without_a_scheme_get_one() {
     assert_eq!(normalize_server("localhost:8080"), "http://localhost:8080");
+    assert_eq!(normalize_server("LocalHost/"), "http://LocalHost");
     assert_eq!(normalize_server("a.localhost"), "http://a.localhost");
+    for other in [
+        "127.0.0.1:8080",
+        "[::1]:8080",
+        "192.168.1.10",
+        "localhost.example.org",
+        "evil-localhost.com",
+        "localhost@evil.example",
+        "localhost:80@evil.example",
+    ] {
+        assert_eq!(normalize_server(other), format!("https://{other}"));
+    }
     assert_eq!(
         normalize_server("chat.example.org/"),
         "https://chat.example.org"
@@ -3800,7 +3812,7 @@ async fn answering(
 ) -> String {
     let app = axum::Router::new().fallback(move || std::future::ready(response.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     url
 }
@@ -3832,4 +3844,89 @@ async fn only_what_answers_with_capabilities_is_a_server() {
             "{not_one}"
         );
     }
+}
+
+const INSECURE_WORDS: &str = "This address is not secure. Use https://.";
+
+/// A listener that nothing may connect to, and its address as plain http.
+fn silent_server() -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+fn nothing_was_sent(listener: &std::net::TcpListener) {
+    let got = listener.accept().map(drop).map_err(|e| e.kind());
+    assert_eq!(got, Err(std::io::ErrorKind::WouldBlock));
+}
+
+#[tokio::test]
+async fn a_plain_http_address_is_refused_before_anything_is_sent() {
+    fn refused<T: std::fmt::Debug>(what: &str, result: Result<T>) {
+        assert_eq!(result.unwrap_err().0, INSECURE_WORDS, "{what}");
+    }
+    let (listener, url) = silent_server();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = profile::Profile::new(dir.path(), "d");
+    let backend = RealBackend::new(profile.clone(), Some(&url));
+    let server = || Some(url.clone());
+    let link = format!("{url}/invite/abcdefgh");
+    refused("look", backend.check_server(url.clone()).await);
+    refused("sign in", backend.start_login(server()).await);
+    // With `--server`.
+    refused("the flag", backend.start_login(None).await);
+    refused("code", backend.start_device_sign_in(None).await);
+    refused(
+        "one-time",
+        backend.open_signin_code(server(), "abcd-efgh".into()).await,
+    );
+    refused(
+        "invite link",
+        backend
+            .preview_invite(link, Some("chat.example.org".into()))
+            .await,
+    );
+    refused(
+        "bare code",
+        backend.preview_invite("abcdefgh".into(), server()).await,
+    );
+    refused("script", backend.enrol_with_hsat(&url, "hsat_x").await);
+    nothing_was_sent(&listener);
+}
+
+#[tokio::test]
+async fn a_saved_session_on_a_plain_http_server_stays_as_it_is() {
+    let (listener, url) = silent_server();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = profile::Profile::new(dir.path(), "d");
+    let saved = profile::SavedSession {
+        server: url.clone(),
+        fid: "ada@a.test".into(),
+        session_id: "s1".into(),
+        hsat: "hsat_x".into(),
+        key_pem: "k".into(),
+        cert_pem: "c".into(),
+    };
+    profile.save(&saved).unwrap();
+    let keys = profile.ensure_keys_dir().unwrap();
+    std::fs::write(keys.join("kept"), b"keys").unwrap();
+    let file = std::fs::read(profile.dir().join("session.json")).unwrap();
+    let backend = RealBackend::new(profile.clone(), None);
+    for _ in 0..2 {
+        let status = backend.login_status().await;
+        assert_eq!(status.unwrap_err().0, INSECURE_WORDS);
+    }
+    // The sign-in screen starts with the address, so that another can be typed.
+    assert_eq!(backend.default_server(), Some(url));
+    assert_eq!(
+        std::fs::read(profile.dir().join("session.json")).unwrap(),
+        file
+    );
+    assert_eq!(std::fs::read(keys.join("kept")).unwrap(), b"keys");
+    assert_eq!(std::fs::read_dir(&keys).unwrap().count(), 1);
+    // Signing out is possible without asking the server.
+    backend.logout().await.unwrap();
+    assert!(profile.load().unwrap().is_none());
+    nothing_was_sent(&listener);
 }

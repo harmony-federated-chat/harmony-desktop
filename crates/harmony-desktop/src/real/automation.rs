@@ -12,7 +12,7 @@ use harmony_client::login::{
 };
 
 use super::account::bad;
-use super::{Fut, RealBackend, fail, lock, normalize_server};
+use super::{Fut, RealBackend, check_address, fail, lock, normalize_server};
 use crate::backend::{
     BackendError, BotCreated, BotInfo, BotKeyInfo, KeyCreated, SignInCode, SignInRequest, User,
 };
@@ -168,6 +168,7 @@ impl RealBackend {
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
+            check_address(&server)?;
             // Refused before a code is shown, not after the other device approved it.
             self.end_previous();
             drop(self.claim_keys()?);

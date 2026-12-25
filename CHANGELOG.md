@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out. The status menu shows what was chosen here; when another device makes others see something else, a line says so.
 
 ### Changed
+- A server address with `http://` is refused unless it is `localhost` or a name under `.localhost`, and an address without a scheme means `https` (`127.0.0.1` too); a saved sign-in on such a server is kept, and the app says why it cannot connect.
 - A refusal by the server is said without codes, statuses or permission names, and a refused pin or unpin says that only moderators can do it.
 - The sign-in screen always shows "Your server", empty for a newcomer and filled with the server you last signed in to (`--server` still wins); it looks that a server answers before it opens the browser and names it when it does not, and "Cancel" ends the wait.
 - "Sign in with another device" is now "Show a code to approve on my other device", and "Sign in with a code from another device" is "Enter a code from my other device"; texts say "your server" and "your server's sign-in page".

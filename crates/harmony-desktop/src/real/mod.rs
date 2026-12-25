@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use harmony_client::address::{AddressError, check_server_url, is_local_host};
 use harmony_client::chat::{
     self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource, api_error_text,
@@ -101,6 +102,7 @@ fn describe(err: &ChatError) -> BackendError {
         ChatError::SessionExpired => {
             "Your sign-in on this device has expired. Sign in again to continue.".to_owned()
         }
+        ChatError::Address(refused) => address_text(*refused),
         ChatError::ChannelOpened => crate::backend::CHANNEL_OPENED.to_owned(),
         ChatError::BackupReplaced => "This recovery code is from before a device was lost, so it approves nothing any more. Approve this device from another one, or start fresh and then restore with the same code.".to_owned(),
         ChatError::VaultKeyWrong => {
@@ -307,14 +309,38 @@ const CHECK_WAIT: Duration = Duration::from_secs(8);
 /// What is said when nothing says which server to use.
 pub const NO_SERVER: &str = "Enter your server's address";
 
+/// What is said of an unencrypted address to another machine.
+const INSECURE: &str = "This address is not secure. Use https://.";
+
+/// The words for an address that is refused.
+fn address_text(refused: AddressError) -> String {
+    match refused {
+        AddressError::Insecure => INSECURE.to_owned(),
+        AddressError::Credentials => {
+            "A server address must not hold a user name or password.".into()
+        }
+        AddressError::Invalid => "That is not a server address.".into(),
+    }
+}
+
+/// Refuses an address before anything is sent to it. What is no address at all is left to
+/// what reads it.
+fn check_address(server: &str) -> Result<()> {
+    match check_server_url(server) {
+        Ok(_) | Err(AddressError::Invalid) => Ok(()),
+        Err(refused) => fail(address_text(refused)),
+    }
+}
+
 /// `localhost:8080` becomes `http://localhost:8080`, `chat.example.org` `https://...`.
 pub fn normalize_server(input: &str) -> String {
     let s = input.trim().trim_end_matches('/');
     if s.contains("://") {
         return s.to_owned();
     }
-    let host = s.split(':').next().unwrap_or(s);
-    let local = host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1";
+    // The host as it will be sent to: `localhost@other.example` is not this machine.
+    let local = reqwest::Url::parse(&format!("https://{s}"))
+        .is_ok_and(|url| url.host_str().is_some_and(is_local_host));
     format!("{}://{s}", if local { "http" } else { "https" })
 }
 
@@ -327,6 +353,7 @@ fn open_in_browser(url: &str) {
 
 /// The preview of an invite, asked of `server_url` without any session.
 async fn fetch_preview(server_url: &str, code: &str) -> Result<sdk::InvitePreview> {
+    check_address(server_url)?;
     let http = harmony_client::tls::http_client().map_err(BackendError)?;
     let url = format!(
         "{}/.p2/harmony-chat/v0/invites/{code}",
@@ -958,6 +985,7 @@ impl RealBackend {
         // Before anything is asked of a server.
         drop(self.claim_keys()?);
         let server = normalize_server(server);
+        check_address(&server)?;
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         let hsat = harmony_client::login::Hsat::new(hsat);
         let records = SessionsClient::new(http, &server, hsat.clone())
@@ -1020,6 +1048,7 @@ impl Backend for RealBackend {
             // Every server says what it can do, without a session (core §13).
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
             let url = normalize_server(&server);
+            check_address(&url)?;
             let asked = harmony_client::extensions::fetch(&http, &url);
             match tokio::time::timeout(CHECK_WAIT, asked).await {
                 Ok(Ok(c)) if c.extension(CORE_NAMESPACE).is_some() => Ok(()),
@@ -1049,6 +1078,8 @@ impl Backend for RealBackend {
             };
             // For the sign-in screen, should the session not resume.
             self.profile.remember_server(&saved.server);
+            // Nothing is sent to it, and the session and its keys stay as they are.
+            check_address(&saved.server)?;
             match self.sign_in_with(saved.clone()).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
                 Err(e) if e.0 == ALREADY_RUNNING => Ok(LoginStatus::AlreadyRunning),
@@ -1070,6 +1101,7 @@ impl Backend for RealBackend {
             let server = server
                 .filter(|s| !s.trim().is_empty())
                 .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
+            check_address(&server)?;
             if let Ok(Some(saved)) = self.profile.load()
                 && saved.server == server
                 && let Ok(me) = self.sign_in_as(saved, Some(&attempt)).await
@@ -1542,6 +1574,7 @@ impl Backend for RealBackend {
             let server = typed
                 .as_deref()
                 .map_or_else(|| self.server_or_default(), normalize_server);
+            check_address(&server)?;
             *lock(&self.link_secret) = link_secret(&input).map(|s| (server.clone(), s));
             let input = parse_one_time(&input).map_err(|e| BackendError(e.to_string()))?;
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
@@ -3631,7 +3664,10 @@ impl RealBackend {
         match parse_invite(input, &hosts).map_err(BackendError)? {
             InviteTarget::Foreign {
                 server_url, code, ..
-            } => Ok((server_url, code)),
+            } => {
+                check_address(&server_url)?;
+                Ok((server_url, code))
+            }
             InviteTarget::Home { code } => {
                 let server = live.map_or_else(
                     || {
@@ -3644,6 +3680,7 @@ impl RealBackend {
                 if server.is_empty() {
                     return Err(BackendError(NO_SERVER.to_owned()));
                 }
+                check_address(&server)?;
                 Ok((server, code))
             }
         }
@@ -4065,7 +4102,7 @@ mod link_secret_server_tests {
         let profile = Profile::new(root.path(), "d");
         profile
             .save(&SavedSession {
-                server: "http://127.0.0.1:1".into(),
+                server: "http://localhost:1".into(),
                 fid: "alice@a.test".into(),
                 session_id: "s1".into(),
                 hsat: "hsat_x".into(),
@@ -4079,6 +4116,6 @@ mod link_secret_server_tests {
             .build()
             .unwrap();
         assert!(runtime.block_on(backend.login_status()).is_err());
-        assert_eq!(profile.last_server().as_deref(), Some("http://127.0.0.1:1"));
+        assert_eq!(profile.last_server().as_deref(), Some("http://localhost:1"));
     }
 }
