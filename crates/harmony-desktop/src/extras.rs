@@ -135,7 +135,7 @@ pub enum ExtraMsg {
     /// Swap the lane with the main chat.
     MakeMain(u32),
     Pick(u32),
-    Picked(u32, Result<crate::picker::Picked, crate::picker::PickError>),
+    Picked(Nav, Result<crate::picker::Picked, crate::picker::PickError>),
     Uploaded(Nav, Res<Attachment>),
     /// The first message of a draft lane went out: the lane shows the real conversation.
     FirstSent(u32, Res<crate::backend::DmChannel>),

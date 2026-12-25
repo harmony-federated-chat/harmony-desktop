@@ -111,6 +111,32 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Files chosen in the dialog go to the conversation it was opened in, wherever that
+    /// stands by now; if it is nowhere, they are dropped.
+    pub(super) fn picked_for(
+        &mut self,
+        nav: &crate::state::Nav,
+        result: Result<picker::Picked, picker::PickError>,
+    ) -> Task<Msg> {
+        let picked = match result {
+            Ok(picked) => picked,
+            Err(e) => {
+                self.toast(e.to_string());
+                return Task::none();
+            }
+        };
+        for problem in picked.problems {
+            self.toast(problem);
+        }
+        if self.chat.as_ref().is_some_and(|c| &c.nav == nav) {
+            self.attach_paths(picked.accepted)
+        } else if let Some(id) = self.extras.find(nav) {
+            self.attach_extra_paths(id, picked.accepted)
+        } else {
+            Task::none()
+        }
+    }
+
     /// The same for the open thread's composer, which keeps its own pending files.
     pub(crate) fn attach_thread_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
         let mut tasks = vec![];
@@ -493,24 +519,18 @@ impl App {
                 }
             }
             Msg::AttachPick => {
-                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
+                if let Some(nav) = self.chat.as_ref().map(|c| c.nav.clone())
+                    && matches!(self.screen, Screen::Main)
+                {
                     let picker = Arc::clone(&self.picker);
                     let (attached, uploading) = (self.attachments.len(), self.uploading);
                     return Task::perform(
                         async move { picker::choose_attachments(&*picker, attached, uploading).await },
-                        Msg::AttachPicked,
+                        move |r| Msg::AttachPicked(nav.clone(), r),
                     );
                 }
             }
-            Msg::AttachPicked(result) => match result {
-                Ok(picked) => {
-                    for problem in picked.problems {
-                        self.toast(problem);
-                    }
-                    return self.attach_paths(picked.accepted);
-                }
-                Err(e) => self.toast(e.to_string()),
-            },
+            Msg::AttachPicked(nav, result) => return self.picked_for(&nav, result),
             Msg::Uploaded(nav, r) => self.upload_arrived(&nav, r),
             Msg::RemoveAttachment(i) => {
                 if i < self.attachments.len() {

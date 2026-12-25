@@ -361,20 +361,13 @@ impl App {
                 };
                 let picker = Arc::clone(&self.picker);
                 let (attached, uploading) = (x.ui.attachments.len(), x.ui.uploading);
+                let nav = x.nav.clone();
                 return Task::perform(
                     async move { picker::choose_attachments(&*picker, attached, uploading).await },
-                    move |r| Msg::Extra(ExtraMsg::Picked(id, r)),
+                    move |r| Msg::Extra(ExtraMsg::Picked(nav.clone(), r)),
                 );
             }
-            ExtraMsg::Picked(id, result) => match result {
-                Ok(picked) => {
-                    for problem in picked.problems {
-                        self.toast(problem);
-                    }
-                    return self.attach_extra_paths(id, picked.accepted);
-                }
-                Err(e) => self.toast(e.to_string()),
-            },
+            ExtraMsg::Picked(nav, result) => return self.picked_for(&nav, result),
             ExtraMsg::Uploaded(nav, r) => self.upload_arrived(&nav, r),
             ExtraMsg::RemoveFile(id, i) => {
                 if let Some(x) = self.extras.get_mut(id)
@@ -797,6 +790,32 @@ mod tests {
         // Picked in one that is nowhere any more: it goes nowhere else.
         let _ = app.update(Msg::Uploaded(nav("c"), Ok(file("gone"))));
         assert_eq!(app.attachments, vec![file("b")]);
+    }
+
+    // S9: the file dialog stays open while the user goes elsewhere.
+    #[test]
+    fn files_picked_with_the_dialog_open_go_to_the_conversation_it_was_opened_in() {
+        let mut app = app();
+        let id = written_beside(&mut app);
+        app.uploading = 0;
+        app.extras.get_mut(id).unwrap().ui.uploading = 0;
+        let picked = || {
+            Ok(crate::picker::Picked {
+                accepted: vec!["late.txt".into()],
+                problems: vec![],
+            })
+        };
+        let counts = |app: &App| (app.uploading, app.extras.get(id).map(|x| x.ui.uploading));
+        // Opened in a, which stands beside by the time of the choice; and in b, the other way.
+        let _ = app.update(Msg::Extra(ExtraMsg::MakeMain(id)));
+        let _ = app.update(Msg::AttachPicked(nav("a"), picked()));
+        assert_eq!(counts(&app), (0, Some(1)));
+        let _ = app.update(Msg::Extra(ExtraMsg::Picked(nav("b"), picked())));
+        assert_eq!(counts(&app), (1, Some(1)));
+        // In one that is nowhere any more: they are dropped.
+        let _ = app.update(Msg::AttachPicked(nav("c"), picked()));
+        let _ = app.update(Msg::Extra(ExtraMsg::Picked(nav("c"), picked())));
+        assert_eq!(counts(&app), (1, Some(1)));
     }
 
     #[test]

@@ -286,7 +286,7 @@ pub enum Msg {
     FileDropped(PathBuf),
     /// The paperclip: ask for files to attach.
     AttachPick,
-    AttachPicked(Result<Picked, PickError>),
+    AttachPicked(crate::state::Nav, Result<Picked, PickError>),
     /// A file read for the conversation it was picked in.
     Uploaded(crate::state::Nav, Res<Attachment>),
     RemoveAttachment(usize),
