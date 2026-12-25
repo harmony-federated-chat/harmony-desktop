@@ -214,10 +214,13 @@ impl Chat {
         }
         loaded.retain(|(m, _)| m.delivery == Delivery::Sent && !self.by_blocked(m));
         loaded.sort_by_key(|(m, _)| std::cmp::Reverse(m.timestamp));
-        let name_of = |fid: &str| self.user(&UserId::new(fid)).map(|u| u.name.clone());
         loaded
             .into_iter()
             .filter_map(|(m, place)| {
+                // People are named as where the message is, not as where the user is.
+                let nav = self.nav_of(&m.channel);
+                let name_of =
+                    |fid: &str| self.user_in(&nav, &UserId::new(fid)).map(|u| u.name.clone());
                 let text = harmony_markdown::parse(&m.content).to_plain_text_with(&name_of);
                 if matches(&text, query).is_empty() {
                     return None;
@@ -227,7 +230,11 @@ impl Chat {
                     channel: m.channel.clone(),
                     thread: m.thread.clone(),
                     id: m.id.clone(),
-                    author: self.author_name(m),
+                    // A webhook chose its name itself: it must not pass for a person.
+                    author: match &m.webhook {
+                        Some(w) => format!("{} (webhook)", w.name),
+                        None => self.user_name_in(&nav, &m.author),
+                    },
                     place,
                     when: when_label(m.timestamp, now, offset_min),
                     piece,

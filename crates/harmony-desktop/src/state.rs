@@ -1317,7 +1317,12 @@ impl Chat {
     /// The user as shown where the user is looking: a member who presents a persona in the
     /// community in view (or the participant of the DM in view) appears as it.
     pub fn user(&self, id: &UserId) -> Option<&User> {
-        let scoped = match &self.nav {
+        self.user_in(&self.nav, id)
+    }
+
+    /// As [`Chat::user`], for the conversation `nav`.
+    pub fn user_in(&self, nav: &Nav, id: &UserId) -> Option<&User> {
+        let scoped = match nav {
             Nav::Channel(g, _) => self.persona_users.get(g).and_then(|m| m.get(id)),
             Nav::Dm(c) => self
                 .dm(c)
@@ -1378,10 +1383,15 @@ impl Chat {
     }
 
     pub fn user_name(&self, id: &UserId) -> String {
+        self.user_name_in(&self.nav, id)
+    }
+
+    /// As [`Chat::user_name`], for the conversation `nav`.
+    pub fn user_name_in(&self, nav: &Nav, id: &UserId) -> String {
         if id.0.starts_with(crate::backend::WEBHOOK_AUTHOR_PREFIX) {
             return "Webhook".to_owned();
         }
-        self.user(id)
+        self.user_in(nav, id)
             .map_or_else(|| "Unknown user".to_owned(), |u| u.name.clone())
     }
 

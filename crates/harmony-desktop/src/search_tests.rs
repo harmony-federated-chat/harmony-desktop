@@ -455,3 +455,54 @@ fn the_chosen_row_is_scrolled_into_view() {
     assert_eq!(scrolled(2), None);
     assert_eq!(scrolled(7), Some(140.0));
 }
+
+#[test]
+fn a_hit_names_people_as_the_chat_it_is_in_does_whatever_is_open() {
+    let mut c = chat();
+    let fox = User {
+        name: "Fox".to_owned(),
+        persona: Some(PersonaMark {
+            pid: "p1".into(),
+            root_name: "Ada".into(),
+            root_avatar: None,
+        }),
+        ..user("ada", "Ada")
+    };
+    let mut detail = c.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.users = vec![fox, user("bob", "Bob")];
+    c.set_detail(detail);
+    say(&mut c, msg("c1", "m1", "ada", NOW, "tea, <@ada>"));
+    say(&mut c, msg("d1", "m2", "ada", NOW - 1, "tea, <@ada>"));
+    for nav in [
+        Nav::Home,
+        Nav::Channel(CommunityId::new("g1"), ChannelId::new("c1")),
+        Nav::Dm(ChannelId::new("d1")),
+    ] {
+        c.nav = nav;
+        let hits = c.search_messages("tea", NOW, 0);
+        let named: Vec<(&str, &str)> = hits
+            .iter()
+            .map(|h| (h.author.as_str(), h.piece.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [("Fox", "tea, @Fox"), ("Ada", "tea, @Ada")],
+            "{:?}",
+            c.nav
+        );
+        assert_eq!(c.search_messages("@fox", NOW, 0).len(), 1);
+    }
+}
+
+#[test]
+fn a_webhook_cannot_pass_for_a_person() {
+    let mut c = chat();
+    let mut m = msg("c1", "m1", "webhook:w1", NOW, "tea");
+    m.webhook = Some(WebhookSource {
+        id: "w1".into(),
+        name: "Ada".into(),
+        avatar_url: None,
+    });
+    say(&mut c, m);
+    assert_eq!(c.search_messages("tea", NOW, 0)[0].author, "Ada (webhook)");
+}
