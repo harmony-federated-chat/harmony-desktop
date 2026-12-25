@@ -4110,3 +4110,27 @@ fn the_profile_of_somebody_who_is_not_there_shows_what_the_place_knows() {
     let (bob, masked) = chat.gone_as(&nav, &uid("bob")).unwrap();
     assert_eq!((bob.name.as_str(), masked), ("bob", false));
 }
+
+#[test]
+fn a_name_beside_the_main_chat_takes_no_role_colour_from_it() {
+    let mut chat = beside();
+    let mut detail = detail_of(&chat, "g1");
+    detail.roles = vec![Role {
+        id: RoleId::new("red"),
+        name: "red".into(),
+        color: Some([255, 0, 0]),
+        rank: 1,
+        hoisted: false,
+        mentionable: false,
+    }];
+    detail.members = vec![Member {
+        user: uid("ada"),
+        roles: vec![RoleId::new("red")],
+        nick: None,
+    }];
+    chat.set_detail(detail);
+    let mut m = msg("m1", "ada", T0);
+    assert_eq!(chat.author_colour(&m), Some([255, 0, 0]));
+    m.channel = ChannelId::new("d1");
+    assert_eq!(chat.author_colour(&m), None);
+}

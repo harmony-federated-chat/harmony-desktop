@@ -3226,6 +3226,15 @@ impl Chat {
         top_role(&d.roles, m, |r| r.color.is_some()).and_then(|r| r.color)
     }
 
+    /// The role colour of a message's author, in the community the message stands in. A
+    /// conversation has no roles: the colour of the main chat's would tell who a persona is.
+    pub fn author_colour(&self, m: &Message) -> Option<[u8; 3]> {
+        match self.nav_of(&m.channel) {
+            Nav::Channel(g, _) => self.role_color(&g, &m.author),
+            _ => None,
+        }
+    }
+
     // -- custom emoji, stickers and pins (harmony-chat §2.16, §2.17) --
 
     /// The emoji and stickers of the community the open channel is in. DMs have none:

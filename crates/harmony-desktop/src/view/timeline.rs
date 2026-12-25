@@ -468,12 +468,9 @@ pub(super) fn message<'a>(
     let pinned = chat.is_pinned(&m.channel, &m.id);
     // The picture (40) with its margin, and space before the name.
     let gutter = 68.0;
-    let name_color = chat
-        .current_community()
-        .and_then(|g| chat.role_color(g, &m.author))
-        .map_or(theme::t().text, |[r, g, b]| {
-            theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_main)
-        });
+    let name_color = chat.author_colour(m).map_or(theme::t().text, |[r, g, b]| {
+        theme::readable(Color::from_rgb8(r, g, b), theme::t().bg_main)
+    });
 
     let mut body = Column::new().spacing(3).width(Length::Fill);
     if let Some(r) = &m.reply_to
