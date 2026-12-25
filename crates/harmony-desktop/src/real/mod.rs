@@ -888,6 +888,8 @@ impl Backend for RealBackend {
                     None => LoginStatus::SignedOut,
                 });
             };
+            // For the sign-in screen, should the session not resume.
+            self.profile.remember_server(&saved.server);
             match self.sign_in_with(saved.clone()).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
                 Err(e) if e.0 == ALREADY_RUNNING => Ok(LoginStatus::AlreadyRunning),
