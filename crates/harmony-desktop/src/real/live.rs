@@ -101,10 +101,9 @@ pub struct Live {
     /// The servers whose connection is lost.
     offline: Mutex<HashSet<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
-    /// What the gateway forgets when the connection is replaced: the community in view and the
-    /// status, sent again after every reconnect.
+    /// What the gateway forgets when the connection is replaced: the community in view, sent
+    /// again after every reconnect.
     focus: Mutex<Option<String>>,
-    status: Mutex<&'static str>,
     /// Saves of the rail arrangement under way; events about the space list are not ours then.
     saving: std::sync::atomic::AtomicUsize,
     /// Counts the space-list updates seen, to show only the last of a burst.
@@ -162,7 +161,6 @@ impl Live {
             offline: Mutex::new(HashSet::new()),
             tasks: Mutex::new(Vec::new()),
             focus: Mutex::new(None),
-            status: Mutex::new("online"),
             saving: std::sync::atomic::AtomicUsize::new(0),
             rail_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             keys,
@@ -295,8 +293,9 @@ impl Live {
 
     pub fn me(&self) -> User {
         let mut me = lock(&self.cache).people.user(&self.saved.fid);
+        // Unless another device is heard to be more active: the choice made here.
         if me.presence == Presence::Offline {
-            me.presence = Presence::Online;
+            me.presence = map::presence_from(&self.chosen_status());
         }
         me
     }
@@ -374,20 +373,23 @@ impl Live {
     }
 
     pub fn set_status(&self, status: &'static str) {
-        *lock(&self.status) = status;
+        self.profile.keep_status(&self.saved.fid, status);
         self.client.set_presence(status);
     }
 
-    /// A new connection starts with no focus and the status `online`: restore both, or the
-    /// member list would stop following presence after the first reconnect.
+    /// The status chosen on this computer, as the core takes it.
+    fn chosen_status(&self) -> String {
+        self.profile
+            .status(&self.saved.fid)
+            .unwrap_or_else(|| "online".to_owned())
+    }
+
+    /// A new connection starts with no focus: restore it, or the member list would stop
+    /// following presence after the first reconnect. The library sends the status.
     fn restore_connection_state(&self) {
         let focus = lock(&self.focus).clone();
         if focus.is_some() {
             self.client.focus(focus.as_deref());
-        }
-        let status = *lock(&self.status);
-        if status != "online" {
-            self.client.set_presence(status);
         }
     }
 
@@ -1460,6 +1462,11 @@ impl Live {
                 let presence = map::presence_from(&p.status);
                 let status = map::status_from(p.custom_status.as_ref(), p.activity.as_ref());
                 let own = p.fid == self.saved.fid;
+                // `offline` about this account, which did not choose it, is the news of its
+                // own break.
+                if own && presence == Presence::Offline && self.chosen_status() != "invisible" {
+                    return Vec::new();
+                }
                 {
                     let mut c = lock(&self.cache);
                     c.people.presence.insert(p.fid.clone(), presence);

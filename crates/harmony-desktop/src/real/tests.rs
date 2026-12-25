@@ -856,6 +856,47 @@ async fn a_desktop_that_restarted_before_being_invited_can_still_join() {
     bob.expect_message("after the restart").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_survives_a_restart_and_an_invisible_person_is_not_seen_online() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    let (mut bob, _) = world.desktop("bob").await;
+    alice.sign_in().await;
+    let bob_fid = bob.sign_in().await.id;
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let link = alice.backend.create_invite(club.id.clone()).await.unwrap();
+    bob.backend.accept_invite(link.code).await.unwrap();
+    alice.backend.focus(Some(club.id.clone()));
+    let bob_shows = |fid: UserId| {
+        move |e: &Event| match e {
+            Event::PresenceChanged { user, presence } if *user == fid => Some(*presence),
+            _ => None,
+        }
+    };
+    while alice.expect("bob online", bob_shows(bob_fid.clone())).await != Presence::Online {}
+    bob.backend.set_presence(Presence::Offline).await.unwrap();
+    while alice.expect("bob hidden", bob_shows(bob_fid.clone())).await != Presence::Offline {}
+
+    // Closed and started again.
+    let old = lock(&bob.backend.live).take().unwrap();
+    old.shutdown();
+    assert_eq!(bob.sign_in().await.presence, Presence::Offline);
+    bob.backend.focus(Some(club.id.clone()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    bob.backend.set_presence(Presence::Dnd).await.unwrap();
+    loop {
+        match alice.expect("bob dnd", bob_shows(bob_fid.clone())).await {
+            Presence::Offline => {}
+            seen => {
+                assert_eq!(seen, Presence::Dnd);
+                break;
+            }
+        }
+    }
+}
+
 /// The group of the member list that `user` is in.
 fn list_group(chat: &Chat, community: &CommunityId, user: &str) -> Option<String> {
     chat.member_groups(community)

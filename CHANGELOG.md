@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out.
+
 ### Changed
 - A refusal by the server is said without codes, statuses or permission names, and a refused pin or unpin says that only moderators can do it.
 - The sign-in screen always shows "Your server", empty for a newcomer and filled with the server you last signed in to (`--server` still wins); it looks that a server answers before it opens the browser and names it when it does not, and "Cancel" ends the wait.

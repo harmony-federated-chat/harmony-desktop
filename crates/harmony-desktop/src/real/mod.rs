@@ -530,6 +530,9 @@ impl RealBackend {
             .to_owned();
         let mut config = sdk(ChatClientConfig::new(&saved.server))?;
         config.host.clone_from(&domain);
+        if let Some(status) = self.profile.status(&saved.fid) {
+            config.status = status;
+        }
         let http_resolver = self.resolver.is_none().then(|| {
             harmony_client::certs::HttpCertResolver::new(http.clone())
                 .with_server(&domain, &saved.server)

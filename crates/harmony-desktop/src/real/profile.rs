@@ -24,11 +24,20 @@ const SERVER_FILE: &str = "server.txt";
 const KEYS_DIR: &str = "keys";
 const SIGNED_OUT_FILE: &str = "signed-out.json";
 const END_FILE: &str = "session-end.json";
+/// The status the user chose; goes with the session.
+const STATUS_FILE: &str = "status.json";
 /// Locked while the session is changed, by this app or another one.
 const LOCK_FILE: &str = "profile.lock";
 /// How long another holder of it is waited for, which may itself wait for the keychain.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const LOCK_BUSY: &str = "Harmony is busy with this profile elsewhere; try again in a moment";
+
+/// The presence status (as the core takes it) chosen for the account `fid`.
+#[derive(Serialize, Deserialize)]
+struct KeptStatus {
+    fid: String,
+    status: String,
+}
 
 /// What the server said so far of a session that may be over.
 #[derive(Serialize, Deserialize)]
@@ -494,6 +503,28 @@ impl Profile {
         }
     }
 
+    /// Keeps the status chosen for `fid`, so that a restart does not make an invisible person
+    /// visible; a failure is only logged.
+    pub fn keep_status(&self, fid: &str, status: &str) {
+        let path = self.dir.join(STATUS_FILE);
+        let kept = KeptStatus {
+            fid: fid.to_owned(),
+            status: status.to_owned(),
+        };
+        let done = create_private_dir(&self.dir)
+            .and_then(|()| std::fs::write(&path, serde_json::to_vec(&kept)?));
+        if let Err(e) = done {
+            eprintln!("harmony-desktop: cannot write {}: {e}", path.display());
+        }
+    }
+
+    /// The status of [`Self::keep_status`] for `fid`, if there is one.
+    pub fn status(&self, fid: &str) -> Option<String> {
+        let raw = std::fs::read(self.dir.join(STATUS_FILE)).ok()?;
+        let kept: KeptStatus = serde_json::from_slice(&raw).ok()?;
+        (kept.fid == fid).then_some(kept.status)
+    }
+
     pub fn drop_end_check(&self) {
         let _ = std::fs::remove_file(self.dir.join(END_FILE));
     }
@@ -616,6 +647,7 @@ impl Profile {
         }
         self.drop_note();
         self.drop_end_check();
+        let _ = std::fs::remove_file(self.dir.join(STATUS_FILE));
         if let Some(sealing) = &self.sealing {
             sealing
                 .vault
@@ -632,6 +664,19 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    #[test]
+    fn the_chosen_status_is_kept_for_its_account_until_sign_out() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::new(root.path(), "alice");
+        p.save(&sample()).unwrap();
+        assert_eq!(p.status("a@x"), None);
+        p.keep_status("a@x", "invisible");
+        assert_eq!(p.status("a@x").as_deref(), Some("invisible"));
+        assert_eq!(p.status("b@x"), None);
+        p.delete().unwrap();
+        assert_eq!(p.status("a@x"), None);
+    }
 
     /// Signing in again without closing the app, after the session was deleted.
     #[test]
