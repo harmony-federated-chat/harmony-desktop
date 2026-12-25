@@ -74,6 +74,10 @@ fn overview<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
                     .on_press_maybe((!f.busy).then(|| M::Save.into()))
                     .style(theme::primary(theme::accent(app.accent))),
             )
+            .push(container(text("Banner").font(BOLD)).padding(iced::Padding {
+                top: 12.0,
+                ..iced::Padding::ZERO
+            }))
             .push(secondary(
                 "Change the banner...",
                 Msg::OpenDialog(Dialog::CommunityBanner(g.clone(), Form::default())),
@@ -83,15 +87,26 @@ fn overview<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
             "{name}. Only people who manage the community can change its icon and banner."
         )));
     }
-    col = col
-        .push(secondary(
-            "Show as a persona here...",
-            Msg::AskPersona(PersonaFor::Community(g.clone())),
-        ))
-        .push(secondary(
-            "Leave community",
-            Msg::OpenDialog(Dialog::Leave(g.clone(), Form::default())),
-        ));
+    col = col.push(
+        container(
+            row![
+                secondary(
+                    "Show as a persona here...",
+                    Msg::AskPersona(PersonaFor::Community(g.clone())),
+                ),
+                secondary(
+                    "Leave community",
+                    Msg::OpenDialog(Dialog::Leave(g.clone(), Form::default())),
+                ),
+            ]
+            .spacing(8)
+            .wrap(),
+        )
+        .padding(iced::Padding {
+            top: 12.0,
+            ..iced::Padding::ZERO
+        }),
+    );
     if detail.is_some_and(|d| d.perms.owner) {
         col = col
             .push(text("Danger zone").font(BOLD).color(theme::t().danger))

@@ -145,8 +145,8 @@ pub(crate) fn picture_chooser<'a>(f: &'a Form, placeholder: &'a str, accent: Col
         "Choose a picture..."
     };
     out.push(
-        button(text(label))
-            .padding([8, 14])
+        button(text(label).size(13))
+            .padding([6, 12])
             .on_press_maybe((!f.busy).then_some(Msg::PickImage))
             .style(theme::secondary)
             .into(),
