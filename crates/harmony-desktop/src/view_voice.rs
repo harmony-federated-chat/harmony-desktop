@@ -393,7 +393,7 @@ fn devices<'a>(app: &'a App) -> El<'a> {
     );
     container(Column::with_children(items).spacing(3))
         .padding(6)
-        .style(theme::card)
+        .style(theme::inline_card)
         .into()
 }
 

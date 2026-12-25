@@ -291,7 +291,7 @@ pub fn device_sign_in<'a>(d: &'a DeviceSignIn, accent: Color) -> El<'a> {
     center(
         container(col.spacing(12).width(380))
             .padding(32)
-            .style(theme::card),
+            .style(theme::inline_card),
     )
     .into()
 }

@@ -221,7 +221,10 @@ pub fn waiting(app: &App) -> El<'_> {
         col = col.push(confirm_line());
     }
     container(center(
-        container(col).padding(28).max_width(620).style(theme::card),
+        container(col)
+            .padding(28)
+            .max_width(620)
+            .style(theme::inline_card),
     ))
     .width(Length::Fill)
     .height(Length::Fill)

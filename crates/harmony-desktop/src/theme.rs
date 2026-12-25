@@ -279,7 +279,28 @@ pub fn bg(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn card(_: &Theme) -> container::Style {
+/// The design system's `shadow-2`, for what floats: its strength differs between the themes.
+pub fn shadow() -> iced::Shadow {
+    iced::Shadow {
+        color: match mode() {
+            ThemeMode::Dark => ca(0x00_0000, 0x73),
+            ThemeMode::Light => ca(0x13_1418, 0x2e),
+        },
+        offset: iced::Vector::new(0.0, 8.0),
+        blur_radius: 24.0,
+    }
+}
+
+/// A card that floats over the page: menus, tooltips, dialogs.
+pub fn card(theme: &Theme) -> container::Style {
+    container::Style {
+        shadow: shadow(),
+        ..inline_card(theme)
+    }
+}
+
+/// A card that lies in the page.
+pub fn inline_card(_: &Theme) -> container::Style {
     let t = t();
     container::Style {
         background: Some(Background::Color(t.bg_sidebar)),
@@ -287,11 +308,6 @@ pub fn card(_: &Theme) -> container::Style {
             color: t.border_strong,
             width: 1.0,
             radius: 10.0.into(),
-        },
-        shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: iced::Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
         },
         ..container::Style::default()
     }

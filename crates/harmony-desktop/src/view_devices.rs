@@ -497,7 +497,10 @@ pub fn signed_out<'a>(app: &'a App, l: &'a Login) -> Option<El<'a>> {
     ));
     Some(
         container(center(
-            container(col).padding(28).max_width(520).style(theme::card),
+            container(col)
+                .padding(28)
+                .max_width(520)
+                .style(theme::inline_card),
         ))
         .width(Length::Fill)
         .height(Length::Fill)

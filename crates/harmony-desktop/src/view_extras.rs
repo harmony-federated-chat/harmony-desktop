@@ -164,7 +164,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
             container(scrollable(list).height(Length::Shrink))
                 .max_height(240)
                 .padding(6)
-                .style(theme::card),
+                .style(theme::inline_card),
         );
     }
     let timeline = crate::view::timeline::timeline_in(app, chat, channel, accent, Some(id));

@@ -424,7 +424,7 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
     container(column![head, body].push(note).push(foot).spacing(4))
         .padding(10)
         .width(Length::Fill)
-        .style(theme::card)
+        .style(theme::inline_card)
         .into()
 }
 
@@ -627,7 +627,7 @@ fn entry<'a>(
             .align_y(Alignment::Center),
         )
         .padding(8)
-        .style(theme::card)
+        .style(theme::inline_card)
         .into();
     }
     let confirming = t.confirm_delete.as_deref() == Some(id);
@@ -658,5 +658,5 @@ fn entry<'a>(
         .on_press(msg(E::Delete(id.to_owned())))
         .style(theme::danger),
     );
-    container(r).padding(8).style(theme::card).into()
+    container(r).padding(8).style(theme::inline_card).into()
 }

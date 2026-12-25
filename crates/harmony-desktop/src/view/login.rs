@@ -36,7 +36,12 @@ pub(super) fn already_running<'a>(accent: Color) -> El<'a> {
     ]
     .spacing(12)
     .align_x(Alignment::Center);
-    center(container(form.width(340)).padding(32).style(theme::card)).into()
+    center(
+        container(form.width(340))
+            .padding(32)
+            .style(theme::inline_card),
+    )
+    .into()
 }
 
 pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
@@ -103,7 +108,7 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
     center(
         container(form.spacing(12).width(340))
             .padding(32)
-            .style(theme::card),
+            .style(theme::inline_card),
     )
     .into()
 }
