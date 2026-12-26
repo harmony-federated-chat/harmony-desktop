@@ -252,15 +252,19 @@ pub(super) fn composer<'a>(
     ));
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
-        text(format!("Slow mode: you can send again in {wait} s."))
-            .size(11)
-            .color(theme::t().danger)
+        Some(
+            text(format!("Slow mode: you can send again in {wait} s."))
+                .size(11)
+                .color(theme::t().danger),
+        )
     } else if slow > 0 {
-        muted(format!("Slow mode: one message every {slow} s.")).size(11)
+        Some(muted(format!("Slow mode: one message every {slow} s.")).size(11))
     } else {
-        muted("Enter to send, Shift+Enter for a new line. Ctrl+B bold, Ctrl+I italic, Ctrl+E code. Attach files with the paperclip or drop them here.").size(11)
+        None
     };
-    col = col.push(container(hint).padding([2, 4]));
+    if let Some(hint) = hint {
+        col = col.push(container(hint).padding([2, 4]));
+    }
     let base = container(col.width(Length::Fill)).padding(Padding {
         bottom: 8.0,
         ..Padding::ZERO
