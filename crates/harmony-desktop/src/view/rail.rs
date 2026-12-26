@@ -9,9 +9,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Length, Padding, border};
 
-use crate::app::{App, Dialog, Form, Msg, RailAction, initials};
-use crate::backend::{Community, Folder};
-use crate::rail::{FOLDER_COLORS, MAX_FOLDERS, RailItem};
+use crate::app::{App, Dialog, Edge, Form, Msg, NAV_ROW, RailAction, initials, line_at};
+use crate::backend::{Community, Folder, FolderId};
+use crate::rail::{FOLDER_COLORS, MAX_FOLDERS, Place, RailItem, Target};
 use crate::state::{Chat, Nav};
 use crate::theme::{self};
 
@@ -142,7 +142,8 @@ pub(super) fn folder_title(chat: &Chat, f: &Folder) -> String {
 }
 
 /// One place of the rail: the icon between the marker and the badge, with a tooltip. Press,
-/// drag onto another one and release to drop; right click opens the menu at `y`.
+/// drag and release to move it; right click opens the menu at `y`. The slots of a list touch,
+/// so every height in it means a place; `folder` is the list and `last` whether this ends it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rail_slot<'a>(
     app: &App,
@@ -153,6 +154,9 @@ pub(super) fn rail_slot<'a>(
     unread: bool,
     mentions: u32,
     y: f32,
+    folder: Option<&FolderId>,
+    last: bool,
+    accent: Color,
 ) -> El<'a> {
     let marker_h = if selected {
         28.0
@@ -170,30 +174,55 @@ pub(super) fn rail_slot<'a>(
     .width(12)
     .height(48)
     .align_y(Alignment::Center);
-    let target = app.drag.is_some()
-        && app.drag.as_ref() != Some(&item)
-        && app.drag_over.as_ref() == Some(&item);
-    let framed = container(face)
-        .width(48)
-        .height(48)
-        .style(move |_| container::Style {
-            border: iced::Border {
-                color: if target {
-                    Color::WHITE
-                } else {
-                    Color::TRANSPARENT
+    let dragging = app.rail_drag.as_ref().filter(|d| d.moving);
+    let place = app.rail_place();
+    let mark = if folder.is_some() {
+        accent
+    } else {
+        theme::rail_accent(app.accent)
+    };
+    let target = match (&place, &item) {
+        (Place::Group(t), RailItem::Community(c)) => t == c,
+        (Place::Into(t), RailItem::Folder(f)) => t == f,
+        _ => false,
+    };
+    // Where the dragged one still is.
+    let face: El<'a> = if dragging.is_some_and(|d| d.item == item) {
+        stack![
+            face,
+            container(space::horizontal())
+                .width(48)
+                .height(48)
+                .style(theme::round(theme::rail_bg().scale_alpha(0.7), 14.0)),
+        ]
+        .into()
+    } else {
+        face
+    };
+    let mut framed = stack![container(face).width(48).height(48)];
+    if target {
+        framed = framed.push(container(space::horizontal()).width(48).height(48).style(
+            move |_| container::Style {
+                border: iced::Border {
+                    color: mark,
+                    width: 3.0,
+                    radius: 14.0.into(),
                 },
-                width: if target { 2.0 } else { 0.0 },
-                radius: 14.0.into(),
+                ..container::Style::default()
             },
-            ..container::Style::default()
-        });
-    let mut stacked = stack![row![marker, framed].align_y(Alignment::Center)];
+        ));
+    }
+    let mut stacked = stack![
+        container(row![marker, framed].align_y(Alignment::Center))
+            .width(72)
+            .height(SLOT)
+            .center_y(SLOT)
+    ];
     if mentions > 0 {
         stacked = stacked.push(
             container(pill(mentions))
                 .width(72)
-                .height(48)
+                .height(SLOT - 4.0)
                 .padding(Padding {
                     right: 4.0,
                     ..Padding::ZERO
@@ -202,23 +231,78 @@ pub(super) fn rail_slot<'a>(
                 .align_y(Alignment::End),
         );
     }
-    let slot = mouse_area(container(stacked).width(72).height(48))
+    // In the space between the icons, so nothing moves for it.
+    if let Some(edge) = line_at(&place, &item, folder, last) {
+        stacked = stacked.push(
+            container(
+                container(space::horizontal())
+                    .width(48)
+                    .height(4)
+                    .style(theme::round(mark, 2.0)),
+            )
+            .width(72)
+            .height(SLOT)
+            .center_x(72)
+            .align_y(match edge {
+                Edge::Above => Alignment::Start,
+                Edge::Below => Alignment::End,
+            }),
+        );
+    }
+    let over = item.clone();
+    let slot = mouse_area(container(stacked).width(72).height(SLOT))
         .on_press(Msg::RailPress(item.clone()))
-        .on_enter(Msg::RailEnter(item.clone()))
-        .on_release(Msg::RailRelease(item.clone()))
+        .on_move(move |p| Msg::RailOver(Target::Item(over.clone(), (p.y - 4.0) / 48.0)))
         .on_right_press(Msg::RailMenu(item, y));
-    tooltip(
-        slot,
+    let tip: El<'a> = if dragging.is_some() {
+        space::horizontal().width(0).into()
+    } else {
         container(text(tip).size(12))
             .padding([4, 8])
-            .style(theme::round(theme::t().bg_panel, 6.0)),
-        tooltip::Position::Right,
-    )
-    .into()
+            .style(theme::round(theme::t().bg_panel, 6.0))
+            .into()
+    };
+    tooltip(held(app, slot), tip, tooltip::Position::Right).into()
 }
 
-/// Height of the back and forward strip at the top of the rail: it moves the slots down.
-const NAV_ROW: f32 = 28.0;
+/// While an item is dragged, what is under it gets no pointer.
+fn held<'a>(app: &App, area: iced::widget::MouseArea<'a, Msg>) -> iced::widget::MouseArea<'a, Msg> {
+    if app.rail_drag.as_ref().is_some_and(|d| d.moving) {
+        area.interaction(iced::mouse::Interaction::Grabbing)
+    } else {
+        area
+    }
+}
+
+/// A stretch of a list outside its icons that means a place while dragging.
+fn drop_area<'a>(app: &App, content: impl Into<El<'a>>, target: Target) -> El<'a> {
+    let area = mouse_area(content).on_move(move |_| Msg::RailOver(target.clone()));
+    held(app, area).into()
+}
+
+/// The icon that follows the pointer while dragging.
+pub(super) fn drag_ghost<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> Option<El<'a>> {
+    let drag = app.rail_drag.as_ref().filter(|d| d.moving)?;
+    let face = match &drag.item {
+        RailItem::Community(id) => {
+            let c = chat.communities.iter().find(|c| &c.id == id)?;
+            community_face(app, c, 48.0, 14.0, false, accent)
+        }
+        RailItem::Folder(id) => folder_face(app, chat, chat.rail.folder(id)?, false),
+    };
+    Some(
+        container(face)
+            .padding(Padding {
+                left: (drag.at.x + 10.0).max(0.0),
+                top: (drag.at.y + 8.0).max(0.0),
+                ..Padding::ZERO
+            })
+            .into(),
+    )
+}
+
+/// Height of a rail slot: the icon and the space around it.
+const SLOT: f32 = 56.0;
 
 /// Back and forward: a thin strip across the top of the rail in a slightly lighter shade, with
 /// two square flat buttons; greyed out when there is nowhere to go.
@@ -267,27 +351,42 @@ fn nav_buttons<'a>(chat: &Chat) -> El<'a> {
 pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let home_selected = matches!(chat.nav, Nav::Home | Nav::Dm(_));
     let home_unread = chat.dm_unread_total(app.now);
-    let mut col = Column::new()
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .padding([10, 0]);
-    col = col.push(rail_button(
-        home_selected,
-        (home_unread > 0 && !home_selected).then_some(0),
-        home_unread,
-        crate::write::request_waiting(&app.dm_requests),
-        Msg::GoHome,
-        theme::rail_tile(),
+    let mut col = Column::new().align_x(Alignment::Center).padding(Padding {
+        bottom: 10.0,
+        ..Padding::ZERO
+    });
+    let home = column![
+        rail_button(
+            home_selected,
+            (home_unread > 0 && !home_selected).then_some(0),
+            home_unread,
+            crate::write::request_waiting(&app.dm_requests),
+            Msg::GoHome,
+            theme::rail_tile(),
+        ),
+        container(rule::horizontal(2)).width(32)
+    ]
+    .spacing(8)
+    .align_x(Alignment::Center);
+    col = col.push(drop_area(
+        app,
+        container(home).width(72).center_x(72).padding(Padding {
+            top: 10.0,
+            bottom: 4.0,
+            ..Padding::ZERO
+        }),
+        Target::Top,
     ));
-    col = col.push(container(rule::horizontal(2)).width(32));
+    let count = chat.rail.entries().len();
     for (i, entry) in chat.rail.entries().iter().enumerate() {
         let y = slot_y(86.0 + NAV_ROW, i);
+        let last = i + 1 == count;
         match entry {
             crate::backend::RailEntry::Community(id) => {
                 let Some(c) = chat.communities.iter().find(|c| &c.id == id) else {
                     continue;
                 };
-                col = col.push(community_slot(app, chat, c, accent, y));
+                col = col.push(community_slot(app, chat, c, accent, y, None, last));
             }
             crate::backend::RailEntry::Folder(f) => {
                 let open = chat.rail.open_folder().is_some_and(|o| o.id == f.id);
@@ -301,31 +400,44 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
                     unread > 0,
                     mentions,
                     y,
+                    None,
+                    last,
+                    accent,
                 ));
             }
         }
     }
-    col = col.push(
-        button(center(crate::icons::icon(
-            crate::icons::PLUS,
-            22.0,
-            theme::t().success,
-        )))
-        .width(48)
-        .height(48)
-        .on_press(Msg::OpenDialog(Dialog::Add))
-        .style(theme::rail(false, theme::rail_tile(), accent)),
-    );
-    // The empty space below the items (and between them) takes a drop: last place in the rail.
-    let backdrop = mouse_area(
+    let add = button(center(crate::icons::icon(
+        crate::icons::PLUS,
+        22.0,
+        theme::t().success,
+    )))
+    .width(48)
+    .height(48)
+    .on_press(Msg::OpenDialog(Dialog::Add))
+    .style(theme::rail(false, theme::rail_tile(), accent));
+    col = col.push(drop_area(
+        app,
+        container(add).width(72).center_x(72).padding(Padding {
+            top: 4.0,
+            ..Padding::ZERO
+        }),
+        Target::End,
+    ));
+    // The empty space below the items means the last place.
+    let backdrop = drop_area(
+        app,
         container(space::horizontal())
             .width(72)
             .height(Length::Fill),
-    )
-    .on_release(Msg::RailReleaseEnd);
+        Target::End,
+    );
     container(column![
         nav_buttons(chat),
-        stack![backdrop, scrollable(col).height(Length::Fill)]
+        stack![
+            backdrop,
+            scrollable(col).id("rail-list").height(Length::Fill)
+        ]
     ])
     .width(72)
     .height(Length::Fill)
@@ -339,6 +451,8 @@ pub(super) fn community_slot<'a>(
     c: &Community,
     accent: Color,
     y: f32,
+    folder: Option<&FolderId>,
+    last: bool,
 ) -> El<'a> {
     let selected = chat.current_community() == Some(&c.id);
     let (unread, mentions) = chat.community_badge(&c.id, app.now);
@@ -371,6 +485,9 @@ pub(super) fn community_slot<'a>(
         unread > 0 && !selected,
         mentions,
         y,
+        folder,
+        last,
+        accent,
     )
 }
 
@@ -381,11 +498,11 @@ pub(super) fn folder_column<'a>(
     f: &'a Folder,
     accent: Color,
 ) -> El<'a> {
-    let mut col = Column::new()
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .padding([10, 0]);
-    col = col.push(
+    let mut col = Column::new().align_x(Alignment::Center).padding(Padding {
+        bottom: 10.0,
+        ..Padding::ZERO
+    });
+    let head = column![
         container(
             text(folder_title(chat, f))
                 .size(11)
@@ -395,8 +512,20 @@ pub(super) fn folder_column<'a>(
         .width(72)
         .padding([0, 4])
         .center_x(72),
-    );
-    col = col.push(container(rule::horizontal(2)).width(32));
+        container(rule::horizontal(2)).width(32)
+    ]
+    .spacing(8)
+    .align_x(Alignment::Center);
+    col = col.push(drop_area(
+        app,
+        container(head).width(72).padding(Padding {
+            top: 10.0,
+            bottom: 4.0,
+            ..Padding::ZERO
+        }),
+        Target::FolderTop(f.id.clone()),
+    ));
+    let count = f.communities.len();
     for (j, id) in f.communities.iter().enumerate() {
         let Some(c) = chat.communities.iter().find(|c| &c.id == id) else {
             continue;
@@ -407,13 +536,25 @@ pub(super) fn folder_column<'a>(
             c,
             accent,
             slot_y(96.0 + NAV_ROW, j),
+            Some(&f.id),
+            j + 1 == count,
         ));
     }
-    row![
-        container(scrollable(col).height(Length::Fill))
+    let backdrop = drop_area(
+        app,
+        container(space::horizontal())
             .width(72)
-            .height(Length::Fill)
-            .style(theme::bg(theme::t().bg_sidebar)),
+            .height(Length::Fill),
+        Target::FolderEnd(f.id.clone()),
+    );
+    row![
+        container(stack![
+            backdrop,
+            scrollable(col).id("rail-folder-list").height(Length::Fill)
+        ])
+        .width(72)
+        .height(Length::Fill)
+        .style(theme::bg(theme::t().bg_sidebar)),
         rule::vertical(1)
     ]
     .into()
@@ -487,6 +628,10 @@ pub(super) fn rail_menu<'a>(chat: &'a Chat, item: &RailItem, y: f32) -> El<'a> {
             ));
         }
     }
+    col = col.push(menu_item(
+        "Move to top",
+        Msg::RailAction(RailAction::ToTop(item.clone())),
+    ));
     col = col.push(menu_item(
         "Move up",
         Msg::RailAction(RailAction::Move(item.clone(), -1)),

@@ -250,6 +250,8 @@ impl App {
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    // A drag in the rail: `rail-drag-between`, `-top`, `-folder` or `-inside`.
+                    Ok(h) if h.starts_with("rail-drag-") => self.rail_mock_drag(h),
                     // An account without conversations and communities.
                     Ok("first-screen") => {
                         self.dm_requests.clear();

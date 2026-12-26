@@ -131,6 +131,12 @@ pub fn rail_bg() -> Color {
     tokens_gen::DARK.bg_rail
 }
 
+/// The user accent as it reads on the rail, which is dark in both themes.
+pub fn rail_accent(index: usize) -> Color {
+    let accents = &tokens_gen::DARK.accents;
+    accents[index.min(accents.len() - 1)]
+}
+
 /// An idle tile of the rail: dark in both themes.
 pub fn rail_tile() -> Color {
     tokens_gen::DARK.bg_raised

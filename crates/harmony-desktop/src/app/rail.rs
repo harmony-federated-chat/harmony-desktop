@@ -3,15 +3,198 @@
 
 //! The server rail: folders, dragging, the context menu and saving the layout.
 
-use iced::Task;
 use iced::widget::operation;
+use iced::widget::scrollable::AbsoluteOffset;
+use iced::{Point, Task};
 
-use crate::rail::RailItem;
+use crate::backend::{CommunityId, FolderId};
+use crate::rail::{Place, RailItem, Target};
 
 use super::*;
 use crate::refresh::Part;
 
+/// How far the pointer goes before a press is a drag.
+const DRAG_START: f32 = 4.0;
+/// How near the top or bottom of a list the pointer scrolls it.
+const SCROLL_EDGE: f32 = 40.0;
+/// How far one step of that scrolling goes.
+const SCROLL_STEP: f32 = 10.0;
+/// The width of the rail, and of the open folder's column beside it.
+pub const RAIL_WIDTH: f32 = 72.0;
+/// Height of the back and forward strip at the top of the rail: it moves the slots down.
+pub const NAV_ROW: f32 = 28.0;
+
+/// A press on a rail item: a click, or a drag once the pointer has moved.
+#[derive(Debug, Clone)]
+pub struct RailDrag {
+    pub item: RailItem,
+    /// Where the press was.
+    pub from: Point,
+    /// Where the pointer is.
+    pub at: Point,
+    pub moving: bool,
+    /// What the pointer is over.
+    pub over: Option<Target>,
+}
+
+/// The side of a slot the line for a place is drawn at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Above,
+    Below,
+}
+
+/// The line, if any, that the slot of `item` shows for `place`; `folder` is the list the slot
+/// is in and `last` whether it ends that list.
+pub fn line_at(
+    place: &Place,
+    item: &RailItem,
+    folder: Option<&FolderId>,
+    last: bool,
+) -> Option<Edge> {
+    match place {
+        Place::At { folder: f, before } if f.as_ref() == folder => match before {
+            Some(b) => (b == item).then_some(Edge::Above),
+            None => last.then_some(Edge::Below),
+        },
+        _ => None,
+    }
+}
+
 impl App {
+    /// The `HARMONY_MOCK_OPEN=rail-drag-*` hooks: a drag under way, for screenshots.
+    pub(super) fn rail_mock_drag(&mut self, hook: &str) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let mut ids: Vec<CommunityId> = chat.communities.iter().map(|c| c.id.clone()).collect();
+        if ids.len() < 3 {
+            return;
+        }
+        chat.rail.set_layout(vec![], &ids);
+        let dragged = ids.pop().map(RailItem::Community);
+        let Some(dragged) = dragged else {
+            return;
+        };
+        let on = |i: usize, at| Target::Item(RailItem::Community(ids[i].clone()), at);
+        let (over, at) = match hook {
+            "rail-drag-top" => (Target::Top, Point::new(44.0, 52.0)),
+            "rail-drag-folder" => (on(1, 0.5), Point::new(44.0, 176.0)),
+            "rail-drag-inside" => {
+                if let Some(f) = chat.rail.group(&ids[0], &ids[1]) {
+                    chat.rail.toggle_open(&f);
+                }
+                (on(1, 0.2), Point::new(116.0, 196.0))
+            }
+            _ => (on(1, 0.1), Point::new(44.0, 160.0)),
+        };
+        self.rail_drag = Some(RailDrag {
+            item: dragged,
+            from: Point::ORIGIN,
+            at,
+            moving: true,
+            over: Some(over),
+        });
+    }
+
+    pub(super) fn rail_press(&mut self, item: RailItem, at: Point) {
+        self.rail_menu = None;
+        self.rail_drag = Some(RailDrag {
+            item,
+            from: at,
+            at,
+            moving: false,
+            over: None,
+        });
+    }
+
+    /// Where the dragged item would land now.
+    pub fn rail_place(&self) -> Place {
+        match (&self.rail_drag, &self.chat) {
+            (Some(d), Some(chat)) if d.moving => d
+                .over
+                .as_ref()
+                .map_or(Place::Nothing, |over| chat.rail.place(&d.item, over)),
+            _ => Place::Nothing,
+        }
+    }
+
+    /// The width of the rail with the open folder's column.
+    fn rail_width(&self) -> f32 {
+        let open = self
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.rail.open_folder().is_some());
+        if open {
+            RAIL_WIDTH * 2.0 + 1.0
+        } else {
+            RAIL_WIDTH
+        }
+    }
+
+    fn rail_pointer(&mut self, at: Point) {
+        let width = self.rail_width();
+        let Some(drag) = &mut self.rail_drag else {
+            return;
+        };
+        drag.at = at;
+        drag.moving |= drag.from.distance(at) > DRAG_START;
+        if at.x >= width {
+            drag.over = None;
+        } else if at.x < RAIL_WIDTH && at.y < NAV_ROW {
+            drag.over = Some(Target::Top);
+        }
+    }
+
+    fn rail_scroll(&mut self) -> Task<Msg> {
+        let height = crate::pointer::window().height;
+        let width = self.rail_width();
+        let Some(drag) = self.rail_drag.as_ref().filter(|d| d.moving) else {
+            return Task::none();
+        };
+        let y = if drag.at.x >= width {
+            return Task::none();
+        } else if drag.at.y < NAV_ROW + SCROLL_EDGE {
+            -SCROLL_STEP
+        } else if drag.at.y > height - SCROLL_EDGE {
+            SCROLL_STEP
+        } else {
+            return Task::none();
+        };
+        let list = if drag.at.x < RAIL_WIDTH {
+            "rail-list"
+        } else {
+            "rail-folder-list"
+        };
+        operation::scroll_by(list, AbsoluteOffset { x: 0.0, y })
+    }
+
+    fn rail_release(&mut self) -> Task<Msg> {
+        let place = self.rail_place();
+        let Some(drag) = self.rail_drag.take() else {
+            return Task::none();
+        };
+        if !drag.moving {
+            return match drag.item {
+                RailItem::Community(c) => self.update_msg(Msg::SelectCommunity(c)),
+                RailItem::Folder(f) => {
+                    if let Some(chat) = &mut self.chat {
+                        chat.rail.toggle_open(&f);
+                    }
+                    Task::none()
+                }
+            };
+        }
+        let dropped = self
+            .chat
+            .as_mut()
+            .is_some_and(|chat| chat.rail.drop_to(&drag.item, &place));
+        if dropped {
+            return self.save_rail();
+        }
+        Task::none()
+    }
+
     /// Saves the arrangement of the rail; one save at a time.
     pub(super) fn save_rail(&mut self) -> Task<Msg> {
         let Some(chat) = &self.chat else {
@@ -45,6 +228,7 @@ impl App {
             RailAction::AddTo(c, f) => chat.rail.add_to_folder(&c, &f, None),
             RailAction::RemoveFromFolder(c) => chat.rail.remove_from_folder(&c),
             RailAction::Move(item, delta) => chat.rail.move_item(&item, delta),
+            RailAction::ToTop(item) => chat.rail.move_to_top(&item),
             RailAction::Color(f, color) => chat.rail.recolor(&f, color),
             RailAction::Dissolve(f) => chat.rail.dissolve(&f),
             RailAction::Rename(f) => {
@@ -67,64 +251,22 @@ impl App {
 
     pub(super) fn update_rail(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::RailPress(item) => {
-                self.rail_menu = None;
-                self.drag_over = None;
-                self.drag = Some(item);
-            }
-            Msg::RailEnter(item) => {
-                if self.drag.is_some() {
-                    self.drag_over = Some(item);
+            Msg::RailPress(item) => self.rail_press(item, crate::pointer::position()),
+            Msg::RailOver(target) => {
+                if let Some(drag) = &mut self.rail_drag {
+                    drag.over = Some(target);
                 }
             }
-            Msg::RailRelease(item) => {
-                self.drag_over = None;
-                let Some(from) = self.drag.take() else {
-                    return Task::none();
-                };
-                if from == item {
-                    // No drag: a click.
-                    return match item {
-                        RailItem::Community(c) => self.update_msg(Msg::SelectCommunity(c)),
-                        RailItem::Folder(f) => {
-                            if let Some(chat) = &mut self.chat {
-                                chat.rail.toggle_open(&f);
-                            }
-                            Task::none()
-                        }
-                    };
-                }
-                let dropped = self
-                    .chat
-                    .as_mut()
-                    .is_some_and(|chat| chat.rail.drop_on(&from, &item));
-                if dropped {
-                    return self.save_rail();
-                }
-            }
-            Msg::RailReleaseEnd => {
-                self.drag_over = None;
-                let Some(from) = self.drag.take() else {
-                    return Task::none();
-                };
-                let dropped = self
-                    .chat
-                    .as_mut()
-                    .is_some_and(|chat| chat.rail.drop_at_end(&from));
-                if dropped {
-                    return self.save_rail();
-                }
-            }
+            Msg::RailPointer(at) => self.rail_pointer(at),
+            Msg::RailScroll => return self.rail_scroll(),
+            Msg::RailRelease => return self.rail_release(),
             Msg::RailCancelDrag => {
                 if let Some(chat) = &mut self.chat {
                     chat.chan_drag = None;
                 }
-                self.drag = None;
-                self.drag_over = None;
             }
             Msg::RailMenu(item, y) => {
-                self.drag = None;
-                self.drag_over = None;
+                self.rail_drag = None;
                 self.rail_menu = Some(RailMenuState { item, y });
             }
             Msg::CloseRailMenu => self.rail_menu = None,
@@ -184,6 +326,91 @@ mod tests {
         );
         app.chat = Some(Chat::new(crate::mock::seed_user()));
         app
+    }
+
+    /// An app with the rail `[a] b c`, and the folder's id.
+    fn arranged() -> (App, FolderId) {
+        let mut app = app();
+        let ids: Vec<CommunityId> = ["a", "b", "c"].map(CommunityId::new).into();
+        let rail = &mut app.chat.as_mut().unwrap().rail;
+        rail.set_layout(vec![], &ids);
+        let folder = rail.new_folder(&ids[0]).unwrap();
+        (app, folder)
+    }
+
+    fn order(app: &App) -> Vec<RailItem> {
+        let rail = &app.chat.as_ref().unwrap().rail;
+        rail.entries().iter().map(crate::rail::item_of).collect()
+    }
+
+    fn community(id: &str) -> RailItem {
+        RailItem::Community(CommunityId::new(id))
+    }
+
+    #[test]
+    fn a_press_and_release_with_a_wobble_is_a_click() {
+        let (mut app, f) = arranged();
+        app.rail_press(RailItem::Folder(f.clone()), Point::new(30.0, 100.0));
+        let _ = app.update(Msg::RailPointer(Point::new(32.0, 102.0)));
+        let _ = app.update(Msg::RailOver(Target::Top));
+        assert_eq!(app.rail_place(), Place::Nothing, "nothing is shown");
+        let _ = app.update(Msg::RailRelease);
+        assert!(app.chat.as_ref().unwrap().rail.open_folder().is_some());
+        assert_eq!(order(&app)[0], RailItem::Folder(f));
+        assert!(!app.rail_saving);
+    }
+
+    #[test]
+    fn a_drag_lands_where_it_was_shown_and_is_saved() {
+        let (mut app, _) = arranged();
+        app.rail_press(community("c"), Point::new(30.0, 250.0));
+        let _ = app.update(Msg::RailPointer(Point::new(30.0, 40.0)));
+        let _ = app.update(Msg::RailOver(Target::Top));
+        let place = app.rail_place();
+        assert!(matches!(place, Place::At { .. }));
+        let _ = app.update(Msg::RailRelease);
+        assert_eq!(order(&app)[0], community("c"));
+        assert!(app.rail_drag.is_none());
+        assert!(app.rail_saving);
+    }
+
+    #[test]
+    fn escape_and_a_release_outside_the_rail_change_nothing() {
+        let (mut app, _) = arranged();
+        let before = order(&app);
+        for leave in [Msg::Escape, Msg::RailPointer(Point::new(600.0, 40.0))] {
+            app.rail_press(community("c"), Point::new(30.0, 250.0));
+            let _ = app.update(Msg::RailPointer(Point::new(30.0, 40.0)));
+            let _ = app.update(Msg::RailOver(Target::Top));
+            let _ = app.update(leave);
+            let _ = app.update(Msg::RailRelease);
+            assert_eq!(order(&app), before);
+            assert!(!app.rail_saving);
+        }
+    }
+
+    #[test]
+    fn a_place_is_one_line() {
+        let before_b = Place::At {
+            folder: None,
+            before: Some(community("b")),
+        };
+        let last = Place::At {
+            folder: None,
+            before: None,
+        };
+        let f = FolderId::new("F");
+        assert_eq!(
+            line_at(&before_b, &community("b"), None, false),
+            Some(Edge::Above)
+        );
+        assert_eq!(line_at(&before_b, &community("a"), None, false), None);
+        assert_eq!(line_at(&before_b, &community("b"), Some(&f), false), None);
+        assert_eq!(
+            line_at(&last, &community("a"), None, true),
+            Some(Edge::Below)
+        );
+        assert_eq!(line_at(&last, &community("a"), Some(&f), true), None);
     }
 
     #[test]

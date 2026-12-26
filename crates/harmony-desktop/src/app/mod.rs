@@ -27,7 +27,7 @@ use crate::backend::{
 use crate::files::Files;
 use crate::images::{Decoded, ImageCache};
 use crate::picker::{ChosenImage, FilePicker, PickError, Picked};
-use crate::rail::RailItem;
+use crate::rail::{RailItem, Target};
 use crate::richtext::Mentionable;
 use crate::state::{Chat, Nav};
 
@@ -45,6 +45,7 @@ mod navigation;
 mod notif;
 mod profile;
 mod rail;
+pub use rail::{Edge, NAV_ROW, RailDrag, line_at};
 mod readers;
 pub use readers::ReadersMsg;
 mod settings;
@@ -218,13 +219,15 @@ pub enum Msg {
     // the server rail: folders, dragging, menus
     /// The mouse went down on a rail item: a click, or the start of a drag.
     RailPress(RailItem),
-    /// The pointer entered a rail item.
-    RailEnter(RailItem),
-    /// The mouse went up over a rail item: ends a click or a drag.
-    RailRelease(RailItem),
-    /// The mouse went up over the empty space of the rail: drops the dragged item last.
-    RailReleaseEnd,
-    /// The mouse went up somewhere else.
+    /// What the pointer is over while a rail item is held.
+    RailOver(Target),
+    /// Where the pointer is while a rail item is held.
+    RailPointer(iced::Point),
+    /// Scrolls the rail while the pointer is near its top or bottom.
+    RailScroll,
+    /// The mouse went up, wherever it is: ends a click or a drag of a rail item.
+    RailRelease,
+    /// A release that nothing took ends the drag of a channel.
     RailCancelDrag,
     /// Right click on a rail item; the number is where the menu goes (pixels from the top).
     RailMenu(RailItem, f32),
@@ -439,6 +442,7 @@ pub enum RailAction {
     AddTo(CommunityId, FolderId),
     RemoveFromFolder(CommunityId),
     Move(RailItem, i32),
+    ToTop(RailItem),
     Rename(FolderId),
     Color(FolderId, Option<[u8; 3]>),
     Dissolve(FolderId),
@@ -815,10 +819,8 @@ pub struct App {
     pending_join: Option<String>,
     /// Pictures of avatars and icons by id.
     pub images: ImageCache,
-    /// The rail item being dragged.
-    pub drag: Option<RailItem>,
-    /// The rail item the pointer is over while dragging.
-    pub drag_over: Option<RailItem>,
+    /// The rail item held by the mouse.
+    pub rail_drag: Option<RailDrag>,
     pub rail_menu: Option<RailMenuState>,
     /// The open menu under the community's name.
     pub community_menu: Option<crate::communitymenu::Open>,
@@ -953,8 +955,7 @@ impl App {
             profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
             images: ImageCache::default(),
-            drag: None,
-            drag_over: None,
+            rail_drag: None,
             rail_menu: None,
             community_menu: None,
             copied: None,
@@ -1048,7 +1049,25 @@ impl App {
                 }
                 _ => None,
             }),
+            // Every release, so that a rail item let go anywhere is seen.
+            event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Msg::RailRelease),
+                _ => None,
+            }),
         ];
+        if let Some(drag) = &self.rail_drag {
+            subs.push(event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Msg::RailPointer(position))
+                }
+                _ => None,
+            }));
+            if drag.moving {
+                subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Msg::RailScroll));
+            }
+        }
         // Escape comes above; the page has one button and no widget takes a key.
         if matches!(self.screen, Screen::AlreadyRunning) {
             subs.push(event::listen_with(|event, _, _| match event {
@@ -1240,9 +1259,10 @@ impl App {
             | Msg::SetCommunityDms(..)
             | Msg::DmInviteRevoke(..) => self.update_dms(msg),
             Msg::RailPress(..)
-            | Msg::RailEnter(..)
-            | Msg::RailRelease(..)
-            | Msg::RailReleaseEnd
+            | Msg::RailOver(..)
+            | Msg::RailPointer(..)
+            | Msg::RailScroll
+            | Msg::RailRelease
             | Msg::RailCancelDrag
             | Msg::RailMenu(..)
             | Msg::CloseRailMenu
@@ -1389,6 +1409,7 @@ impl App {
             Msg::Escape => {
                 if matches!(self.screen, Screen::AlreadyRunning) {
                     return self.update(Msg::Quit);
+                } else if self.rail_drag.take().is_some() {
                 } else if self.lane_drag.is_some() {
                     return self.update(Msg::Lane(LaneMsg::DragEnd));
                 } else if self.voice.fullscreen {

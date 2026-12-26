@@ -89,6 +89,11 @@ pub fn view(app: &App) -> El<'_> {
     {
         layers.push(menu);
     }
+    if let Some(chat) = &app.chat
+        && let Some(ghost) = drag_ghost(app, chat, accent)
+    {
+        layers.push(ghost);
+    }
     if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
         layers.push(rail_menu(chat, &m.item, m.y));
     }

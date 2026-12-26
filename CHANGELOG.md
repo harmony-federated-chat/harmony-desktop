@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - A watched screen share no longer flickers: the frame before stays until the next is ready to draw.
+- Dragging a community or folder in the rail shows where it will land (a line between icons, or a frame for a folder) and every place can be reached, the top too: the upper and lower quarter of an icon put it before or after. The same inside an open folder, Escape cancels, and the menu has "Move to top".
 - Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out. The status menu shows what was chosen here; when another device makes others see something else, a line says so.
 
 ### Changed

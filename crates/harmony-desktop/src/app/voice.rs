@@ -697,8 +697,8 @@ mod tests {
         let (mut app, b) = signed_in().await;
         in_view(&mut app, &b).await;
         let item = RailItem::Community(CommunityId::new("g-hq"));
-        let _ = app.update(Msg::RailPress(item.clone()));
-        let _ = app.update(Msg::RailRelease(item));
+        let _ = app.update(Msg::RailPress(item));
+        let _ = app.update(Msg::RailRelease);
         assert!(!app.voice.view);
     }
 
