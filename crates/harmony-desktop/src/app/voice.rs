@@ -52,7 +52,19 @@ impl App {
             self.backend.voice_subscribe(choices);
         }
         self.ring_changed(&before, &after);
-        self.watch_call()
+        Task::batch([self.watch_call(), self.upload_frames()])
+    }
+
+    /// Uploads the next frame of each large picture; until it is there the one before is drawn
+    /// ([`crate::frames`]).
+    fn upload_frames(&mut self) -> Task<Msg> {
+        let now = std::time::Instant::now();
+        let wanted = self.voice.frames.wanted(&self.voice.snap.tiles, now);
+        Task::batch(wanted.into_iter().map(|(tile, picture)| {
+            iced_runtime::image::allocate(picture.handle.clone()).map(move |r| {
+                Msg::Voice(VoiceMsg::Uploaded(tile.clone(), picture.clone(), r.ok()))
+            })
+        }))
     }
 
     /// The conversation `channel` is, if it is one (not a voice channel).
@@ -135,6 +147,7 @@ impl App {
         self.stop_rings();
         self.voice.view = false;
         self.voice.snap = crate::voice::VoiceSnapshot::default();
+        self.voice.frames = crate::frames::Frames::default();
         self.set_fullscreen(false)
     }
 
@@ -273,6 +286,10 @@ impl App {
             VoiceMsg::JoinAnswer(n, r) if n != self.voice.join_n => {
                 let _ = r;
                 Task::none()
+            }
+            VoiceMsg::Uploaded(tile, picture, allocation) => {
+                self.voice.frames.uploaded(&tile, picture, allocation);
+                self.upload_frames()
             }
             VoiceMsg::JoinAnswer(_, r) => self.update_voice(VoiceMsg::Joined(r)),
             VoiceMsg::Joined(r) => {

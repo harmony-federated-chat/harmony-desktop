@@ -47,10 +47,10 @@ struct Inner {
 pub struct MockVoice(Mutex<Inner>);
 
 /// A test pattern picture: colour bars with a moving stripe.
-fn pattern(seed: u8, t: u64) -> Picture {
-    let (w, h) = (320_u32, 180_u32);
+fn pattern((w, h): (u32, u32), seed: u8, t: u64) -> Picture {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
+    // Every row below the white edge is the same.
+    for y in [0, 4] {
         for x in 0..w {
             let bar = x * 6 / w;
             let (r, g, b) = match (bar + u32::from(seed)) % 6 {
@@ -69,6 +69,9 @@ fn pattern(seed: u8, t: u64) -> Picture {
             };
             rgba.extend_from_slice(&[r, g, b, 255]);
         }
+        let row = rgba[rgba.len() - (w * 4) as usize..].to_vec();
+        let rows = if y == 0 { 4 } else { h - 4 };
+        (1..rows).for_each(|_| rgba.extend_from_slice(&row));
     }
     Picture::from_rgba(w, h, rgba)
 }
@@ -156,7 +159,7 @@ impl MockVoice {
                         local: m.connection_id == "c-me",
                     },
                     name: name_of(&m.user),
-                    picture: Some(pattern(m.connection_id.len() as u8, v.ticks)),
+                    picture: Some(pattern((320, 180), m.connection_id.len() as u8, v.ticks)),
                 });
             }
             for m in room.iter().filter(|m| m.screen) {
@@ -168,7 +171,8 @@ impl MockVoice {
                         local: m.connection_id == "c-me",
                     },
                     name: name_of(&m.user),
-                    picture: Some(pattern(3, v.ticks)),
+                    // As large as a real one: iced draws large pictures in another way.
+                    picture: Some(pattern((1920, 1080), 3, v.ticks)),
                 });
             }
         }

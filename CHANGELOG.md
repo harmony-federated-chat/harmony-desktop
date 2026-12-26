@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- A watched screen share no longer flickers: the frame before stays until the next is ready to draw.
 - Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out. The status menu shows what was chosen here; when another device makes others see something else, a line says so.
 
 ### Changed

@@ -697,6 +697,8 @@ pub enum PreviewEnd {
 #[derive(Debug, Clone)]
 pub struct VoiceUi {
     pub snap: VoiceSnapshot,
+    /// The frames the tiles draw.
+    pub frames: crate::frames::Frames,
     /// The call view (the video grid) is open, as a lane beside the chat.
     pub view: bool,
     /// The tile the user made the big one.
@@ -756,6 +758,8 @@ pub enum VoiceMsg {
     ShareAudio,
     /// [`crate::callwatch::LEFT_WAIT`] after the other one left the call of join `n`.
     LeftFor(u64, ChannelId, UserId),
+    /// The upload of a tile's frame ended; none: it failed.
+    Uploaded(String, Picture, Option<iced_runtime::image::Allocation>),
     /// [`crate::callwatch::UNANSWERED_WAIT`] after join `n`.
     Unanswered(u64, ChannelId),
     /// Takes the line about an ended call away.
@@ -822,6 +826,7 @@ impl Default for VoiceUi {
     fn default() -> Self {
         Self {
             snap: VoiceSnapshot::default(),
+            frames: crate::frames::Frames::default(),
             view: false,
             focus: None,
             sent: vec![],

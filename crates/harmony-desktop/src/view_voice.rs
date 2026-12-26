@@ -580,7 +580,7 @@ fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: impl Into<Length>, big: b
     let th = theme::t();
     let ui = &app.voice;
     let focused = ui.focus.as_deref() == Some(t.tile.id.as_str());
-    let pic: El<'a> = match &t.picture {
+    let pic: El<'a> = match ui.frames.picture(t) {
         Some(p) => iced::widget::image(p.handle.clone())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -922,7 +922,7 @@ pub(crate) fn preview_overlay(app: &App) -> Option<El<'_>> {
     }
     let t = ui.preview_tile()?;
     let th = theme::t();
-    let pic: El<'_> = match &t.picture {
+    let pic: El<'_> = match ui.frames.picture(t) {
         Some(p) => iced::widget::image(p.handle.clone())
             .width(Length::Fill)
             .height(Length::Fill)

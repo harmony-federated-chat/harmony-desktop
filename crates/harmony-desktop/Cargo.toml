@@ -16,6 +16,8 @@ iced = { version = "0.14", default-features = false, features = [
     "wgpu", "tiny-skia", "crisp", "thread-pool", "x11", "wayland", "tokio", "web-colors",
     "image-without-codecs", "advanced", "highlighter", "svg",
 ] }
+# For `image::allocate`, which iced itself only exports with all picture codecs.
+iced_runtime = "0.14"
 # The codecs for image previews in the timeline; iced's `image` feature would add all of them.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # Async sleeps for the mock backend (iced's tokio feature already brings the runtime in).

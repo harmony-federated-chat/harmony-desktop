@@ -2494,6 +2494,7 @@ dependencies = [
  "harmony-media",
  "harmony-server",
  "iced",
+ "iced_runtime",
  "image",
  "keyring",
  "open",

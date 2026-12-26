@@ -45,6 +45,7 @@ mod expressions;
 mod extras;
 mod files;
 mod fonts;
+mod frames;
 mod icons;
 mod images;
 mod integrations;
