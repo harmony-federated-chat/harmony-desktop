@@ -3121,7 +3121,13 @@ impl VoiceSide {
                 .await
             {
                 Ok(j) => return j,
-                Err(e) if format!("{e:?}").contains("GroupPending") => {
+                // A room just made on another server: until its event is here, the own server is
+                // asked, which does not know it.
+                Err(e)
+                    if ["GroupPending", "NotFound"]
+                        .iter()
+                        .any(|c| format!("{e:?}").contains(c)) =>
+                {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 Err(e) => panic!("joining the room: {e:?}"),
