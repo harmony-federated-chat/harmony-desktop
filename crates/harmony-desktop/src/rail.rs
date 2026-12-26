@@ -462,6 +462,11 @@ impl Rail {
         true
     }
 
+    /// Whether the item is in the rail.
+    pub fn holds(&self, item: &RailItem) -> bool {
+        self.position(item).is_some()
+    }
+
     /// Where `dragged` would land if it were let go over `target`.
     pub fn place(&self, dragged: &RailItem, target: &Target) -> Place {
         let place = self.aim(dragged, target);

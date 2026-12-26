@@ -250,10 +250,13 @@ pub(super) fn rail_slot<'a>(
         );
     }
     let over = item.clone();
-    let slot = mouse_area(container(stacked).width(72).height(SLOT))
+    let mut slot = mouse_area(container(stacked).width(72).height(SLOT))
         .on_press(Msg::RailPress(item.clone()))
-        .on_move(move |p| Msg::RailOver(Target::Item(over.clone(), (p.y - 4.0) / 48.0)))
         .on_right_press(Msg::RailMenu(item, y));
+    // Only while something is held: a move over an idle rail redraws nothing.
+    if app.rail_drag.is_some() {
+        slot = slot.on_move(move |p| Msg::RailOver(Target::Item(over.clone(), (p.y - 4.0) / 48.0)));
+    }
     let tip: El<'a> = if dragging.is_some() {
         space::horizontal().width(0).into()
     } else {
@@ -265,18 +268,24 @@ pub(super) fn rail_slot<'a>(
     tooltip(held(app, slot), tip, tooltip::Position::Right).into()
 }
 
-/// While an item is dragged, what is under it gets no pointer.
+/// What is under a stretch of a list gets no pointer, so only the stretch says what a drag is
+/// over. That has to hold before the press is a drag too: the move that makes it one is heard
+/// by everything that still has the pointer.
 fn held<'a>(app: &App, area: iced::widget::MouseArea<'a, Msg>) -> iced::widget::MouseArea<'a, Msg> {
-    if app.rail_drag.as_ref().is_some_and(|d| d.moving) {
-        area.interaction(iced::mouse::Interaction::Grabbing)
+    let moving = app.rail_drag.as_ref().is_some_and(|d| d.moving);
+    area.interaction(if moving {
+        iced::mouse::Interaction::Grabbing
     } else {
-        area
-    }
+        iced::mouse::Interaction::Idle
+    })
 }
 
 /// A stretch of a list outside its icons that means a place while dragging.
 fn drop_area<'a>(app: &App, content: impl Into<El<'a>>, target: Target) -> El<'a> {
-    let area = mouse_area(content).on_move(move |_| Msg::RailOver(target.clone()));
+    let mut area = mouse_area(content);
+    if app.rail_drag.is_some() {
+        area = area.on_move(move |_| Msg::RailOver(target.clone()));
+    }
     held(app, area).into()
 }
 
@@ -363,6 +372,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
             crate::write::request_waiting(&app.dm_requests),
             Msg::GoHome,
             theme::rail_tile(),
+            app.rail_drag.as_ref().is_some_and(|d| d.moving),
         ),
         container(rule::horizontal(2)).width(32)
     ]
@@ -433,7 +443,7 @@ pub(super) fn rail<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
         Target::End,
     );
     container(column![
-        nav_buttons(chat),
+        drop_area(app, nav_buttons(chat), Target::Top),
         stack![
             backdrop,
             scrollable(col).id("rail-list").height(Length::Fill)
@@ -676,6 +686,7 @@ pub(super) fn rail_button<'a>(
     waiting: bool,
     on_press: Msg,
     base: Color,
+    quiet: bool,
 ) -> El<'a> {
     let art: &'static [u8] = if selected {
         include_bytes!("../../assets/brand/icon-dm-selected.svg")
@@ -746,12 +757,14 @@ pub(super) fn rail_button<'a>(
     if !waiting {
         return tile.into();
     }
-    tooltip(
-        tile,
+    // Not over a drag.
+    let tip: El<'a> = if quiet {
+        space::horizontal().width(0).into()
+    } else {
         container(text("Direct messages, a message request waits").size(12))
             .padding([4, 8])
-            .style(theme::round(theme::t().bg_panel, 6.0)),
-        tooltip::Position::Right,
-    )
-    .into()
+            .style(theme::round(theme::t().bg_panel, 6.0))
+            .into()
+    };
+    tooltip(tile, tip, tooltip::Position::Right).into()
 }

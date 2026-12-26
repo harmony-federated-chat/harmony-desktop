@@ -227,6 +227,8 @@ pub enum Msg {
     RailScroll,
     /// The mouse went up, wherever it is: ends a click or a drag of a rail item.
     RailRelease,
+    /// The held rail item is let go without a drop: the finger or the window was lost.
+    RailAbort,
     /// A release that nothing took ends the drag of a channel.
     RailCancelDrag,
     /// Right click on a rail item; the number is where the menu goes (pixels from the top).
@@ -1050,18 +1052,15 @@ impl App {
                 _ => None,
             }),
             // Every release, so that a rail item let go anywhere is seen.
-            event::listen_with(|event, _, _| match event {
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Msg::RailRelease),
-                _ => None,
-            }),
+            event::listen_with(|event, _, _| rail::drag_end(&event)),
         ];
         if let Some(drag) = &self.rail_drag {
             subs.push(event::listen_with(|event, _, _| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     Some(Msg::RailPointer(position))
                 }
+                // The release may never come once another window has the focus.
+                iced::Event::Window(window::Event::Unfocused) => Some(Msg::RailAbort),
                 _ => None,
             }));
             if drag.moving {
@@ -1160,6 +1159,7 @@ impl App {
         };
         let relayer = self.sync_voice();
         self.sync_lanes();
+        self.sync_rail_drag();
         self.sync_readers();
         self.sync_community_menu();
         self.sync_message_menu();
@@ -1263,6 +1263,7 @@ impl App {
             | Msg::RailPointer(..)
             | Msg::RailScroll
             | Msg::RailRelease
+            | Msg::RailAbort
             | Msg::RailCancelDrag
             | Msg::RailMenu(..)
             | Msg::CloseRailMenu

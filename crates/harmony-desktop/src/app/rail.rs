@@ -61,6 +61,18 @@ pub fn line_at(
     }
 }
 
+/// What ends a press on a rail item, wherever the pointer or finger is.
+pub(super) fn drag_end(event: &iced::Event) -> Option<Msg> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Msg::RailRelease)
+        }
+        iced::Event::Touch(iced::touch::Event::FingerLifted { .. }) => Some(Msg::RailRelease),
+        iced::Event::Touch(iced::touch::Event::FingerLost { .. }) => Some(Msg::RailAbort),
+        _ => None,
+    }
+}
+
 impl App {
     /// The `HARMONY_MOCK_OPEN=rail-drag-*` hooks: a drag under way, for screenshots.
     pub(super) fn rail_mock_drag(&mut self, hook: &str) {
@@ -99,13 +111,27 @@ impl App {
 
     pub(super) fn rail_press(&mut self, item: RailItem, at: Point) {
         self.rail_menu = None;
+        // Over itself until the pointer says otherwise.
+        let over = Some(Target::Item(item.clone(), 0.5));
         self.rail_drag = Some(RailDrag {
             item,
             from: at,
             at,
             moving: false,
-            over: None,
+            over,
         });
+    }
+
+    /// Ends the drag when what it holds is no longer in the rail: left, or signed out.
+    pub(super) fn sync_rail_drag(&mut self) {
+        let chat = &self.chat;
+        if self
+            .rail_drag
+            .as_ref()
+            .is_some_and(|d| !chat.as_ref().is_some_and(|c| c.rail.holds(&d.item)))
+        {
+            self.rail_drag = None;
+        }
     }
 
     /// Where the dragged item would land now.
@@ -141,8 +167,6 @@ impl App {
         drag.moving |= drag.from.distance(at) > DRAG_START;
         if at.x >= width {
             drag.over = None;
-        } else if at.x < RAIL_WIDTH && at.y < NAV_ROW {
-            drag.over = Some(Target::Top);
         }
     }
 
@@ -154,7 +178,7 @@ impl App {
         };
         let y = if drag.at.x >= width {
             return Task::none();
-        } else if drag.at.y < NAV_ROW + SCROLL_EDGE {
+        } else if drag.at.y < NAV_ROW + SCROLL_EDGE || drag.over == Some(Target::Top) {
             -SCROLL_STEP
         } else if drag.at.y > height - SCROLL_EDGE {
             SCROLL_STEP
@@ -174,7 +198,9 @@ impl App {
         let Some(drag) = self.rail_drag.take() else {
             return Task::none();
         };
-        if !drag.moving {
+        // Let go on itself, however the pointer moved in between: a click.
+        let own = matches!(&drag.over, Some(Target::Item(i, _)) if *i == drag.item);
+        if !drag.moving || own {
             return match drag.item {
                 RailItem::Community(c) => self.update_msg(Msg::SelectCommunity(c)),
                 RailItem::Folder(f) => {
@@ -260,6 +286,7 @@ impl App {
             Msg::RailPointer(at) => self.rail_pointer(at),
             Msg::RailScroll => return self.rail_scroll(),
             Msg::RailRelease => return self.rail_release(),
+            Msg::RailAbort => self.rail_drag = None,
             Msg::RailCancelDrag => {
                 if let Some(chat) = &mut self.chat {
                     chat.chan_drag = None;
@@ -387,6 +414,60 @@ mod tests {
             assert_eq!(order(&app), before);
             assert!(!app.rail_saving);
         }
+    }
+
+    #[test]
+    fn a_release_on_the_held_icon_is_a_click_however_the_pointer_moved() {
+        let (mut app, f) = arranged();
+        let folder = RailItem::Folder(f);
+        app.rail_press(folder.clone(), Point::new(30.0, 100.0));
+        let _ = app.update(Msg::RailPointer(Point::new(30.0, 106.0)));
+        let _ = app.update(Msg::RailOver(Target::Item(folder, 0.6)));
+        let _ = app.update(Msg::RailPointer(Point::new(30.0, 100.0)));
+        let _ = app.update(Msg::RailRelease);
+        assert!(app.chat.as_ref().unwrap().rail.open_folder().is_some());
+        assert!(!app.rail_saving);
+    }
+
+    #[test]
+    fn a_finger_ends_a_press_as_the_mouse_does() {
+        use iced::{Event, mouse, touch, window};
+        let lifted = |e| matches!(drag_end(&e), Some(Msg::RailRelease));
+        let gone = |e| matches!(drag_end(&e), Some(Msg::RailAbort));
+        let id = touch::Finger(1);
+        let position = Point::ORIGIN;
+        assert!(lifted(Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left
+        ))));
+        assert!(lifted(Event::Touch(touch::Event::FingerLifted {
+            id,
+            position
+        })));
+        assert!(gone(Event::Touch(touch::Event::FingerLost {
+            id,
+            position
+        })));
+        assert!(drag_end(&Event::Window(window::Event::Focused)).is_none());
+    }
+
+    #[test]
+    fn a_drag_ends_when_what_it_holds_or_the_session_is_gone() {
+        let (mut app, _) = arranged();
+        app.rail_press(community("c"), Point::new(30.0, 250.0));
+        let _ = app.update(Msg::Tick);
+        assert!(app.rail_drag.is_some());
+        app.chat
+            .as_mut()
+            .unwrap()
+            .rail
+            .forget(&CommunityId::new("c"));
+        let _ = app.update(Msg::Tick);
+        assert!(app.rail_drag.is_none(), "the community was left");
+
+        app.rail_press(community("b"), Point::new(30.0, 250.0));
+        app.chat = None;
+        let _ = app.update(Msg::Tick);
+        assert!(app.rail_drag.is_none(), "signed out");
     }
 
     #[test]
