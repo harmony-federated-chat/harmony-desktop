@@ -46,7 +46,10 @@ impl Frames {
         });
         let mut wanted = Vec::new();
         for (id, p) in newest {
-            let shown = self.ready.get(id).is_some_and(|(r, _)| r.handle == p.handle);
+            let shown = self
+                .ready
+                .get(id)
+                .is_some_and(|(r, _)| r.handle == p.handle);
             if !shown && !self.loading.contains_key(id) {
                 self.loading.insert(id.to_owned(), (p.handle.id(), now));
                 wanted.push((id.to_owned(), p.clone()));
@@ -58,7 +61,11 @@ impl Frames {
     /// The upload of `picture` ended. One without an allocation failed, and is drawn as iced can.
     pub fn uploaded(&mut self, tile: &str, picture: Picture, allocation: Option<Allocation>) {
         // The answer of a tile that is gone, or of an upload given up.
-        if self.loading.get(tile).is_none_or(|(id, _)| *id != picture.handle.id()) {
+        if self
+            .loading
+            .get(tile)
+            .is_none_or(|(id, _)| *id != picture.handle.id())
+        {
             return;
         }
         self.loading.remove(tile);

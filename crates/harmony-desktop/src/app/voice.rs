@@ -61,9 +61,8 @@ impl App {
         let now = std::time::Instant::now();
         let wanted = self.voice.frames.wanted(&self.voice.snap.tiles, now);
         Task::batch(wanted.into_iter().map(|(tile, picture)| {
-            iced_runtime::image::allocate(picture.handle.clone()).map(move |r| {
-                Msg::Voice(VoiceMsg::Uploaded(tile.clone(), picture.clone(), r.ok()))
-            })
+            iced_runtime::image::allocate(picture.handle.clone())
+                .map(move |r| Msg::Voice(VoiceMsg::Uploaded(tile.clone(), picture.clone(), r.ok())))
         }))
     }
 
