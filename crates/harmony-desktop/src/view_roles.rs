@@ -70,21 +70,15 @@ fn list<'a>(m: &'a ModState, t: &'a RolesTab) -> El<'a> {
             name.push_str("  •");
         }
         let locked = !t.set.can_edit(r);
-        let label = column![
-            text(name).size(14).font(SEMI),
-            muted(if t.set.is_everyone(r) {
-                "Everyone, always"
-            } else if locked {
-                "Above your role: read only"
-            } else {
-                ""
-            })
-            .size(11),
-        ]
-        .spacing(0);
-        let arrows: El<'a> = if t.set.is_everyone(r) {
-            space::horizontal().width(52).into()
+        let note = if t.set.is_everyone(r) {
+            Some("Everyone, always")
         } else {
+            locked.then_some("Above your role: read only")
+        };
+        let label =
+            column![text(name).size(14).font(SEMI)].push(note.map(|note| muted(note).size(11)));
+        // After the name, so that every role starts at the same edge; @everyone can't be moved.
+        let arrows = (!t.set.is_everyone(r)).then(|| {
             let can = |up: bool| {
                 (!m.busy && t.set.moved(&r.id, up).is_some())
                     .then(|| msg(R::Move(r.id.clone(), up)))
@@ -108,11 +102,9 @@ fn list<'a>(m: &'a ModState, t: &'a RolesTab) -> El<'a> {
                 ),
             ]
             .spacing(2)
-            .into()
-        };
+        });
         col = col.push(
             row![
-                arrows,
                 button(
                     row![swatch(r.color, 12.0), label.width(Length::Fill)]
                         .spacing(8)
@@ -123,6 +115,7 @@ fn list<'a>(m: &'a ModState, t: &'a RolesTab) -> El<'a> {
                 .on_press(msg(R::Select(r.id.clone())))
                 .style(theme::flat(selected, 6.0)),
             ]
+            .push(arrows)
             .spacing(4)
             .align_y(Alignment::Center),
         );
