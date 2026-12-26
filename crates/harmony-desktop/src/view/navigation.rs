@@ -7,9 +7,9 @@ use crate::backend::ChannelId;
 use crate::chanlayout::row_actions_shown;
 use crate::icons::{self, Look, Size, icon_button};
 use iced::widget::{
-    Column, button, column, container, mouse_area, row, rule, scrollable, space, text,
+    Column, button, column, container, mouse_area, row, rule, scrollable, space, text, tooltip,
 };
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
@@ -50,7 +50,7 @@ pub(super) fn write_to_somebody() -> Msg {
 }
 
 pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
-    let mut col = Column::new().spacing(2).padding([0, 8]);
+    let mut col = Column::new().spacing(2).padding([4, 8]);
     if !app.dm_requests.is_empty() {
         let waiting = app.dm_requests.iter().filter(|r| !r.ignored).count();
         let mut label = row![
@@ -71,13 +71,6 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
                 .style(theme::secondary),
         );
     }
-    col = col.push(
-        button(text("Write to somebody").size(14))
-            .width(Length::Fill)
-            .padding([8, 10])
-            .on_press(write_to_somebody())
-            .style(theme::secondary),
-    );
     col = col.push(container(section_title("Direct messages")).padding([6, 8]));
     for d in chat.listed_dms() {
         let selected = chat.nav == Nav::Dm(d.id.clone());
@@ -134,9 +127,24 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
         }
     }
     column![
-        container(text("Messages").size(15).font(BOLD))
-            .padding([14, 16])
-            .width(Length::Fill),
+        row![
+            text("Messages").size(15).font(BOLD).width(Length::Fill),
+            icon_button(
+                icons::WRITE,
+                "Write to somebody",
+                Some(write_to_somebody()),
+                Look::Plain,
+                Size::Normal,
+                tooltip::Position::Bottom,
+            ),
+        ]
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 16.0,
+        }),
         rule::horizontal(1),
         scrollable(col).height(Length::Fill)
     ]

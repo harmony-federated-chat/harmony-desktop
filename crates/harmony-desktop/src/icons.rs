@@ -23,7 +23,7 @@ icons! {
     PHONE => "phone", PHONE_OFF => "phone-off", PIN => "pin", PLUS => "plus", REPLY => "reply",
     RIGHT => "right", SCREEN => "screen", SEARCH => "search", SEND => "send",
     SETTINGS => "settings", SMILE => "smile", SPEAKER => "speaker", THREAD => "thread",
-    VIDEO => "video", VIDEO_OFF => "video-off", CLOSE => "x",
+    VIDEO => "video", VIDEO_OFF => "video-off", CLOSE => "x", WRITE => "write",
     EXPAND => "expand", SHRINK => "shrink", DOWN => "down", UP => "up",
 }
 
