@@ -169,7 +169,7 @@ impl World {
                 harmony_server::voice::media::MediaConfig {
                     bind: "127.0.0.1".parse().unwrap(),
                     port: 0,
-                    public_ips: Vec::new(),
+                    public: Vec::new(),
                     ..harmony_server::voice::media::MediaConfig::default()
                 },
             )
