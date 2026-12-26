@@ -760,7 +760,10 @@ pub(super) fn message<'a>(
 
     let left: El<'a> = if header {
         let picture: El<'a> = if let Some(w) = &m.webhook {
-            let pic = w.avatar_url.as_deref().and_then(|u| app.images.get(u));
+            let pic = w
+                .avatar_url
+                .as_deref()
+                .and_then(|u| app.images.at(u, 40.0, 40.0));
             avatar(pic, &w.name, &w.id, 40.0, None)
         } else {
             author_menu(

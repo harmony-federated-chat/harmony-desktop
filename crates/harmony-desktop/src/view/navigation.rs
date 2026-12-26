@@ -30,7 +30,7 @@ pub(super) fn sidebar<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a>
         bottom = bottom.push(p);
     }
     container(column![list, bottom, user_panel(app, chat, accent)])
-        .width(244)
+        .width(SIDEBAR_W)
         .height(Length::Fill)
         .style(theme::bg(theme::t().bg_sidebar))
         .into()
@@ -333,7 +333,7 @@ pub(super) fn channel_list<'a>(
         .community
         .banner
         .as_deref()
-        .and_then(|id| app.images.get(id))
+        .and_then(|id| app.images.at(id, SIDEBAR_W, BANNER_H))
         .map(|h| {
             Element::from(
                 iced::widget::image(h.clone())
@@ -417,6 +417,9 @@ impl<'a> IdHint<'a> for iced::widget::Container<'a, Msg> {
 }
 
 /// The lock of a private channel.
+/// The width of the sidebar.
+const SIDEBAR_W: f32 = 244.0;
+
 /// The height of the community banner above the channel list.
 const BANNER_H: f32 = 96.0;
 

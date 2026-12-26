@@ -130,7 +130,10 @@ pub fn tab<'a>(app: &'a App, chat: &'a Chat, m: &'a ModState) -> El<'a> {
         list = list.push(muted("No webhooks yet."));
     }
     for h in hooks {
-        let pic = h.avatar_url.as_deref().and_then(|u| app.images.get(u));
+        let pic = h
+            .avatar_url
+            .as_deref()
+            .and_then(|u| app.images.at(u, 36.0, 36.0));
         let place = channels
             .iter()
             .find(|c| c.id == h.channel)

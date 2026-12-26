@@ -384,7 +384,7 @@ impl App {
             tasks.push(Task::perform(
                 async move {
                     let bytes = backend.load_image(scope, id).await.map_err(|e| e.0)?;
-                    tokio::task::spawn_blocking(move || images::decode(&bytes))
+                    tokio::task::spawn_blocking(move || images::decode_picture(&bytes))
                         .await
                         .map_err(|e| e.to_string())?
                 },

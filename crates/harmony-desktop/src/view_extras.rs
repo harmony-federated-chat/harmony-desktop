@@ -43,7 +43,9 @@ fn picture<'a>(app: &App, chat: &Chat, x: &ExtraChat, size: f32) -> El<'a> {
     match &x.nav {
         Nav::Channel(g, _) => match chat.communities.iter().find(|c| &c.id == g) {
             Some(c) => avatar(
-                c.icon.as_deref().and_then(|id| app.images.get(id)),
+                c.icon
+                    .as_deref()
+                    .and_then(|id| app.images.at(id, size, size)),
                 &c.name,
                 &c.id.0,
                 size,

@@ -26,7 +26,11 @@ pub(super) fn community_face<'a>(
     selected: bool,
     accent: Color,
 ) -> El<'a> {
-    if let Some(h) = c.icon.as_deref().and_then(|id| app.images.get(id)) {
+    if let Some(h) = c
+        .icon
+        .as_deref()
+        .and_then(|id| app.images.at(id, size, size))
+    {
         return image(h.clone())
             .width(size)
             .height(size)

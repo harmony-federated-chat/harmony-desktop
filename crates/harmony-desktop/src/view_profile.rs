@@ -35,6 +35,9 @@ fn date(ms: i64, offset: i32) -> String {
 
 /// Corner radius of the profile banner.
 const BANNER_RADIUS: f32 = 16.0;
+const BANNER_HEIGHT: f32 = 110.0;
+/// The widest the banner gets: in the dialog, a little narrower in the popout.
+const BANNER_WIDTH: f32 = 372.0;
 
 /// What the profile page says about a persona. Whose account it is shows by its address (core
 /// §8.1); the account's own name only to its owner.
@@ -85,22 +88,25 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
     let v: Option<&ProfileView> = view.as_deref();
     let banner: El<'_> = match v
         .and_then(|v| v.banner.as_ref())
-        .and_then(|id| app.images.get(id))
+        .and_then(|id| app.images.at(id, BANNER_WIDTH, BANNER_HEIGHT))
     {
         Some(h) => image(h.clone())
             .width(Length::Fill)
-            .height(110)
+            .height(BANNER_HEIGHT)
             .content_fit(ContentFit::Cover)
             .border_radius(BANNER_RADIUS)
             .into(),
         None => container(space::horizontal())
             .width(Length::Fill)
-            .height(110)
+            .height(BANNER_HEIGHT)
             // No banner: a calm wash of the accent colour, in both themes.
             .style(theme::round(theme::with_alpha(accent, 0.55), BANNER_RADIUS))
             .into(),
     };
-    let pic = user.avatar.as_ref().and_then(|id| app.images.get(id));
+    let pic = user
+        .avatar
+        .as_ref()
+        .and_then(|id| app.images.at(id, 64.0, 64.0));
     let mut name_row = row![text(user.name.clone()).size(20).font(SERIF)]
         .spacing(8)
         .align_y(Alignment::Center);

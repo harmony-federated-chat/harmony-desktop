@@ -277,7 +277,10 @@ pub enum Msg {
         result: Res<MessagePage>,
     },
     // attachments and images
-    ImageLoaded(String, Result<Decoded, String>),
+    ImageLoaded(String, Result<Vec<Decoded>, String>),
+    WindowOpened(iced::window::Id),
+    /// The window's scale factor, at its start and when it changes.
+    Rescaled(f32),
     PreviewLoaded(String, Res<crate::files::Picture>),
     /// A picture in the timeline came into view, or left it.
     PreviewShown(String),
@@ -1003,7 +1006,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         let mut subs = vec![
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
-            event::listen_with(|event, status, _id| match event {
+            event::listen_with(|event, status, id| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     match key.as_ref() {
                         Key::Named(Named::Escape) => Some(Msg::Escape),
@@ -1054,6 +1057,8 @@ impl App {
                     crate::pointer::resized(size);
                     None
                 }
+                iced::Event::Window(window::Event::Opened { .. }) => Some(Msg::WindowOpened(id)),
+                iced::Event::Window(window::Event::Rescaled(scale)) => Some(Msg::Rescaled(scale)),
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Msg::FileDropped(path))
                 }
@@ -1392,6 +1397,11 @@ impl App {
             | Msg::EditBio
             | Msg::BioLoaded(..)
             | Msg::BioEdit(..) => self.update_profile(msg),
+            Msg::WindowOpened(id) => iced::window::scale_factor(id).map(Msg::Rescaled),
+            Msg::Rescaled(scale) => {
+                self.images.set_scale(scale);
+                Task::none()
+            }
             Msg::Screenshot(..) | Msg::Escape | Msg::DismissToast | Msg::Ignored(..) => {
                 self.update_misc(msg)
             }

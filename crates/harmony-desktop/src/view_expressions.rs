@@ -29,7 +29,7 @@ fn msg(m: E) -> Msg {
 
 /// A picture of an emoji or sticker: the image once loaded, else its name in colons.
 pub fn picture<'a>(app: &App, id: &str, label: &str, size: f32) -> El<'a> {
-    match app.images.get(id) {
+    match app.images.at(id, size, size) {
         Some(h) => image(h.clone())
             .width(size)
             .height(size)

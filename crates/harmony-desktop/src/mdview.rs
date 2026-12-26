@@ -298,7 +298,7 @@ fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
 /// A custom emoji at about the height of the text.
 fn emoji_picture(ctx: &Ctx<'_>, id: &str, size: f32) -> El<'static> {
     let px = size * 1.4;
-    match ctx.images.get(id) {
+    match ctx.images.at(id, px, px) {
         Some(h) => iced::widget::image(h.clone())
             .width(px)
             .height(px)
