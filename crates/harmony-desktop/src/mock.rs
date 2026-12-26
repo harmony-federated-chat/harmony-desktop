@@ -1410,6 +1410,18 @@ impl Backend for MockBackend {
         Box::pin(async { Ok(()) })
     }
 
+    fn avatar_of_actor(&self, fid: String) -> Fut<'_, Option<String>> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let users = s.communities.iter().flat_map(|d| d.users.iter());
+            let found = users
+                .chain(std::iter::once(&s.me))
+                .find(|u| u.handle == fid);
+            Ok(found.and_then(|u| u.avatar.clone()))
+        })
+    }
+
     fn admin_users(&self, search: String) -> Fut<'_, Vec<AdminUser>> {
         Box::pin(async move { Ok(self.admin.users(&search)) })
     }

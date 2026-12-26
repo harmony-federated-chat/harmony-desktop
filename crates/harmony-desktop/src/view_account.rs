@@ -8,7 +8,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Length};
 
-use crate::account::{AccountMsg, ShownLink};
+use crate::account::{AccountMsg, ShownLink, chat_address};
 use crate::app::{App, Msg};
 use crate::backend::{AdminUser, Millis};
 use crate::state::format_ago;
@@ -306,11 +306,31 @@ fn when(now: Millis, at: Option<Millis>) -> String {
     at.map_or_else(|| "never signed in".to_owned(), |t| format_ago(now, t))
 }
 
+/// The person's avatar from their chat account, else their letters.
+fn admin_face<'a>(app: &'a App, u: &'a AdminUser, size: f32) -> El<'a> {
+    let address = app
+        .chat
+        .as_ref()
+        .and_then(|c| chat_address(&u.username, &c.me.handle));
+    let pic = address
+        .as_ref()
+        .and_then(|a| app.account.admin.pictures.get(a)?.as_ref())
+        .and_then(|id| app.images.at(id, size, size));
+    // The colour behind the letters is the one the person has elsewhere.
+    avatar(
+        pic,
+        &u.name,
+        address.as_deref().unwrap_or(&u.id),
+        size,
+        None,
+    )
+}
+
 fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
     let status = if u.disabled { "disabled" } else { "active" };
     button(
         row![
-            avatar(None, &u.name, &u.id, 32.0, None),
+            admin_face(app, u, 32.0),
             column![
                 row![
                     text(u.name.as_str()).font(SEMI).color(theme::t().text),
@@ -394,7 +414,7 @@ pub fn admin_page(app: &App) -> El<'_> {
         let mut det = Column::new().spacing(10);
         det = det.push(
             row![
-                avatar(None, &u.name, &u.id, 48.0, None),
+                admin_face(app, u, 48.0),
                 column![
                     text(u.name.as_str()).size(18).font(BOLD),
                     muted(format!(

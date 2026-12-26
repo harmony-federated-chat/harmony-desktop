@@ -2175,6 +2175,13 @@ impl Backend for RealBackend {
         })
     }
 
+    fn avatar_of_actor(&self, fid: String) -> Fut<'_, Option<String>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            Ok(sdk(live.client.get_profile(&fid).await)?.avatar)
+        })
+    }
+
     fn profile_of(
         &self,
         user: UserId,

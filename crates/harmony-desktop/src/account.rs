@@ -12,7 +12,7 @@ use iced::{Task, widget::image::Handle};
 
 use crate::app::{App, Dialog, Msg};
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, CommunityId,
     CreationCheck, Restored, SignupLinkInfo,
 };
 
@@ -65,9 +65,45 @@ pub struct AdminState {
     /// A request is under way, perhaps waiting for the confirmation in the browser: no other
     /// is taken meanwhile.
     pub busy: bool,
+    /// The chat addresses asked for a profile picture, with its image id once found. An
+    /// address is asked once: somebody without a chat account or a picture keeps the letters.
+    pub pictures: std::collections::HashMap<String, Option<String>>,
+}
+
+/// The chat address of the sign-in service's user `username` on the server of `me`.
+pub fn chat_address(username: &str, me: &str) -> Option<String> {
+    let (_, domain) = me.split_once('@')?;
+    Some(format!("{}@{domain}", username.to_lowercase()))
 }
 
 impl AdminState {
+    /// The addresses among the users shown that have not been asked about, now marked so.
+    fn unasked(&mut self, me: &str) -> Vec<String> {
+        let selected = self.selected.iter().map(|d| &d.user);
+        let mut out = vec![];
+        for u in self.users.iter().flatten().chain(selected) {
+            let Some(address) = chat_address(&u.username, me) else {
+                continue;
+            };
+            if !self.pictures.contains_key(&address) {
+                self.pictures.insert(address.clone(), None);
+                out.push(address);
+            }
+        }
+        out
+    }
+
+    /// The pictures found, each with the scope it is fetched from.
+    pub fn images(&self) -> Vec<(Option<CommunityId>, String)> {
+        self.pictures
+            .iter()
+            .filter_map(|(address, id)| {
+                let scope = CommunityId::new(format!("@{address}"));
+                Some((Some(scope), id.clone()?))
+            })
+            .collect()
+    }
+
     /// Whether the user `id` is the one on the screen, and no other is being loaded.
     fn shows(&self, id: &str) -> bool {
         self.selected.as_ref().is_some_and(|d| d.user.id == id)
@@ -214,6 +250,8 @@ pub enum AccountMsg {
     UsersLoaded(Res<Vec<AdminUser>>),
     Select(String),
     DetailLoaded(Res<AdminUserDetail>),
+    /// The avatars of listed users, by chat address.
+    PicturesFound(Vec<(String, Option<String>)>),
     NewUser(usize, String),
     CreateUser,
     UserCreated(Res<AdminUser>),
@@ -320,6 +358,33 @@ impl App {
                 |r| AccountMsg::SettingsLoaded(r).into(),
             ),
         ])
+    }
+
+    /// Looks up the avatars of the users now shown, one after the other: a long list must not
+    /// become a burst of requests.
+    fn find_admin_pictures(&mut self) -> Task<Msg> {
+        let Some(me) = self.chat.as_ref().map(|c| c.me.handle.clone()) else {
+            return Task::none();
+        };
+        let wanted = self.account.admin.unasked(&me);
+        if wanted.is_empty() {
+            return Task::none();
+        }
+        self.account_call(
+            move |b| {
+                Box::pin(async move {
+                    let mut found = vec![];
+                    for address in wanted {
+                        let id = b.avatar_of_actor(address.clone()).await;
+                        found.push((address, id.ok().flatten()));
+                    }
+                    Ok(found)
+                })
+            },
+            |r: Res<Vec<(String, Option<String>)>>| {
+                AccountMsg::PicturesFound(r.unwrap_or_default()).into()
+            },
+        )
     }
 
     fn load_detail(&self, id: String) -> Task<Msg> {
@@ -660,7 +725,10 @@ impl App {
             | M::DetailLoaded(Err(e))
             | M::SignupLinksLoaded(Err(e))
             | M::SettingsLoaded(Err(e)) => self.account.admin.notice = Some(e.to_string()),
-            M::UsersLoaded(Ok(list)) => self.account.admin.users = Some(list),
+            M::UsersLoaded(Ok(list)) => {
+                self.account.admin.users = Some(list);
+                return self.find_admin_pictures();
+            }
             M::Select(id) => {
                 self.account.admin.armed = None;
                 self.account.admin.link = None;
@@ -671,7 +739,9 @@ impl App {
                 self.account.admin.picked = Some(detail.user.id.clone());
                 self.account.admin.edit = (detail.user.name.clone(), detail.user.email.clone());
                 self.account.admin.selected = Some(detail);
+                return self.find_admin_pictures();
             }
+            M::PicturesFound(found) => self.account.admin.pictures.extend(found),
             M::NewUser(field, value) => {
                 let n = &mut self.account.admin.new_user;
                 match field {
@@ -1535,5 +1605,67 @@ mod hosting_notice_tests {
         let _ = b.create_recovery_code().await.unwrap();
         assert!(b.restore_from_recovery_code("short".into()).await.is_err());
         assert!(b.restore_from_recovery_code(code).await.unwrap().keys > 0);
+    }
+}
+
+#[cfg(test)]
+mod admin_picture_tests {
+
+    use super::*;
+    use crate::backend::{AdminUser, Backend};
+    use crate::mock::MockBackend;
+
+    fn user(username: &str) -> AdminUser {
+        AdminUser {
+            id: format!("sso-{username}"),
+            username: username.into(),
+            name: username.into(),
+            email: String::new(),
+            is_admin: false,
+            admin_by_config: false,
+            disabled: false,
+            last_seen: None,
+        }
+    }
+
+    #[test]
+    fn the_address_is_the_lowercased_username_at_the_home_server() {
+        assert_eq!(
+            chat_address("Ada", "sam@harmony.example").as_deref(),
+            Some("ada@harmony.example")
+        );
+        assert_eq!(chat_address("ada", "u-me"), None, "no domain, no lookup");
+    }
+
+    #[test]
+    fn each_shown_user_is_asked_about_once() {
+        let mut ad = AdminState {
+            users: Some(vec![user("Ada"), user("bob")]),
+            ..AdminState::default()
+        };
+        assert_eq!(ad.unasked("me@h.org"), ["ada@h.org", "bob@h.org"]);
+        assert!(ad.unasked("me@h.org").is_empty());
+        ad.users = Some(vec![user("bob"), user("cy")]);
+        assert_eq!(ad.unasked("me@h.org"), ["cy@h.org"]);
+    }
+
+    #[test]
+    fn a_picture_found_is_fetched_from_the_persons_own_server() {
+        let mut ad = AdminState::default();
+        ad.pictures.insert("ada@h.org".into(), Some("av-1".into()));
+        ad.pictures.insert("bob@h.org".into(), None);
+        assert_eq!(
+            ad.images(),
+            [(Some(CommunityId::new("@ada@h.org")), "av-1".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_address_has_no_picture_and_no_error() {
+        let mock = MockBackend::new();
+        let found = mock.avatar_of_actor("ada@harmony.example".into()).await;
+        assert_eq!(found.unwrap().as_deref(), Some("av-ada"));
+        let none = mock.avatar_of_actor("nobody@harmony.example".into()).await;
+        assert_eq!(none.unwrap(), None);
     }
 }

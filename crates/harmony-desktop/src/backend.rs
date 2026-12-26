@@ -2171,6 +2171,10 @@ pub trait Backend: Send + Sync + 'static {
     fn admin_revoke_sessions(&self, _id: String, _session: Option<String>) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+    /// The image id of the avatar of the account at this chat address, from its own server.
+    fn avatar_of_actor(&self, _fid: String) -> Fut<'_, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
     fn admin_signup_links(&self) -> Fut<'_, Vec<SignupLinkInfo>> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
