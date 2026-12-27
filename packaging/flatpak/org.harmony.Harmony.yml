@@ -15,10 +15,11 @@ finish-args:
   - --socket=fallback-x11
   - --share=ipc
   - --device=dri
-  # The profile key lives in the Secret Service (the keyring crate talks D-Bus directly, not
-  # through the Secret portal). File choosers (rfd) use the portal, which needs no permission;
-  # the app has no desktop notifications yet, and when it does they go through the portal too.
+  # The profile key lives in the Secret Service and the notifications of calls and messages go to
+  # the notification service; the app talks D-Bus to both directly, not through a portal. File
+  # choosers (rfd) use the portal, which needs no permission.
   - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
   # Voice and video (harmony-media): microphone and speakers through cpal's ALSA backend, which
   # the runtime routes to PulseAudio (pipewire-pulse on PipeWire hosts). The camera and screen
   # sharing go through the Camera and ScreenCast portals, which hand the app a PipeWire stream:

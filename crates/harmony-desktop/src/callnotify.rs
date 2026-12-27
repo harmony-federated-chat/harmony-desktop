@@ -343,6 +343,12 @@ impl Shown {
         found.map(|(id, _)| id.clone())
     }
 
+    /// Notification `n` is gone from the service: nothing of it is left to replace or close.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn forget(&mut self, n: u32) {
+        self.ids.retain(|_, x| *x != n);
+    }
+
     /// `id` is withdrawn; returns the notification to close, if it is already there.
     fn withdraw(&mut self, id: &str) -> Option<u32> {
         self.wanted.remove(id);
@@ -369,7 +375,8 @@ pub struct Freedesktop {
     markup: Arc<std::sync::OnceLock<bool>>,
 }
 
-/// Sends the id of every message notification that is clicked, until the app stops listening.
+/// Sends the id of every message notification that is clicked, until the app stops listening,
+/// and forgets the notifications the user dismisses.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn listen(
     shown: &Mutex<Shown>,
@@ -380,20 +387,37 @@ fn listen(
         .msg_type(zbus::message::Type::Signal)
         .interface("org.freedesktop.Notifications")
         .ok()?
-        .member("ActionInvoked")
-        .ok()?
         .build();
     let c = connection(conn)?;
     for signal in zbus::blocking::MessageIterator::for_match_rule(rule, &c, None).ok()? {
-        let Ok((n, action)) = signal.ok()?.body().deserialize::<(u32, String)>() else {
-            continue;
-        };
-        let id = shown
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .key_of(n);
-        if let Some(id) = id.filter(|_| action == "default") {
-            clicked.unbounded_send(id).ok()?;
+        let signal = signal.ok()?;
+        let header = signal.header();
+        match header.member().map(zbus::names::MemberName::as_str) {
+            Some("ActionInvoked") => {
+                let Ok((n, action)) = signal.body().deserialize::<(u32, String)>() else {
+                    continue;
+                };
+                let id = shown
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .key_of(n);
+                if let Some(id) = id.filter(|_| action == "default") {
+                    clicked.unbounded_send(id).ok()?;
+                }
+            }
+            Some("NotificationClosed") => {
+                // Reason 1 is "expired": some services keep such a one in their history, where
+                // it can still be clicked and closed.
+                if let Ok((n, reason)) = signal.body().deserialize::<(u32, u32)>()
+                    && reason != 1
+                {
+                    shown
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .forget(n);
+                }
+            }
+            _ => {}
         }
     }
     Some(())
@@ -717,5 +741,217 @@ mod message_tests {
         assert!(x.contains("Ann: &apos;hi&apos; &amp; bye"), "{x}");
         assert!(!x.contains("<audio"), "{x}");
         assert!(message_toast_xml("a", "b", true).contains("<audio silent=\"true\"/>"));
+    }
+}
+
+/// The D-Bus side against a stand-in for the notification service, over a socket pair: no bus,
+/// and never the user's.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod dbus_tests {
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use iced::futures::StreamExt as _;
+    use tokio::net::UnixStream;
+    use zbus::blocking::Connection;
+    use zbus::blocking::connection::Builder;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    use super::{Freedesktop, Notifier as _};
+
+    const PATH: &str = "/org/freedesktop/Notifications";
+    const NAME: &str = "org.freedesktop.Notifications";
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[derive(Debug)]
+    enum Call {
+        Notify {
+            replaces: u32,
+            icon: String,
+            summary: String,
+            body: String,
+            actions: Vec<String>,
+            hints: HashMap<String, OwnedValue>,
+            timeout: i32,
+        },
+        Close(u32),
+    }
+
+    struct Service {
+        calls: mpsc::Sender<Call>,
+        last: u32,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Service {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &mut self,
+            app_name: &str,
+            replaces_id: u32,
+            app_icon: String,
+            summary: String,
+            body: String,
+            actions: Vec<String>,
+            hints: HashMap<String, OwnedValue>,
+            expire_timeout: i32,
+        ) -> u32 {
+            assert_eq!(app_name, "Harmony");
+            let _ = self.calls.send(Call::Notify {
+                replaces: replaces_id,
+                icon: app_icon,
+                summary,
+                body,
+                actions,
+                hints,
+                timeout: expire_timeout,
+            });
+            if replaces_id != 0 {
+                return replaces_id;
+            }
+            self.last += 1;
+            self.last
+        }
+
+        fn close_notification(&self, id: u32) {
+            let _ = self.calls.send(Call::Close(id));
+        }
+
+        fn get_capabilities(&self) -> Vec<String> {
+            vec!["body-markup".into(), "actions".into()]
+        }
+    }
+
+    /// A notifier, the service it talks to, and the runtime that drives their sockets (zbus is
+    /// built for tokio here).
+    fn pair() -> (
+        Freedesktop,
+        Connection,
+        mpsc::Receiver<Call>,
+        tokio::runtime::Runtime,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let entered = runtime.enter();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        drop(entered);
+        let (calls, seen) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            Builder::unix_stream(theirs)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .serve_at(PATH, Service { calls, last: 0 })
+                .unwrap()
+                .build()
+                .unwrap()
+        });
+        let client = Builder::unix_stream(ours).p2p().build().unwrap();
+        let notifier = Freedesktop::default();
+        *notifier.conn.lock().unwrap() = Some(client);
+        (notifier, server.join().unwrap(), seen, runtime)
+    }
+
+    fn next(seen: &mpsc::Receiver<Call>) -> Call {
+        seen.recv_timeout(WAIT).expect("no call arrived")
+    }
+
+    /// The id of the notification the next `Notify` replaces.
+    fn replaces(seen: &mpsc::Receiver<Call>) -> u32 {
+        match next(seen) {
+            Call::Notify { replaces, .. } => replaces,
+            other @ Call::Close(_) => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until the answer to a `Notify` has been taken in.
+    fn answered(n: &Freedesktop, id: &str) {
+        let end = std::time::Instant::now() + WAIT;
+        while !n.shown.lock().unwrap().ids.contains_key(id) {
+            assert!(std::time::Instant::now() < end, "no answer for {id}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_message_arrives_replaces_and_is_closed() {
+        let (n, _server, seen, _runtime) = pair();
+        n.message("msg:a", "Ann", "a <b> & c", false);
+        match next(&seen) {
+            Call::Notify {
+                replaces,
+                icon,
+                summary,
+                body,
+                actions,
+                hints,
+                timeout,
+            } => {
+                assert_eq!((replaces, timeout), (0, -1));
+                assert_eq!(icon, "harmony-desktop");
+                assert_eq!(summary, "Ann");
+                assert_eq!(body, "a &lt;b&gt; &amp; c");
+                assert_eq!(actions, ["default", "Open"]);
+                let hint = |k: &str| Value::from(hints[k].clone());
+                assert_eq!(hint("urgency"), Value::from(1_u8));
+                assert_eq!(hint("category"), Value::from("im.received"));
+                assert_eq!(hint("desktop-entry"), Value::from("harmony-desktop"));
+                assert_eq!(hint("sound-name"), Value::from("message-new-instant"));
+            }
+            other @ Call::Close(_) => panic!("{other:?}"),
+        }
+        answered(&n, "msg:a");
+        n.message("msg:a", "Ann", "two", true);
+        assert_eq!(replaces(&seen), 1);
+        answered(&n, "msg:a");
+        n.withdraw("msg:a");
+        assert!(matches!(next(&seen), Call::Close(1)));
+    }
+
+    #[test]
+    fn a_click_is_told_and_a_dismissed_notification_is_forgotten() {
+        let (n, server, seen, _runtime) = pair();
+        let mut clicks = n.clicks();
+        for id in ["msg:a", "msg:b"] {
+            n.message(id, "t", "b", false);
+            next(&seen);
+            answered(&n, id);
+        }
+        let (tx, clicked) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(id) = iced::futures::executor::block_on(clicks.next()) {
+                let _ = tx.send(id);
+            }
+        });
+        let emit = |name: &str, args: &(u32, &str)| {
+            server
+                .emit_signal(None::<()>, PATH, NAME, name, args)
+                .unwrap();
+        };
+        // The listener may not be there yet: until it answers.
+        let end = std::time::Instant::now() + WAIT;
+        let first = loop {
+            emit("ActionInvoked", &(1, "default"));
+            if let Ok(id) = clicked.recv_timeout(Duration::from_millis(50)) {
+                break id;
+            }
+            assert!(std::time::Instant::now() < end, "no click");
+        };
+        assert_eq!(first, "msg:a");
+        while clicked.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        server
+            .emit_signal(
+                None::<()>,
+                PATH,
+                NAME,
+                "NotificationClosed",
+                &(1_u32, 2_u32),
+            )
+            .unwrap();
+        // Signals are taken in order: after this click the closing has been too.
+        emit("ActionInvoked", &(2, "default"));
+        assert_eq!(clicked.recv_timeout(WAIT).unwrap(), "msg:b");
+        n.message("msg:a", "t", "again", false);
+        assert_eq!(replaces(&seen), 0, "the dismissed one is not replaced");
     }
 }

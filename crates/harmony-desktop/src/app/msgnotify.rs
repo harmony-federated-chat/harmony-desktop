@@ -20,7 +20,8 @@ use crate::state::{Chat, Nav};
 
 /// A conversation sounds at most once in this time.
 const SOUND_GAP: Duration = Duration::from_secs(2);
-/// How many messages of conversations not listed yet are kept for when they are.
+/// How many messages are kept that wait for their conversation or their keys, and how many own
+/// readings of a conversation are remembered.
 const WAITING: usize = 32;
 /// The longest title and body, and the longest name of a writer (characters).
 const TITLE: usize = 80;
@@ -35,6 +36,11 @@ pub(crate) struct Notices {
     told: HashMap<String, (MessageId, Instant)>,
     /// Messages of a conversation that is not known here yet (a new DM).
     waiting: Vec<Message>,
+    /// Live messages that could not be read when they came and have not been seen since.
+    locked: Vec<Locked>,
+    /// Per notification: what this app marks read itself (a conversation that is open without
+    /// the focus). News of that says nothing about the user having seen it.
+    own_reads: HashMap<String, Vec<MessageId>>,
 }
 
 /// One notification on screen: where it leads.
@@ -43,9 +49,20 @@ struct Notice {
     nav: Nav,
     thread: Option<ThreadId>,
     last: MessageId,
-    /// The conversation was open (without the focus): the app itself marks it read, so news of
-    /// that says nothing about the user having seen it.
-    was_open: bool,
+}
+
+#[derive(Debug)]
+struct Locked {
+    message: MessageId,
+    nav: Nav,
+    thread: Option<ThreadId>,
+    /// It was told of as "New message".
+    told: bool,
+}
+
+/// Whether the message cannot be read yet on this device.
+fn is_locked(m: &Message) -> bool {
+    matches!(m.delivery, Delivery::Problem(_)) && m.content == LOCKED_TEXT
 }
 
 /// The notification id of a conversation.
@@ -102,7 +119,7 @@ fn files_word(files: &[Attachment]) -> String {
 
 /// What the message says, as far as this device can read it.
 fn said(chat: &Chat, nav: &Nav, m: &Message) -> String {
-    if matches!(m.delivery, Delivery::Problem(_)) && m.content == LOCKED_TEXT {
+    if is_locked(m) {
         return "New message".to_owned();
     }
     let what = if m.sticker.is_some() {
@@ -116,6 +133,16 @@ fn said(chat: &Chat, nav: &Nav, m: &Message) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(": ")
+}
+
+/// The title and body of a message's notification.
+fn words(chat: &Chat, nav: &Nav, m: &Message) -> (String, String) {
+    let mut by = line(&chat.author_name(m), NAME);
+    if m.webhook.is_some() {
+        by.push_str(" (webhook)");
+    }
+    let body = line(&format!("{by}: {}", said(chat, nav, m)), BODY);
+    (line(&title(chat, nav, m.thread.as_ref()), TITLE), body)
 }
 
 /// "#channel - Community", a DM's name, with a thread's name before it.
@@ -144,6 +171,8 @@ impl App {
     pub(super) fn message_notices(&mut self, event: &Event) {
         match event {
             Event::MessageNew(m) => self.notify_message(m),
+            Event::MessageReplaced(m) => self.message_revealed(m),
+            Event::MessageDeleted { id, .. } => self.notice_deleted(id),
             Event::ReadElsewhere {
                 channel,
                 up_to: Some(up_to),
@@ -183,10 +212,29 @@ impl App {
             mention: chat.mentions_me(m),
             watching: open && self.focused,
         };
-        if !should_notify(arrival) {
+        let id = key(conversation_of(&m.channel, thread));
+        let notify = should_notify(arrival);
+        if open && !self.focused {
+            let marks = self.notices.own_reads.entry(id.clone()).or_default();
+            if marks.len() == WAITING {
+                marks.remove(0);
+            }
+            marks.push(m.id.clone());
+        }
+        if is_locked(m) && !own && !arrival.watching {
+            if self.notices.locked.len() == WAITING {
+                self.notices.locked.remove(0);
+            }
+            self.notices.locked.push(Locked {
+                message: m.id.clone(),
+                nav: nav.clone(),
+                thread: m.thread.clone(),
+                told: notify,
+            });
+        }
+        if !notify {
             return;
         }
-        let id = key(conversation_of(&m.channel, thread));
         let told = self.notices.told.get(&id);
         if told.is_some_and(|(last, _)| last == &m.id) {
             return;
@@ -194,12 +242,7 @@ impl App {
         let now = Instant::now();
         let silent = told.is_some_and(|(_, at)| now.duration_since(*at) < SOUND_GAP);
         let sounded = told.filter(|_| silent).map_or(now, |(_, at)| *at);
-        let mut by = line(&chat.author_name(m), NAME);
-        if m.webhook.is_some() {
-            by.push_str(" (webhook)");
-        }
-        let body = line(&format!("{by}: {}", said(chat, &nav, m)), BODY);
-        let title = line(&title(chat, &nav, thread), TITLE);
+        let (title, body) = words(chat, &nav, m);
         self.notifier.message(&id, &title, &body, silent);
         self.notices
             .told
@@ -210,9 +253,45 @@ impl App {
                 nav,
                 thread: m.thread.clone(),
                 last: m.id.clone(),
-                was_open: open,
             },
         );
+    }
+
+    /// A message has new words: one that was locked may now be told of, or told properly.
+    fn message_revealed(&mut self, m: &Message) {
+        if is_locked(m) {
+            return;
+        }
+        if let Some(waiting) = self.notices.waiting.iter_mut().find(|w| w.id == m.id) {
+            waiting.clone_from(m);
+            return;
+        }
+        let Some(at) = self.notices.locked.iter().position(|l| l.message == m.id) else {
+            return;
+        };
+        let locked = self.notices.locked.remove(at);
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let id = key(conversation_of(&m.channel, m.thread.as_ref()));
+        if locked.told {
+            // Only while it is the one on screen, and without a sound.
+            if self.notices.shown.get(&id).is_some_and(|n| n.last == m.id) {
+                let (title, body) = words(chat, &locked.nav, m);
+                self.notifier.message(&id, &title, &body, true);
+            }
+        } else if chat.mentions_me(m) {
+            self.notify_message(m);
+        }
+    }
+
+    fn notice_deleted(&mut self, message: &MessageId) {
+        self.notices.waiting.retain(|m| &m.id != message);
+        self.notices.locked.retain(|l| &l.message != message);
+        let shown = self.notices.shown.iter().find(|(_, n)| &n.last == message);
+        if let Some(id) = shown.map(|(id, _)| id.clone()) {
+            self.withdraw_notice(&id);
+        }
     }
 
     /// The conversations or a community came in: what waited for them.
@@ -230,11 +309,24 @@ impl App {
 
     fn read_elsewhere(&mut self, conversation: &str, up_to: &MessageId) {
         let id = key(conversation);
+        // The answer to a reading of this app's own, once.
+        if let Some(marks) = self.notices.own_reads.get_mut(&id)
+            && let Some(at) = marks.iter().position(|x| x == up_to)
+        {
+            marks.remove(at);
+            return;
+        }
+        self.notices.locked.retain(|l| {
+            let (Nav::Dm(channel) | Nav::Channel(_, channel)) = &l.nav else {
+                return false;
+            };
+            conversation_of(channel, l.thread.as_ref()) != conversation || l.message.0 > up_to.0
+        });
         if self
             .notices
             .shown
             .get(&id)
-            .is_some_and(|n| !n.was_open && n.last.0 <= up_to.0)
+            .is_some_and(|n| n.last.0 <= up_to.0)
         {
             self.withdraw_notice(&id);
         }
@@ -245,6 +337,9 @@ impl App {
         let Some(chat) = self.chat.as_ref().filter(|_| self.focused) else {
             return;
         };
+        self.notices
+            .locked
+            .retain(|l| !is_open(chat, &l.nav, l.thread.as_ref()));
         let seen: Vec<String> = self
             .notices
             .shown
@@ -401,6 +496,105 @@ mod tests {
         assert_eq!(take(&rec), []);
         let _ = app.update(Msg::WindowFocus(true));
         assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
+    }
+
+    fn read(app: &mut App, up_to: &str) {
+        let _ = app.update(Msg::Event(Event::ReadElsewhere {
+            channel: ChannelId::new(DM),
+            up_to: Some(MessageId::new(up_to)),
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_reading_on_another_device_withdraws_from_the_open_conversation_too() {
+        let (mut app, rec) = signed_in().await;
+        open_dm(&mut app);
+        let _ = app.update(Msg::WindowFocus(false));
+        from_ada(&mut app, "m900", "one");
+        from_ada(&mut app, "m901", "two");
+        take(&rec);
+        // The answers to what this app marked itself.
+        read(&mut app, "m900");
+        read(&mut app, "m901");
+        assert_eq!(take(&rec), []);
+        // The same position again: that is another device.
+        read(&mut app, "m901");
+        assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_message_shown_withdraws() {
+        let (mut app, rec) = signed_in().await;
+        from_ada(&mut app, "m900", "one");
+        from_ada(&mut app, "m901", "two");
+        take(&rec);
+        let delete = |app: &mut App, id: &str| {
+            let _ = app.update(Msg::Event(Event::MessageDeleted {
+                channel: ChannelId::new(DM),
+                id: MessageId::new(id),
+            }));
+        };
+        delete(&mut app, "m900");
+        assert_eq!(take(&rec), []);
+        delete(&mut app, "m901");
+        assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
+    }
+
+    fn locked(id: &str, channel: &str) -> Message {
+        let mut m = message(id, channel, "u-ada", crate::backend::LOCKED_TEXT);
+        m.delivery = Delivery::Problem("no keys".into());
+        m
+    }
+
+    fn readable(app: &mut App, id: &str, channel: &str, content: &str) {
+        let m = message(id, channel, "u-ada", content);
+        let _ = app.update(Msg::Event(Event::MessageReplaced(m)));
+    }
+
+    #[tokio::test]
+    async fn a_locked_message_that_turns_out_to_mention_notifies_once() {
+        let (mut app, rec) = signed_in().await;
+        let (_, c, _, _) = other_channel(&app);
+        let at_me = format!("hi @{}", app.chat.as_ref().unwrap().me.name);
+        arrives(&mut app, locked("m900", &c.0));
+        arrives(&mut app, locked("m901", &c.0));
+        assert_eq!(take(&rec), []);
+        readable(&mut app, "m900", &c.0, &at_me);
+        readable(&mut app, "m901", &c.0, "no mention");
+        readable(&mut app, "m900", &c.0, &at_me);
+        match &take(&rec)[..] {
+            [Seen::Message { body, silent, .. }] => {
+                assert!(body.ends_with(&at_me), "{body}");
+                assert!(!silent);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_locked_message_already_told_of_gets_its_text_without_a_sound() {
+        let (mut app, rec) = signed_in().await;
+        arrives(&mut app, locked("m900", DM));
+        take(&rec);
+        readable(&mut app, "m900", DM, "the text");
+        assert_eq!(take(&rec), [shown("the text", true)]);
+    }
+
+    #[tokio::test]
+    async fn what_was_locked_in_history_or_seen_since_says_nothing() {
+        let (mut app, rec) = signed_in().await;
+        let (g, c, _, _) = other_channel(&app);
+        let at_me = format!("hi @{}", app.chat.as_ref().unwrap().me.name);
+        // Never arrived live.
+        readable(&mut app, "m800", &c.0, &at_me);
+        assert_eq!(take(&rec), []);
+        // Looked at before the keys came.
+        arrives(&mut app, locked("m900", &c.0));
+        let _ = app.update(Msg::SelectChannel(g, c.clone()));
+        open_dm(&mut app);
+        take(&rec);
+        readable(&mut app, "m900", &c.0, &at_me);
+        assert_eq!(take(&rec), []);
     }
 
     #[tokio::test]
