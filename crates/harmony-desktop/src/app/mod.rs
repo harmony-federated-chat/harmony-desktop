@@ -825,6 +825,9 @@ pub struct App {
     pub uploading: usize,
     /// The app's own update.
     pub updates: Updates,
+    /// Started after an update: the program's file, until the window is open. The profile is
+    /// not used before the old program has ended.
+    pub handoff: Option<PathBuf>,
     pub files: Files,
     pub mention: Option<MentionPopup>,
     /// Reactions whose users are being fetched.
@@ -993,7 +996,7 @@ impl App {
             .unwrap_or(saved.theme);
         crate::theme::set_mode(theme_mode);
         let app = Self {
-            backend: Arc::clone(&backend),
+            backend,
             picker,
             screen: Screen::Boot,
             chat: None,
@@ -1007,6 +1010,7 @@ impl App {
             attachments: vec![],
             uploading: 0,
             updates: Updates::default(),
+            handoff: None,
             files: Files::default(),
             mention: None,
             asking: std::collections::HashSet::new(),
@@ -1091,11 +1095,16 @@ impl App {
             },
             notifier: Arc::new(crate::callnotify::Silent),
         };
-        let task = Task::perform(
+        let task = app.sign_in_status();
+        (app, task)
+    }
+
+    fn sign_in_status(&self) -> Task<Msg> {
+        let backend = Arc::clone(&self.backend);
+        Task::perform(
             async move { backend.login_status().await },
             Msg::LoginChecked,
-        );
-        (app, task)
+        )
     }
 
     pub fn title(&self) -> String {
@@ -1598,11 +1607,15 @@ impl App {
             | Msg::BioEdit(..) => self.update_profile(msg),
             Msg::Own(m) => self.update_own(m),
             Msg::WindowOpened(id) => {
+                let scale = iced::window::scale_factor(id).map(Msg::Rescaled);
+                if let Some(target) = self.handoff.take() {
+                    return Task::batch([scale, Self::take_over(target)]);
+                }
                 // This program has started: what an update left can go.
                 if let Some(updater) = &self.updates.updater {
                     update::clean(updater);
                 }
-                iced::window::scale_factor(id).map(Msg::Rescaled)
+                scale
             }
             Msg::Rescaled(scale) => {
                 self.images.set_scale(scale);

@@ -110,6 +110,22 @@ async fn small(mut response: Response, most: usize) -> Result<Vec<u8>, FetchErro
 
 /// The manifest `server` offers, if one of `keys` signed it.
 pub async fn manifest(server: &str, keys: &[[u8; 32]]) -> Result<Manifest, FetchError> {
+    manifest_within(server, keys, ASK_WAIT).await
+}
+
+/// How long the two small requests may take together.
+const ASK_WAIT: Duration = Duration::from_secs(30);
+
+async fn manifest_within(
+    server: &str,
+    keys: &[[u8; 32]],
+    wait: Duration,
+) -> Result<Manifest, FetchError> {
+    let asked = tokio::time::timeout(wait, signed_manifest(server, keys));
+    asked.await.unwrap_or(Err(FetchError::Unreachable))
+}
+
+async fn signed_manifest(server: &str, keys: &[[u8; 32]]) -> Result<Manifest, FetchError> {
     let (client, server) = (client()?, base(server)?);
     let text = ask(&client, &server, "/download/update.json").await?;
     let text = small(text, manifest::MANIFEST_MAX).await?;

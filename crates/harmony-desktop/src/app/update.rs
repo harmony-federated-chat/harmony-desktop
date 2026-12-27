@@ -5,8 +5,8 @@
 //! download, and the swap once nothing would be lost. The work on files is in [`crate::update`].
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::Task;
 
@@ -16,6 +16,8 @@ use crate::update::install::{self, Install, Lock};
 use crate::update::manifest::{self, FileEntry};
 
 const CHECK_EVERY: Millis = 6 * 60 * 60 * 1000;
+/// After a failed automatic check, once.
+const RETRY_AFTER: Millis = 60 * 1000;
 
 /// What this build and install need to be updated.
 #[derive(Debug)]
@@ -38,11 +40,20 @@ impl Updater {
     /// system no file is offered for.
     pub fn this(data: &std::path::Path) -> Option<Arc<Self>> {
         let keys = manifest::keys(manifest::PUBLIC_KEYS);
-        let build_time = build_time().filter(|_| !keys.is_empty())?;
+        Self::new(data, keys, build_time(), install::this())
+    }
+
+    fn new(
+        data: &std::path::Path,
+        keys: Vec<[u8; 32]>,
+        build_time: Option<u64>,
+        install: Option<Install>,
+    ) -> Option<Arc<Self>> {
+        let build_time = build_time.filter(|_| !keys.is_empty())?;
         Some(Arc::new(Self {
             keys,
             build_time,
-            install: install::this()?,
+            install: install?,
             lock: data.join("update.lock"),
         }))
     }
@@ -50,19 +61,51 @@ impl Updater {
 
 impl Updater {
     /// The file of `found` this install can put in its own place. A Flatpak cannot.
-    fn file(&self, found: &manifest::Manifest) -> Option<FileEntry> {
+    /// `None`: nothing for this install. `Some(None)`: only the download page helps.
+    #[allow(clippy::option_option)] // three answers, each told by the line above
+    fn offers(&self, found: &manifest::Manifest) -> Option<Option<FileEntry>> {
         let kind = self.install.kind;
-        (kind != install::Kind::Flatpak)
-            .then(|| found.file(kind.in_manifest()).cloned())
-            .flatten()
+        let own = found.file(kind.in_manifest());
+        match kind {
+            install::Kind::Flatpak => own.map(|_| None),
+            // The server lists no plain Linux program yet: a release for Linux is told of.
+            install::Kind::Linux if own.is_none() => found
+                .file(manifest::APPIMAGE)
+                .or_else(|| found.file(manifest::FLATPAK))
+                .map(|_| None),
+            _ => own.map(|f| install::replaceable(&self.install.path).then(|| f.clone())),
+        }
+    }
+
+    fn installed_path(&self) -> PathBuf {
+        self.lock.with_file_name("update.installed")
+    }
+
+    /// The highest build time that was ever installed here, so that an older signed manifest
+    /// cannot take an install back.
+    fn installed(&self) -> u64 {
+        let text = std::fs::read_to_string(self.installed_path()).ok();
+        text.and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+    }
+
+    fn record(&self, build_time: u64) {
+        if build_time > self.installed()
+            && let Err(e) = std::fs::write(self.installed_path(), build_time.to_string())
+        {
+            eprintln!("could not note the installed version: {e}");
+        }
     }
 }
+
+/// The started new program, waiting for this one to end.
+pub type Handover = Arc<Mutex<Option<std::process::Child>>>;
 
 /// A newer build the server offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub server: String,
     pub version: String,
+    pub build_time: u64,
     /// `None`: this install cannot take it by itself, only the download page helps.
     pub file: Option<FileEntry>,
 }
@@ -74,6 +117,10 @@ pub struct Staged {
     file: FileEntry,
     /// The new program is in place already: another window updated.
     placed: bool,
+    /// Where the old program went, once this one swapped.
+    old: Mutex<Option<PathBuf>>,
+    build_time: u64,
+    updater: Arc<Updater>,
     _lock: Lock,
 }
 
@@ -150,7 +197,7 @@ pub enum Stage {
         handle: iced::task::Handle,
     },
     Ready(Arc<Staged>),
-    Restarting,
+    Restarting(Arc<Staged>),
     Failed(Problem),
 }
 
@@ -172,6 +219,8 @@ pub struct Updates {
     pub asked: bool,
     pub checked_at: Millis,
     pub checked: Option<Checked>,
+    /// The failed automatic check is being tried once more.
+    pub retried: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -187,8 +236,10 @@ pub enum UpdateMsg {
     Progress,
     /// "Restart" for a download that had to wait.
     Restart,
-    Applied(Result<(), Problem>),
+    Applied(Result<Handover, Problem>),
     DownloadPage,
+    /// The program before the update has ended.
+    TakenOver,
 }
 
 impl From<UpdateMsg> for Msg {
@@ -198,15 +249,19 @@ impl From<UpdateMsg> for Msg {
 }
 
 async fn check(updater: Arc<Updater>, server: String) -> Result<Option<Offer>, ()> {
-    match fetch::manifest(&server, &updater.keys).await {
-        Ok(found) if found.newer_than(updater.build_time) => Ok(Some(Offer {
+    let found = fetch::manifest(&server, &updater.keys)
+        .await
+        .map_err(|_| ())?;
+    let newer = found.newer_than(updater.build_time) && found.build_time >= updater.installed();
+    Ok(newer
+        .then(|| updater.offers(&found))
+        .flatten()
+        .map(|file| Offer {
             server,
-            file: updater.file(&found),
+            file,
+            build_time: found.build_time,
             version: found.version,
-        })),
-        Ok(_) => Ok(None),
-        Err(_) => Err(()),
-    }
+        }))
 }
 
 /// Downloads the new program beside the old one. The manifest is read again: the files on the
@@ -214,17 +269,19 @@ async fn check(updater: Arc<Updater>, server: String) -> Result<Option<Offer>, (
 async fn stage(
     updater: Arc<Updater>,
     server: String,
+    at_least: u64,
     done: Arc<AtomicU64>,
 ) -> Result<Arc<Staged>, Problem> {
     let lock = install::lock(&updater.lock)
         .map_err(|_| Problem::Other)?
         .ok_or(Problem::OtherWindow)?;
     let found = fetch::manifest(&server, &updater.keys).await?;
-    let file = found
-        .newer_than(updater.build_time)
-        .then(|| updater.file(&found))
-        .flatten()
-        .ok_or(Problem::Other)?;
+    // Not older than what was offered, nor than what was installed here before.
+    let file = (found.newer_than(updater.build_time)
+        && found.build_time >= at_least.max(updater.installed()))
+    .then(|| updater.offers(&found).flatten())
+    .flatten()
+    .ok_or(Problem::Other)?;
     let target = updater.install.path.clone();
     let placed = install::is_file(&target, file.size, &file.sha256);
     if !placed {
@@ -234,6 +291,9 @@ async fn stage(
         target,
         file,
         placed,
+        old: Mutex::default(),
+        build_time: found.build_time,
+        updater,
         _lock: lock,
     }))
 }
@@ -246,29 +306,28 @@ pub(super) fn clean(updater: &Updater) {
 }
 
 /// Swaps, starts the new program and, if that does not work, swaps back.
-fn apply(staged: &Staged, args: &[String]) -> Result<(), Problem> {
+fn apply(staged: &Staged, args: &[String]) -> Result<Handover, Problem> {
     let target = &staged.target;
-    if !staged.placed {
+    let mut old = staged.old.lock().unwrap_or_else(PoisonError::into_inner);
+    if !staged.placed && old.is_none() {
         let (size, sha256) = (staged.file.size, &staged.file.sha256);
-        install::swap(target, size, sha256, install::Style::HERE, &mut |_| Ok(())).map_err(
-            |e| match e {
-                install::SwapError::NotTheFile => Problem::NotTheFile,
-                install::SwapError::Io(e) => FetchError::from(e).into(),
-            },
-        )?;
+        let swapped = install::swap(target, size, sha256, install::Style::HERE, &mut |_| Ok(()));
+        *old = Some(swapped.map_err(|e| match e {
+            install::SwapError::NotTheFile => Problem::NotTheFile,
+            install::SwapError::Io(e) => FetchError::from(e).into(),
+        })?);
     }
     match install::start(target, args, install::START_WAIT) {
-        Ok(pipe) => {
-            // The new program waits for this one to end: the system closes the pipe then.
-            std::mem::forget(pipe);
-            Ok(())
+        Ok(child) => {
+            staged.updater.record(staged.build_time);
+            Ok(Arc::new(Mutex::new(Some(child))))
         }
         Err(e) => {
             eprintln!("the new version did not start: {e}");
-            if !staged.placed
-                && let Err(e) = install::roll_back(target)
+            if let Some(path) = old.take()
+                && let Err(e) = install::roll_back(target, &path)
             {
-                eprintln!("the old version stays as .old: {e}");
+                eprintln!("the old version stays at {}: {e}", path.display());
             }
             Err(Problem::NotStarted)
         }
@@ -303,11 +362,30 @@ impl App {
                 .clone()
                 .any(|x| typed(&x.draft) || !x.attachments.is_empty())
             || (self.dialog.is_some() && self.dialog_typed)
+            || matches!(self.dialog, Some(Dialog::Bio(_)))
             || self
                 .chat
                 .as_ref()
                 .is_some_and(crate::state::Chat::has_unsent);
         unsent.then_some(Wait::Unsent)
+    }
+
+    /// The new program's window is open: says so, and waits for the old program to end.
+    pub(super) fn take_over(target: PathBuf) -> Task<Msg> {
+        Task::perform(
+            async move {
+                let _ = tokio::task::spawn_blocking(move || install::take_over(&target)).await;
+            },
+            |()| UpdateMsg::TakenOver.into(),
+        )
+    }
+
+    /// The profile is free: the start goes on.
+    fn taken_over(&mut self) -> Task<Msg> {
+        if let Some(updater) = &self.updates.updater {
+            clean(updater);
+        }
+        self.sign_in_status()
     }
 
     fn ask_server(&mut self, manual: bool) -> Task<Msg> {
@@ -331,7 +409,7 @@ impl App {
         let checked = self.updates.checked_at;
         let busy = matches!(
             self.updates.stage,
-            Stage::Downloading { .. } | Stage::Ready(_) | Stage::Restarting
+            Stage::Downloading { .. } | Stage::Ready(_) | Stage::Restarting(_)
         );
         if busy || (checked != 0 && self.now - checked < CHECK_EVERY) {
             return Task::none();
@@ -348,7 +426,7 @@ impl App {
             return Task::none();
         }
         let staged = Arc::clone(staged);
-        self.updates.stage = Stage::Restarting;
+        self.updates.stage = Stage::Restarting(Arc::clone(&staged));
         let args: Vec<String> = std::env::args().skip(1).collect();
         Task::perform(
             async move {
@@ -364,6 +442,13 @@ impl App {
         match msg {
             UpdateMsg::CheckNow => return self.ask_server(true),
             UpdateMsg::Checked(manual, result) => {
+                if !manual {
+                    let again = result.is_err() && !self.updates.retried;
+                    if again {
+                        self.updates.checked_at = self.now - CHECK_EVERY + RETRY_AFTER;
+                    }
+                    self.updates.retried = again;
+                }
                 if manual {
                     self.updates.checked = match &result {
                         Ok(Some(_)) => None,
@@ -391,6 +476,7 @@ impl App {
                     return Task::none();
                 };
                 let (updater, server) = (Arc::clone(updater), offer.server.clone());
+                let offer_time = offer.build_time;
                 self.updates.stage = Stage::Idle;
                 if self.update_wait().is_some() {
                     self.updates.asked = true;
@@ -399,7 +485,7 @@ impl App {
                 self.updates.asked = false;
                 let done = Arc::new(AtomicU64::new(0));
                 let (task, handle) =
-                    Task::perform(stage(updater, server, Arc::clone(&done)), |r| {
+                    Task::perform(stage(updater, server, offer_time, Arc::clone(&done)), |r| {
                         UpdateMsg::Downloaded(r).into()
                     })
                     .abortable();
@@ -427,7 +513,25 @@ impl App {
             }
             UpdateMsg::Progress => {}
             UpdateMsg::Restart => return self.restart(),
-            UpdateMsg::Applied(Ok(())) => return self.quit(),
+            UpdateMsg::Applied(Ok(child)) => {
+                let child = child.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let Some(child) = child else {
+                    return Task::none();
+                };
+                // A call or a text begun while the new program started is not thrown away.
+                if self.update_wait().is_some()
+                    && let Stage::Restarting(staged) = &self.updates.stage
+                {
+                    install::give_up(child);
+                    self.updates.stage = Stage::Ready(Arc::clone(staged));
+                    self.updates.asked = true;
+                    return Task::none();
+                }
+                // The new program waits for this one to end: the system closes its pipe then.
+                std::mem::forget(child);
+                return self.quit();
+            }
+            UpdateMsg::TakenOver => return self.taken_over(),
             UpdateMsg::Applied(Err(problem)) => self.updates.stage = Stage::Failed(problem),
             UpdateMsg::DownloadPage => {
                 let server = match &self.updates.offer {
@@ -479,6 +583,7 @@ impl App {
             offer: (name != "update-settings").then(|| Offer {
                 server: "https://demo.invalid".to_owned(),
                 version: "1.2.0".to_owned(),
+                build_time: 1_798_400_000,
                 file: (name != "update-page").then_some(file),
             }),
             stage: match name {
@@ -492,6 +597,7 @@ impl App {
             asked: name == "update-busy",
             checked_at: self.now,
             checked: (name == "update-settings").then_some(Checked::Newest),
+            retried: false,
         };
         if name == "update-busy" {
             self.composer = text_editor::Content::with_text("Half a sentence");

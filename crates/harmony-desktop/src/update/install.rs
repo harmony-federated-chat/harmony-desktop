@@ -7,7 +7,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
@@ -20,6 +20,9 @@ pub const AFTER_UPDATE: &str = "--after-update";
 pub const START_WAIT: Duration = Duration::from_secs(30);
 /// How long the new program waits for the old one to end.
 const END_WAIT: Duration = Duration::from_secs(60);
+/// How long a new program that said it runs is still watched: one whose window fails at its
+/// first frames is not kept.
+const SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -125,9 +128,69 @@ pub fn new_path(target: &Path) -> PathBuf {
     beside(target, ".", ".new")
 }
 
-/// The program before the update; no dot, so that it can be found and started by hand.
+/// The program before the update, where nothing else has that name; no dot, so that it can be
+/// found and started by hand.
+#[cfg(test)]
 pub fn old_path(target: &Path) -> PathBuf {
-    beside(target, "", ".old")
+    old_name(target, 1)
+}
+
+/// The `n`th name for the old program. Windows starts only what ends in `.exe`.
+fn old_name(target: &Path, n: u32) -> PathBuf {
+    let number = if n == 1 { String::new() } else { n.to_string() };
+    match target.extension() {
+        Some(ending) if ending.eq_ignore_ascii_case("exe") => {
+            let mut name = target.file_stem().unwrap_or_default().to_owned();
+            name.push(format!(".old{number}."));
+            name.push(ending);
+            target.with_file_name(name)
+        }
+        _ => beside(target, "", &format!(".old{number}")),
+    }
+}
+
+/// Lists the files beside the program that updates made: only those are ever removed.
+fn ours_path(target: &Path) -> PathBuf {
+    beside(target, ".", ".update-old")
+}
+
+fn ours(target: &Path) -> Vec<String> {
+    let list = fs::read_to_string(ours_path(target)).unwrap_or_default();
+    list.lines().map(str::to_owned).collect()
+}
+
+fn set_ours(target: &Path, names: &[String]) -> io::Result<()> {
+    if names.is_empty() {
+        let _ = fs::remove_file(ours_path(target));
+        return Ok(());
+    }
+    fs::write(ours_path(target), names.join("\n"))
+}
+
+/// A name for the old program: free, or holding what an earlier update left, which goes. A file
+/// of the user's own stays. The name is listed before anything is put there.
+fn take_old(target: &Path) -> io::Result<PathBuf> {
+    let mut ours = ours(target);
+    for n in 1..100 {
+        let old = old_name(target, n);
+        let Some(name) = old.file_name().and_then(|f| f.to_str()) else {
+            break;
+        };
+        let listed = ours.iter().any(|o| o == name);
+        let free = match fs::symlink_metadata(&old) {
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+            // On Windows one that still runs cannot be deleted: it stays listed.
+            Ok(_) => listed && fs::remove_file(&old).is_ok(),
+        };
+        if free {
+            if !listed {
+                ours.push(name.to_owned());
+                set_ours(target, &ours)?;
+            }
+            return Ok(old);
+        }
+    }
+    Err(io::Error::other("no free name for the old program"))
 }
 
 fn started_path(target: &Path) -> PathBuf {
@@ -218,7 +281,7 @@ impl From<io::Error> for SwapError {
     }
 }
 
-/// Puts `new_path(target)` in the place of `target`, which stays as `old_path(target)`.
+/// Puts `new_path(target)` in the place of `target`. Returns where the old program went.
 /// `after` is told each step and can stop there.
 pub fn swap(
     target: &Path,
@@ -226,8 +289,8 @@ pub fn swap(
     sha256: &str,
     style: Style,
     after: &mut dyn FnMut(Step) -> io::Result<()>,
-) -> Result<(), SwapError> {
-    let (new, old) = (new_path(target), old_path(target));
+) -> Result<PathBuf, SwapError> {
+    let new = new_path(target);
     if !is_file(&new, size, sha256) {
         let _ = fs::remove_file(&new);
         return Err(SwapError::NotTheFile);
@@ -239,7 +302,7 @@ pub fn swap(
         let mode = fs::metadata(target)?.permissions().mode() & 0o777;
         fs::set_permissions(&new, fs::Permissions::from_mode(mode | 0o700))?;
     }
-    clear_old(&old)?;
+    let old = take_old(target)?;
     after(Step::Cleared)?;
     match style {
         Style::Over => {
@@ -261,19 +324,7 @@ pub fn swap(
     }
     sync_dir(target);
     after(Step::Placed)?;
-    Ok(())
-}
-
-/// Makes room for the next `.old`. On Windows one that still runs cannot be deleted, only moved.
-fn clear_old(old: &Path) -> io::Result<()> {
-    match fs::remove_file(old) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => {
-            let time = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis());
-            fs::rename(old, beside(old, "", &format!(".{time}"))).map_err(|_| e)
-        }
-    }
+    Ok(old)
 }
 
 /// The renames are on the disk when this returns, where the system can say so.
@@ -286,42 +337,38 @@ fn sync_dir(path: &Path) {
     let _ = path;
 }
 
-/// Puts the old program back.
-pub fn roll_back(target: &Path) -> io::Result<()> {
-    fs::rename(old_path(target), target)?;
+/// Puts the old program back. A virus scanner or the like may hold the file for a moment.
+pub fn roll_back(target: &Path, old: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(old, target) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < 25 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            done => break done?,
+        }
+    }
     sync_dir(target);
     Ok(())
 }
 
-/// Removes what an update leaves. Only for a program that has started, and under the lock.
+/// Removes what updates left. Only for a program that has started, and under the lock.
 pub fn clean(target: &Path) {
     let _ = fs::remove_file(new_path(target));
     let _ = fs::remove_file(started_path(target));
-    let old = old_path(target);
-    let _ = fs::remove_file(&old);
-    // Those moved aside because they still ran.
-    let (Some(dir), Some(name)) = (target.parent(), old.file_name().and_then(|n| n.to_str()))
-    else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let file = entry.file_name();
-        let time = file.to_str().and_then(|f| f.strip_prefix(name));
-        if time
-            .and_then(|t| t.strip_prefix('.'))
-            .is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
-        {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    let mut left = ours(target);
+    // One that still runs stays listed, for the next time.
+    left.retain(|name| {
+        let removed = fs::remove_file(target.with_file_name(name));
+        removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+    });
+    let _ = set_ours(target, &left);
 }
 
 /// Starts `target` to take over and waits until it says that it runs. It then waits for this
 /// process to end, which closes the returned pipe: keep it open until then.
-pub fn start(target: &Path, args: &[String], wait: Duration) -> io::Result<ChildStdin> {
+pub fn start(target: &Path, args: &[String], wait: Duration) -> io::Result<Child> {
     let started = started_path(target);
     let _ = fs::remove_file(&started);
     let mut command = Command::new(target);
@@ -347,21 +394,58 @@ pub fn start(target: &Path, args: &[String], wait: Duration) -> io::Result<Child
     };
     let ran = await_start(&mut child, &started, wait);
     let _ = fs::remove_file(&started);
-    match (ran, child.stdin.take()) {
-        (Ok(()), Some(pipe)) => Ok(pipe),
-        (ran, _) => {
-            // Our own child, which never said that it runs.
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(ran.err().unwrap_or_else(|| io::Error::other("no pipe")))
+    match ran {
+        Ok(()) => Ok(child),
+        Err(e) => {
+            give_up(child);
+            Err(e)
         }
     }
+}
+
+/// Ends a program this one started, which holds nothing yet.
+pub fn give_up(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether this user may replace the program at `path`: not one that the system or a package
+/// manager installed, nor another user's.
+pub fn replaceable(path: &Path) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        !system_place(path) && owned_by(path, rustix::process::geteuid().as_raw())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// The places a package manager fills.
+#[cfg(unix)]
+fn system_place(path: &Path) -> bool {
+    let under = |dir| path.starts_with(dir);
+    (under("/usr") && !under("/usr/local")) || under("/opt") || under("/var/opt") || under("/nix")
+}
+
+#[cfg(unix)]
+fn owned_by(path: &Path, user: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(path).is_ok_and(|m| m.uid() == user)
 }
 
 fn await_start(child: &mut Child, started: &Path, wait: Duration) -> io::Result<()> {
     let until = Instant::now() + wait;
     loop {
         if started.exists() {
+            std::thread::sleep(SETTLE);
+            if child.try_wait()?.is_some() {
+                return Err(io::Error::other(
+                    "the new program ended right after it started",
+                ));
+            }
             return Ok(());
         }
         if child.try_wait()?.is_some() {
@@ -375,7 +459,7 @@ fn await_start(child: &mut Child, started: &Path, wait: Duration) -> io::Result<
 }
 
 /// The new program's side of [`start`]: says that it runs, then waits for the old one to end,
-/// which holds the profile until then. Call before anything that the old one has open.
+/// which holds the profile until then. Call once the window is open, before the profile is used.
 pub fn take_over(target: &Path) {
     if File::create(started_path(target)).is_err() {
         return;

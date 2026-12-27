@@ -50,7 +50,7 @@ pub(super) fn line(app: &App) -> Option<El<'_>> {
                 primary("Restart", M::Restart),
             ]
         }
-        Stage::Restarting => row![says("Restarting...".to_owned())],
+        Stage::Restarting(_) => row![says("Restarting...".to_owned())],
         Stage::Failed(problem) => row![
             says(problem.words().to_owned()),
             primary("Try again", M::Start),

@@ -141,6 +141,21 @@ async fn a_redirect_to_another_place_is_not_followed() {
 }
 
 #[tokio::test]
+async fn a_server_that_does_not_answer_is_given_up() {
+    let silent = Router::new().route(
+        "/download/update.json",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            ""
+        }),
+    );
+    let server = serve(silent).await;
+    let asked = manifest_within(&server, &[], Duration::from_millis(200));
+    let asked = tokio::time::timeout(Duration::from_secs(5), asked).await;
+    assert_eq!(asked, Ok(Err(FetchError::Unreachable)));
+}
+
+#[tokio::test]
 async fn only_https_or_this_computer() {
     for server in ["http://example.org", "ftp://localhost", "nonsense"] {
         assert_eq!(base(server), Err(FetchError::Unreachable), "{server}");

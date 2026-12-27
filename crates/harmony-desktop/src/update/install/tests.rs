@@ -16,7 +16,7 @@ fn folder(old: &[u8], new: &[u8]) -> (tempfile::TempDir, PathBuf) {
     (dir, target)
 }
 
-fn go(target: &Path, new: &[u8], style: Style) -> Result<(), SwapError> {
+fn go(target: &Path, new: &[u8], style: Style) -> Result<PathBuf, SwapError> {
     swap(target, new.len() as u64, &sha(new), style, &mut |_| Ok(()))
 }
 
@@ -62,13 +62,11 @@ fn a_symlink_stays_and_the_file_behind_it_is_the_program() {
 fn a_swap_places_the_new_one_and_keeps_the_old() {
     for style in [Style::Over, Style::Aside] {
         let (_dir, target) = folder(b"old", b"new program");
-        // What an earlier update left is replaced.
-        fs::write(old_path(&target), "older").unwrap();
         go(&target, b"new program", style).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new program");
         assert_eq!(fs::read(old_path(&target)).unwrap(), b"old");
         assert!(!new_path(&target).exists());
-        roll_back(&target).unwrap();
+        roll_back(&target, &old_path(&target)).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(!old_path(&target).exists());
     }
@@ -129,17 +127,88 @@ fn a_power_cut_after_any_step_leaves_a_working_program() {
 
 #[test]
 fn cleaning_removes_only_what_updates_leave() {
-    let (dir, target) = folder(b"app", b"half");
-    fs::write(old_path(&target), "x").unwrap();
-    fs::write(dir.path().join("harmony.old.123"), "x").unwrap();
-    fs::write(dir.path().join("harmony.old.notes"), "x").unwrap();
+    let (dir, target) = folder(b"app", b"new");
+    // The user's own backup, under the very name an update would use.
+    fs::write(old_path(&target), "mine").unwrap();
+    fs::write(dir.path().join("harmony.old.123"), "mine too").unwrap();
+    let old = go(&target, b"new", Style::Over).unwrap();
+    assert_ne!(old, old_path(&target));
+    assert_eq!(fs::read(&old).unwrap(), b"app");
+    fs::write(new_path(&target), "half a download").unwrap();
     clean(&target);
     let mut left: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     left.sort();
-    assert_eq!(left, ["harmony", "harmony.old.notes"]);
+    assert_eq!(left, ["harmony", "harmony.old", "harmony.old.123"]);
+    assert_eq!(fs::read(old_path(&target)).unwrap(), b"mine");
+}
+
+#[test]
+fn the_next_update_replaces_what_the_last_one_left() {
+    let (_dir, target) = folder(b"one", b"two");
+    let first = go(&target, b"two", Style::Over).unwrap();
+    fs::write(new_path(&target), "three").unwrap();
+    assert_eq!(go(&target, b"three", Style::Over).unwrap(), first);
+    assert_eq!(fs::read(first).unwrap(), b"two");
+}
+
+#[test]
+fn the_old_program_on_windows_can_still_be_started_by_its_name() {
+    let old = |name: &str| old_path(Path::new(name));
+    assert_eq!(
+        old("harmony-desktop.exe"),
+        Path::new("harmony-desktop.old.exe")
+    );
+    assert_eq!(old("Harmony.EXE"), Path::new("Harmony.old.EXE"));
+    assert_eq!(old("h.AppImage"), Path::new("h.AppImage.old"));
+    assert_eq!(old("harmony-desktop"), Path::new("harmony-desktop.old"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_system_or_of_another_user_is_not_replaced() {
+    for path in [
+        "/usr/bin/harmony-desktop",
+        "/usr/lib/h/h",
+        "/opt/h/h",
+        "/var/opt/h/h",
+        "/nix/store/x/bin/h",
+    ] {
+        assert!(system_place(Path::new(path)), "{path}");
+    }
+    for path in [
+        "/usr/local/bin/h",
+        "/var/usrlocal/bin/h",
+        "/home/a/opt/h",
+        "/usrx/h",
+    ] {
+        assert!(!system_place(Path::new(path)), "{path}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("h");
+    fs::write(&file, "x").unwrap();
+    assert!(replaceable(&file));
+    let me = rustix::process::geteuid().as_raw();
+    assert!(owned_by(&file, me));
+    assert!(!owned_by(&file, me.wrapping_add(1)));
+}
+
+/// A program that says that it runs and then ends, as one whose window fails right after.
+#[cfg(unix)]
+#[test]
+fn a_program_that_dies_right_after_it_reported_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("app");
+    fs::write(
+        &target,
+        "#!/bin/sh\n: > \"${0%/*}/.${0##*/}.started\"\nsleep 0.3\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(start(&target, &[], Duration::from_secs(10)).is_err());
 }
 
 #[test]
@@ -194,6 +263,8 @@ fn a_running_program_is_replaced_and_the_new_one_takes_over() {
         .join(format!("app{}", std::env::consts::EXE_SUFFIX));
     fs::copy(&exe, &target).unwrap();
     let program = fs::read(&target).unwrap();
+    // The user's own copy, which stays.
+    fs::write(old_path(&target), "mine").unwrap();
     let mut old_app = loop {
         let spawned = Command::new(&target)
             .args(child_args("stays_running"))
@@ -207,22 +278,24 @@ fn a_running_program_is_replaced_and_the_new_one_takes_over() {
     };
     for _ in 0..2 {
         fs::write(new_path(&target), &program).unwrap();
-        go(&target, &program, Style::HERE).unwrap();
-        assert!(old_path(&target).exists());
+        let old = go(&target, &program, Style::HERE).unwrap();
+        assert!(old.exists());
+        assert_ne!(old, old_path(&target));
     }
-    let pipe = start(&target, &child_args("takes_over"), Duration::from_secs(60)).unwrap();
+    let mut new = start(&target, &child_args("takes_over"), Duration::from_secs(60)).unwrap();
     let after = beside(&target, "", ".after");
     std::thread::sleep(Duration::from_millis(200));
     assert!(!after.exists(), "it waits for the old one");
-    drop(pipe);
+    drop(new.stdin.take());
     wait_for(|| after.exists());
+    new.wait().unwrap();
     drop(old_app.stdin.take());
     old_app.wait().unwrap();
     // The new one may still be ending.
     wait_for(|| {
         clean(&target);
         let left = fs::read_dir(dir.path()).unwrap().count();
-        left == 2
+        left == 3 // the program, the user's copy and `.after`
     });
 }
 
@@ -247,16 +320,17 @@ mod programs {
     fn the_new_program_starts_and_goes_on_when_the_old_one_ends() {
         let (dir, target) = installed(RUNS);
         let args = ["--profile", "a b", AFTER_UPDATE].map(str::to_owned);
-        let pipe = start(&target, &args, Duration::from_secs(10)).unwrap();
+        let mut new = start(&target, &args, Duration::from_secs(10)).unwrap();
         let after = dir.path().join("harmony.after");
         std::thread::sleep(Duration::from_millis(200));
         assert!(!after.exists(), "it waits while the pipe is open");
-        drop(pipe);
+        drop(new.stdin.take());
         let until = Instant::now() + Duration::from_secs(10);
         while !after.exists() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(20));
         }
+        new.wait().unwrap();
         let args = fs::read_to_string(dir.path().join("harmony.args")).unwrap();
         assert_eq!(args, "--profile a b --after-update\n");
     }
@@ -266,7 +340,7 @@ mod programs {
         for broken in [BROKEN, b"not a program", b"#!/bin/sh\nexec sleep 20\n"] {
             let (_dir, target) = installed(broken);
             assert!(start(&target, &[], Duration::from_millis(500)).is_err());
-            roll_back(&target).unwrap();
+            roll_back(&target, &old_path(&target)).unwrap();
             let out = Command::new(&target).output().unwrap();
             assert_eq!(out.stdout, b"old\n");
         }

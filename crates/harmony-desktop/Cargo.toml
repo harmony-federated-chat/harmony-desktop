@@ -55,7 +55,7 @@ keyring = { version = "3", default-features = false, features = ["async-secret-s
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus = "5"
 # Takes the room for an update's download before it starts.
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 # Files dropped on the window under Wayland, which winit does not report.
 harmony-drop = { path = "../harmony-drop" }
 # The FileTransfer portal, for files dropped on the Flatpak; same version as harmony-media.

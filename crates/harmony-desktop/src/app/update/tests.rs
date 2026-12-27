@@ -21,7 +21,17 @@ fn send(app: &mut App, msg: UpdateMsg) {
 
 #[test]
 fn a_developers_app_never_asks() {
-    // The tests are built without a build time and without a key.
+    let install = || {
+        Some(Install {
+            kind: install::Kind::Linux,
+            path: PathBuf::from("/nowhere/app"),
+        })
+    };
+    let new = |keys, time| Updater::new(std::path::Path::new("/nowhere"), keys, time, install());
+    assert!(new(vec![[1; 32]], Some(1)).is_some());
+    assert!(new(vec![], Some(1)).is_none(), "no built-in key");
+    assert!(new(vec![[1; 32]], None).is_none(), "no build time");
+    // The tests are built without a build time.
     assert!(Updater::this(std::path::Path::new("/nowhere")).is_none());
     let (mut app, _) = App::boot(
         Arc::new(MockBackend::new()),
@@ -83,6 +93,18 @@ fn a_finished_download_waits_while_something_would_be_lost() {
             target: target.clone(),
             file: app().updates.offer.unwrap().file.unwrap(),
             placed: false,
+            old: Mutex::default(),
+            build_time: 101,
+            updater: Updater::new(
+                dir.path(),
+                vec![[0; 32]],
+                Some(100),
+                Some(Install {
+                    kind: install::Kind::Linux,
+                    path: target.clone(),
+                }),
+            )
+            .unwrap(),
             _lock: install::lock(&dir.path().join("lock")).unwrap().unwrap(),
         })
     };
@@ -100,6 +122,67 @@ fn a_finished_download_waits_while_something_would_be_lost() {
     // Quitting instead throws the download away.
     drop(app);
     assert!(!install::new_path(&target).exists());
+}
+
+#[test]
+fn after_an_update_the_profile_waits_for_the_window() {
+    let mut app = app();
+    app.screen = Screen::Boot;
+    app.handoff = Some(PathBuf::from("/nowhere/app"));
+    let _ = app.update(Msg::WindowOpened(iced::window::Id::unique()));
+    assert!(app.handoff.is_none());
+    assert!(matches!(app.screen, Screen::Boot));
+}
+
+#[test]
+fn a_bio_being_written_is_unsent_text() {
+    let mut app = app();
+    app.dialog = Some(Dialog::Bio(Form::default()));
+    app.bio_editor = text_editor::Content::with_text("About me");
+    assert_eq!(app.update_wait(), Some(Wait::Unsent));
+}
+
+#[test]
+fn a_failed_automatic_check_is_tried_once_more_after_a_minute() {
+    let mut app = app();
+    app.now = 100 * CHECK_EVERY;
+    app.updates.checked_at = app.now;
+    send(&mut app, UpdateMsg::Checked(false, Err(())));
+    let wait = app.updates.checked_at + CHECK_EVERY - app.now;
+    assert_eq!(wait, 60_000);
+    app.updates.checked_at = app.now;
+    send(&mut app, UpdateMsg::Checked(false, Err(())));
+    assert_eq!(app.updates.checked_at, app.now, "only once");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_was_begun_during_the_restart_is_not_lost() {
+    let mut app = app();
+    let dir = tempfile::tempdir().unwrap();
+    let ready = Arc::new(Staged {
+        target: dir.path().join("app"),
+        file: app.updates.offer.clone().unwrap().file.unwrap(),
+        placed: true,
+        old: Mutex::default(),
+        build_time: 101,
+        updater: Arc::clone(app.updates.updater.as_ref().unwrap()),
+        _lock: install::lock(&dir.path().join("lock")).unwrap().unwrap(),
+    });
+    app.updates.stage = Stage::Restarting(ready);
+    let child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    app.composer = text_editor::Content::with_text("typed while restarting");
+    send(
+        &mut app,
+        UpdateMsg::Applied(Ok(Arc::new(Mutex::new(Some(child))))),
+    );
+    assert!(matches!(app.updates.stage, Stage::Ready(_)), "it stays");
+    assert!(app.updates.asked);
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
 }
 
 #[test]
@@ -133,7 +216,7 @@ mod end_to_end {
             build_time,
             version: "2".to_owned(),
             files: vec![FileEntry {
-                kind: manifest::LINUX.to_owned(),
+                kind: manifest::APPIMAGE.to_owned(),
                 name: "app.bin".to_owned(),
                 size: app.len() as u64,
                 sha256: manifest::hex(&Sha256::digest(app)),
@@ -162,7 +245,7 @@ mod end_to_end {
             keys: vec![test_key(1).public_bytes()],
             build_time: 100,
             install: Install {
-                kind: install::Kind::Linux,
+                kind: install::Kind::AppImage,
                 path: target,
             },
             lock: dir.join("lock"),
@@ -170,10 +253,10 @@ mod end_to_end {
     }
 
     async fn staged(updater: &Arc<Updater>, server: String) -> Result<Arc<Staged>, Problem> {
-        stage(Arc::clone(updater), server, Arc::default()).await
+        stage(Arc::clone(updater), server, 0, Arc::default()).await
     }
 
-    async fn applied(staged: Arc<Staged>) -> Result<(), Problem> {
+    async fn applied(staged: Arc<Staged>) -> Result<Handover, Problem> {
         tokio::task::spawn_blocking(move || apply(&staged, &[]))
             .await
             .unwrap()
@@ -194,7 +277,9 @@ mod end_to_end {
             staged(&updater, url.clone()).await.unwrap_err(),
             Problem::OtherWindow
         );
-        applied(ready).await.unwrap();
+        let child = applied(ready).await.unwrap();
+        assert_eq!(updater.installed(), 101);
+        std::mem::forget(child);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), NEW);
         assert_eq!(
             std::fs::read_to_string(install::old_path(&target)).unwrap(),
@@ -210,7 +295,8 @@ mod end_to_end {
         let dir = tempfile::tempdir().unwrap();
         let updater = installed(dir.path());
         let ready = staged(&updater, server(101, BROKEN).await).await.unwrap();
-        assert_eq!(applied(ready).await, Err(Problem::NotStarted));
+        assert_eq!(applied(ready).await.unwrap_err(), Problem::NotStarted);
+        assert_eq!(updater.installed(), 0);
         let target = &updater.install.path;
         assert_eq!(std::fs::read_to_string(target).unwrap(), OLD);
         assert!(!install::old_path(target).exists());
@@ -230,6 +316,27 @@ mod end_to_end {
             );
             assert!(!install::new_path(&updater.install.path).exists());
         }
+    }
+
+    #[tokio::test]
+    async fn an_older_signed_manifest_cannot_be_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = installed(dir.path());
+        // Offered 103; the server then hands out 102, which is still newer than this app.
+        let url = server(102, NEW).await;
+        assert_eq!(
+            stage(Arc::clone(&updater), url.clone(), 103, Arc::default())
+                .await
+                .unwrap_err(),
+            Problem::Other
+        );
+        // 103 was installed once, by this or another window.
+        updater.record(103);
+        updater.record(101);
+        assert_eq!(check(Arc::clone(&updater), url.clone()).await, Ok(None));
+        assert_eq!(staged(&updater, url).await.unwrap_err(), Problem::Other);
+        let same = server(103, NEW).await;
+        assert!(staged(&updater, same).await.is_ok());
     }
 }
 
@@ -254,6 +361,19 @@ fn a_flatpak_is_only_told_that_there_is_a_new_version() {
         },
         lock: PathBuf::new(),
     };
-    assert_eq!(updater(install::Kind::Flatpak).file(&found), None);
-    assert_eq!(updater(install::Kind::Linux).file(&found), None);
+    assert_eq!(updater(install::Kind::Flatpak).offers(&found), Some(None));
+    // Nothing there for Windows or the AppImage: nothing to say.
+    assert_eq!(updater(install::Kind::Windows).offers(&found), None);
+    assert_eq!(updater(install::Kind::AppImage).offers(&found), None);
+    // The plain Linux program only gets the download page.
+    assert_eq!(updater(install::Kind::Linux).offers(&found), Some(None));
+    #[cfg(unix)]
+    {
+        // A program the system installed is not replaced, only told of.
+        let mut system = updater(install::Kind::AppImage);
+        system.install.path = PathBuf::from("/usr/bin/harmony-desktop");
+        let mut found = found.clone();
+        found.files[0].kind = manifest::APPIMAGE.to_owned();
+        assert_eq!(system.offers(&found), Some(None));
+    }
 }

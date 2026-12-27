@@ -265,15 +265,16 @@ fn main() -> iced::Result {
     if args.enrol {
         std::process::exit(enrol(&args));
     }
-    // Before the profile is opened: the old program holds it until it ends.
     let updater = (!args.mock)
         .then(|| app::Updater::this(&real::data_home().join("harmony-desktop")))
         .flatten();
-    if args.after_update
-        && let Some(install) = update::install::this()
-    {
-        update::install::take_over(&install.path);
-    }
+    // Started by the old program: it holds the profile until it ends, which it does once this
+    // one's window is open. A start that fails before that leaves the old one running.
+    let handoff = args
+        .after_update
+        .then(update::install::this)
+        .flatten()
+        .map(|install| install.path);
     let backend: Arc<dyn Backend> = if args.mock {
         Arc::new(mock::MockBackend::new())
     } else {
@@ -299,6 +300,12 @@ fn main() -> iced::Result {
             let (mut app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
             app.notifier = Arc::clone(&notifier);
             app.updates.updater.clone_from(&updater);
+            app.handoff.clone_from(&handoff);
+            let task = if app.handoff.is_some() {
+                Task::none()
+            } else {
+                task
+            };
             (app, Task::batch([task, app::screenshot_task()]))
         },
         App::update,
