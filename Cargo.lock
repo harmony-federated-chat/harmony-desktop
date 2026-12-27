@@ -2590,6 +2590,7 @@ dependencies = [
  "harmony-core",
  "harmony-e2ee",
  "hmac 0.12.1",
+ "http-body",
  "image",
  "jsonwebtoken",
  "rand 0.8.8",

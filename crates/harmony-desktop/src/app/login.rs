@@ -514,6 +514,30 @@ mod invite_tests {
     }
 
     #[test]
+    fn the_card_of_an_invite_in_a_message_draws_the_picture_too() {
+        use crate::invite_card::{CardState, InviteMsg, InviteRef};
+        let mut app = signed_out();
+        let mut with_icon = info(false);
+        with_icon.icon = Some(vec![crate::images::Decoded {
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        }]);
+        let url = with_icon.page_url.clone();
+        let invite = InviteRef {
+            host: None,
+            code: "abc".into(),
+            link: "https://chat.example/invite/abc".into(),
+        };
+        let asked = app.invites.start(&invite, false).unwrap();
+        let loaded = InviteMsg::Loaded(invite.key(), asked, Ok(with_icon));
+        let _ = app.update(Msg::Invite(loaded));
+        assert!(app.images.at(&url, 44.0, 44.0).is_some());
+        // Kept once.
+        assert!(matches!(app.invites.get(&invite), Some(CardState::Ok(i)) if i.icon.is_none()));
+    }
+
+    #[test]
     fn a_refused_preview_shows_the_error_and_keeps_the_box_open() {
         let mut app = signed_out();
         let _ = app.update(Msg::LoginInviteToggle);

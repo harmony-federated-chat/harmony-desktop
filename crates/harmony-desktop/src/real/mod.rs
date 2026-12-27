@@ -404,6 +404,9 @@ async fn fetch_preview(server_url: &str, code: &str) -> Result<sdk::InvitePrevie
     }
 }
 
+/// The most that is read of an invite's picture.
+const MAX_INVITE_PICTURE: usize = 8 * 1024 * 1024;
+
 /// A public image of `server_url`, asked for without any session and decoded. The preview
 /// stands without it, so a failure is no error.
 async fn fetch_picture(server_url: &str, id: &str) -> Option<Vec<crate::images::Decoded>> {
@@ -412,9 +415,16 @@ async fn fetch_picture(server_url: &str, id: &str) -> Option<Vec<crate::images::
         "{}/.p2/harmony-chat/v0/images/{id}",
         server_url.trim_end_matches('/')
     );
-    let response = http.get(&url).timeout(Duration::from_secs(15)).send();
-    let bytes = response.await.ok()?.error_for_status().ok()?.bytes().await;
-    let bytes = bytes.ok()?;
+    // Any server may be named in an invite: no more is waited for or kept than a picture needs.
+    let request = http.get(&url).timeout(Duration::from_secs(5)).send();
+    let mut response = request.await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(part) = response.chunk().await.ok()? {
+        if bytes.len() + part.len() > MAX_INVITE_PICTURE {
+            return None;
+        }
+        bytes.extend_from_slice(&part);
+    }
     tokio::task::spawn_blocking(move || crate::images::decode_picture(&bytes).ok())
         .await
         .ok()?

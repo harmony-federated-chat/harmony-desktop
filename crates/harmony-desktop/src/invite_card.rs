@@ -238,7 +238,12 @@ impl App {
                     move |r| Msg::Invite(InviteMsg::Loaded(key.clone(), asked, r)),
                 )
             }
-            InviteMsg::Loaded(key, asked, result) => {
+            InviteMsg::Loaded(key, asked, mut result) => {
+                if let Ok(info) = &mut result {
+                    if let Some(icon) = info.icon.take() {
+                        self.images.loaded(&info.page_url, Ok(icon));
+                    }
+                }
                 self.invites.finish(&key, asked, result);
                 Task::none()
             }
@@ -347,6 +352,7 @@ mod tests {
 
     fn info() -> InviteInfo {
         InviteInfo {
+            icon: None,
             dm: false,
             title: "Garden".into(),
             detail: String::new(),

@@ -72,7 +72,13 @@ fn preview<'a>(app: &App, chat: &Chat, own: &str, invite: &InviteRef, info: &Inv
         below = format!("{below} · on {host}");
     }
     let head = row![
-        avatar(None, &name, &invite.code, 44.0, None),
+        avatar(
+            app.images.at(&info.page_url, 44.0, 44.0),
+            &name,
+            &invite.code,
+            44.0,
+            None
+        ),
         column![
             container(
                 text(name)
