@@ -803,6 +803,14 @@ impl App {
                             crate::account::AccountMsg::Select("u1".into()),
                         )));
                     }
+                    Ok(
+                        name @ ("update" | "update-busy" | "update-progress" | "update-failed"
+                        | "update-page"),
+                    ) => self.demo_update(name),
+                    Ok("update-settings") => {
+                        self.demo_update("update-settings");
+                        hook = Task::done(Msg::OpenSettings);
+                    }
                     Ok("settings") => hook = Task::done(Msg::OpenSettings),
                     Ok("personas") => {
                         hook = Task::done(Msg::OpenSettings)

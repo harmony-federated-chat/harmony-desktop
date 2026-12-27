@@ -328,6 +328,13 @@ impl Timeline {
         self.loaded = true;
     }
 
+    /// Holds a message that did not go out yet.
+    fn has_unsent(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|m| matches!(m.delivery, Delivery::Sending | Delivery::Failed(_)))
+    }
+
     /// Forgets what is loaded, so that it loads afresh when it is looked at. What was not
     /// sent stays.
     fn unload(&mut self) {
@@ -2621,6 +2628,11 @@ impl Chat {
             Err(e) => tl.mark_failed(client_id, e.0),
         }
         vec![]
+    }
+
+    /// Whether a message is on its way or did not go out; a restart would lose it.
+    pub fn has_unsent(&self) -> bool {
+        self.timelines.values().any(Timeline::has_unsent)
     }
 
     /// Takes a message that was not sent out of the channel, for the user to change it. Not one

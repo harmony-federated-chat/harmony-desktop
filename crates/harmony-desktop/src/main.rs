@@ -88,6 +88,7 @@ mod state;
 mod status;
 mod theme;
 mod threads;
+mod update;
 mod usermenu;
 mod view;
 mod view_account;
@@ -131,6 +132,8 @@ use crate::picker::FilePicker;
 struct Args {
     mock: bool,
     enrol: bool,
+    /// Started by the old program to take over after an update.
+    after_update: bool,
     profile: String,
     server: Option<String>,
 }
@@ -160,6 +163,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut out = Args {
         mock: env_nonempty("HARMONY_DESKTOP_MOCK").is_some_and(|v| v != "0"),
         enrol: false,
+        after_update: false,
         profile: env_nonempty("HARMONY_PROFILE").unwrap_or_else(|| "default".to_owned()),
         server: env_nonempty("HARMONY_SERVER"),
     };
@@ -178,6 +182,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match flag.as_str() {
             "--mock" => out.mock = true,
             "--enrol" => out.enrol = true,
+            update::install::AFTER_UPDATE => out.after_update = true,
             "--profile" => out.profile = value("--profile")?,
             "--server" => out.server = Some(value("--server")?),
             other => return Err(format!("unknown option {other}")),
@@ -260,6 +265,15 @@ fn main() -> iced::Result {
     if args.enrol {
         std::process::exit(enrol(&args));
     }
+    // Before the profile is opened: the old program holds it until it ends.
+    let updater = (!args.mock)
+        .then(|| app::Updater::this(&real::data_home().join("harmony-desktop")))
+        .flatten();
+    if args.after_update
+        && let Some(install) = update::install::this()
+    {
+        update::install::take_over(&install.path);
+    }
     let backend: Arc<dyn Backend> = if args.mock {
         Arc::new(mock::MockBackend::new())
     } else {
@@ -284,6 +298,7 @@ fn main() -> iced::Result {
         move || {
             let (mut app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
             app.notifier = Arc::clone(&notifier);
+            app.updates.updater.clone_from(&updater);
             (app, Task::batch([task, app::screenshot_task()]))
         },
         App::update,

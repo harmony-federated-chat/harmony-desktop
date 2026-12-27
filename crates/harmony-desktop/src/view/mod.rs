@@ -11,8 +11,8 @@ use iced::advanced::text::Highlighter;
 use iced::widget::image::Handle;
 use iced::widget::text::Span;
 use iced::widget::{
-    Row, center, column, container, image, mouse_area, opaque, rich_text, scrollable, span, stack,
-    svg, text,
+    Row, center, column, container, image, mouse_area, opaque, rich_text, scrollable, space, span,
+    stack, svg, text,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, font};
 
@@ -35,6 +35,7 @@ mod rail;
 pub(crate) mod settings;
 pub(crate) mod stepper;
 pub(crate) mod timeline;
+mod update;
 
 pub(crate) use attachments::message_files;
 pub(crate) use composer::{
@@ -87,7 +88,14 @@ pub fn view(app: &App) -> El<'_> {
             None => center(text("Loading...")).into(),
         },
     };
-    let mut layers: Vec<El<'_>> = vec![body];
+    // Two children always, so that the line's coming does not reset the widgets below.
+    let line = matches!(app.screen, Screen::Login(_) | Screen::Main)
+        .then(|| update::line(app))
+        .flatten()
+        .filter(|_| !app.voice.fullscreen);
+    let line = line.unwrap_or_else(|| space::vertical().height(0).into());
+    let body = column![line, container(body).height(Length::Fill)];
+    let mut layers: Vec<El<'_>> = vec![body.into()];
     if let (Some(open), Some(chat)) = (&app.message_menu, &app.chat)
         && app.settings.is_none()
         && app.moderation.is_none()

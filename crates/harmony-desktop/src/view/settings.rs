@@ -49,6 +49,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .then(|| Element::from(tab("Administration", SettingsTab::Admin))),
     )
     .push(space::vertical().height(Length::Fill))
+    .push(super::update::about(app))
     .push(
         button(
             text(if app.devices.checking {

@@ -1759,6 +1759,11 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
+    /// The server the app's own update is asked of.
+    fn update_server(&self) -> Option<String> {
+        self.default_server()
+    }
+
     /// Name of the profile, shown in the window title when it is not the default.
     fn profile_name(&self) -> Option<String> {
         None

@@ -55,7 +55,10 @@ pub use readers::ReadersMsg;
 mod settings;
 mod status;
 mod timeline;
+mod update;
 pub use timeline::JumpMsg;
+pub(crate) use update::build_time;
+pub use update::{Checked, Stage, UpdateMsg, Updater, Updates};
 mod voice;
 mod write;
 pub use write::WriteMsg;
@@ -388,6 +391,8 @@ pub enum Msg {
     // settings and account
     OpenSettings,
     CloseSettings,
+    /// The app's own update.
+    Update(UpdateMsg),
     SettingsTab(SettingsTab),
     /// Account self-service and administration.
     Account(crate::account::AccountMsg),
@@ -818,6 +823,8 @@ pub struct App {
     pub editing: Option<MessageId>,
     pub attachments: Vec<Attachment>,
     pub uploading: usize,
+    /// The app's own update.
+    pub updates: Updates,
     pub files: Files,
     pub mention: Option<MentionPopup>,
     /// Reactions whose users are being fetched.
@@ -999,6 +1006,7 @@ impl App {
             editing: None,
             attachments: vec![],
             uploading: 0,
+            updates: Updates::default(),
             files: Files::default(),
             mention: None,
             asking: std::collections::HashSet::new(),
@@ -1251,6 +1259,12 @@ impl App {
                 _ => None,
             }));
         }
+        if matches!(self.updates.stage, Stage::Downloading { .. }) {
+            subs.push(
+                iced::time::every(Duration::from_millis(200))
+                    .map(|_| Msg::Update(UpdateMsg::Progress)),
+            );
+        }
         if let Some(source) = self.event_source() {
             subs.push(Subscription::run_with(source, |src| {
                 src.0.events().map(Msg::Event).boxed()
@@ -1297,6 +1311,7 @@ impl App {
         {
             chat.channel_menu = None;
         }
+        let tick = matches!(msg, Msg::Tick);
         let open = self.dialog_kind();
         self.note_typing(&msg);
         let task = self.update_msg(msg);
@@ -1321,8 +1336,14 @@ impl App {
         let records = self.records_task();
         let usable = self.sync_usable();
         let seen = self.tell_seen();
+        let due = if tick {
+            self.update_due()
+        } else {
+            Task::none()
+        };
         Task::batch([
             usable,
+            due,
             task,
             voice,
             add,
@@ -1544,6 +1565,7 @@ impl App {
             | Msg::SetPresence(..)
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
+            Msg::Update(m) => self.update_update(m),
             Msg::Devices(m) => self.update_devices(m),
             Msg::AddDevice(m) => self.update_add_device(m),
             Msg::CommunityMenu(m) => self.update_community_menu(m),
@@ -1575,7 +1597,13 @@ impl App {
             | Msg::EditBio
             | Msg::BioEdit(..) => self.update_profile(msg),
             Msg::Own(m) => self.update_own(m),
-            Msg::WindowOpened(id) => iced::window::scale_factor(id).map(Msg::Rescaled),
+            Msg::WindowOpened(id) => {
+                // This program has started: what an update left can go.
+                if let Some(updater) = &self.updates.updater {
+                    update::clean(updater);
+                }
+                iced::window::scale_factor(id).map(Msg::Rescaled)
+            }
             Msg::Rescaled(scale) => {
                 self.images.set_scale(scale);
                 Task::none()

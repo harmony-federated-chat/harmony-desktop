@@ -43,6 +43,8 @@ add `FED_SMOKE_MIXED_FULL=1` for the full length.
 
 `make flatpak` and `make appimage` build the packages in containers into `dist/` (CI builds both on `v*` tags and attaches them to the GitHub release).
 
+Release builds (`make desktop appimage windows`, in one call so that they share `BUILD_TIME`) update themselves from the user's server. `make sign-update VERSION=... FILES="dist/..."` writes the signed `update.json` and `update.json.sig` that go beside the files in the server's downloads folder. `make update-key` makes the private key; its public half goes into `PUBLIC_KEYS` in `crates/harmony-desktop/src/update/manifest.rs` (while that is empty, no build asks).
+
 - Flatpak (app ID `org.harmony.Harmony`, freedesktop runtime 25.08; needs the Flathub remote for the runtime):
   `flatpak install --user harmony-desktop.flatpak`, then `flatpak run org.harmony.Harmony`. It may use the network, Wayland/X11, the GPU, the Secret Service (`org.freedesktop.secrets`) and notifications over D-Bus, and audio (PulseAudio socket, for voice); file choosers, the camera and screen sharing go through the portals.
 - AppImage (built on Debian bookworm, glibc 2.36 or newer needed): `chmod +x harmony-desktop-x86_64.AppImage && ./harmony-desktop-x86_64.AppImage`. It needs the usual desktop libraries of the host (fontconfig, freetype, Wayland or X11, GL or Vulkan drivers) a Secret Service (KWallet, GNOME Keyring) for the profile key, and for voice and video ALSA (`libasound.so.2`, served by PipeWire or PulseAudio), PipeWire (`libpipewire-0.3.so.0`), `libstdc++` and xdg-desktop-portal with a backend that has the Camera and ScreenCast portals (KDE, GNOME). libvpx, libopus and WebRTC's audio processing are built into the binary.

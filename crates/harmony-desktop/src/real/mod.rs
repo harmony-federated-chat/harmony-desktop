@@ -1146,6 +1146,12 @@ impl Backend for RealBackend {
             .or_else(|| self.profile.last_server())
     }
 
+    fn update_server(&self) -> Option<String> {
+        let server = self.profile.last_server();
+        let server = server.or_else(|| self.default_server.clone())?;
+        Some(normalize_server(&server))
+    }
+
     fn check_server(&self, server: String) -> Fut<'_, ()> {
         Box::pin(async move {
             // Every server says what it can do, without a session (core §13).
