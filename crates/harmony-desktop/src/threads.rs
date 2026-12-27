@@ -646,8 +646,8 @@ impl App {
                 let nav = chat.threads.open.as_ref().map(|o| chat.nav_of(&o.channel));
                 if let Some(nav) = nav {
                     let draft = &self.thread_ui.draft;
-                    let before = crate::compose_keys::before_completion(draft, &pop);
-                    chat.note_pick(&nav, Field::Thread, &before, &pop, i);
+                    let (before, after) = crate::compose_keys::around_completion(draft, &pop);
+                    chat.note_pick(&nav, Field::Thread, (&before, &after), &pop, i);
                 }
                 if crate::compose_keys::complete_mention(&mut self.thread_ui.draft, &pop, i) {
                     return iced::widget::operation::focus("thread-composer");

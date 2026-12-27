@@ -236,8 +236,8 @@ impl App {
                     return Task::none();
                 };
                 if let Some(chat) = &mut self.chat {
-                    let before = crate::compose_keys::before_completion(&x.ui.draft, &pop);
-                    chat.note_pick(&x.nav, Field::Draft, &before, &pop, i);
+                    let (before, after) = crate::compose_keys::around_completion(&x.ui.draft, &pop);
+                    chat.note_pick(&x.nav, Field::Draft, (&before, &after), &pop, i);
                 }
                 if crate::compose_keys::complete_mention(&mut x.ui.draft, &pop, i) {
                     return operation::focus(composer_id(id));

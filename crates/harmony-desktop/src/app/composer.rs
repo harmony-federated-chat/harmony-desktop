@@ -186,8 +186,9 @@ impl App {
                     return Task::none();
                 };
                 if let Some(chat) = &mut self.chat {
-                    let before = crate::compose_keys::before_completion(&self.composer, &pop);
-                    chat.note_pick(&chat.nav.clone(), Field::Draft, &before, &pop, i);
+                    let (before, after) =
+                        crate::compose_keys::around_completion(&self.composer, &pop);
+                    chat.note_pick(&chat.nav.clone(), Field::Draft, (&before, &after), &pop, i);
                 }
                 if !crate::compose_keys::complete_mention(&mut self.composer, &pop, i) {
                     return Task::none();
@@ -718,6 +719,30 @@ mod markdown_tests {
         let _ = app.update(Msg::SelectChannel(g, here.clone()));
         typed(&mut app, "#general");
         assert_eq!(sent(&mut app, &here), "<#one>");
+    }
+
+    #[test]
+    fn a_pick_in_front_leaves_the_later_links_where_they_led() {
+        let (mut app, here) = twins();
+        typed(&mut app, "#general ");
+        pick(&mut app, "two");
+        act(&mut app, Action::Move(Motion::DocumentStart));
+        pick(&mut app, "talk");
+        assert_eq!(sent(&mut app, &here), "<#talk> <#one> <#two>");
+    }
+
+    #[test]
+    fn a_link_typed_or_picked_in_front_while_editing_keeps_the_others() {
+        let (mut app, here) = twins();
+        let id = mine(&mut app, &here, "<#two> <#talk>");
+        let _ = app.update(Msg::Edit(id.clone()));
+        act(&mut app, Action::Move(Motion::DocumentStart));
+        for c in "#general ".chars() {
+            typed(&mut app, &c.to_string());
+        }
+        act(&mut app, Action::Move(Motion::DocumentStart));
+        pick(&mut app, "talk");
+        assert_eq!(saved(&mut app, &here, &id), "<#talk> <#one> <#two> <#talk>");
     }
 
     #[test]

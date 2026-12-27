@@ -497,7 +497,6 @@ pub fn resolve_linked(
             }
         }
         if chars[i] == '#'
-            && at_word_start
             && !in_code[i]
             && let Some((first, end)) = name_at(&chars, i + 1, &channels_by_len)
             && let MentionKind::Channel(first_id) = &first.kind
@@ -514,6 +513,8 @@ pub fn resolve_linked(
                 })
                 .map(|(_, id)| id)
                 .collect();
+            // A `#name` glued to what is before it is no link, but has its place among the picks:
+            // it may be one only until the space in front of it is typed.
             let nth = used.entry(name).or_default();
             let id = picked
                 .get(*nth)
@@ -521,11 +522,13 @@ pub fn resolve_linked(
                 .copied()
                 .unwrap_or(first_id);
             *nth += 1;
-            out.text.push_str("<#");
-            out.text.push_str(&id.0);
-            out.text.push('>');
-            i = end;
-            continue;
+            if at_word_start {
+                out.text.push_str("<#");
+                out.text.push_str(&id.0);
+                out.text.push('>');
+                i = end;
+                continue;
+            }
         }
         out.text.push(chars[i]);
         i += 1;
@@ -616,7 +619,8 @@ fn starts_word(before: char) -> bool {
     before.is_whitespace() || "([{\"'".contains(before)
 }
 
-/// Where `text` has a `#name` that becomes a link: the bytes, and the name in lower case.
+/// Where `text` has a `#name` of a channel outside code, glued to what is before it or not: the
+/// bytes, and the name in lower case. The picks of a name stand for these in turn.
 fn link_sites(text: &str, channels: &[Mentionable]) -> Vec<(std::ops::Range<usize>, String)> {
     let by_len = longest_first(channels.iter());
     let code = harmony_markdown::code_ranges(text);
@@ -625,7 +629,6 @@ fn link_sites(text: &str, channels: &[Mentionable]) -> Vec<(std::ops::Range<usiz
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '#'
-            && (i == 0 || starts_word(chars[i - 1]))
             && !code.iter().any(|r| r.contains(&at[i]))
             && let Some((c, end)) = name_at(&chars, i + 1, &by_len)
         {
@@ -639,32 +642,59 @@ fn link_sites(text: &str, channels: &[Mentionable]) -> Vec<(std::ops::Range<usiz
     out
 }
 
-/// Adds the pick made after the text `before`: of its name, only as many earlier picks stay as
-/// there are links before it.
+/// Takes the picks of `name` out of `picks`, one for each of `count` links of the name: where
+/// each leads now ([`resolve_linked`] uses the last pick for the rest, the first channel without
+/// any).
+fn take_picks(
+    picks: &mut Vec<ChannelPick>,
+    name: &str,
+    count: usize,
+    channels: &[Mentionable],
+) -> Vec<ChannelPick> {
+    let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(picks)
+        .into_iter()
+        .partition(|(n, _)| n.to_lowercase() == name);
+    *picks = others;
+    let Some(first) = channels.iter().find_map(|c| match &c.kind {
+        MentionKind::Channel(id) if c.name.to_lowercase() == name => {
+            Some((c.name.clone(), id.clone()))
+        }
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    (0..count)
+        .map(|i| mine.get(i).or(mine.last()).unwrap_or(&first).clone())
+        .collect()
+}
+
+/// Adds the pick completed between `before` and `after`, at its place among the links of its
+/// name: the others keep leading where they did.
 pub fn add_pick(
     picks: &mut Vec<ChannelPick>,
     before: &str,
+    after: &str,
     channels: &[Mentionable],
     pick: ChannelPick,
 ) {
     let name = pick.0.to_lowercase();
-    let stay = link_sites(before, channels)
-        .iter()
-        .filter(|(_, n)| *n == name)
-        .count();
-    let mut seen = 0;
-    picks.retain(|(n, _)| {
-        n.to_lowercase() != name || {
-            seen += 1;
-            seen <= stay
-        }
-    });
-    picks.push(pick);
+    let count = |text: &str| {
+        link_sites(text, channels)
+            .iter()
+            .filter(|(_, n)| *n == name)
+            .count()
+    };
+    let others = count(&format!("{before}#{} {after}", pick.0)).saturating_sub(1);
+    let at = count(before);
+    let mut mine = take_picks(picks, &name, others, channels);
+    mine.insert(at.min(mine.len()), pick);
+    picks.extend(mine);
 }
 
-/// Drops the picks of links that were taken out, going from `old` to `new`, while others of the
-/// same name remain, so that those keep leading where they did. (The last link of a name keeps its
-/// pick: it may be being retyped.) `cursor` is where the change ended in `new`, if known.
+/// Keeps each link leading where it did, going from `old` to `new`: the picks of links taken out
+/// are dropped while others of the same name remain, and a link written in front of others gets
+/// the first channel of its name. (The last link of a name keeps its pick: it may be being
+/// retyped.) `cursor` is where the change ended in `new`, if known.
 pub fn picks_after_edit(
     picks: &mut Vec<ChannelPick>,
     channels: &[Mentionable],
@@ -678,7 +708,8 @@ pub fn picks_after_edit(
         .take_while(|(a, b)| a == b)
         .map(|(a, _)| a.len_utf8())
         .sum();
-    let changed_at = cursor.map_or(same, |c| c.min(same));
+    let added = new.len().saturating_sub(old.len());
+    let changed_at = cursor.map_or(same, |c| same.min(c.saturating_sub(added)));
     let (before, after) = (link_sites(old, channels), link_sites(new, channels));
     let mut names: Vec<&String> = before.iter().map(|(_, n)| n).collect();
     names.sort();
@@ -686,18 +717,21 @@ pub fn picks_after_edit(
     for name in names {
         let was = before.iter().filter(|(_, n)| n == name).count();
         let left: Vec<_> = after.iter().filter(|(_, n)| n == name).collect();
-        if left.is_empty() || left.len() >= was {
+        let first = left.iter().filter(|(r, _)| r.end <= changed_at).count();
+        let gone = left.len() < was && !left.is_empty();
+        let in_front = left.len() > was && first < was;
+        if !(gone || in_front) || !picks.iter().any(|(n, _)| n.to_lowercase() == *name) {
             continue;
         }
-        let first = left.iter().filter(|(r, _)| r.end <= changed_at).count();
-        let gone = first..first + was - left.len();
-        let mut nth = 0;
-        picks.retain(|(n, _)| {
-            n.to_lowercase() != *name || {
-                nth += 1;
-                !gone.contains(&(nth - 1))
-            }
-        });
+        let mut mine = take_picks(picks, name, was, channels);
+        if gone {
+            mine.drain(first.min(mine.len())..(first + was - left.len()).min(mine.len()));
+        } else {
+            let mut new_ones = take_picks(&mut Vec::new(), name, left.len() - was, channels);
+            new_ones.extend(mine.split_off(first.min(mine.len())));
+            mine.extend(new_ones);
+        }
+        picks.extend(mine);
     }
 }
 
@@ -1107,7 +1141,7 @@ mod tests {
     fn a_picked_channel_wins_over_the_first() {
         let channel = |id: &str| ("general".to_owned(), ChannelId::new(id));
         let mut picks = vec![channel("c1"), channel("c4")];
-        add_pick(&mut picks, "#general and ", &channels(), channel("c4"));
+        add_pick(&mut picks, "#general and ", "", &channels(), channel("c4"));
         assert_eq!(picks, [channel("c1"), channel("c4")]);
         // Retyping the only link keeps its pick; breaking one of two drops that one's.
         picks_after_edit(

@@ -207,11 +207,12 @@ pub fn mention_popup_in(
     })
 }
 
-/// The text of `content` before the sign of what `pop` completes.
-pub fn before_completion(content: &Content, pop: &MentionPopup) -> String {
+/// The text of `content` before the sign of what `pop` completes, and after the cursor.
+pub fn around_completion(content: &Content, pop: &MentionPopup) -> (String, String) {
     let (mut text, cursor) = (content.text(), cursor_byte(content));
-    text.truncate(cursor.saturating_sub(pop.query.len() + 1));
-    text
+    let after = text.split_off(cursor.min(text.len()));
+    text.truncate(text.len().saturating_sub(pop.query.len() + 1));
+    (text, after)
 }
 
 /// Where the cursor of `content` is, in bytes of its text.

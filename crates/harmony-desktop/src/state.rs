@@ -1455,13 +1455,13 @@ impl Chat {
         (false, category)
     }
 
-    /// Remembers which channel suggestion `i` stands for, if it is one. `before` is the text of
-    /// the field up to the `#` being completed.
+    /// Remembers which channel suggestion `i` stands for, if it is one. `before` and `after` are
+    /// the text of the field around what is being completed.
     pub fn note_pick(
         &mut self,
         nav: &Nav,
         field: Field,
-        before: &str,
+        (before, after): (&str, &str),
         pop: &crate::app::MentionPopup,
         i: usize,
     ) {
@@ -1481,12 +1481,15 @@ impl Chat {
                 self.channel_picks.push(Picks {
                     nav: nav.clone(),
                     field,
-                    text: before.to_owned(),
+                    text: String::new(),
                     list: Vec::new(),
                 });
                 self.channel_picks.len() - 1
             });
-        richtext::add_pick(&mut self.channel_picks[at].list, before, &channels, pick);
+        let held = &mut self.channel_picks[at];
+        // What the field holds once completed, so that the new link is not taken for a typed one.
+        held.text = format!("{before}#{} {after}", c.name);
+        richtext::add_pick(&mut held.list, before, after, &channels, pick);
     }
 
     /// Remembers the links of a message whose text goes into `field` (as [`Chat::edit_text_in`]).
