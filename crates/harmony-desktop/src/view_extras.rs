@@ -28,6 +28,7 @@ pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
         step: |d| msg(ExtraMsg::MentionStepFocused(d)),
         format: |f| msg(ExtraMsg::FormatFocused(f)),
         cancel: msg(ExtraMsg::Cancel(id)),
+        paste: crate::app::PasteMsg::Ask(crate::app::DropTarget::Lane(id)).into(),
         edit_last: msg(ExtraMsg::EditLast(id)),
         empty: false,
         selected: false,

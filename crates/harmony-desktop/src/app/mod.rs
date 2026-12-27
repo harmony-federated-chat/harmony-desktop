@@ -45,6 +45,8 @@ pub(crate) use lanes::LaneMsg;
 mod login;
 mod navigation;
 mod notif;
+mod paste;
+pub(crate) use paste::PasteMsg;
 mod profile;
 mod rail;
 pub use rail::{Edge, NAV_ROW, RailDrag, line_at};
@@ -306,6 +308,8 @@ pub enum Msg {
     FileDropped(PathBuf),
     /// Files dragged over the window, and their drop under Wayland.
     Drop(DropMsg),
+    /// Ctrl+V in a message box.
+    Paste(PasteMsg),
     /// The paperclip: ask for files to attach.
     AttachPick,
     AttachPicked(crate::state::Nav, Result<Picked, PickError>),
@@ -1514,6 +1518,7 @@ impl App {
                 Task::none()
             }
             Msg::Drop(msg) => self.update_drops(msg),
+            Msg::Paste(msg) => self.update_paste(msg),
             Msg::Screenshot(..) | Msg::Escape | Msg::DismissToast | Msg::Ignored(..) => {
                 self.update_misc(msg)
             }

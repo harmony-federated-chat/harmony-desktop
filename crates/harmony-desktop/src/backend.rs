@@ -2382,6 +2382,9 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Reads a file for a message of a conversation whose server has `limits`.
     fn upload_attachment(&self, path: PathBuf, limits: Limits) -> Fut<'_, Attachment>;
+    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
+    /// The same for something that is no file yet, such as a pasted picture.
+    fn upload_bytes(&self, name: String, data: Vec<u8>) -> Fut<'_, Attachment>;
     /// Drops a file made by [`Backend::upload_attachment`] that will not be sent.
     fn forget_upload(&self, _attachment: &Attachment) {}
     /// Downloads and decrypts the file of a message's attachment.

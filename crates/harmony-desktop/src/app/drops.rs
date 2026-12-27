@@ -114,18 +114,16 @@ impl Operation<DropTarget> for Under {
     }
 }
 
-/// Leaves out folders, which cannot be attached.
-async fn sorted(paths: Vec<PathBuf>) -> Files {
-    let mut files = Files::default();
-    for path in paths {
-        // A path that cannot be looked at is tried: the upload says what is wrong with it.
-        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
-            files.folder = true;
-        } else {
-            files.paths.push(path);
-        }
+pub(super) const NO_FOLDERS: &str = "Folders cannot be attached yet. Drop a file.";
+
+/// Leaves out folders, which cannot be attached. Asks the disk, so not for the UI thread.
+pub(super) fn sorted(paths: Vec<PathBuf>) -> Files {
+    // A path that cannot be looked at is tried: the upload says what is wrong with it.
+    let (folders, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+    Files {
+        paths,
+        folder: !folders.is_empty(),
     }
-    files
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -143,12 +141,14 @@ async fn from_portal(_: &str) -> Result<Vec<PathBuf>, String> {
     Err("there is no file portal here".into())
 }
 
-async fn read(what: Dropped) -> Result<Files, String> {
+pub(super) async fn read(what: Dropped) -> Result<Files, String> {
     let paths = match what {
         Dropped::Paths(paths) => paths,
         Dropped::Portal(key) => from_portal(&key).await?,
     };
-    Ok(sorted(paths).await)
+    tokio::task::spawn_blocking(|| sorted(paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 impl App {
@@ -255,7 +255,7 @@ impl App {
             }
             DropMsg::Ready(target, Ok(files)) => {
                 if files.folder {
-                    self.toast("A folder can't be attached. Drop the files in it instead.");
+                    self.toast(NO_FOLDERS);
                 }
                 return self.drop_files(target, files.paths);
             }
@@ -298,13 +298,17 @@ fn from_wayland(event: harmony_drop::Event) -> DropMsg {
     match event {
         E::Over { x, y } => DropMsg::Over(Some(Point::new(x, y))),
         E::Left => DropMsg::Left,
-        E::Dropped { x, y, what } => DropMsg::Let(
-            Point::new(x, y),
-            match what {
-                harmony_drop::Dropped::Files(paths) => Dropped::Paths(paths),
-                harmony_drop::Dropped::Portal(key) => Dropped::Portal(key),
-            },
-        ),
+        E::Dropped { x, y, what } => DropMsg::Let(Point::new(x, y), what.into()),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl From<harmony_drop::Dropped> for Dropped {
+    fn from(what: harmony_drop::Dropped) -> Self {
+        match what {
+            harmony_drop::Dropped::Files(paths) => Self::Paths(paths),
+            harmony_drop::Dropped::Portal(key) => Self::Portal(key),
+        }
     }
 }
 
@@ -426,7 +430,7 @@ mod tests {
         };
         let _ = drops(&mut app, DropMsg::Ready(DropTarget::Main, Ok(files)));
         assert_eq!(app.uploading, 1);
-        assert!(app.toast.as_ref().unwrap().0.contains("folder"));
+        assert!(app.toast.as_ref().unwrap().0.contains("Folders"));
     }
 
     #[tokio::test]

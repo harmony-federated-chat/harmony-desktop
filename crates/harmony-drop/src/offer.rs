@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a drag offers: which of its types is read, and the files a `text/uri-list` names.
+//! What a drag or the clipboard offers: which of its types is read, and the files a
+//! `text/uri-list` names.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -38,6 +39,52 @@ pub fn choose(offered: &[String], sandboxed: bool) -> Option<Kind> {
     order
         .into_iter()
         .find(|kind| offered.iter().any(|m| m == kind.mime()))
+}
+
+/// The key in the data of [`PORTAL`]. Some toolkits end it with a NUL.
+pub fn key(data: &[u8]) -> Option<String> {
+    let key = String::from_utf8_lossy(data);
+    let key = key.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!key.is_empty()).then(|| key.to_owned())
+}
+
+/// Pictures in the order they are wanted, and the name a pasted one gets: PNG first, because it
+/// loses nothing when the program offers several forms of one picture.
+const PICTURES: [(&str, &str); 5] = [
+    ("image/png", "pasted-image.png"),
+    ("image/jpeg", "pasted-image.jpg"),
+    ("image/webp", "pasted-image.webp"),
+    ("image/gif", "pasted-image.gif"),
+    ("image/bmp", "pasted-image.bmp"),
+];
+
+/// Something to try when pasting; the next is tried when it gives nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Files(Kind),
+    Picture {
+        mime: &'static str,
+        name: &'static str,
+    },
+}
+
+/// What to try to paste from the offered types, in order; with nothing left it is the text, if
+/// any. As in the web client, files win over text, and text over a picture: word processors and
+/// spreadsheets add a picture of the text that was copied.
+pub fn steps(offered: &[String], sandboxed: bool) -> Vec<Step> {
+    let text = offered.iter().any(|m| {
+        let m = m.split(';').next().unwrap_or_default().trim();
+        ["text/plain", "UTF8_STRING", "STRING", "TEXT"].contains(&m)
+    });
+    let picture = PICTURES
+        .into_iter()
+        .find(|(mime, _)| !text && offered.iter().any(|m| m == mime))
+        .map(|(mime, name)| Step::Picture { mime, name });
+    choose(offered, sandboxed)
+        .map(Step::Files)
+        .into_iter()
+        .chain(picture)
+        .collect()
 }
 
 /// The local files of a `text/uri-list`: comments, other schemes and other computers are left out.
@@ -160,5 +207,47 @@ mod tests {
         assert_eq!(choose(&all[2..], true), Some(Kind::UriList));
         assert_eq!(choose(&all[..1], false), None);
         assert_eq!(choose(&[], true), None);
+    }
+
+    fn pasted(offered: &[&str]) -> Vec<Step> {
+        let offered: Vec<String> = offered.iter().map(|m| (*m).to_owned()).collect();
+        steps(&offered, false)
+    }
+
+    #[test]
+    fn a_copied_picture_is_pasted_in_its_best_form() {
+        let png = Step::Picture {
+            mime: "image/png",
+            name: "pasted-image.png",
+        };
+        let jpeg = Step::Picture {
+            mime: "image/jpeg",
+            name: "pasted-image.jpg",
+        };
+        assert_eq!(pasted(&["image/bmp", "image/jpeg", "image/png"]), [png]);
+        assert_eq!(pasted(&["image/tiff", "image/jpeg"]), [jpeg]);
+        // A browser's "Copy image" adds its HTML, which is not text to paste.
+        assert_eq!(pasted(&["text/html", "image/png"]), [png]);
+        assert!(pasted(&["image/tiff"]).is_empty());
+    }
+
+    #[test]
+    fn text_wins_over_a_picture_of_it() {
+        for text in ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"] {
+            assert!(pasted(&["image/png", "text/html", text]).is_empty());
+        }
+    }
+
+    #[test]
+    fn copied_files_win_over_their_names_as_text() {
+        let list = Step::Files(Kind::UriList);
+        assert_eq!(pasted(&["text/plain", URI_LIST]), [list]);
+        // The list may hold web addresses only: then the picture is next.
+        assert_eq!(pasted(&["image/png", URI_LIST]).len(), 2);
+        assert_eq!(pasted(&["image/png", URI_LIST])[0], list);
+        assert_eq!(
+            steps(&[PORTAL.to_owned(), URI_LIST.to_owned()], true),
+            [Step::Files(Kind::Portal)]
+        );
     }
 }

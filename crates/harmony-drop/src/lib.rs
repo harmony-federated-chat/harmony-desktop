@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Files dropped on the app's window under Wayland. winit 0.30 reports them on X11, Windows and
-//! macOS only, so [`listen`] binds a `wl_data_device` of its own on the connection winit already
+//! Files dropped on the app's window under Wayland, and files and pictures pasted into it. winit
+//! 0.30 reports drops on X11, Windows and macOS only and iced pastes text only, so [`listen`] binds a `wl_data_device` of its own on the connection winit already
 //! has, the way smithay-clipboard does for the clipboard. Everything runs on one thread, which
 //! sleeps until the compositor, the drag's source or the end of the [`Listener`] wakes it.
 
@@ -11,9 +11,11 @@
 mod display;
 mod drag;
 mod offer;
+mod paste;
 
-use std::io::PipeWriter;
+use std::io::{PipeWriter, Write};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -38,12 +40,48 @@ pub enum Dropped {
     Portal(String),
 }
 
+/// What [`Listener::paste`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pasted {
+    Files(Dropped),
+    /// A picture as the program that copied it encoded it, and a name for it.
+    Picture {
+        name: &'static str,
+        data: Vec<u8>,
+    },
+    /// Neither: text, or nothing at all.
+    Other,
+    /// A picture of more bytes than were asked for.
+    TooLarge,
+    /// The program that copied it does not answer.
+    Failed,
+}
+
 /// The thread that listens. Dropping it ends the thread and waits for it.
 #[derive(Debug)]
 pub struct Listener {
     /// Closing it wakes the thread.
     wake: Option<PipeWriter>,
+    pastes: mpsc::Sender<paste::Request>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    /// Reads the files or the picture on the clipboard, a picture of at most `max` bytes, and
+    /// calls `reply` on the listener's thread; it must not wait. The program that copied them may
+    /// take its time, or never answer: then `reply` comes after some seconds. It is dropped
+    /// without a call when the listener ends.
+    pub fn paste(&self, max: usize, reply: impl FnOnce(Pasted) + Send + 'static) {
+        let request = paste::Request {
+            max,
+            reply: Box::new(reply),
+        };
+        if self.pastes.send(request).is_ok()
+            && let Some(mut wake) = self.wake.as_ref()
+        {
+            let _ = wake.write_all(&[1]);
+        }
+    }
 }
 
 impl Drop for Listener {
@@ -71,12 +109,14 @@ where
 {
     let (connection, surface) = display::of(window)?;
     let (woken, wake) = std::io::pipe().ok()?;
+    let (pastes, requests) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("wayland-drop".into())
-        .spawn(move || drag::run(connection, surface, sandboxed, &woken, send))
+        .spawn(move || drag::run(connection, surface, sandboxed, &woken, requests, send))
         .ok()?;
     Some(Listener {
         wake: Some(wake),
+        pastes,
         thread: Some(thread),
     })
 }

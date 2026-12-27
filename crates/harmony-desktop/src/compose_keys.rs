@@ -69,6 +69,8 @@ pub struct Keys {
     pub step: fn(isize) -> Msg,
     pub format: fn(Fmt) -> Msg,
     pub cancel: Msg,
+    /// Ctrl+V: files and pictures are attached, text goes in.
+    pub paste: Msg,
     /// Arrow up in an empty field: edit one's own last message of the conversation.
     pub edit_last: Msg,
     /// The composer holds no text.
@@ -97,7 +99,10 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         }
         Key::Character(c) if kp.modifiers.command() => match Fmt::from_key(c) {
             Some(f) => Some(Binding::Custom((keys.format)(f))),
-            None => Binding::from_key_press(kp),
+            None => match Binding::from_key_press(kp) {
+                Some(Binding::Paste) => Some(Binding::Custom(keys.paste.clone())),
+                other => other,
+            },
         },
         // Ctrl+Backspace / Ctrl+Delete (Option on macOS) remove the word before / after the
         // cursor; iced only deletes one character.
@@ -278,10 +283,34 @@ mod tests {
             step: Msg::MentionStep,
             format: |_| Msg::Submit,
             cancel: Msg::Escape,
+            paste: Msg::AttachPick,
             edit_last: Msg::EditLast,
             empty: false,
             selected: false,
         }
+    }
+
+    #[test]
+    fn ctrl_v_asks_the_app_and_other_shortcuts_stay_with_the_editor() {
+        use iced::keyboard::{Key, Modifiers, key::Named};
+        let press = |c: &str, focused: bool| {
+            let mut kp = KeyPress {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                modifiers: Modifiers::COMMAND,
+                ..word_key(Named::Enter)
+            };
+            if !focused {
+                kp.status = iced::widget::text_editor::Status::Active;
+            }
+            binding(kp, None, &keys())
+        };
+        assert!(matches!(
+            press("v", true),
+            Some(Binding::Custom(Msg::AttachPick))
+        ));
+        assert!(press("v", false).is_none(), "another box has the focus");
+        assert!(matches!(press("c", true), Some(Binding::Copy)));
     }
 
     #[test]

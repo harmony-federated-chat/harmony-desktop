@@ -6,7 +6,7 @@
 use iced::widget::{Column, Row, button, container, row, space, text, text_editor, tooltip};
 use iced::{Alignment, Color, Length, Padding};
 
-use crate::app::{App, Msg, WriteMsg};
+use crate::app::{App, DropTarget, Msg, PasteMsg, WriteMsg};
 use crate::backend::ChannelId;
 use crate::fonts::EMOJI;
 use crate::icons::{self, Look, Size, icon_button};
@@ -218,6 +218,7 @@ pub(super) fn composer<'a>(
                     step: Msg::MentionStep,
                     format: Msg::Format,
                     cancel: Msg::CancelCompose,
+                    paste: PasteMsg::Ask(DropTarget::Main).into(),
                     edit_last: Msg::EditLast,
                     empty,
                     selected,
@@ -249,7 +250,7 @@ pub(super) fn composer<'a>(
         editor.into(),
         crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
         send,
-        app.drops.target == Some(crate::app::DropTarget::Main),
+        app.drops.target == Some(DropTarget::Main),
     ));
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
@@ -479,6 +480,7 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                     step: |d| T::MentionStep(d).into(),
                     format: |f| T::Format(f).into(),
                     cancel: T::Cancel.into(),
+                    paste: PasteMsg::Ask(DropTarget::Thread).into(),
                     edit_last: T::EditLast.into(),
                     empty,
                     selected,

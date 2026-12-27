@@ -1624,6 +1624,7 @@ mod tests {
             step: |d| ThreadMsg::MentionStep(d).into(),
             format: |f| ThreadMsg::Format(f).into(),
             cancel: ThreadMsg::Cancel.into(),
+            paste: ThreadMsg::Cancel.into(),
             edit_last: ThreadMsg::EditLast.into(),
             empty: false,
             selected: false,

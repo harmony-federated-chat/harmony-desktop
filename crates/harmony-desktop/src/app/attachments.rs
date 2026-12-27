@@ -12,6 +12,7 @@ use iced::widget::image::Handle;
 
 use crate::backend::{Attachment, BackendError};
 use crate::files::{self, Preview, Work};
+use crate::files::{self, Attachable, Work};
 use crate::images::{self};
 use crate::picker::{self, PickError};
 use crate::state::Effect;
@@ -130,7 +131,7 @@ impl App {
 
     /// Uploads files for the message being written; the limits were checked by the caller for
     /// picked files, and here for dropped ones.
-    pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+    pub(super) fn attach_paths(&mut self, files: Vec<impl Into<Attachable>>) -> Task<Msg> {
         let mut tasks = vec![];
         let Some(nav) = self.chat.as_ref().map(|c| c.nav.clone()) else {
             return Task::none();
@@ -138,6 +139,9 @@ impl App {
         let limits = self.limits_at(&nav);
         for path in paths {
             if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0, limits) {
+        for file in files {
+            let file = file.into();
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
                 self.toast(e);
                 break;
             }
@@ -145,6 +149,7 @@ impl App {
             let nav = nav.clone();
             tasks.push(self.call(
                 move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
+                move |b| Box::pin(file.upload(b)),
                 move |r| Msg::Uploaded(nav.clone(), r),
             ));
         }
@@ -178,13 +183,15 @@ impl App {
     }
 
     /// The same for the open thread's composer, which keeps its own pending files.
-    pub(crate) fn attach_thread_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
+    pub(crate) fn attach_thread_paths(&mut self, files: Vec<impl Into<Attachable>>) -> Task<Msg> {
         let mut tasks = vec![];
         // A thread is on the server of the channel it is open beside.
         let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
             return Task::none();
         };
         for path in paths {
+        for file in files {
+            let file = file.into();
             let ui = &mut self.thread_ui;
             if let Err(e) = files::may_attach(ui.attachments.len(), ui.uploading, 0, limits) {
                 self.toast(e);
@@ -193,6 +200,7 @@ impl App {
             self.thread_ui.uploading += 1;
             tasks.push(self.call(
                 move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
+                move |b| Box::pin(file.upload(b)),
                 |r| crate::threads::ThreadMsg::Uploaded(r).into(),
             ));
         }

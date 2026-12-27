@@ -13,7 +13,7 @@ use iced::widget::{operation, scrollable, text_editor};
 use super::*;
 use crate::backend::now_ms;
 use crate::extras::{ExtraMsg, ExtraUi, composer_id, timeline_id};
-use crate::files;
+use crate::files::{self, Attachable};
 use crate::lanes::{Lane, SavedExtra};
 use crate::picker;
 use crate::state::Effect;
@@ -400,13 +400,19 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn attach_extra_paths(&mut self, id: u32, paths: Vec<PathBuf>) -> Task<Msg> {
+    pub(super) fn attach_extra_paths(
+        &mut self,
+        id: u32,
+        files: Vec<impl Into<Attachable>>,
+    ) -> Task<Msg> {
         let mut tasks = vec![];
         for path in paths {
             let Some(nav) = self.extras.get(id).map(|x| x.nav.clone()) else {
                 break;
             };
             let limits = self.limits_at(&nav);
+        for file in files {
+            let file = file.into();
             let Some(x) = self.extras.get_mut(id) else {
                 break;
             };
@@ -418,6 +424,7 @@ impl App {
             let nav = x.nav.clone();
             tasks.push(self.call(
                 move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
+                move |b| Box::pin(file.upload(b)),
                 move |r| Msg::Extra(ExtraMsg::Uploaded(nav.clone(), r)),
             ));
         }

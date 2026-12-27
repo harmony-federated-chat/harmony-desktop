@@ -6,11 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use harmony_client::chat::Limits;
 use iced::widget::image::Handle;
 
-use crate::backend::{Attachment, Message};
+use crate::backend::{Attachment, Backend, BackendError, Message};
 use crate::images::{self, Decoded};
 
 /// Attachments per message (spec §7).
@@ -38,6 +39,40 @@ pub fn too_large(limits: Limits) -> String {
     format!(
         "That file is larger than {} MB, the most this server takes.",
         limits.megabytes()
+/// Something to attach: a file, or a picture that was pasted and has none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Attachable {
+    Path(PathBuf),
+    Bytes { name: String, data: Vec<u8> },
+}
+
+impl Attachable {
+    pub fn bytes(name: &str, data: Vec<u8>) -> Self {
+        Self::Bytes {
+            name: name.to_owned(),
+            data,
+        }
+    }
+
+    pub async fn upload(self, to: Arc<dyn Backend>) -> Result<Attachment, BackendError> {
+        match self {
+            Self::Path(path) => to.upload_attachment(path).await,
+            Self::Bytes { name, data } => to.upload_bytes(name, data).await,
+        }
+    }
+}
+
+impl From<PathBuf> for Attachable {
+    fn from(path: PathBuf) -> Self {
+        Self::Path(path)
+    }
+}
+
+/// Why a file of too many bytes is not sent.
+pub fn too_large(name: &str) -> String {
+    format!(
+        "{name} is larger than {} MB, the most this app sends.",
+        MAX_ATTACHMENT_BYTES / 1024 / 1024
     )
 }
 

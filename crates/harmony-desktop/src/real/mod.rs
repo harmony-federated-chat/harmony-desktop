@@ -3138,15 +3138,26 @@ impl Backend for RealBackend {
             }
             if meta.len() > limits.max_file_bytes() {
                 return fail(format!("{name}: {}", crate::files::too_large(limits)));
+            if meta.len() > MAX_UPLOAD {
+                return fail(crate::files::too_large(&name));
             }
             let bytes = tokio::fs::read(&path)
                 .await
                 .map_err(|e| BackendError(format!("{name}: {e}")))?;
+            self.upload_bytes(name, bytes).await
+        })
+    }
+
+    fn upload_bytes(&self, name: String, data: Vec<u8>) -> Fut<'_, Attachment> {
+        Box::pin(async move {
+            if data.len() as u64 > MAX_UPLOAD {
+                return fail(crate::files::too_large(&name));
+            }
             Ok(lock(&self.uploads).add(Upload {
                 id: String::new(),
                 mime: mime_of(&name).to_owned(),
                 name,
-                bytes: Arc::new(bytes),
+                bytes: Arc::new(data),
             }))
         })
     }
