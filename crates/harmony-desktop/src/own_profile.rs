@@ -321,10 +321,10 @@ impl App {
         if seen == ProfileValues::default() {
             return Task::none();
         }
-        let run = self.own.run;
+        let (run, news) = (self.own.run, self.own.news);
         self.call(
             move |b| Box::pin(async move { b.own_profile_shown(seen).await }),
-            move |r| OwnMsg::Loaded(run, r).into(),
+            move |r| OwnMsg::Fetched(run, news, r).into(),
         )
     }
 
@@ -452,11 +452,12 @@ impl App {
             OwnMsg::Loaded(_, Err(e)) => eprintln!("own profile not loaded: {}", e.0),
             OwnMsg::Renamed(_, Err(e)) => self.account.notice = Some(e.0),
             OwnMsg::Retry(run) => {
+                let news = self.own.news;
                 return self.call(
                     |b| {
                         Box::pin(async move { b.own_profile_shown(ProfileValues::default()).await })
                     },
-                    move |r| OwnMsg::Loaded(run, r).into(),
+                    move |r| OwnMsg::Fetched(run, news, r).into(),
                 );
             }
             OwnMsg::Confirm(values) => {

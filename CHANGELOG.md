@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A call without video shows everybody as a round profile picture with the name below, in the middle of the view; the tiles beside video show the picture too.
 
 ### Fixed
+- "Is this still your profile?" no longer closes by itself, and its notice no longer goes away, when an older answer comes in after the question.
 - In a narrow chat beside the main one the title has room: "Open as main chat" is an icon. The buttons over a message are no longer cut off there.
 - The largest file is what the server of the conversation says (50 MB where raised), not 25 MB written into the app.
 - Files can be dropped into the chat under Wayland too (also in the Flatpak), and while they are held over the window the message box they will land in says "Drop to attach".
