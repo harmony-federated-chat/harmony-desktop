@@ -129,6 +129,38 @@ fn message_hints(
     hints
 }
 
+/// The toasts this process has put up, by group and tag.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+pub struct Mine(Mutex<std::collections::HashSet<(&'static str, String)>>);
+
+#[cfg(any(windows, test))]
+impl Mine {
+    fn add(&self, group: &'static str, tag: &str) {
+        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.insert((group, tag.to_owned()));
+    }
+
+    fn forget(&self, tag: &str) {
+        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.retain(|(_, t)| t != tag);
+    }
+
+    fn take(&self) -> Vec<(&'static str, String)> {
+        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *shown).into_iter().collect()
+    }
+}
+
+/// Whether the server reads markup: asked until it answers, taken to do so until then.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn reads_markup_once(cell: &std::sync::OnceLock<bool>, ask: impl FnOnce() -> Option<bool>) -> bool {
+    if let Some(&markup) = cell.get() {
+        return markup;
+    }
+    ask().map_or(true, |markup| *cell.get_or_init(|| markup))
+}
+
 /// The toast tag of a call: at most 64 characters (the platform's limit).
 #[cfg(any(windows, test))]
 fn toast_tag(id: &str) -> String {
@@ -147,6 +179,8 @@ pub struct Toast {
     clicked: Arc<Mutex<Option<UnboundedSender<String>>>>,
     /// The message toasts on screen, kept so that their click handlers stay.
     kept: Mutex<std::collections::HashMap<String, windows::UI::Notifications::ToastNotification>>,
+    /// Another instance of the app has toasts of its own under the same id.
+    shown: Mine,
 }
 
 /// The AppUserModelID of the desktop app.
@@ -165,6 +199,7 @@ impl Notifier for Toast {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             toast.SetTag(&HSTRING::from(toast_tag(id)))?;
             toast.SetGroup(&HSTRING::from("calls"))?;
+            self.shown.add("calls", &toast_tag(id));
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?
                 .Show(&toast)
         })();
@@ -184,6 +219,7 @@ impl Notifier for Toast {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             toast.SetTag(&HSTRING::from(toast_tag(id)))?;
             toast.SetGroup(&HSTRING::from("messages"))?;
+            self.shown.add("messages", &toast_tag(id));
             // In this process only: a click after the app has ended does nothing.
             let (clicked, key) = (Arc::clone(&self.clicked), id.to_owned());
             toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
@@ -219,6 +255,7 @@ impl Notifier for Toast {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
+        self.shown.forget(&toast_tag(id));
         // A tag is in one group only; the other removal finds nothing.
         for group in ["calls", "messages"] {
             let _ = (|| -> windows::core::Result<()> {
@@ -234,11 +271,14 @@ impl Notifier for Toast {
     fn withdraw_all(&self) {
         use windows::UI::Notifications::ToastNotificationManager;
         use windows::core::HSTRING;
-        // Both groups whole: no toast outlives the app.
-        for group in ["calls", "messages"] {
+        // No toast outlives the app that put it up.
+        for (group, tag) in self.shown.take() {
             let _ = (|| -> windows::core::Result<()> {
-                ToastNotificationManager::History()?
-                    .RemoveGroupWithId(&HSTRING::from(group), &HSTRING::from(APP_ID))
+                ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+                    &HSTRING::from(tag),
+                    &HSTRING::from(group),
+                    &HSTRING::from(APP_ID),
+                )
             })();
         }
     }
@@ -502,7 +542,7 @@ impl Notifier for Freedesktop {
             .begin(&id);
         std::thread::spawn(move || {
             let n = connection(&conn).and_then(|c| {
-                let markup = *markup.get_or_init(|| reads_markup(&c).unwrap_or(true));
+                let markup = reads_markup_once(&markup, || reads_markup(&c));
                 let entry = desktop_entry();
                 let body = linux_body(&body, markup);
                 // The server's own expiry (-1).
@@ -591,6 +631,38 @@ where
         method,
         body,
     )
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::{Mine, reads_markup_once};
+
+    #[test]
+    fn only_what_this_process_showed_is_removed_when_it_ends() {
+        let second = Mine::default();
+        assert_eq!(second.take(), []);
+        let mine = Mine::default();
+        mine.add("calls", "c1");
+        mine.add("messages", "msg:a");
+        mine.add("messages", "msg:a");
+        mine.add("messages", "msg:b");
+        mine.forget("msg:b");
+        let mut all = mine.take();
+        all.sort();
+        assert_eq!(
+            all,
+            [("calls", "c1".to_owned()), ("messages", "msg:a".to_owned())]
+        );
+        assert_eq!(mine.take(), []);
+    }
+
+    #[test]
+    fn a_guess_about_markup_is_not_kept() {
+        let cell = std::sync::OnceLock::new();
+        assert!(reads_markup_once(&cell, || None));
+        assert!(!reads_markup_once(&cell, || Some(false)));
+        assert!(!reads_markup_once(&cell, || panic!("asked again")));
+    }
 }
 
 #[cfg(test)]
