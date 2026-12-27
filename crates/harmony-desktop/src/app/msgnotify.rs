@@ -498,6 +498,16 @@ mod tests {
         assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
     }
 
+    #[tokio::test]
+    async fn a_window_that_starts_minimised_does_not_have_the_focus() {
+        let (mut app, rec) = signed_in().await;
+        app.starts_minimized();
+        open_dm(&mut app);
+        take(&rec);
+        from_ada(&mut app, "m900", "one");
+        assert_eq!(take(&rec), [shown("one", false)]);
+    }
+
     fn read(app: &mut App, up_to: &str) {
         let _ = app.update(Msg::Event(Event::ReadElsewhere {
             channel: ChannelId::new(DM),

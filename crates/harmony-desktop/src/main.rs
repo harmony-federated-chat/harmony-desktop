@@ -326,7 +326,9 @@ fn main() -> iced::Result {
             app.notifier = Arc::clone(&notifier);
             app.updates.updater.clone_from(&updater);
             app.autostart.system.clone_from(&autostart);
-            app.autostart.minimized = args.minimized;
+            if args.minimized {
+                app.starts_minimized();
+            }
             app.handoff.clone_from(&handoff);
             let task = if app.handoff.is_some() {
                 Task::none()

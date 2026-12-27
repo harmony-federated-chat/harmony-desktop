@@ -62,6 +62,13 @@ fn next_id() -> u64 {
 }
 
 impl App {
+    /// A start at sign-in: the window is minimised, so it is not the one in use. The system tells
+    /// when it gets the focus.
+    pub(crate) fn starts_minimized(&mut self) {
+        self.autostart.minimized = true;
+        self.focused = false;
+    }
+
     fn resume_ui(&mut self) -> Option<&mut Resume> {
         match &mut self.screen {
             Screen::Login(l) => Some(&mut l.resume),
