@@ -231,7 +231,7 @@ fn autostart_of(args: &Args) -> Option<Arc<dyn autostart::Autostart>> {
     }
     let data = real::data_home().join("harmony-desktop").join("default");
     let system = autostart::system(update::install::here()?, &data)?;
-    if let Err(e) = system.correct() {
+    if let Err(e) = autostart::correct_at_start(&*system, app::build_time()) {
         eprintln!("harmony-desktop: warning: starting at sign-in: {e}");
     }
     Some(system)

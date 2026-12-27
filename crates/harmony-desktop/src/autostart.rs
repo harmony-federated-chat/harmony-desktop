@@ -241,6 +241,15 @@ fn entry_program(exec: &str) -> String {
     program.replace("%%", "%")
 }
 
+/// At the start of the app. Only a released build (one that carries its build time) corrects an
+/// entry: a development build never takes one over.
+pub fn correct_at_start(system: &dyn Autostart, built: Option<u64>) -> Result<(), String> {
+    if built.is_none() {
+        return Ok(());
+    }
+    system.correct()
+}
+
 /// Whether the program is there, or cannot be told not to be.
 fn still_there(program: &Path) -> bool {
     program.try_exists().unwrap_or(true)
@@ -349,6 +358,17 @@ impl Portal {
         }
     }
 
+    /// What to keep of the portal's answer.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn settle(answer: &Path, said: Result<bool, ashpd::Error>) -> Result<(), String> {
+        match said {
+            Ok(on) => Self::remember(answer, on),
+            // Denied or closed by the user: Harmony is not started.
+            Err(ashpd::Error::Response(_)) => Self::remember(answer, false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     fn remember(answer: &Path, on: bool) -> Result<(), String> {
         write_atomically(answer, if on { "on\n" } else { "off\n" })
     }
@@ -364,15 +384,15 @@ impl Autostart for Portal {
         use ashpd::desktop::background::Background;
         let answer = self.answer.clone();
         Box::pin(async move {
-            let asked = Background::request()
+            let said = Background::request()
                 .reason("Start Harmony when you sign in")
                 .auto_start(on)
                 .command(["harmony-desktop", MINIMIZED])
                 .send()
                 .await
                 .and_then(|request| request.response())
-                .map_err(|e| e.to_string())?;
-            Self::remember(&answer, asked.auto_start())
+                .map(|asked| asked.auto_start());
+            Self::settle(&answer, said)
         })
     }
 }
@@ -579,6 +599,35 @@ mod tests {
             entry_program(&exec_of(&new)["Exec=".len()..]),
             installed.program.to_str().unwrap()
         );
+    }
+
+    #[test]
+    fn a_development_build_takes_no_entry_over_even_one_that_is_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        run(desktop(dir.path(), "/unmounted/h").set(true)).unwrap();
+        let dev = desktop(dir.path(), "/dev/h");
+        correct_at_start(&dev, None).unwrap();
+        assert_eq!(exec_of(&dev), "Exec=\"/unmounted/h\" --minimized");
+        correct_at_start(&dev, Some(1)).unwrap();
+        assert_eq!(exec_of(&dev), "Exec=\"/dev/h\" --minimized");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_refusal_of_the_portal_leaves_the_switch_off() {
+        use ashpd::desktop::ResponseError;
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        for refusal in [ResponseError::Cancelled, ResponseError::Other] {
+            Portal::remember(&answer, true).unwrap();
+            Portal::settle(&answer, Err(ashpd::Error::Response(refusal))).unwrap();
+            assert_eq!(Portal::last(&answer), Ok(false));
+        }
+        Portal::settle(&answer, Ok(true)).unwrap();
+        assert_eq!(Portal::last(&answer), Ok(true));
+        // No answer at all says nothing about what holds.
+        assert!(Portal::settle(&answer, Err(ashpd::Error::NoResponse)).is_err());
+        assert_eq!(Portal::last(&answer), Ok(true));
     }
 
     #[derive(Debug, Default)]
