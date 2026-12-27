@@ -1356,8 +1356,17 @@ impl Chat {
             self.see_dm(d);
         }
         self.dms = dms;
+        self.sort_dms();
         self.dms_loaded = true;
         self.leave_blocked_dm();
+    }
+
+    /// The newest message first; one that is only being written to somebody new stays on top.
+    fn sort_dms(&mut self) {
+        self.dms.sort_by_key(|d| {
+            let begun = d.status != crate::backend::DmStatus::Draft;
+            (begun, std::cmp::Reverse(d.last_activity))
+        });
     }
 
     /// Notes who is in a conversation, and how it shows them.
@@ -3373,6 +3382,12 @@ impl Chat {
     }
 
     fn incoming(&mut self, m: Message) -> Vec<Effect> {
+        if let Some(d) = self.dms.iter_mut().find(|d| d.id == m.channel)
+            && d.last_activity < m.timestamp
+        {
+            d.last_activity = m.timestamp;
+            self.sort_dms();
+        }
         // Thread messages stay out of the channel's timeline and its unread counts (§2.18.7).
         let quiet = self.by_blocked(&m);
         if m.thread.is_some() {
@@ -3411,7 +3426,6 @@ impl Chat {
             ch.mentions += u32::from(mention);
         } else if let Some(d) = self.dms.iter_mut().find(|d| d.id == channel) {
             d.unread += 1;
-            d.last_activity = d.last_activity.max(0);
         }
         vec![]
     }

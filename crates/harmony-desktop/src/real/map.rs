@@ -598,6 +598,19 @@ pub fn keep_people(known: Option<&sdk::Channel>, news: &mut sdk::Channel) {
     }
 }
 
+/// When the message with this id was made: the first ten characters of a ULID are the time.
+fn made_at(id: &str) -> Option<Millis> {
+    if !is_ulid(id) {
+        return None;
+    }
+    id.bytes().take(10).try_fold(0, |ms: Millis, b| {
+        let digit = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+            .iter()
+            .position(|c| *c == b.to_ascii_uppercase())?;
+        ms.checked_mul(32)?.checked_add(Millis::try_from(digit).ok()?)
+    })
+}
+
 /// A DM with the verified personas of its participants.
 pub fn dm_as(
     channel: &sdk::Channel,
@@ -619,7 +632,9 @@ pub fn dm_as(
         group: channel.kind == "group_dm",
         name: channel.name.clone().filter(|n| !n.trim().is_empty()),
         unread: counts.get(&channel.id).map_or(0, |c| c.0),
-        last_activity: millis(channel.created_at),
+        last_activity: (channel.last_message_id.as_deref())
+            .and_then(made_at)
+            .unwrap_or_else(|| millis(channel.created_at)),
         // The creator of a one-to-one request waits until the other person accepts.
         status: if channel.kind == "dm" && !channel.request && !channel.pending().is_empty() {
             crate::backend::DmStatus::Waiting
@@ -1438,6 +1453,21 @@ mod tests {
         assert_eq!(d.my_persona.as_deref(), Some("work"));
         assert_eq!(d.participants[0].name, "Bobby");
         assert_eq!(d.participants[0].persona.as_ref().unwrap().root_name, "bob");
+    }
+
+    #[test]
+    fn a_dm_is_dated_by_its_last_message() {
+        let at = |last: Option<&str>| {
+            let c: sdk::Channel = serde_json::from_value(serde_json::json!({
+                "id": "d1", "type": "dm", "recipients": [], "created_at": 5, "last_message_id": last,
+            }))
+            .unwrap();
+            let (people, counts) = (People::default(), Counts::new());
+            dm_as(&c, "ada@x.org", &people, &counts, &Personas::new()).last_activity
+        };
+        assert_eq!(at(Some("01ARZ3NDEKTSV4RRFFQ69G5FAV")), 1_469_922_850_259);
+        assert_eq!(at(Some("not an id")), 5);
+        assert_eq!(at(None), 5);
     }
 
     #[test]

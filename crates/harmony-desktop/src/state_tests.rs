@@ -2279,6 +2279,30 @@ fn an_opened_chat_asks_whether_it_is_held() {
 }
 
 #[test]
+fn the_dm_with_the_newest_message_is_first() {
+    let mut c = chat();
+    let dm = |id: &str, at: Millis| DmChannel {
+        id: ChannelId::new(id),
+        last_activity: at,
+        ..c.dms[0].clone()
+    };
+    let list = vec![dm("a", 1), dm("b", 3), dm("c", 2)];
+    let order = |c: &Chat| -> Vec<String> { c.dms.iter().map(|d| d.id.to_string()).collect() };
+    c.set_dms(list);
+    assert_eq!(order(&c), ["b", "c", "a"]);
+    let mut m = msg("m9", "ada", 9);
+    m.channel = ChannelId::new("a");
+    c.on_event(Event::MessageNew(m.clone()), T0);
+    assert_eq!(order(&c), ["a", "b", "c"]);
+    // One that comes late does not move it.
+    m.id = MessageId::new("m2");
+    m.timestamp = 2;
+    m.channel = ChannelId::new("c");
+    c.on_event(Event::MessageNew(m), T0);
+    assert_eq!(order(&c), ["a", "b", "c"]);
+}
+
+#[test]
 fn a_dm_asks_who_came_and_left_when_opened_and_when_it_changes() {
     let mut c = chat();
     let dm = c.dms[0].id.clone();
