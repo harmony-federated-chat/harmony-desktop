@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - The largest file is what the server of the conversation says (50 MB where raised), not 25 MB written into the app.
 - Files can be dropped into the chat under Wayland too (also in the Flatpak), and while they are held over the window the message box they will land in says "Drop to attach".
-- Ctrl+V in a message box attaches a picture or files from the clipboard; text goes in as before.
+- Ctrl+V in a message box attaches a picture or files from the clipboard; text goes in as before, and a program that does not answer no longer stops the app (text of more than 1 MB is refused).
+- Files waiting in a thread's message box no longer follow to the next thread that is opened.
 - A watched screen share no longer flickers: the frame before stays until the next is ready to draw.
 - Dragging a community or folder in the rail shows where it will land (a line between icons, or a frame for a folder) and every place can be reached, the top too: the upper and lower quarter of an icon put it before or after. The same inside an open folder, Escape cancels, and the menu has "Move to top".
 - Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out. The status menu shows what was chosen here; when another device makes others see something else, a line says so.

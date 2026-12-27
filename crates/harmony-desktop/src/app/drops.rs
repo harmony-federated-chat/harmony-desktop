@@ -9,6 +9,7 @@ use iced::advanced::widget::operation::Outcome;
 use iced::advanced::widget::{Id, Operation, operate};
 use iced::{Point, Rectangle};
 
+use super::paste::Place;
 use super::*;
 
 /// Where dropped files go.
@@ -56,8 +57,9 @@ pub enum DropMsg {
     /// They were let go (Wayland; winit's drops are [`Msg::FileDropped`]).
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     Let(Point, Dropped),
-    /// They can be read now.
-    Ready(DropTarget, Result<Files, String>),
+    /// They can be read now, and are for this box, wherever it stands by then; without one for
+    /// the picture of the dialog.
+    Ready(Option<Place>, Result<Files, String>),
     /// The window is there: listen to its drags.
     #[cfg(all(unix, not(target_os = "macos")))]
     Listen(window::Id),
@@ -191,6 +193,16 @@ impl App {
         }
     }
 
+    /// Every message box on screen, and what it is for.
+    fn places(&self) -> Vec<(DropTarget, Place)> {
+        let lanes = self.extras.list.iter().map(|x| DropTarget::Lane(x.id));
+        [DropTarget::Main, DropTarget::Thread]
+            .into_iter()
+            .chain(lanes)
+            .filter_map(|t| Some((t, self.place(t)?)))
+            .collect()
+    }
+
     /// Shows the hint at `target`, and nowhere else.
     fn hint_drop(&mut self, target: Option<DropTarget>) {
         self.drops.target = target;
@@ -247,15 +259,29 @@ impl App {
             DropMsg::Left => self.drag_ended(),
             DropMsg::Let(point, what) => {
                 self.drag_ended();
+                // The boxes as they are now: another conversation may be opened meanwhile.
+                let places = self.places();
                 let mut what = Some(what);
                 return self.drop_target_at(point).then(move |target| {
                     let Some(what) = what.take() else {
                         return Task::none();
                     };
-                    Task::perform(read(what), move |r| DropMsg::Ready(target, r).into())
+                    let place = places.iter().find(|(t, _)| *t == target);
+                    let place = place.map(|(_, place)| place.clone());
+                    if place.is_none() && target != DropTarget::Picture {
+                        return Task::none();
+                    }
+                    Task::perform(read(what), move |r| DropMsg::Ready(place.clone(), r).into())
                 });
             }
-            DropMsg::Ready(target, Ok(files)) => {
+            DropMsg::Ready(place, Ok(files)) => {
+                let target = match place {
+                    None => Some(DropTarget::Picture),
+                    Some(place) => self.target_of(&place),
+                };
+                let Some(target) = target else {
+                    return Task::none();
+                };
                 if files.folder {
                     self.toast(NO_FOLDERS);
                 }
@@ -328,6 +354,10 @@ mod tests {
         }
         let ids = app.lanes.extras().iter().map(|e| e.0).collect();
         (app, ids)
+    }
+
+    fn at(ch: &str) -> Place {
+        Place::Chat(super::super::extras::tests::nav(ch))
     }
 
     fn drops(app: &mut App, msg: DropMsg) -> Task<Msg> {
@@ -417,10 +447,35 @@ mod tests {
             paths: vec!["/tmp/a.png".into(), "/tmp/b.png".into()],
             folder: false,
         };
-        let _ = drops(&mut app, DropMsg::Ready(DropTarget::Main, Ok(files)));
+        let _ = drops(&mut app, DropMsg::Ready(Some(at("a")), Ok(files)));
         assert_eq!(app.uploading, 2);
         assert_eq!(app.extras.get(ids[1]).unwrap().ui.uploading, 0);
         assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn a_drop_stays_with_its_conversation_when_another_is_opened() {
+        let (mut app, ids) = app();
+        let files = || {
+            Ok(Files {
+                paths: vec!["/tmp/a.png".into()],
+                folder: true,
+            })
+        };
+        let places = app.places();
+        assert_eq!(places[0], (DropTarget::Main, at("a")));
+        assert_eq!(places[2], (DropTarget::Lane(ids[1]), at("c")));
+        // The disk took its time, and the main chat shows another conversation by then.
+        app.chat.as_mut().unwrap().nav = super::super::extras::tests::nav("d");
+        let _ = drops(&mut app, DropMsg::Ready(Some(at("a")), files()));
+        assert_eq!(app.uploading, 0);
+        assert!(app.toast.is_none());
+        let thread = Place::Thread(crate::backend::ThreadId::new("t"));
+        let _ = drops(&mut app, DropMsg::Ready(Some(thread), files()));
+        assert_eq!(app.uploading, 0);
+        // It is followed to where it stands.
+        let _ = drops(&mut app, DropMsg::Ready(Some(at("c")), files()));
+        assert_eq!(app.extras.get(ids[1]).unwrap().ui.uploading, 1);
     }
 
     #[test]
@@ -430,7 +485,7 @@ mod tests {
             paths: vec!["/tmp/a.png".into()],
             folder: true,
         };
-        let _ = drops(&mut app, DropMsg::Ready(DropTarget::Main, Ok(files)));
+        let _ = drops(&mut app, DropMsg::Ready(Some(at("a")), Ok(files)));
         assert_eq!(app.uploading, 1);
         assert!(app.toast.as_ref().unwrap().0.contains("Folders"));
     }

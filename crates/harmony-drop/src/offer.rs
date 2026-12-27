@@ -58,33 +58,52 @@ const PICTURES: [(&str, &str); 5] = [
     ("image/bmp", "pasted-image.bmp"),
 ];
 
+/// Text in the order it is wanted: first the types that say it is UTF-8.
+const TEXTS: [&str; 6] = [
+    "text/plain;charset=utf-8",
+    "text/plain;charset=UTF-8",
+    "UTF8_STRING",
+    "text/plain",
+    "STRING",
+    "TEXT",
+];
+
 /// Something to try when pasting; the next is tried when it gives nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Files(Kind),
+    /// The text, in this type.
+    Text(&'static str),
     Picture {
         mime: &'static str,
         name: &'static str,
     },
 }
 
-/// What to try to paste from the offered types, in order; with nothing left it is the text, if
-/// any. As in the web client, files win over text, and text over a picture: word processors and
+/// What to try to paste from the offered types, in order. As in the web client, files win over text, and text over a picture: word processors and
 /// spreadsheets add a picture of the text that was copied.
 pub fn steps(offered: &[String], sandboxed: bool) -> Vec<Step> {
-    let text = offered.iter().any(|m| {
-        let m = m.split(';').next().unwrap_or_default().trim();
-        ["text/plain", "UTF8_STRING", "STRING", "TEXT"].contains(&m)
-    });
+    let text = TEXTS.into_iter().find(|t| offered.iter().any(|m| m == t));
     let picture = PICTURES
         .into_iter()
-        .find(|(mime, _)| !text && offered.iter().any(|m| m == mime))
+        .find(|(mime, _)| text.is_none() && offered.iter().any(|m| m == mime))
         .map(|(mime, name)| Step::Picture { mime, name });
     choose(offered, sandboxed)
         .map(Step::Files)
         .into_iter()
+        .chain(text.map(Step::Text))
         .chain(picture)
         .collect()
+}
+
+/// The text a program wrote. What is not UTF-8 is Latin-1, which `STRING` stands for.
+pub fn text(data: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(data).map_or_else(
+        |_| data.iter().copied().map(char::from).collect(),
+        str::to_owned,
+    );
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    (!text.is_empty()).then_some(text)
 }
 
 /// The local files of a `text/uri-list`: comments, other schemes and other computers are left out.
@@ -235,15 +254,22 @@ mod tests {
     #[test]
     fn text_wins_over_a_picture_of_it() {
         for text in ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"] {
-            assert!(pasted(&["image/png", "text/html", text]).is_empty());
+            assert_eq!(
+                pasted(&["image/png", "text/html", text]),
+                [Step::Text(text)]
+            );
         }
+        // The type that says how it is encoded first.
+        let all = ["STRING", "text/plain", "text/plain;charset=utf-8"];
+        assert_eq!(pasted(&all), [Step::Text("text/plain;charset=utf-8")]);
     }
 
     #[test]
     fn copied_files_win_over_their_names_as_text() {
         let list = Step::Files(Kind::UriList);
-        assert_eq!(pasted(&["text/plain", URI_LIST]), [list]);
-        // The list may hold web addresses only: then the picture is next.
+        // The list may hold web addresses only: then the text or the picture is next.
+        let text = Step::Text("text/plain");
+        assert_eq!(pasted(&["text/plain", URI_LIST]), [list, text]);
         assert_eq!(pasted(&["image/png", URI_LIST]).len(), 2);
         assert_eq!(pasted(&["image/png", URI_LIST])[0], list);
         assert_eq!(

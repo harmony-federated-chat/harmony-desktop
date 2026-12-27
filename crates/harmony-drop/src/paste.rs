@@ -8,10 +8,10 @@ use wayland_client::protocol::wl_data_offer::WlDataOffer;
 
 use crate::drag::{LIST_MAX, Progress, Reading};
 use crate::offer::{self, Kind, Step};
-use crate::{Dropped, Pasted};
+use crate::{Dropped, Max, Pasted};
 
 pub struct Request {
-    pub max: usize,
+    pub max: Max,
     pub reply: Box<dyn FnOnce(Pasted) + Send>,
 }
 
@@ -34,7 +34,8 @@ impl Paste {
         };
         let (mime, max) = match step {
             Step::Files(kind) => (kind.mime(), LIST_MAX),
-            Step::Picture { mime, .. } => (mime, request.max),
+            Step::Text(mime) => (mime, request.max.text),
+            Step::Picture { mime, .. } => (mime, request.max.picture),
         };
         let Some(reading) = Reading::start(offer, mime, max) else {
             (request.reply)(Pasted::Failed);
@@ -62,7 +63,10 @@ impl Paste {
             Progress::More => return Some(self),
             Progress::Done(data) => data,
             Progress::TooLarge => {
-                (self.request.reply)(Pasted::TooLarge);
+                (self.request.reply)(match self.step {
+                    Step::Text(_) => Pasted::LongText,
+                    Step::Files(_) | Step::Picture { .. } => Pasted::TooLarge,
+                });
                 return None;
             }
             Progress::Failed => {
@@ -90,6 +94,7 @@ fn found(step: Step, data: Vec<u8>) -> Option<Pasted> {
         Step::Files(Kind::Portal) => {
             offer::key(&data).map(|key| Pasted::Files(Dropped::Portal(key)))
         }
+        Step::Text(_) => offer::text(&data).map(Pasted::Text),
         // The program ended, or lost the clipboard, before it wrote anything.
         Step::Picture { .. } if data.is_empty() => Some(Pasted::Failed),
         Step::Picture { name, .. } => Some(Pasted::Picture { name, data }),
@@ -120,6 +125,15 @@ mod tests {
                 data: vec![1]
             })
         );
+    }
+
+    #[test]
+    fn text_is_pasted_and_an_empty_one_is_nothing() {
+        let step = Step::Text("text/plain");
+        let text = |t: &str| Some(Pasted::Text(t.into()));
+        assert_eq!(found(step, "a\r\nblå\r".into()), text("a\nblå\n"));
+        assert_eq!(found(step, b"bl\xe5".to_vec()), text("blå"));
+        assert_eq!(found(step, vec![]), None);
     }
 
     #[test]

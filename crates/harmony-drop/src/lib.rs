@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Files dropped on the app's window under Wayland, and files and pictures pasted into it. winit
-//! 0.30 reports drops on X11, Windows and macOS only and iced pastes text only, so [`listen`] binds a `wl_data_device` of its own on the connection winit already
+//! Files dropped on the app's window under Wayland, and what is pasted into it. winit
+//! 0.30 reports drops on X11, Windows and macOS only, and iced pastes text only and waits for it
+//! without end, so [`listen`] binds a `wl_data_device` of its own on the connection winit already
 //! has, the way smithay-clipboard does for the clipboard. Everything runs on one thread, which
 //! sleeps until the compositor, the drag's source or the end of the [`Listener`] wakes it.
 
@@ -49,12 +50,23 @@ pub enum Pasted {
         name: &'static str,
         data: Vec<u8>,
     },
-    /// Neither: text, or nothing at all.
+    /// With `\n` at the end of its lines. Never empty.
+    Text(String),
+    /// Nothing that can be pasted.
     Other,
     /// A picture of more bytes than were asked for.
     TooLarge,
+    /// Text of more bytes than were asked for.
+    LongText,
     /// The program that copied it does not answer.
     Failed,
+}
+
+/// The most bytes [`Listener::paste`] reads.
+#[derive(Debug, Clone, Copy)]
+pub struct Max {
+    pub picture: usize,
+    pub text: usize,
 }
 
 /// The thread that listens. Dropping it ends the thread and waits for it.
@@ -67,11 +79,11 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Reads the files or the picture on the clipboard, a picture of at most `max` bytes, and
-    /// calls `reply` on the listener's thread; it must not wait. The program that copied them may
-    /// take its time, or never answer: then `reply` comes after some seconds. It is dropped
-    /// without a call when the listener ends.
-    pub fn paste(&self, max: usize, reply: impl FnOnce(Pasted) + Send + 'static) {
+    /// Reads the files, the text or the picture on the clipboard, and calls `reply` on the
+    /// listener's thread; it must not wait. The program that copied them may take its time, or
+    /// never answer: then `reply` comes after some seconds. It is dropped without a call when the
+    /// listener ends.
+    pub fn paste(&self, max: Max, reply: impl FnOnce(Pasted) + Send + 'static) {
         let request = paste::Request {
             max,
             reply: Box::new(reply),

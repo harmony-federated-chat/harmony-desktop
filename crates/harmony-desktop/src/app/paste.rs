@@ -4,6 +4,7 @@
 //! Ctrl+V in a message box: files and pictures on the clipboard are attached like dropped ones,
 //! text goes in as text. The clipboard is read off the UI thread, because the program that holds
 //! it may answer late or never: under Wayland by `harmony_drop`, elsewhere through `arboard`.
+//! iced's own way to paste waits on the UI thread.
 
 use harmony_client::chat::Limits;
 use iced::futures::channel::oneshot;
@@ -29,7 +30,8 @@ pub enum Place {
 pub enum Pasted {
     Files(Files),
     Picture(Attachable),
-    /// No files and no picture: the text, if there is any.
+    Text(String),
+    /// Nothing that can be pasted.
     Other,
     /// It could not be had, and why.
     Failed(String),
@@ -40,7 +42,6 @@ pub enum PasteMsg {
     /// Ctrl+V in this box.
     Ask(DropTarget),
     Got(Place, Pasted),
-    Text(Place, Option<String>),
 }
 
 /// Without the contents: what people copy is nobody's business.
@@ -49,7 +50,6 @@ impl std::fmt::Debug for PasteMsg {
         f.write_str(match self {
             Self::Ask(_) => "Ask",
             Self::Got(..) => "Got",
-            Self::Text(..) => "Text",
         })
     }
 }
@@ -63,8 +63,31 @@ impl From<PasteMsg> for Msg {
 #[cfg(all(unix, not(target_os = "macos")))]
 const NO_ANSWER: &str = "Could not paste: the program it was copied in does not answer.";
 
-/// The files and pictures of any system but Wayland. Waits, so it has a thread of its own.
-fn from_system() -> Pasted {
+/// The longest text that is pasted, in bytes.
+const TEXT_MAX: usize = 1024 * 1024;
+const LONG_TEXT: &str = "Could not paste: the text is longer than 1 MB. Attach it as a file.";
+
+/// What is on the clipboard of any system but Wayland.
+async fn from_system() -> Pasted {
+    let (tx, rx) = oneshot::channel();
+    // It may wait for the other program.
+    std::thread::spawn(move || {
+        let _ = tx.send(read_system());
+    });
+    rx.await.unwrap_or(Pasted::Other)
+}
+
+fn text(text: String) -> Pasted {
+    if text.is_empty() {
+        Pasted::Other
+    } else if text.len() > TEXT_MAX {
+        Pasted::Failed(LONG_TEXT.into())
+    } else {
+        Pasted::Text(text)
+    }
+}
+
+fn read_system() -> Pasted {
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
         return Pasted::Other;
     };
@@ -74,8 +97,10 @@ fn from_system() -> Pasted {
         return Pasted::Files(super::drops::sorted(paths));
     }
     // Word processors and spreadsheets add a picture of the text that was copied.
-    if clipboard.get_text().is_ok_and(|t| !t.is_empty()) {
-        return Pasted::Other;
+    if let Ok(found) = clipboard.get_text()
+        && !found.is_empty()
+    {
+        return text(found);
     }
     match clipboard.get_image() {
         Ok(picture) => encoded(picture.width, picture.height, picture.bytes.into_owned()),
@@ -97,7 +122,7 @@ fn encoded(width: usize, height: usize, rgba: Vec<u8>) -> Pasted {
 }
 
 impl App {
-    fn place(&self, target: DropTarget) -> Option<Place> {
+    pub(super) fn place(&self, target: DropTarget) -> Option<Place> {
         let chat = self.chat.as_ref()?;
         Some(match target {
             DropTarget::Main => Place::Chat(chat.nav.clone()),
@@ -108,7 +133,7 @@ impl App {
     }
 
     /// Where the box of `place` is now; `None` when it is closed.
-    fn target_of(&self, place: &Place) -> Option<DropTarget> {
+    pub(super) fn target_of(&self, place: &Place) -> Option<DropTarget> {
         let chat = self.chat.as_ref()?;
         match place {
             Place::Chat(nav) if chat.nav == *nav => Some(DropTarget::Main),
@@ -136,17 +161,16 @@ impl App {
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(listener) = &self.drop_listener {
             let (tx, rx) = oneshot::channel();
-            let max = usize::try_from(limits.max_file_bytes()).unwrap_or(usize::MAX);
+            let max = harmony_drop::Max {
+                picture: usize::try_from(limits.max_file_bytes()).unwrap_or(usize::MAX),
+                text: TEXT_MAX,
+            };
             listener.paste(max, move |pasted| {
                 let _ = tx.send(pasted);
             });
             return Task::perform(from_listener(rx, limits), |p| p);
         }
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(from_system());
-        });
-        Task::perform(rx, |r| r.unwrap_or(Pasted::Other))
+        Task::perform(from_system(), |p| p)
     }
 
     pub(super) fn update_paste(&mut self, msg: PasteMsg) -> Task<Msg> {
@@ -157,9 +181,6 @@ impl App {
                 };
                 self.read_clipboard(self.limits_of(&place))
                     .map(move |found| PasteMsg::Got(place.clone(), found).into())
-            }
-            PasteMsg::Got(place, Pasted::Other) => {
-                iced::clipboard::read().map(move |t| PasteMsg::Text(place.clone(), t).into())
             }
             PasteMsg::Got(place, found) => {
                 let Some(target) = self.target_of(&place) else {
@@ -176,6 +197,14 @@ impl App {
                     Pasted::Failed(why) => {
                         self.toast(why);
                         return Task::none();
+                    }
+                    Pasted::Text(text) => {
+                        let action = Action::Edit(Edit::Paste(Arc::new(text)));
+                        return self.update(match target {
+                            DropTarget::Lane(id) => Msg::Extra(ExtraMsg::Compose(id, action)),
+                            DropTarget::Thread => ThreadMsg::Compose(action).into(),
+                            DropTarget::Main | DropTarget::Picture => Msg::Composer(action),
+                        });
                     }
                     Pasted::Other => vec![],
                 };
@@ -197,19 +226,6 @@ impl App {
                 // The row of files that appears above the box makes it lose the focus.
                 Task::batch([upload, iced::widget::operation::focus(editor)])
             }
-            PasteMsg::Text(place, text) => {
-                let (Some(target), Some(text)) =
-                    (self.target_of(&place), text.filter(|t| !t.is_empty()))
-                else {
-                    return Task::none();
-                };
-                let action = Action::Edit(Edit::Paste(Arc::new(text)));
-                self.update(match target {
-                    DropTarget::Lane(id) => Msg::Extra(ExtraMsg::Compose(id, action)),
-                    DropTarget::Thread => ThreadMsg::Compose(action).into(),
-                    DropTarget::Main | DropTarget::Picture => Msg::Composer(action),
-                })
-            }
         }
     }
 }
@@ -226,8 +242,11 @@ async fn from_listener(answer: oneshot::Receiver<harmony_drop::Pasted>, limits: 
         Ok(P::Picture { name, data }) => Pasted::Picture(Attachable::bytes(name, data)),
         Ok(P::TooLarge) => Pasted::Failed(crate::files::too_large(limits)),
         Ok(P::Failed) => Pasted::Failed(NO_ANSWER.into()),
+        Ok(P::Text(found)) => text(found),
+        Ok(P::LongText) => Pasted::Failed(LONG_TEXT.into()),
+        Ok(P::Other) => Pasted::Other,
         // The listener has ended.
-        Ok(P::Other) | Err(_) => Pasted::Other,
+        Err(_) => from_system().await,
     }
 }
 
@@ -301,13 +320,26 @@ mod tests {
     #[test]
     fn text_goes_in_at_the_cursor_of_the_same_box() {
         let (mut app, id) = app();
-        let text = |t: &str| Some(t.to_owned());
-        let _ = app.update(PasteMsg::Text(Place::Chat(nav("b")), text("lane")).into());
-        let _ = app.update(PasteMsg::Text(Place::Chat(nav("a")), text("main")).into());
-        let _ = app.update(PasteMsg::Text(Place::Chat(nav("a")), None).into());
+        let mut got = |ch: &str, found| {
+            let _ = app.update(PasteMsg::Got(Place::Chat(nav(ch)), found).into());
+        };
+        got("b", text("lane".into()));
+        got("a", text("main".into()));
+        got("a", Pasted::Other);
+        got("c", text("gone".into()));
         assert_eq!(app.composer.text().trim(), "main");
         assert_eq!(app.extras.get(id).unwrap().ui.draft.text().trim(), "lane");
         assert_eq!(uploading(&app, id), (0, 0));
+    }
+
+    #[test]
+    fn too_long_a_text_is_refused_with_the_reason() {
+        assert!(matches!(text("a".repeat(TEXT_MAX)), Pasted::Text(_)));
+        assert_eq!(
+            text("a".repeat(TEXT_MAX + 1)),
+            Pasted::Failed(LONG_TEXT.into())
+        );
+        assert_eq!(text(String::new()), Pasted::Other);
     }
 
     #[test]
@@ -331,7 +363,7 @@ mod tests {
 
     #[test]
     fn what_was_copied_is_not_in_the_debug_text() {
-        let msg = PasteMsg::Text(Place::Chat(nav("a")), Some("secret".into()));
+        let msg = PasteMsg::Got(Place::Chat(nav("a")), text("secret".into()));
         assert!(!format!("{msg:?}").contains("secret"));
     }
 }
