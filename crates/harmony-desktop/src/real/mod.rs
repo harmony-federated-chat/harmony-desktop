@@ -1829,17 +1829,19 @@ impl Backend for RealBackend {
         Some(passkeys_page(&self.live().ok()?.saved.server))
     }
 
-    fn add_passkey(&self) -> Fut<'_, ()> {
+    fn add_passkey(&self) -> Fut<'_, Option<&'static str>> {
+        use crate::passkey_gate::{PasskeyPage, passkey_page};
         Box::pin(async move {
             let answer = self.account()?.passkey_link().await;
-            let Some(link) = crate::passkey_gate::one_time_page(answer) else {
-                return self.manage_passkeys().await;
-            };
-            // Not through `try_open_in_browser`, which logs the address.
-            if open::that_detached(link).is_err() {
-                return fail("Your browser did not open.");
+            match passkey_page(answer) {
+                // Not through `try_open_in_browser`, which logs the address.
+                PasskeyPage::Once(link) => match open::that_detached(link) {
+                    Ok(()) => Ok(None),
+                    Err(_) => fail("Your browser did not open."),
+                },
+                PasskeyPage::Refused(what) => Ok(Some(what)),
+                PasskeyPage::Ordinary => self.manage_passkeys().await.map(|()| None),
             }
-            Ok(())
         })
     }
 

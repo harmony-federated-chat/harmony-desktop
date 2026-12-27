@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use harmony_client::login::LoginError;
 use iced::widget::{button, column, operation, text};
 use iced::{Length, Subscription, Task, window};
 
@@ -27,8 +28,8 @@ pub enum PasskeyMsg {
     Answered(u64, Res<bool>),
     /// The button: opens the identity provider in the browser, to add a passkey.
     Add,
-    /// Whether the browser opened, for the sign-in with this number.
-    Opened(u64, Res<()>),
+    /// Whether the browser opened, or what to do instead, for the sign-in with this number.
+    Opened(u64, Res<Option<&'static str>>),
     /// The window got the focus, or it is time again.
     Look,
 }
@@ -42,6 +43,8 @@ pub struct PasskeyGate {
     pub waiting: bool,
     /// The browser did not open.
     pub no_browser: bool,
+    /// What to do instead, when the server refused a link and no page would help.
+    pub refused: Option<&'static str>,
     /// Whether this device is approved is known: nothing is asked before.
     pub approval_known: bool,
     /// The first lookup was started.
@@ -63,12 +66,14 @@ impl PasskeyGate {
             self.missing = needs;
             self.waiting &= needs;
             self.no_browser &= needs;
+            self.refused = self.refused.filter(|_| needs);
         }
     }
 
     pub fn add(&mut self) {
         self.waiting = true;
         self.no_browser = false;
+        self.refused = None;
     }
 
     /// Whether it is worth looking again: the dialog shows, or nothing was heard yet.
@@ -84,11 +89,32 @@ impl PasskeyGate {
     }
 }
 
-/// The one-time link to open, out of the server's answer.
-pub(crate) fn one_time_page<E>(answer: Result<String, E>) -> Option<String> {
-    answer
-        .ok()
-        .filter(|link| link.starts_with("https://") || link.starts_with("http://"))
+const FOR_ADMIN: &str = "Administrators can't add their first passkey here. Ask another \
+    administrator for a sign-in link, or get one on the server (see the README).";
+const TOO_MANY: &str = "Wait a minute and try again.";
+
+/// What the button does, out of the server's answer to the request for a one-time link.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PasskeyPage {
+    /// The one-time link.
+    Once(String),
+    /// No page would help: what to do instead.
+    Refused(&'static str),
+    /// The identity provider's ordinary page.
+    Ordinary,
+}
+
+pub(crate) fn passkey_page(answer: Result<String, LoginError>) -> PasskeyPage {
+    match answer {
+        Ok(link) if link.starts_with("https://") || link.starts_with("http://") => {
+            PasskeyPage::Once(link)
+        }
+        Err(LoginError::Server {
+            status: 403, code, ..
+        }) if code == "forbidden" => PasskeyPage::Refused(FOR_ADMIN),
+        Err(LoginError::Server { status: 429, .. }) => PasskeyPage::Refused(TOO_MANY),
+        _ => PasskeyPage::Ordinary,
+    }
 }
 
 impl App {
@@ -152,6 +178,10 @@ impl App {
                 if let Some(link) = self.backend.passkeys_link() {
                     return iced::clipboard::write(link);
                 }
+            }
+            PasskeyMsg::Opened(n, Ok(Some(refused))) if n == self.sign_ins => {
+                self.passkey.waiting = false;
+                self.passkey.refused = Some(refused);
             }
             PasskeyMsg::Answered(..) | PasskeyMsg::Opened(..) => {}
             PasskeyMsg::Look => {
@@ -227,7 +257,9 @@ pub(crate) fn view(app: &App) -> El<'_> {
         muted("Without one you can't sign in again."),
     ]
     .spacing(12);
-    if app.passkey.no_browser {
+    if let Some(refused) = app.passkey.refused {
+        col = col.push(muted(refused));
+    } else if app.passkey.no_browser {
         col = col.push(muted(match app.backend.passkeys_link() {
             Some(link) => {
                 format!("Your browser did not open. The address is copied:\n{link}")
@@ -265,14 +297,43 @@ mod tests {
         }
     }
 
+    fn refused(status: u16, code: &str) -> Result<String, LoginError> {
+        Err(LoginError::Server {
+            status,
+            code: code.to_owned(),
+            detail: String::new(),
+        })
+    }
+
     #[test]
     fn only_a_web_address_from_the_server_is_opened() {
         let link = "https://id.example/lc/once".to_owned();
-        assert_eq!(one_time_page::<()>(Ok(link.clone())), Some(link));
+        assert_eq!(passkey_page(Ok(link.clone())), PasskeyPage::Once(link));
         for other in ["file:///etc/passwd", "javascript:alert(1)", ""] {
-            assert_eq!(one_time_page::<()>(Ok(other.to_owned())), None, "{other}");
+            let page = passkey_page(Ok(other.to_owned()));
+            assert_eq!(page, PasskeyPage::Ordinary, "{other}");
         }
-        assert_eq!(one_time_page(Err(())), None);
+    }
+
+    #[test]
+    fn an_administrator_and_too_many_presses_are_told_what_to_do() {
+        assert_eq!(
+            passkey_page(refused(403, "forbidden")),
+            PasskeyPage::Refused(FOR_ADMIN)
+        );
+        assert_eq!(
+            passkey_page(refused(429, "rate_limited")),
+            PasskeyPage::Refused(TOO_MANY)
+        );
+        // An old server, one that gives no links, something else in front of it, no network.
+        for answer in [
+            refused(404, "not_found"),
+            refused(500, "not_configured"),
+            refused(403, ""),
+            Err(LoginError::Http("offline".into())),
+        ] {
+            assert_eq!(passkey_page(answer), PasskeyPage::Ordinary);
+        }
     }
 
     #[test]

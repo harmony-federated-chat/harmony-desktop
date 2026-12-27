@@ -2248,9 +2248,10 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Opens the browser to add a first passkey: with a one-time link from the server, which
     /// signs in also when the identity provider's own session has run out, else as
-    /// [`Backend::manage_passkeys`]. The link is not kept, logged or shown.
-    fn add_passkey(&self) -> Fut<'_, ()> {
-        self.manage_passkeys()
+    /// [`Backend::manage_passkeys`]. The link is not kept, logged or shown. `Some`: no page
+    /// was opened, and this is what to do instead.
+    fn add_passkey(&self) -> Fut<'_, Option<&'static str>> {
+        Box::pin(async move { self.manage_passkeys().await.map(|()| None) })
     }
     /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     fn manage_passkeys(&self) -> Fut<'_, ()> {
