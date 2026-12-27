@@ -140,6 +140,8 @@ struct Screen {
     cache: Option<Cache>,
     pointer: Point,
     out: Vec<Msg>,
+    /// A button with no text under the messages, as the "..." of a message is one.
+    button: bool,
 }
 
 impl Screen {
@@ -161,6 +163,7 @@ impl Screen {
             cache: Some(Cache::default()),
             pointer: Point::ORIGIN,
             out: vec![],
+            button: false,
         };
         s.frame();
         s
@@ -190,6 +193,10 @@ impl Screen {
                 accent: iced::Color::BLACK,
             };
             col = col.push(crate::mdview::render(&ctx, content));
+        }
+        if self.button {
+            let empty = iced::widget::space().width(VIEW.width).height(40);
+            col = col.push(iced::widget::button(empty).padding(0).on_press(Msg::Quit));
         }
         let view: El<'_> = area::area(
             &self.marking,
@@ -351,6 +358,20 @@ fn a_press_outside_the_list_takes_the_marking_away_and_a_right_click_keeps_it() 
     s.go(50.0, 500.0);
     s.down();
     assert_eq!(s.marked(), None);
+}
+
+#[test]
+fn a_press_on_a_button_keeps_the_marking() {
+    let mut s = Screen::new(&[("a", "first words")]);
+    s.button = true;
+    s.frame();
+    s.drag((0.0, 5.0), (399.0, 5.0));
+    assert_eq!(s.marked().as_deref(), Some("first words"));
+    s.go(100.0, 40.0);
+    s.down();
+    s.up();
+    assert!(!s.out.is_empty(), "the button was pressed");
+    assert_eq!(s.marked().as_deref(), Some("first words"));
 }
 
 #[test]

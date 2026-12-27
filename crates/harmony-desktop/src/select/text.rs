@@ -65,8 +65,10 @@ impl State {
 
     /// Sets what is marked. A press that marks opens no link.
     pub fn mark(&mut self, marked: Range<usize>) {
+        if !marked.is_empty() {
+            self.link_pressed = None;
+        }
         self.marked = marked;
-        self.link_pressed = None;
         self.pressed = false;
     }
 

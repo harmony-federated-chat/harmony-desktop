@@ -269,19 +269,36 @@ impl Area<'_> {
         self.mark(tree, layout, renderer, &c, (a.min(f), b.max(g)));
     }
 
+    fn unmark(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, Msg>,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        self.marking.clear(&state.owner);
+        if state.drawn {
+            shell.request_redraw();
+        }
+        self.draw_marks(tree, layout, renderer, vec![]);
+    }
+
     fn press(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
         at: Point,
-        captured: bool,
+        shell: &mut Shell<'_, Msg>,
     ) {
         let c = self.collect(tree, layout, renderer);
-        // Taken by a button, not by a link in the text.
-        if captured && !c.pressed {
+        // Taken by a button, not by a link in the text: what is marked stays ("Copy selection"
+        // is behind one).
+        if shell.is_event_captured() && !c.pressed {
             return;
         }
+        self.unmark(tree, layout, renderer, shell);
         let Some(p) = c.nearest(at) else {
             return;
         };
@@ -487,13 +504,11 @@ impl Widget<Msg, Theme, Renderer> for Area<'_> {
                 let at = cursor.position_over(bounds);
                 // Scrolling to the rest of what is marked keeps it.
                 if at.is_none_or(|p| p.x < bounds.x + bounds.width - SCROLLBAR) {
-                    let state = tree.state.downcast_mut::<State>();
-                    state.drag = None;
-                    self.marking.clear(&state.owner);
-                    if state.drawn {
-                        shell.request_redraw();
+                    tree.state.downcast_mut::<State>().drag = None;
+                    // Outside the list there is nothing left to wait for.
+                    if at.is_none() {
+                        self.unmark(tree, layout, renderer, shell);
                     }
-                    self.draw_marks(tree, layout, renderer, vec![]);
                     pressed = at;
                 }
             }
@@ -535,7 +550,7 @@ impl Widget<Msg, Theme, Renderer> for Area<'_> {
             viewport,
         );
         if let Some(at) = pressed {
-            self.press(tree, layout, renderer, at, shell.is_event_captured());
+            self.press(tree, layout, renderer, at, shell);
             if tree.state.downcast_ref::<State>().drawn {
                 shell.request_redraw();
             }
