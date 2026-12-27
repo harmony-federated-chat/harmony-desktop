@@ -46,6 +46,7 @@ impl App {
                     community: chat?.emoji_community(id)?.0.clone(),
                     id: id.to_owned(),
                     name: name.to_owned(),
+                    host: None,
                 }),
                 None => Some(StatusEmoji::Unicode(text.to_owned())),
             }
@@ -167,7 +168,11 @@ mod tests {
         assert!(app.dialog.is_none());
         let me = &app.chat.as_ref().unwrap().me;
         assert_eq!(me.status, saved);
-        assert_eq!(me.status.line(app.now).as_deref(), Some("🙂 Out"));
+        let smile = crate::status::StatusEmoji::Unicode("🙂".into());
+        assert_eq!(
+            me.status.parts(app.now),
+            Some((Some(&smile), "Out".to_owned()))
+        );
     }
 
     #[test]

@@ -665,7 +665,16 @@ fn status_emoji(community: &str, id: &str) -> StatusEmoji {
         community: community.into(),
         id: id.into(),
         name: "ferris".into(),
+        host: None,
     }
+}
+
+fn told_by(host: &str, community: &str, id: &str) -> StatusEmoji {
+    let mut e = status_emoji(community, id);
+    if let StatusEmoji::Custom { host: h, .. } = &mut e {
+        *h = Some(host.into());
+    }
+    e
 }
 
 /// [`chat`] with the emoji of a second community.
@@ -679,20 +688,50 @@ fn two_communities() -> Chat {
 }
 
 #[test]
-fn a_status_emoji_is_drawn_from_its_community_and_from_no_other_server() {
-    let mut c = chat();
-    let of = |c: &Chat, g: &str| c.status_emoji_ref(&status_emoji(g, "fer"));
-    let from = |g: &str| Some(EmojiRef::Community(CommunityId::new(g), "fer".into()));
-    assert_eq!(of(&c, "g2"), from("g2"));
-    assert_eq!(c.status_emoji_ref(&StatusEmoji::Unicode("x".into())), None);
-    // Not in it: with everything on the own server, the status came from there.
-    assert_eq!(of(&c, "gone"), from("gone"));
-    // With another server in use the status's host is not known: nothing is asked.
-    let mut far = community("far");
+fn a_status_emoji_is_drawn_from_its_community_or_else_the_host_that_told() {
+    let c = two_communities();
+    let of = |e: StatusEmoji| c.status_emoji_ref(&e);
+    let own = EmojiRef::Community(CommunityId::new("g2"), "fer".into());
+    assert_eq!(of(told_by("b.example", "g2", "fer")), Some(own));
+    assert_eq!(of(StatusEmoji::Unicode("x".into())), None);
+    let asked = |scope: &str, id: &str| EmojiRef::Status(CommunityId::new(scope), id.into());
+    // Not one of its emoji here: never under the key of the community's own.
+    let other = of(told_by("b.example", "gone", "fer")).unwrap();
+    assert_eq!(other, asked("b.example", "fer"));
+    assert_eq!(other.key(), "status:b.example/fer");
+    assert_eq!(of(status_emoji("gone", "fer")), Some(asked("gone", "fer")));
+    assert_eq!(
+        of(told_by("b.example", "g1", "new")),
+        Some(asked("g1", "new"))
+    );
+}
+
+#[test]
+fn a_member_s_status_picture_is_drawn_and_a_far_one_is_said() {
+    let mut app = app();
+    app.chat = Some(two_communities());
+    let emoji = told_by("b.example", "gone", "x");
+    let chat = app.chat.as_ref().unwrap();
+    assert!(crate::view::status_picture(&app, chat, &emoji, 14.0).is_none());
+    let key = chat.status_emoji_ref(&emoji).unwrap().key();
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::new(8, 8)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let decoded = crate::images::decode_picture(png.get_ref());
+    let _ = app.update(Msg::ImageLoaded(key, decoded));
+    let chat = app.chat.as_ref().unwrap();
+    assert!(crate::view::status_picture(&app, chat, &emoji, 14.0).is_some());
+    let mut far = community("g2");
     far.host = "far.example".into();
-    c.set_communities(vec![community("g1"), far]);
-    assert_eq!(of(&c, "gone"), None);
-    assert_eq!(of(&c, "g1"), from("g1"));
+    let chat = app.chat.as_mut().unwrap();
+    chat.set_communities(vec![community("g1"), far]);
+    assert_eq!(chat.status_emoji_host(&emoji), None);
+    assert_eq!(
+        chat.status_emoji_host(&status_emoji("g2", "fer")),
+        Some("far.example")
+    );
+    assert_eq!(chat.status_emoji_host(&status_emoji("g1", "own")), None);
 }
 
 #[test]

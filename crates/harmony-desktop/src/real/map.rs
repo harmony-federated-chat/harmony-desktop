@@ -121,10 +121,16 @@ pub fn presence_from(status: &str) -> Presence {
     }
 }
 
+/// Whether `s` is an id as the servers make them.
+fn is_ulid(s: &str) -> bool {
+    s.len() == 26 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// The status the SDK reports as the UI's.
 pub fn status_from(
     custom: Option<&sdk::CustomStatus>,
     activity: Option<&sdk::Activity>,
+    host: Option<&str>,
 ) -> UserStatus {
     UserStatus {
         custom: custom.map(|c| CustomStatus {
@@ -134,11 +140,14 @@ pub fn status_from(
                     community_id,
                     id,
                     name,
-                } => StatusEmoji::Custom {
+                } if is_ulid(community_id) && is_ulid(id) => StatusEmoji::Custom {
                     community: community_id.clone(),
                     id: id.clone(),
                     name: name.clone(),
+                    host: host.filter(|h| !h.is_empty()).map(str::to_owned),
                 },
+                // Nothing is fetched for what names no community.
+                sdk::StatusEmoji::Custom { name, .. } => StatusEmoji::Unicode(format!(":{name}:")),
             }),
             text: c.text.clone().unwrap_or_default(),
             expires_at: c.expires_at,
@@ -164,6 +173,7 @@ pub fn status_update(s: &UserStatus) -> sdk::StatusUpdate {
                 community,
                 id,
                 name,
+                ..
             } => sdk::StatusEmoji::Custom {
                 community_id: community.clone(),
                 id: id.clone(),
@@ -1144,12 +1154,46 @@ mod tests {
         assert_eq!((general.unread, general.mentions), (3, 1));
     }
 
+    const ULID: &str = "01J8ZQ4X9K7M3N5P2R6S8T0V1W";
+
+    #[test]
+    fn a_status_emoji_keeps_its_host_and_one_without_ids_is_only_its_name() {
+        let of = |community: &str| {
+            let custom = sdk::CustomStatus {
+                emoji: Some(sdk::StatusEmoji::Custom {
+                    community_id: community.into(),
+                    id: ULID.into(),
+                    name: "dog".into(),
+                }),
+                text: None,
+                expires_at: None,
+            };
+            status_from(Some(&custom), None, Some("b.example"))
+                .custom
+                .unwrap()
+                .emoji
+        };
+        assert_eq!(
+            of(ULID),
+            Some(StatusEmoji::Custom {
+                community: ULID.into(),
+                id: ULID.into(),
+                name: "dog".into(),
+                host: Some("b.example".into()),
+            })
+        );
+        assert_eq!(
+            of("evil.example"),
+            Some(StatusEmoji::Unicode(":dog:".into()))
+        );
+    }
+
     #[test]
     fn sdk_status_maps_to_the_ui_status_and_back() {
         let custom = sdk::CustomStatus {
             emoji: Some(sdk::StatusEmoji::Custom {
-                community_id: "c1".into(),
-                id: "e1".into(),
+                community_id: ULID.into(),
+                id: ULID.into(),
                 name: "party".into(),
             }),
             text: Some("Out".into()),
@@ -1159,7 +1203,7 @@ mod tests {
             kind: sdk::ActivityKind::WorkingOn,
             text: "Harmony".into(),
         };
-        let s = status_from(Some(&custom), Some(&activity));
+        let s = status_from(Some(&custom), Some(&activity), None);
         let c = s.custom.as_ref().unwrap();
         assert_eq!((c.text.as_str(), c.expires_at), ("Out", Some(42)));
         assert_eq!(c.emoji.as_ref().unwrap().glyph(), ":party:");
@@ -1170,7 +1214,7 @@ mod tests {
             .activity(Some(activity));
         assert_eq!(update, expected);
         // No custom text is no `text` on the wire; an empty status clears both parts.
-        assert_eq!(status_from(None, None), UserStatus::default());
+        assert_eq!(status_from(None, None, None), UserStatus::default());
         assert_eq!(
             status_update(&UserStatus::default()),
             sdk::StatusUpdate::default().custom(None).activity(None)
@@ -1198,11 +1242,12 @@ mod tests {
                     expires_at: None,
                 }),
                 None,
+                None,
             ),
         );
         assert_eq!(
-            people.user("ada@x.org").status.line(0).as_deref(),
-            Some("Hi")
+            people.user("ada@x.org").status.parts(0),
+            Some((None, "Hi".to_owned()))
         );
         assert_eq!(people.user("bob@x.org").status, UserStatus::default());
     }

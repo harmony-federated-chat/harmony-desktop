@@ -495,7 +495,7 @@ impl Live {
                 .insert(p.fid.clone(), map::presence_from(&p.status));
             c.people.statuses.insert(
                 p.fid.clone(),
-                map::status_from(p.custom_status.as_ref(), p.activity.as_ref()),
+                map::status_from(p.custom_status.as_ref(), p.activity.as_ref(), Some(&p.host)),
             );
         }
         if let Some(name) = r.profile.as_ref().and_then(|p| p.display_name.clone()) {
@@ -1497,7 +1497,8 @@ impl Live {
             }],
             E::Presence(p) => {
                 let presence = map::presence_from(&p.status);
-                let status = map::status_from(p.custom_status.as_ref(), p.activity.as_ref());
+                let status =
+                    map::status_from(p.custom_status.as_ref(), p.activity.as_ref(), Some(&p.host));
                 let own = p.fid == self.saved.fid;
                 // `offline` about this account, which did not choose it, is the news of its
                 // own break.
@@ -1526,7 +1527,7 @@ impl Live {
                 events
             }
             E::StatusUpdated(s) => {
-                let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
+                let status = map::status_from(s.custom.as_ref(), s.activity.as_ref(), None);
                 lock(&self.cache)
                     .people
                     .statuses

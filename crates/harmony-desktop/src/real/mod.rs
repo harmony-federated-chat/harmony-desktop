@@ -3247,7 +3247,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             let s = sdk(live.client.status().await)?;
-            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
+            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref(), None);
             live.remember_own_status(status.clone());
             Ok(status)
         })
@@ -3257,7 +3257,7 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let live = self.live()?;
             let s = sdk(live.client.set_status(&map::status_update(&status)).await)?;
-            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref());
+            let status = map::status_from(s.custom.as_ref(), s.activity.as_ref(), None);
             live.remember_own_status(status.clone());
             Ok(status)
         })

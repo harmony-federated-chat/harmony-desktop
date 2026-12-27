@@ -21,6 +21,8 @@ pub enum StatusEmoji {
         community: String,
         id: String,
         name: String,
+        /// The server whose status named it, where its picture is (`None`: the own).
+        host: Option<String>,
     },
 }
 
@@ -103,16 +105,6 @@ impl UserStatus {
             return Some((c.emoji.as_ref(), c.text.clone()));
         }
         self.activity.as_ref().map(|a| (None, a.line()))
-    }
-
-    /// The same as plain text.
-    pub fn line(&self, now: Millis) -> Option<String> {
-        let (emoji, text) = self.parts(now)?;
-        Some(match emoji {
-            Some(e) if text.is_empty() => e.glyph(),
-            Some(e) => format!("{} {text}", e.glyph()),
-            None => text,
-        })
     }
 }
 
@@ -294,8 +286,11 @@ mod tests {
                 text: "Chess".into(),
             }),
         };
-        assert_eq!(s.line(NOW).as_deref(), Some("Lunch"));
-        assert_eq!(s.line(NOW + 1000).as_deref(), Some("Playing Chess"));
+        assert_eq!(s.parts(NOW), Some((None, "Lunch".to_owned())));
+        assert_eq!(
+            s.parts(NOW + 1000),
+            Some((None, "Playing Chess".to_owned()))
+        );
         assert!(s.custom_at(NOW + 1000).is_none());
     }
 
@@ -310,17 +305,19 @@ mod tests {
             activity: None,
         };
         let smile = || Some(StatusEmoji::Unicode("🙂".into()));
-        assert_eq!(mk(smile(), "Hi").line(NOW).as_deref(), Some("🙂 Hi"));
-        assert_eq!(mk(smile(), "").line(NOW).as_deref(), Some("🙂"));
+        assert_eq!(
+            mk(smile(), "Hi").parts(NOW),
+            Some((smile().as_ref(), "Hi".to_owned()))
+        );
         let custom = Some(StatusEmoji::Custom {
             community: "c".into(),
             id: "i".into(),
             name: "party".into(),
+            host: None,
         });
         let s = mk(custom.clone(), "on");
-        assert_eq!(s.line(NOW).as_deref(), Some(":party: on"));
         assert_eq!(s.parts(NOW), Some((custom.as_ref(), "on".to_owned())));
-        assert_eq!(UserStatus::default().line(NOW), None);
+        assert_eq!(UserStatus::default().parts(NOW), None);
     }
 
     #[test]

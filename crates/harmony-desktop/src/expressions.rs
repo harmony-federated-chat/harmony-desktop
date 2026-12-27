@@ -64,6 +64,9 @@ pub struct Origin {
 pub enum EmojiRef {
     /// The community's own copy, by the emoji's id.
     Community(CommunityId, String),
+    /// A status's, of a community (or a server, by domain) whose emoji this account does not
+    /// have the list of. Kept apart from the communities' own.
+    Status(CommunityId, String),
     /// What came with a message or reaction of the channel.
     Sent {
         channel: ChannelId,
@@ -77,6 +80,7 @@ impl EmojiRef {
     pub fn key(&self) -> String {
         match self {
             Self::Community(_, id) => id.clone(),
+            Self::Status(scope, id) => format!("status:{}/{id}", scope.0),
             // By what the pictures are, never the emoji's id: that is the community's copy.
             Self::Sent { pictures, .. } => {
                 let mut digests: Vec<_> = pictures.iter().map(|p| p.digest.to_b64u()).collect();

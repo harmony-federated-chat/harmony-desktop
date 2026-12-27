@@ -461,7 +461,9 @@ impl App {
         for r in self.emoji_refs() {
             let key = r.key();
             match r {
-                EmojiRef::Community(g, id) => wanted.push((key, Err((Some(g), id)))),
+                EmojiRef::Community(g, id) | EmojiRef::Status(g, id) => {
+                    wanted.push((key, Err((Some(g), id))));
+                }
                 sent @ EmojiRef::Sent { .. } => wanted.push((key, Ok(sent))),
             }
         }
@@ -491,7 +493,9 @@ impl App {
                             id,
                             pictures,
                         }) => backend.emoji_image(channel, id, pictures).await,
-                        Ok(EmojiRef::Community(g, id)) => backend.load_image(Some(g), id).await,
+                        Ok(EmojiRef::Community(g, id) | EmojiRef::Status(g, id)) => {
+                            backend.load_image(Some(g), id).await
+                        }
                         Err((scope, id)) => backend.load_image(scope, id).await,
                     }
                     .map_err(|e| e.0)?;

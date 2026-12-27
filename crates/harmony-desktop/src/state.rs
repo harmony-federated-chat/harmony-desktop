@@ -3664,21 +3664,39 @@ impl Chat {
             .map(|(g, _)| g)
     }
 
-    /// Where the picture of a community emoji in a status comes from. It is asked only of the
-    /// server the status came from: that of its community if this account is in it, else the
-    /// own server, if no other is in use (the status does not say which it came from).
+    /// Where the picture of a community emoji in a status comes from: its community if this
+    /// account has the emoji there, else the server whose status named it.
     pub fn status_emoji_ref(&self, emoji: &StatusEmoji) -> Option<EmojiRef> {
-        let StatusEmoji::Custom { community, id, .. } = emoji else {
+        let StatusEmoji::Custom {
+            community,
+            id,
+            host,
+            ..
+        } = emoji
+        else {
             return None;
         };
-        let community = CommunityId::new(community.clone());
-        let elsewhere = || {
-            let home = host_of(&self.me.handle);
-            (self.communities.iter()).any(|c| self.community_host(&c.id).is_some())
-                || (self.dms.iter()).any(|d| d.host.as_deref().is_some_and(|h| h != home))
+        let g = CommunityId::new(community.clone());
+        let has = |d: &CommunityDetail| d.expressions.emoji.iter().any(|e| &e.id == id);
+        if self.details.get(&g).is_some_and(has) {
+            return Some(EmojiRef::Community(g, id.clone()));
+        }
+        let known = self.communities.iter().any(|c| c.id == g);
+        let scope = match host {
+            Some(h) if !known => CommunityId::new(h.clone()),
+            _ => g,
         };
-        (self.communities.iter().any(|c| c.id == community) || !elsewhere())
-            .then(|| EmojiRef::Community(community, id.clone()))
+        Some(EmojiRef::Status(scope, id.clone()))
+    }
+
+    /// The server of a status emoji's community, if it is not the home server.
+    pub fn status_emoji_host(&self, emoji: &StatusEmoji) -> Option<&str> {
+        match emoji {
+            StatusEmoji::Custom { community, .. } => {
+                self.community_host(&CommunityId::new(community.clone()))
+            }
+            StatusEmoji::Unicode(_) => None,
+        }
     }
 
     /// The pictures of the emoji in the statuses of oneself and the people known.

@@ -108,7 +108,8 @@ pub enum AutomationMsg {
     DeviceStart,
     /// The answers to the sign-in with this number: one that was cancelled is over.
     DeviceCode(u64, Res<SignInCode>),
-    DeviceDone(u64, Res<User>),
+    /// Boxed: a user with its status is large.
+    DeviceDone(u64, Res<Box<User>>),
     DeviceCancel,
 }
 
@@ -343,7 +344,7 @@ impl App {
                 d.code = Some(code);
                 return self.call(
                     |b| Box::pin(async move { b.finish_device_sign_in().await }),
-                    move |r| M::DeviceDone(number, r).into(),
+                    move |r: Res<User>| M::DeviceDone(number, r.map(Box::new)).into(),
                 );
             }
             M::DeviceCode(_, Err(e)) => {
@@ -360,7 +361,7 @@ impl App {
             M::DeviceDone(_, Ok(me)) => {
                 self.backend.sign_in_done();
                 self.automation.device = None;
-                return self.update(Msg::LoggedIn(Ok(me)));
+                return self.update(Msg::LoggedIn(Ok(*me)));
             }
             M::DeviceCancel => {
                 self.automation.device = None;
@@ -547,7 +548,7 @@ mod tests {
         // An approval that arrives after cancelling does not sign in.
         send(
             &mut app,
-            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(1, Ok(Box::new(crate::mock::seed_user()))),
         );
         assert!(matches!(app.screen, Screen::Login(_)));
     }
@@ -565,14 +566,14 @@ mod tests {
         send(&mut app, AutomationMsg::DeviceDone(1, Err(late)));
         send(
             &mut app,
-            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(1, Ok(Box::new(crate::mock::seed_user()))),
         );
         assert!(app.automation.device.as_ref().unwrap().error.is_none());
         assert!(matches!(app.screen, Screen::Login(_)));
         assert_eq!(backend.sign_in_ends(), ["cancelled"]);
         send(
             &mut app,
-            AutomationMsg::DeviceDone(2, Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(2, Ok(Box::new(crate::mock::seed_user()))),
         );
         assert!(matches!(app.screen, Screen::Main));
         assert_eq!(backend.sign_in_ends(), ["cancelled", "done"]);
@@ -584,7 +585,7 @@ mod tests {
         send(&mut app, AutomationMsg::DeviceStart);
         send(
             &mut app,
-            AutomationMsg::DeviceDone(1, Ok(crate::mock::seed_user())),
+            AutomationMsg::DeviceDone(1, Ok(Box::new(crate::mock::seed_user()))),
         );
         assert!(matches!(app.screen, Screen::Main));
         assert!(app.automation.device.is_none());

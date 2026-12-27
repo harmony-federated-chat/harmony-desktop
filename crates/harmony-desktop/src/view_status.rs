@@ -64,6 +64,10 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
             .spacing(8)
             .align_y(Alignment::Center),
         );
+    if let Some(host) = f.emoji.as_ref().and_then(|e| chat.status_emoji_host(e)) {
+        let only = format!("Shown as a picture only on {host}");
+        col = col.push(text(only).size(12).color(theme::t().text_muted));
+    }
     if f.emoji.is_some() {
         col = col.push(
             button(text("Remove the emoji").size(12))
