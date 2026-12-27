@@ -84,6 +84,15 @@ pub fn as_persona(user: User, shown: Option<&PersonaShown>) -> User {
 }
 
 impl People {
+    /// What the checked profile of `fid` says now; what it has no more is forgotten.
+    pub fn learned(&mut self, fid: &str, name: String, avatar: Option<String>) {
+        self.names.insert(fid.to_owned(), name);
+        match avatar {
+            Some(a) => self.avatars.insert(fid.to_owned(), a),
+            None => self.avatars.remove(fid),
+        };
+    }
+
     pub fn user(&self, fid: &str) -> User {
         User {
             id: UserId::new(fid),
@@ -1166,6 +1175,15 @@ mod tests {
             status_update(&UserStatus::default()),
             sdk::StatusUpdate::default().custom(None).activity(None)
         );
+    }
+
+    #[test]
+    fn a_profile_learned_again_without_a_picture_loses_the_old_one() {
+        let mut people = People::default();
+        people.learned("ada@x.org", "Ada".into(), Some("pic".into()));
+        people.learned("ada@x.org", String::new(), None);
+        assert_eq!(people.user("ada@x.org").avatar, None);
+        assert_eq!(people.user("ada@x.org").name, "ada");
     }
 
     #[test]

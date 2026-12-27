@@ -435,7 +435,6 @@ pub enum Msg {
     PickPersona(Option<String>),
     /// Opens the bio editor with the current bio.
     EditBio,
-    BioLoaded(Res<crate::backend::OwnProfile>),
     /// The own signed profile.
     Own(crate::own_profile::OwnMsg),
     /// An edit in the bio dialog.
@@ -610,6 +609,8 @@ pub enum Dialog {
     Profile(Box<ProfilePage>),
     /// "Is this still your profile?", with its values.
     ConfirmProfile,
+    /// The bio editor was asked for and the profile could not be loaded.
+    BioFailed,
     /// Which identity to use: the root or one of the personas.
     ChoosePersona {
         purpose: PersonaFor,
@@ -1572,7 +1573,6 @@ impl App {
             | Msg::PersonasFor(..)
             | Msg::PickPersona(..)
             | Msg::EditBio
-            | Msg::BioLoaded(..)
             | Msg::BioEdit(..) => self.update_profile(msg),
             Msg::Own(m) => self.update_own(m),
             Msg::WindowOpened(id) => iced::window::scale_factor(id).map(Msg::Rescaled),

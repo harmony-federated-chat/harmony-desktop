@@ -350,7 +350,10 @@ pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<
         .line(app.now)
         .unwrap_or_else(|| chat.choice.own_label().to_owned());
     let mut who = column![
-        text(me.name.as_str()).size(14).font(BOLD),
+        text(me.name.as_str())
+            .size(14)
+            .font(BOLD)
+            .wrapping(text::Wrapping::WordOrGlyph),
         super::rich(chat, &status, 11.0, theme::t().text_muted, accent)
     ];
     if me.presence != chat.choice {

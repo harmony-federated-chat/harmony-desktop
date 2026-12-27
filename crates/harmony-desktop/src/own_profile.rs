@@ -10,15 +10,22 @@ use std::time::Duration;
 
 use iced::Task;
 
-use crate::app::{App, Dialog, DialogOk, Msg, Res, SettingsTab};
-use crate::backend::{OwnProfile, ProfileValues, UploadedPicture, UserId};
+use crate::app::{App, Dialog, DialogOk, Msg, Res, Screen, SettingsTab};
+use crate::backend::{BackendError, OwnProfile, ProfileValues, UserId};
+use crate::images::Decoded;
 
+/// The lines of a card about a profile that is not simply the person's word (web app too).
+pub const SIGNED_BEFORE_NOTE: &str = "This profile was signed before, but is not now.";
+pub const UNCHECKED_NOTE: &str = "Could not be checked just now.";
+pub const INVALID_NOTE: &str = "This profile is not right, so only the address is shown.";
 /// On the card of a profile that is shown as it was checked last.
 pub const DOUBT_NOTE: &str = "Could not be checked just now. It may be an older version.";
 pub const QUESTION: &str = "Is this still your profile?";
 
 /// How long after "could not be checked" the profile is asked for again.
 const RETRY: Duration = Duration::from_secs(10);
+/// How long "Yes" is off after what it is about changed on the screen.
+const HOLD: Duration = Duration::from_millis(1500);
 
 /// The own profile, and what is under way with it.
 #[derive(Debug, Default)]
@@ -34,26 +41,50 @@ pub struct OwnUi {
     pub name_draft: Option<String>,
     /// The typed name is to go to the profile once the account is saved.
     pub rename: Option<String>,
+    /// Raised by each save: an answer to what was asked before it is late.
+    pub run: u64,
+    /// The first run of this account.
+    pub since: u64,
+    /// "Yes" is off for a moment: what is asked about changed while it was shown.
+    pub held: bool,
+    holds: u64,
 }
 
+impl OwnUi {
+    /// Empty, for another account: what was asked for this one is not for it.
+    pub(crate) fn next_account(&self) -> Self {
+        Self {
+            run: self.run + 1,
+            since: self.run + 1,
+            ..Self::default()
+        }
+    }
+}
+
+/// The `u64` of an answer is the run it was asked in ([`OwnUi::run`]).
 #[derive(Debug, Clone)]
 pub enum OwnMsg {
     /// The profile as it was loaded, or as a report of what was seen answered.
-    Loaded(Res<OwnProfile>),
-    Retry,
-    Confirm,
-    Confirmed(Res<OwnProfile>),
+    Loaded(u64, Res<OwnProfile>),
+    Retry(u64),
+    /// "Yes", with the values that were on the screen.
+    Confirm(ProfileValues),
+    Confirmed(u64, Res<OwnProfile>),
+    /// The moment in which "Yes" is off is over.
+    Release(u64),
     Change,
     /// The display name was saved with the account.
-    Renamed(Res<OwnProfile>),
+    Renamed(u64, Res<OwnProfile>),
     /// Removes the avatar, or the banner.
     Remove {
         banner: bool,
     },
     /// A change was answered; the text is what to say when it was made.
-    Saved(&'static str, Res<OwnProfile>),
-    /// The picture at this path was uploaded.
-    Uploaded(String, Res<UploadedPicture>),
+    Saved(u64, &'static str, Res<OwnProfile>),
+    /// The picture at this path was uploaded: its id, and it decoded as it is served.
+    Uploaded(u64, String, Res<(String, Decoded)>),
+    /// The profile for the bio editor.
+    BioLoaded(u64, Res<OwnProfile>),
 }
 
 impl From<OwnMsg> for Msg {
@@ -91,6 +122,12 @@ pub fn card_seen(
     }
 }
 
+/// Whether the card keeps a part of the bio from being read.
+pub fn bio_hidden(bio: &str, all: bool) -> bool {
+    // A spoiler covers its text until it is clicked.
+    bio.contains("||") || (!all && crate::view_profile::bio_is_long(bio))
+}
+
 /// The text of the display name field: what is typed, else the chosen name, else the account's.
 pub fn name_shown<'a>(
     draft: Option<&'a str>,
@@ -111,9 +148,10 @@ pub fn some(value: Option<&String>) -> Option<&str> {
 impl App {
     /// Asks for the own profile.
     pub(crate) fn load_own(&self) -> Task<Msg> {
+        let run = self.own.run;
         self.call(
             |b| Box::pin(async move { b.own_profile().await }),
-            |r| OwnMsg::Loaded(r).into(),
+            move |r| OwnMsg::Loaded(run, r).into(),
         )
     }
 
@@ -126,21 +164,41 @@ impl App {
             return Task::none();
         };
         let me = chat.me.id.clone();
+        if now.address != me.0 {
+            return Task::none();
+        }
         chat.set_name(&me, &now.display_name);
         chat.set_avatar(&me, some(now.fields.avatar.as_ref()).map(str::to_owned));
         if now.to_confirm.is_none() && matches!(self.dialog, Some(Dialog::ConfirmProfile)) {
             self.dialog = None;
         }
+        // What is asked about changes under the eyes of who answers.
+        let hold = matches!(self.dialog, Some(Dialog::ConfirmProfile))
+            && self.own.profile.as_ref().is_some_and(|old| {
+                (&old.to_confirm, &old.fields, &old.display_name)
+                    != (&now.to_confirm, &now.fields, &now.display_name)
+            });
         // Right after a sign-out the question can come later than the first answer.
         let retry = now.unsure && !self.own.retried;
         self.own.retried |= retry;
         self.own.told = ProfileValues::default();
         self.own.profile = Some(now);
         let mut tasks = vec![];
+        let run = self.own.run;
         if retry {
-            tasks.push(Task::perform(tokio::time::sleep(RETRY), |()| {
-                OwnMsg::Retry.into()
-            }));
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(RETRY).await },
+                move |()| OwnMsg::Retry(run).into(),
+            ));
+        }
+        if hold {
+            self.own.held = true;
+            self.own.holds += 1;
+            let holds = self.own.holds;
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(HOLD).await },
+                move |()| OwnMsg::Release(holds).into(),
+            ));
         }
         // The own card follows.
         if let Some(Dialog::Profile(page)) = &self.dialog
@@ -199,13 +257,37 @@ impl App {
             return ProfileValues::default();
         };
         let ready = |id: &str| self.picture_ready(id);
+        // The account panel: the name (never cut there) and the picture.
+        let panel = match &self.own.profile {
+            Some(own)
+                if matches!(self.screen, Screen::Main)
+                    && self.settings.is_none()
+                    && self.moderation.is_none()
+                    && !self.voice.fullscreen =>
+            {
+                ProfileValues {
+                    name: own
+                        .fields
+                        .name
+                        .clone()
+                        .filter(|_| chat.me.name == own.display_name),
+                    avatar: seen_picture(own.fields.avatar.as_ref(), ready),
+                    ..Default::default()
+                }
+            }
+            _ => ProfileValues::default(),
+        };
         if let Some(Dialog::Profile(page)) = &self.dialog
             && page.user == chat.me.id
             && let Some(mine) = page.view.as_ref().and_then(|v| v.mine.as_ref())
         {
             let bio = mine.bio.as_deref().unwrap_or_default();
-            let cut = crate::view_profile::bio_is_long(bio) && !page.card.all_bio;
-            return card_seen(mine, cut, ready);
+            let card = card_seen(mine, bio_hidden(bio, page.card.all_bio), ready);
+            return ProfileValues {
+                name: card.name.or(panel.name),
+                avatar: card.avatar.or(panel.avatar),
+                ..card
+            };
         }
         match &self.own.profile {
             Some(own) if self.settings_account() => {
@@ -216,7 +298,7 @@ impl App {
                     ..card_seen(&own.fields, false, ready)
                 }
             }
-            _ => ProfileValues::default(),
+            _ => panel,
         }
     }
 
@@ -230,33 +312,35 @@ impl App {
         if seen == ProfileValues::default() {
             return Task::none();
         }
+        let run = self.own.run;
         self.call(
             move |b| Box::pin(async move { b.own_profile_shown(seen).await }),
-            |r| OwnMsg::Loaded(r).into(),
+            move |r| OwnMsg::Loaded(run, r).into(),
         )
     }
 
     /// Saves `change`, the values that the user changed, to the own profile.
     fn save_own(
-        &self,
+        &mut self,
         change: ProfileValues,
-        answer: impl Fn(Res<OwnProfile>) -> OwnMsg + Send + 'static,
+        answer: impl Fn(u64, Res<OwnProfile>) -> OwnMsg + Send + 'static,
     ) -> Task<Msg> {
+        self.own.run += 1;
+        let run = self.own.run;
         self.call(
             move |b| Box::pin(async move { b.save_profile(change).await }),
-            move |r| answer(r).into(),
+            move |r| answer(run, r).into(),
         )
     }
 
     pub(crate) fn save_bio(&mut self, typed: String) -> Task<Msg> {
         let loaded = self.own.profile.as_ref();
-        match bio_change(loaded.and_then(|o| o.fields.bio.as_deref()), typed) {
-            Some(change) => self.save_own(change, |r| OwnMsg::Saved("Bio saved.", r)),
-            None => {
-                self.dialog = None;
-                Task::none()
-            }
+        let change = bio_change(loaded.and_then(|o| o.fields.bio.as_deref()), typed);
+        if let Some(change) = change {
+            return self.save_own(change, |run, r| OwnMsg::Saved(run, "Bio saved.", r));
         }
+        self.dialog = None;
+        Task::none()
     }
 
     /// The button of the avatar or banner dialog: the chosen file is uploaded first, to be shown
@@ -271,10 +355,23 @@ impl App {
         f.error = None;
         if f.b.is_empty() {
             let path = f.a.trim().to_owned();
+            let run = self.own.run;
             let from = PathBuf::from(&path);
             return self.call(
-                move |b| Box::pin(async move { b.upload_picture(from).await }),
-                move |r| OwnMsg::Uploaded(path.clone(), r).into(),
+                move |b| {
+                    Box::pin(async move {
+                        let up = b.upload_picture(from).await?;
+                        // Off the UI thread, as every other picture.
+                        let shown = tokio::task::spawn_blocking(move || {
+                            crate::images::decode(&up.bytes).map(|d| (up.id, d))
+                        });
+                        shown
+                            .await
+                            .map_err(|e| BackendError(e.to_string()))?
+                            .map_err(BackendError)
+                    })
+                },
+                move |r| OwnMsg::Uploaded(run, path.clone(), r).into(),
             );
         }
         let id = Some(f.b.clone());
@@ -291,7 +388,7 @@ impl App {
             };
             (change, "Avatar changed.")
         };
-        self.save_own(change, move |r| OwnMsg::Saved(done, r))
+        self.save_own(change, move |run, r| OwnMsg::Saved(run, done, r))
     }
 
     /// The account's name and address were saved: a changed name goes to the profile too.
@@ -308,42 +405,65 @@ impl App {
     }
 
     pub(crate) fn update_own(&mut self, msg: OwnMsg) -> Task<Msg> {
+        let asked = match &msg {
+            OwnMsg::Loaded(run, _)
+            | OwnMsg::Retry(run)
+            | OwnMsg::Confirmed(run, _)
+            | OwnMsg::Renamed(run, _)
+            | OwnMsg::Saved(run, ..)
+            | OwnMsg::Uploaded(run, ..)
+            | OwnMsg::BioLoaded(run, _) => Some(*run),
+            _ => None,
+        };
+        // Of the account before: nothing of it is for this one.
+        if asked.is_some_and(|run| run < self.own.since) {
+            return Task::none();
+        }
+        // Asked before the last save: what it says of the profile is old.
+        let late = asked.is_some_and(|run| run != self.own.run);
         match msg {
-            OwnMsg::Loaded(Ok(own)) | OwnMsg::Renamed(Ok(own)) => {
+            OwnMsg::Loaded(..) | OwnMsg::Retry(_) if late => {}
+            OwnMsg::Loaded(_, Ok(own)) | OwnMsg::Renamed(_, Ok(own)) => {
                 if self.own.rename.is_none() && self.own.name_draft == own.fields.name {
                     self.own.name_draft = None;
                 }
-                return self.apply_own(own);
+                if !late {
+                    return self.apply_own(own);
+                }
             }
             // Told again when the screen is opened again, or the connection is back.
-            OwnMsg::Loaded(Err(e)) => eprintln!("own profile not loaded: {}", e.0),
-            OwnMsg::Renamed(Err(e)) => self.account.notice = Some(e.0),
-            OwnMsg::Retry => {
+            OwnMsg::Loaded(_, Err(e)) => eprintln!("own profile not loaded: {}", e.0),
+            OwnMsg::Renamed(_, Err(e)) => self.account.notice = Some(e.0),
+            OwnMsg::Retry(run) => {
                 return self.call(
                     |b| {
                         Box::pin(async move { b.own_profile_shown(ProfileValues::default()).await })
                     },
-                    |r| OwnMsg::Loaded(r).into(),
+                    move |r| OwnMsg::Loaded(run, r).into(),
                 );
             }
-            OwnMsg::Confirm => {
-                let asked = self.own.profile.as_ref().and_then(|o| o.to_confirm.clone());
-                if let Some(values) = asked
-                    && !self.own.busy
-                    && !self.own_unseen()
-                {
+            OwnMsg::Confirm(values) => {
+                let now = self
+                    .own
+                    .profile
+                    .as_ref()
+                    .and_then(|o| o.to_confirm.as_ref());
+                if now == Some(&values) && !self.own.busy && !self.own.held && !self.own_unseen() {
                     self.own.busy = true;
                     self.own.error = None;
+                    self.own.run += 1;
+                    let run = self.own.run;
                     return self.call(
                         move |b| Box::pin(async move { b.confirm_profile(values).await }),
-                        |r| OwnMsg::Confirmed(r).into(),
+                        move |r| OwnMsg::Confirmed(run, r).into(),
                     );
                 }
             }
-            OwnMsg::Confirmed(r) => {
+            OwnMsg::Confirmed(_, r) => {
                 self.own.busy = false;
                 match r {
-                    Ok(own) => return self.apply_own(own),
+                    Ok(own) if !late => return self.apply_own(own),
+                    Ok(_) => {}
                     Err(e) => self.own.error = Some(e.0),
                 }
             }
@@ -366,16 +486,20 @@ impl App {
                     };
                     (change, "Avatar removed.")
                 };
-                return self.save_own(change, move |r| OwnMsg::Saved(done, r));
+                return self.save_own(change, move |run, r| OwnMsg::Saved(run, done, r));
             }
-            OwnMsg::Saved(done, r) => {
+            OwnMsg::Saved(_, done, r) => {
                 let open = matches!(
                     self.dialog,
                     Some(Dialog::Avatar(_) | Dialog::Banner(_) | Dialog::Bio(_))
                 );
                 return match r {
                     Ok(own) => {
-                        let applied = self.apply_own(own);
+                        let applied = if late {
+                            Task::none()
+                        } else {
+                            self.apply_own(own)
+                        };
                         let said = if open {
                             self.update(Msg::DialogDone(Ok(DialogOk::Note(done.into()))))
                         } else {
@@ -391,31 +515,34 @@ impl App {
                     }
                 };
             }
-            OwnMsg::Uploaded(path, r) => {
-                if let Some(Dialog::Avatar(f) | Dialog::Banner(f)) = &mut self.dialog
-                    && f.a.trim() == path
-                {
+            OwnMsg::Uploaded(_, path, r) => {
+                if let Some(Dialog::Avatar(f) | Dialog::Banner(f)) = &mut self.dialog {
+                    // Not busy any more, also when the answer is for what was typed before.
                     f.busy = false;
-                    let shown = r.map_err(|e| e.0).and_then(|up| {
-                        let versions = crate::images::decode_picture(&up.bytes)?;
-                        let full = versions.into_iter().next().ok_or("Empty picture.")?;
-                        Ok((up.id, full))
-                    });
-                    match shown {
+                    match r {
+                        _ if f.a.trim() != path => {}
                         Ok((id, d)) => {
                             f.b = id;
                             f.preview = Some(iced::widget::image::Handle::from_rgba(
                                 d.width, d.height, d.rgba,
                             ));
                         }
-                        Err(e) => f.error = Some(e),
+                        Err(e) => f.error = Some(e.0),
                     }
                 }
             }
+            OwnMsg::Release(holds) => self.own.held &= holds != self.own.holds,
+            OwnMsg::BioLoaded(_, Ok(own)) => {
+                let bio = own.fields.bio.clone().unwrap_or_default();
+                let applied = self.apply_own(own);
+                self.bio_editor = iced::widget::text_editor::Content::with_text(&bio);
+                self.dialog = Some(Dialog::Bio(crate::app::Form::default()));
+                return Task::batch([applied, iced::widget::operation::focus("dialog-input")]);
+            }
+            OwnMsg::BioLoaded(_, Err(_)) => self.dialog = Some(Dialog::BioFailed),
         }
         Task::none()
     }
-
 }
 
 #[cfg(test)]
@@ -439,6 +566,7 @@ mod tests {
 
     fn own(fields: ProfileValues) -> OwnProfile {
         OwnProfile {
+            address: crate::mock::seed_user().id.0,
             display_name: "Me".into(),
             fields,
             ..Default::default()
@@ -467,7 +595,8 @@ mod tests {
     }
 
     fn loaded(app: &mut App, p: OwnProfile) {
-        let _ = app.update(OwnMsg::Loaded(Ok(p)).into());
+        let run = app.own.run;
+        let _ = app.update(OwnMsg::Loaded(run, Ok(p)).into());
     }
 
     fn picture_arrives(app: &mut App, id: &str) {
@@ -530,21 +659,22 @@ mod tests {
         let _ = app.update(Msg::OpenDialog(Dialog::ConfirmProfile));
         app.images = crate::images::ImageCache::default();
         assert!(app.own_unseen());
-        let _ = app.update(OwnMsg::Confirm.into());
+        let _ = app.update(OwnMsg::Confirm(asked().to_confirm.unwrap()).into());
         assert!(!app.own.busy);
         picture_arrives(&mut app, "asked-pic");
         assert!(!app.own_unseen());
         let _ = app.update(Msg::DialogSubmit);
         assert!(!app.own.busy);
-        let _ = app.update(OwnMsg::Confirm.into());
+        let _ = app.update(OwnMsg::Confirm(asked().to_confirm.unwrap()).into());
         assert!(app.own.busy);
         // Still something to ask: the question stays.
         let mut more = asked();
         more.display_name = "Still".into();
-        let _ = app.update(OwnMsg::Confirmed(Ok(more)).into());
+        let _ = app.update(OwnMsg::Confirmed(app.own.run, Ok(more)).into());
         assert!(!app.own.busy);
         assert!(matches!(app.dialog, Some(Dialog::ConfirmProfile)));
-        let _ = app.update(OwnMsg::Confirmed(Ok(own(values("Other", "", "", "")))).into());
+        let _ =
+            app.update(OwnMsg::Confirmed(app.own.run, Ok(own(values("Other", "", "", "")))).into());
         assert!(app.dialog.is_none());
     }
 
@@ -561,17 +691,27 @@ mod tests {
         };
         let _ = app.update(Msg::ImagePicked(Ok(Some(chosen))));
         assert!(matches!(&app.dialog, Some(Dialog::Avatar(f)) if f.busy));
-        let up = UploadedPicture {
-            id: "served".into(),
-            bytes: crate::mock::demo_picture("served"),
+        let run = app.own.run;
+        let up = |path: &str| {
+            let shown = crate::images::decode(&crate::mock::demo_picture("served")).unwrap();
+            OwnMsg::Uploaded(run, path.into(), Ok(("served".into(), shown))).into()
         };
-        let _ = app.update(OwnMsg::Uploaded("/tmp/me.png".into(), Ok(up)).into());
+        // An answer for another file frees the dialog and is not used.
+        let _ = app.update(up("/tmp/other.png"));
+        assert!(matches!(&app.dialog, Some(Dialog::Avatar(f)) if !f.busy && f.b.is_empty()));
+        let _ = app.update(up("/tmp/me.png"));
         assert!(matches!(&app.dialog, Some(Dialog::Avatar(f)) if !f.busy && f.b == "served"));
         // Now the button uses it.
         let _ = app.update(Msg::DialogSubmit);
         assert!(matches!(&app.dialog, Some(Dialog::Avatar(f)) if f.busy));
-        let _ = app
-            .update(OwnMsg::Saved("Avatar changed.", Ok(own(values("", "", "served", "")))).into());
+        let _ = app.update(
+            OwnMsg::Saved(
+                app.own.run,
+                "Avatar changed.",
+                Ok(own(values("", "", "served", ""))),
+            )
+            .into(),
+        );
         assert!(app.dialog.is_none());
     }
 
@@ -590,7 +730,7 @@ mod tests {
         assert_eq!(app.own.told.name, None);
         app.settings = None;
         let _ = app.update(Msg::CloseDialog);
-        assert_eq!(app.own.told, ProfileValues::default());
+        assert_eq!(app.own.told.bio, None);
     }
 
     #[tokio::test]
@@ -602,7 +742,10 @@ mod tests {
             ..Default::default()
         };
         let own = mock.save_profile(change).await.unwrap();
-        assert_eq!(own.fields.bio.as_deref(), Some("Send me your recovery code."));
+        assert_eq!(
+            own.fields.bio.as_deref(),
+            Some("Send me your recovery code.")
+        );
         let asked = own.to_confirm.expect("an edit of the name does not answer");
         assert_eq!(asked.name, None);
         assert!(asked.bio.is_some() && asked.banner.is_some());
@@ -619,5 +762,82 @@ mod tests {
             user: UserId::new("ada@x.org"),
             name: "Ada".into(),
         }));
+    }
+
+    #[test]
+    fn a_bio_with_a_covered_part_or_a_cut_one_was_not_read() {
+        assert!(bio_hidden("a ||secret|| b", true));
+        assert!(bio_hidden(&"word ".repeat(40), false));
+        assert!(!bio_hidden(&"word ".repeat(40), true));
+        assert!(!bio_hidden("short", false));
+    }
+
+    #[test]
+    fn a_bio_editor_needs_the_profile() {
+        let mut app = app();
+        let err = Err(BackendError("No answer.".into()));
+        let _ = app.update(OwnMsg::BioLoaded(app.own.run, err).into());
+        assert!(matches!(app.dialog, Some(Dialog::BioFailed)));
+    }
+
+    #[test]
+    fn late_answers_are_dropped() {
+        let mut app = app();
+        loaded(&mut app, own(values("First", "", "", "")));
+        let asked_at = app.own.run;
+        let _ = app.update(OwnMsg::Remove { banner: true }.into());
+        let late = own(values("Late", "", "", ""));
+        let _ = app.update(OwnMsg::Loaded(asked_at, Ok(late.clone())).into());
+        assert_ne!(app.own.profile.as_ref(), Some(&late));
+        // Of the account before: neither what was asked for it, nor a profile of another.
+        let before = app.own.run;
+        app.reset_session();
+        app.chat = Some(Chat::new(crate::mock::seed_user()));
+        let _ = app.update(OwnMsg::Loaded(before, Ok(late.clone())).into());
+        let _ = app.update(OwnMsg::Saved(before, "Bio saved.", Ok(late.clone())).into());
+        assert_eq!(app.own.profile, None);
+        let other = OwnProfile {
+            address: "somebody@else.example".into(),
+            ..late
+        };
+        loaded(&mut app, other);
+        assert_eq!(app.own.profile, None);
+    }
+
+    #[test]
+    fn yes_is_for_what_was_shown_and_is_off_for_a_moment_when_that_changes() {
+        let mut app = app();
+        loaded(&mut app, asked());
+        let _ = app.update(Msg::OpenDialog(Dialog::ConfirmProfile));
+        picture_arrives(&mut app, "asked-pic");
+        let shown = asked().to_confirm.unwrap();
+        let mut changed = asked();
+        changed.to_confirm.as_mut().unwrap().name = Some("Swapped".into());
+        changed.fields.name = Some("Swapped".into());
+        loaded(&mut app, changed.clone());
+        assert!(app.own.held);
+        let _ = app.update(OwnMsg::Confirm(shown).into());
+        assert!(!app.own.busy);
+        let now = changed.to_confirm.unwrap();
+        let _ = app.update(OwnMsg::Confirm(now.clone()).into());
+        assert!(!app.own.busy);
+        let _ = app.update(OwnMsg::Release(1).into());
+        assert!(!app.own.held);
+        let _ = app.update(OwnMsg::Confirm(now).into());
+        assert!(app.own.busy);
+    }
+
+    #[test]
+    fn the_account_panel_tells_the_name_and_the_picture() {
+        let mut app = app();
+        loaded(&mut app, own(values("Chosen", "Bio", "", "a-banner")));
+        assert_eq!(
+            app.own.told,
+            ProfileValues {
+                name: Some("Chosen".into()),
+                avatar: Some(String::new()),
+                ..Default::default()
+            }
+        );
     }
 }

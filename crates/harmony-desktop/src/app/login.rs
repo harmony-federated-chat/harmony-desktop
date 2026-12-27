@@ -75,7 +75,7 @@ impl App {
 
     /// Forgets what belongs to the account of before: every way a session ends goes
     /// through here, and so does the next sign-in.
-    pub(super) fn reset_session(&mut self) {
+    pub(crate) fn reset_session(&mut self) {
         // Nothing waits for the browser on behalf of the account that left.
         self.backend.cancel_confirmation(None);
         self.add_device = crate::add_device::AddDevice {
@@ -106,7 +106,7 @@ impl App {
         self.voice.records_asked.clear();
         self.files = crate::files::Files::default();
         self.invites.clear();
-        self.own = crate::own_profile::OwnUi::default();
+        self.own = self.own.next_account();
         self.settings = None;
         self.dialog = None;
     }

@@ -97,6 +97,10 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         muted(chat.me.handle.clone()).size(13),
     ]
     .spacing(1);
+    // Without a chosen name the account's shows, which is no sign that one was removed.
+    if some(fields.name.as_ref()).is_none() {
+        who = who.push(muted("No name chosen").size(13));
+    }
     if face_id.is_none() {
         who = who.push(muted("No picture").size(13));
     }
@@ -110,8 +114,8 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let preview = column![
         banner(app, banner_id),
         row![face, who].spacing(12).align_y(Alignment::Center),
-        container(scrollable(bio(some(fields.bio.as_ref()))).height(Length::Shrink))
-            .max_height(144),
+        // In full: "Yes" is below it, so all of it was in view.
+        bio(some(fields.bio.as_ref())),
     ]
     .spacing(10);
     let mut col = column![
@@ -131,7 +135,7 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     {
         col = col.push(text(e.to_owned()).size(13).color(theme::t().danger));
     }
-    let ready = !app.own.busy && !app.own_unseen();
+    let ready = !app.own.busy && !app.own.held && !app.own_unseen();
     col = col.push(
         row![
             button(text("Change it").center().width(Length::Fill))
@@ -142,10 +146,38 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             button(text("Yes, keep it").font(SEMI).center().width(Length::Fill))
                 .padding([8, 14])
                 .width(Length::Fill)
-                .on_press_maybe(ready.then_some(OwnMsg::Confirm.into()))
+                .on_press_maybe(
+                    own.to_confirm
+                        .clone()
+                        .filter(|_| ready)
+                        .map(|v| OwnMsg::Confirm(v).into()),
+                )
                 .style(theme::primary(theme::accent(app.accent))),
         ]
         .spacing(8),
     );
+    // It scrolls when the window is lower than the whole profile.
+    modal(scrollable(col).height(Length::Shrink).into())
+}
+
+/// The bio cannot be edited without what it is now: no empty box.
+pub fn bio_failed(app: &App) -> El<'_> {
+    let col = column![
+        text("Your bio").size(20).font(SERIF),
+        muted("Your profile could not be loaded. Try again."),
+        row![
+            iced::widget::space::horizontal(),
+            button(text("Cancel"))
+                .padding([8, 14])
+                .on_press(Msg::CloseDialog)
+                .style(theme::flat(false, 8.0)),
+            button(text("Try again").font(SEMI))
+                .padding([8, 18])
+                .on_press(Msg::EditBio)
+                .style(theme::primary(theme::accent(app.accent))),
+        ]
+        .spacing(8),
+    ]
+    .spacing(12);
     modal(col.into())
 }

@@ -742,17 +742,20 @@ impl Live {
                 .and_then(|p| p.display_name.clone())
                 .unwrap_or_default();
             let bot = profile.as_ref().is_some_and(|p| p.bot);
-            (f.clone(), name, profile.and_then(|p| p.avatar), bot)
+            // An answer without a picture forgets the old one; no answer leaves it.
+            (f.clone(), name, profile.map(|p| p.avatar), bot)
         }))
         .await;
         let mut c = lock(&self.cache);
         for (fid, name, avatar, bot) in found {
-            c.people.names.insert(fid.clone(), name);
             if bot {
                 c.people.bots.insert(fid.clone());
             }
-            if let Some(a) = avatar {
-                c.people.avatars.insert(fid, a);
+            match avatar {
+                Some(avatar) => c.people.learned(&fid, name, avatar),
+                None => {
+                    c.people.names.insert(fid, name);
+                }
             }
         }
     }

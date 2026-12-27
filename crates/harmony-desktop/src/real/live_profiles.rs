@@ -17,7 +17,7 @@ use crate::backend::{
     BackendError, Community, Event, OwnProfile, ProfileScope, ProfileValues, ProfileView, Result,
     User, UserId,
 };
-use crate::own_profile::{DOUBT_NOTE, some};
+use crate::own_profile::{DOUBT_NOTE, INVALID_NOTE, SIGNED_BEFORE_NOTE, UNCHECKED_NOTE, some};
 use crate::real::map::{self, PersonaShown, Personas};
 
 fn secs() -> u64 {
@@ -172,9 +172,6 @@ impl Live {
                 map::local_part(user).clone_into(&mut shown_user.name);
                 self.learn(p);
             }
-            if doubtful(p) {
-                note = Some(DOUBT_NOTE.to_owned());
-            }
             shown_user.avatar.clone_from(&p.avatar);
             shown_user.bot = p.bot;
             banner.clone_from(&p.banner);
@@ -220,6 +217,15 @@ impl Live {
             banner.clone_from(&v.banner);
             bio.clone_from(&v.bio);
             created = None;
+        }
+        // Of the account's own profile, not of a persona. Where the user is asked about their
+        // own values these show, whatever the state.
+        let line = root
+            .as_ref()
+            .filter(|p| persona.is_none() && p.to_confirm.is_none())
+            .and_then(|p| card_line(p.state, p.problem, p.outdated));
+        if let Some(line) = line {
+            note = Some(line.to_owned());
         }
         // The own page says what of it was seen; a nickname is not the profile's name.
         let mine = root
@@ -436,13 +442,10 @@ impl Live {
 
     /// Keeps what `p` says of the person for the names and pictures shown from here on.
     fn learn(&self, p: &sdk::Profile) {
-        let mut c = lock(&self.cache);
         let name = p.display_name.clone().unwrap_or_default();
-        c.people.names.insert(p.fid.clone(), name);
-        match &p.avatar {
-            Some(a) => c.people.avatars.insert(p.fid.clone(), a.clone()),
-            None => c.people.avatars.remove(&p.fid),
-        };
+        lock(&self.cache)
+            .people
+            .learned(&p.fid, name, p.avatar.clone());
     }
 
     fn keep_own(&self, p: &sdk::Profile) -> OwnProfile {
@@ -535,6 +538,7 @@ pub(in crate::real) fn own_of(p: &sdk::Profile) -> OwnProfile {
     }
     let asked_name = to_confirm.as_ref().and_then(|c| some(c.name.as_ref()));
     OwnProfile {
+        address: p.fid.clone(),
         display_name: asked_name
             .map(str::to_owned)
             .or(name)
@@ -546,9 +550,22 @@ pub(in crate::real) fn own_of(p: &sdk::Profile) -> OwnProfile {
     }
 }
 
-/// Verified, but perhaps not what the account says now.
-fn doubtful(p: &sdk::Profile) -> bool {
-    p.state == sdk::ProfileState::Verified && (p.outdated || p.problem.is_some())
+/// The one line a card says about a profile that is not simply the person's word. A profile that
+/// was never signed has none: every one starts so.
+fn card_line(
+    state: sdk::ProfileState,
+    problem: Option<sdk::ProfileProblem>,
+    outdated: bool,
+) -> Option<&'static str> {
+    use sdk::ProfileState as S;
+    match state {
+        S::Verified => (outdated || problem.is_some()).then_some(DOUBT_NOTE),
+        S::Unchecked => Some(UNCHECKED_NOTE),
+        S::Unsigned => {
+            (problem == Some(sdk::ProfileProblem::SignedBefore)).then_some(SIGNED_BEFORE_NOTE)
+        }
+        S::Invalid => Some(INVALID_NOTE),
+    }
 }
 
 fn values_of(p: sdk::ShownProfile) -> ProfileValues {
@@ -586,6 +603,32 @@ mod tests {
             bio: Some("owls".into()),
             banner: None,
         }
+    }
+
+    #[test]
+    fn a_card_says_in_one_line_what_is_not_right() {
+        use sdk::ProfileProblem as P;
+        use sdk::ProfileState as S;
+        let line = |s, p| card_line(s, p, false);
+        assert_eq!(
+            line(S::Unsigned, Some(P::SignedBefore)),
+            Some("This profile was signed before, but is not now.")
+        );
+        // Every profile was never signed at first.
+        assert_eq!(line(S::Unsigned, None), None);
+        assert_eq!(line(S::Verified, None), None);
+        for why in [P::NoAnswer, P::InFuture] {
+            assert_eq!(
+                line(S::Unchecked, Some(why)),
+                Some("Could not be checked just now.")
+            );
+            assert_eq!(line(S::Verified, Some(why)), Some(DOUBT_NOTE));
+        }
+        assert_eq!(card_line(S::Verified, None, true), Some(DOUBT_NOTE));
+        assert_eq!(
+            line(S::Invalid, Some(P::BadSignature)),
+            Some("This profile is not right, so only the address is shown.")
+        );
     }
 
     #[test]

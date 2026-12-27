@@ -1302,6 +1302,8 @@ pub struct ProfileValues {
 /// The signed-in user's own profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnProfile {
+    /// Whose it is.
+    pub address: String,
     /// The name others see.
     pub display_name: String,
     /// All four values, with those of [`OwnProfile::to_confirm`] in place.

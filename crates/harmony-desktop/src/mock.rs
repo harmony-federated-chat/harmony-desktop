@@ -11,7 +11,7 @@ use harmony_e2ee::attachment::FileKey;
 
 use crate::backend::{EmojiGroup, Expression, Picture};
 use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
-use crate::own_profile::{DOUBT_NOTE, some};
+use crate::own_profile::{DOUBT_NOTE, INVALID_NOTE, SIGNED_BEFORE_NOTE, UNCHECKED_NOTE, some};
 use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -76,8 +76,8 @@ enum Scheduled {
 struct State {
     /// The own profile, once it was asked for or changed.
     own: Option<OwnProfile>,
-    /// Somebody whose profile could not be checked just now (`HARMONY_MOCK_OPEN=card-doubt`).
-    doubtful: Option<UserId>,
+    /// What somebody's card says of their profile (`HARMONY_MOCK_OPEN=card-...`).
+    noted: Option<(UserId, &'static str)>,
     /// Somebody whose profile is invalid (`card-invalid`): only the address shows.
     invalid: Option<UserId>,
     /// The pictures uploaded for the own profile, by their ids.
@@ -159,6 +159,7 @@ fn default_role_bits(id: &RoleId) -> u64 {
 impl State {
     fn own_profile(&self) -> OwnProfile {
         self.own.clone().unwrap_or_else(|| OwnProfile {
+            address: self.me.id.0.clone(),
             display_name: self.me.name.clone(),
             fields: ProfileValues {
                 name: Some(String::new()),
@@ -577,13 +578,34 @@ impl MockBackend {
         s.own = Some(own);
     }
 
+    /// As [`Self::ask_about_profile`], where the other device removed the chosen name.
+    fn clear_asked_name(&self) {
+        let mut s = self.lock();
+        let name = s.me.name.clone();
+        if let Some(own) = &mut s.own {
+            own.display_name = name;
+            own.fields.name = Some(String::new());
+            if let Some(asked) = &mut own.to_confirm {
+                asked.name = Some(String::new());
+            }
+        }
+    }
+
     pub fn new() -> Self {
         let mut state = seed(now_ms());
-        match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
-            Ok("card-doubt") => state.doubtful = Some(UserId::new("u-ada")),
-            Ok("card-invalid") => state.break_profile(&UserId::new("u-ada")),
-            _ => {}
-        }
+        let open = std::env::var("HARMONY_MOCK_OPEN").unwrap_or_default();
+        let ada = UserId::new("u-ada");
+        let note = match open.as_str() {
+            "card-signed-before" => Some(SIGNED_BEFORE_NOTE),
+            "card-unchecked" => Some(UNCHECKED_NOTE),
+            "card-doubt" => Some(DOUBT_NOTE),
+            "card-invalid" => {
+                state.break_profile(&ada);
+                Some(INVALID_NOTE)
+            }
+            _ => None,
+        };
+        state.noted = note.map(|n| (ada, n));
         let origin = state
             .messages
             .get(&ChannelId::new(crate::mock_threads::GENERAL))
@@ -606,8 +628,11 @@ impl MockBackend {
             automation: crate::mock_automation::MockAutomation::new(),
             threads,
         };
-        if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|o| o.starts_with("confirm")) {
+        if open.starts_with("confirm") {
             mock.ask_about_profile();
+        }
+        if open == "confirm-cleared" {
+            mock.clear_asked_name();
         }
         mock
     }
@@ -1849,7 +1874,9 @@ impl Backend for MockBackend {
                 None if broken => (None, None),
                 None => (Some(MOCK_BIO.into()), Some(format!("banner-{}", user.0))),
             };
-            let note = (s.doubtful.as_ref() == Some(&user)).then(|| DOUBT_NOTE.to_owned());
+            let note = (s.noted.as_ref())
+                .filter(|(who, _)| *who == user)
+                .map(|(_, line)| (*line).to_owned());
             Ok(crate::backend::ProfileView {
                 root: found.handle.clone(),
                 server,
@@ -3685,7 +3712,7 @@ fn seed(now: Millis) -> State {
 
     let mut s = State {
         own: None,
-        doubtful: None,
+        noted: None,
         invalid: None,
         uploads: std::collections::HashMap::new(),
         me: me.clone(),

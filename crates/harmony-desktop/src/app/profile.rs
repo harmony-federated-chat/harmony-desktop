@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use iced::Task;
-use iced::widget::{operation, text_editor};
 
 use crate::backend::{CommunityId, UserId};
 use crate::state::Nav;
@@ -274,22 +273,11 @@ impl App {
                 }
             }
             Msg::EditBio => {
+                let run = self.own.run;
                 return self.call(
                     |b| Box::pin(async move { b.own_profile().await }),
-                    Msg::BioLoaded,
+                    move |r| crate::own_profile::OwnMsg::BioLoaded(run, r).into(),
                 );
-            }
-            Msg::BioLoaded(result) => {
-                let applied = match &result {
-                    Ok(own) => self.apply_own(own.clone()),
-                    Err(_) => Task::none(),
-                };
-                let bio = result
-                    .map(|p| p.fields.bio.unwrap_or_default())
-                    .unwrap_or_default();
-                self.bio_editor = text_editor::Content::with_text(&bio);
-                self.dialog = Some(Dialog::Bio(Form::default()));
-                return Task::batch([applied, operation::focus("dialog-input")]);
             }
             _ => {}
         }

@@ -351,19 +351,33 @@ impl App {
                             .chain(Task::done(Msg::SettingsTab(SettingsTab::Security)));
                     }
                     Ok("bio") => {
-                        hook = Task::done(Msg::BioLoaded(Ok(crate::backend::OwnProfile {
-                            fields: crate::backend::ProfileValues {
-                                bio: Some("Line one\n\n**bold** and *italic*".into()),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        })));
+                        hook = Task::done(
+                            crate::own_profile::OwnMsg::BioLoaded(
+                                self.own.run,
+                                Ok(crate::backend::OwnProfile {
+                                    address: self
+                                        .chat
+                                        .as_ref()
+                                        .map(|c| c.me.id.0.clone())
+                                        .unwrap_or_default(),
+                                    fields: crate::backend::ProfileValues {
+                                        bio: Some("Line one\n\n**bold** and *italic*".into()),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                            )
+                            .into(),
+                        );
                     }
-                    Ok("profile" | "card-doubt" | "card-invalid") => {
+                    Ok(
+                        "profile" | "card-doubt" | "card-invalid" | "card-signed-before"
+                        | "card-unchecked",
+                    ) => {
                         hook = self.update(Msg::OpenProfile(UserId::new("u-ada")));
                     }
                     // The mock asks about the own profile (`HARMONY_MOCK_OPEN=confirm`).
-                    Ok("confirm") => {
+                    Ok("confirm" | "confirm-cleared") => {
                         hook = self.update(Msg::OpenDialog(Dialog::ConfirmProfile));
                     }
                     Ok("own-settings") => hook = self.update(Msg::OpenSettings),
