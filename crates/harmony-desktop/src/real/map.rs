@@ -704,7 +704,12 @@ pub fn reactions(list: &[sdk::Reaction], me: &str) -> Vec<Reaction> {
             }
             let others = r.count.saturating_sub(u64::from(r.me));
             users.extend((0..others).map(|i| UserId::new(format!("someone-{}-{i}", r.tag))));
-            (!users.is_empty()).then_some(Reaction { emoji, users })
+            (!users.is_empty()).then(|| Reaction {
+                emoji,
+                users,
+                tag: Some(r.tag.clone()),
+                pictures: r.pictures.clone(),
+            })
         })
         .collect()
 }
@@ -737,6 +742,11 @@ pub fn message(m: &sdk::Message, me: &str, reply_to: Option<ReplyRef>) -> Messag
         reply_to,
         reactions: reactions(&m.reactions, me),
         attachments,
+        emoji_pictures: match &m.content {
+            sdk::MessageContent::Ready(b) => b.expressions.clone(),
+            _ => vec![],
+        },
+        dropped_pictures: m.dropped_pictures.clone(),
         delivery,
         device: match &m.content {
             sdk::MessageContent::Ready(b) if b.webhook.is_none() => device_mark(b.verification),
@@ -1426,6 +1436,7 @@ mod tests {
             silent: false,
             verification: Verification::CurrentVerified,
             sticker: None,
+            expressions: vec![],
             command: None,
             webhook: None,
         })
@@ -1481,13 +1492,13 @@ mod tests {
     #[test]
     fn reactions_keep_their_count_and_mark_mine() {
         let list = vec![
-            sdk::Reaction {
+            sdk::Reaction { pictures: vec![],
                 tag: "a".into(),
                 emoji: Some("+1".into()),
                 count: 3,
                 me: true,
             },
-            sdk::Reaction {
+            sdk::Reaction { pictures: vec![],
                 tag: "b".into(),
                 emoji: None,
                 count: 1,

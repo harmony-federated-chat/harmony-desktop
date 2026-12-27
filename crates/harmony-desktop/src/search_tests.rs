@@ -80,7 +80,7 @@ fn user(id: &str, name: &str) -> User {
 }
 
 fn msg(channel: &str, id: &str, author: &str, ts: Millis, content: &str) -> Message {
-    Message {
+    Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(id),
         channel: ChannelId::new(channel),
         author: UserId::new(author),

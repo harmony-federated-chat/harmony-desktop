@@ -534,7 +534,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
         })
         .await;
     bob.backend
-        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), true)
+        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), None, true)
         .await
         .unwrap();
     alice
@@ -555,7 +555,7 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     assert_eq!(page.messages[0].reactions.len(), 1);
     assert!(page.messages.iter().all(|m| m.delivery == Delivery::Sent));
     bob.backend
-        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), false)
+        .set_reaction(channel.clone(), got.id.clone(), "👍".into(), None, false)
         .await
         .unwrap();
     alice
@@ -1149,7 +1149,7 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
     // Who reacted: both names come back.
     for d in [&bob, &alice] {
         d.backend
-            .set_reaction(channel.clone(), got.id.clone(), "👍".into(), true)
+            .set_reaction(channel.clone(), got.id.clone(), "👍".into(), None, true)
             .await
             .unwrap();
     }
@@ -2233,7 +2233,7 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
         .await
         .unwrap();
     bob.backend
-        .set_reaction(channel.clone(), sent.id.clone(), emoji.token(), true)
+        .set_reaction(channel.clone(), sent.id.clone(), emoji.token(), None, true)
         .await
         .unwrap();
     let st = alice

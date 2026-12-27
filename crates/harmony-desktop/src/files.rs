@@ -631,7 +631,7 @@ mod tests {
     }
 
     fn msg(atts: Vec<Attachment>) -> Message {
-        Message {
+        Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id: MessageId::new("m"),
             channel: ChannelId::new("c"),
             author: UserId::new("a"),

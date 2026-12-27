@@ -59,7 +59,7 @@ use crate::backend::{
     ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event,
     Fut, INVITE_GONE, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId,
     MessagePage, NewGroup, OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem,
-    Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo,
+    EmojiGroup, Picture, Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo,
     SignInCode, SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
 };
 use crate::backend::{
@@ -3086,14 +3086,19 @@ impl Backend for RealBackend {
         })
     }
 
-    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()> {
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        content: String,
+    ) -> Fut<'_, Vec<String>> {
         Box::pin(async move {
             let live = self.live()?;
             match (live.client)
                 .edit_message(&channel.0, &id.0, &content)
                 .await
             {
-                Ok(()) => Ok(()),
+                Ok(dropped) => Ok(dropped),
                 Err(e) => Err(refusal(&live, &channel.0, &e).await),
             }
         })
@@ -3108,15 +3113,59 @@ impl Backend for RealBackend {
         channel: ChannelId,
         id: MessageId,
         emoji: String,
+        tag: Option<String>,
         added: bool,
-    ) -> Fut<'_, ()> {
+    ) -> Fut<'_, Vec<String>> {
         Box::pin(async move {
             let live = self.live()?;
-            sdk(if added {
-                live.client.add_reaction(&channel.0, &id.0, &emoji).await
-            } else {
-                live.client.remove_reaction(&channel.0, &id.0, &emoji).await
-            })
+            let client = &live.client;
+            // A reaction that is there is joined and left by its tag: this account need not
+            // have its emoji, and two may show the same.
+            let (channel, id) = (channel.0.as_str(), id.0.as_str());
+            match (tag, added) {
+                (Some(tag), true) => {
+                    sdk(client.join_reaction(channel, id, &tag).await)?;
+                }
+                (Some(tag), false) => {
+                    sdk(client.leave_reaction(channel, id, &tag).await)?;
+                }
+                // The SDK's future cannot be shown to be `Send`, so it is driven on a thread
+                // of its own.
+                (None, true) => {
+                    let (live, channel, id) = (live.clone(), channel.to_owned(), id.to_owned());
+                    let runtime = tokio::runtime::Handle::current();
+                    let added = tokio::task::spawn_blocking(move || {
+                        runtime.block_on(live.client.add_reaction(&channel, &id, &emoji))
+                    });
+                    return sdk(added.await.map_err(|e| BackendError(e.to_string()))?);
+                }
+                (None, false) => {
+                    sdk(client.remove_reaction(channel, id, &emoji).await)?;
+                }
+            }
+            Ok(vec![])
+        })
+    }
+
+    fn usable_emoji(&self, channel: ChannelId) -> Fut<'_, Vec<EmojiGroup>> {
+        Box::pin(async move {
+            let groups = sdk(self.live()?.client.usable_emoji(&channel.0).await)?;
+            Ok(groups.iter().map(expressions::group).collect())
+        })
+    }
+
+    fn emoji_image(
+        &self,
+        channel: ChannelId,
+        id: String,
+        pictures: Vec<Picture>,
+    ) -> Fut<'_, Vec<u8>> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let image = sdk(live.client.emoji_image(&channel.0, &id, &pictures).await)?;
+            image
+                .map(|i| i.bytes)
+                .ok_or_else(|| BackendError("There is no such emoji.".into()))
         })
     }
 

@@ -27,7 +27,7 @@ fn user(id: &str) -> User {
 }
 
 fn msg(id: &str, author: &str, ts: Millis) -> Message {
-    Message {
+    Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(id),
         channel: ChannelId::new("c1"),
         author: uid(author),
@@ -431,7 +431,7 @@ fn reaction_toggle_adds_then_removes() {
     assert_eq!(t.toggle_reaction(&"1".into(), "+1", &uid("me")), Some(true));
     assert_eq!(
         t.messages[0].reactions,
-        vec![Reaction {
+        vec![Reaction { pictures: vec![], tag: None,
             emoji: "+1".into(),
             users: vec![uid("me")]
         }]
@@ -1072,7 +1072,7 @@ fn placeholders(n: usize) -> Vec<UserId> {
 fn a_named_reactor_replaces_a_placeholder_instead_of_adding_to_the_count() {
     let mut t = Timeline::default();
     let mut m = msg("1", "a", T0);
-    m.reactions = vec![Reaction {
+    m.reactions = vec![Reaction { pictures: vec![], tag: None,
         emoji: "x".into(),
         users: placeholders(2),
     }];
@@ -1090,7 +1090,7 @@ fn fetched_reactors_replace_the_placeholders_and_are_named() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     let mut m = msg("1", "ada", T0);
-    m.reactions = vec![Reaction {
+    m.reactions = vec![Reaction { pictures: vec![], tag: None,
         emoji: "x".into(),
         users: placeholders(2),
     }];
@@ -1119,12 +1119,12 @@ fn fetched_reactors_replace_the_placeholders_and_are_named() {
 fn reaction_names_say_you_for_me() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
-    let r = Reaction {
+    let r = Reaction { pictures: vec![], tag: None,
         emoji: "x".into(),
         users: vec![uid("me"), uid("bob"), uid("someone-t-0")],
     };
     assert_eq!(c.reactor_names(&c.nav, &r), "You, bob and 1 other");
-    let r = Reaction {
+    let r = Reaction { pictures: vec![], tag: None,
         emoji: "x".into(),
         users: vec![uid("bob")],
     };
@@ -1464,7 +1464,7 @@ fn messages_deleted_during_a_break_disappear() {
 fn what_happens_during_a_refresh_wins_over_the_older_page() {
     let mut c = after_a_break();
     c.on_event(
-        Event::MessageEdited {
+        Event::MessageEdited { pictures: vec![],
             channel: "c1".into(),
             id: "2".into(),
             author: uid("ada"),
@@ -1503,7 +1503,7 @@ fn a_mark_or_a_reaction_during_a_refresh_keeps_no_old_text() {
     c.on_event(check("1"), T0);
     c.on_event(check("3"), T0);
     c.on_event(
-        Event::Reaction {
+        Event::Reaction { pictures: vec![], tag: None,
             channel: "c1".into(),
             id: "2".into(),
             emoji: "x".into(),
@@ -1532,7 +1532,7 @@ fn a_message_read_late_during_a_refresh_does_not_hide_its_edit() {
     let mut c = after_a_break();
     c.on_event(Event::MessageReplaced(msg("1", "ada", T0)), T0);
     c.on_event(
-        Event::MessageEdited {
+        Event::MessageEdited { pictures: vec![],
             channel: "c1".into(),
             id: "2".into(),
             author: uid("ada"),
@@ -1628,7 +1628,7 @@ fn the_mark_for_a_device_comes_and_goes() {
         (None, Some(DeviceMark::Unapproved)),
     ] {
         c.on_event(
-            Event::MessageEdited {
+            Event::MessageEdited { pictures: vec![],
                 channel: "c1".into(),
                 id: "m1".into(),
                 author: uid("ada"),
@@ -1647,7 +1647,7 @@ fn an_edit_by_somebody_else_changes_nothing() {
     let mut c = chat();
     open(&mut c, "g1", "c1");
     c.on_event(Event::MessageNew(msg("m1", "ada", T0)), T0);
-    let edit = |author: &str| Event::MessageEdited {
+    let edit = |author: &str| Event::MessageEdited { pictures: vec![],
         channel: "c1".into(),
         id: "m1".into(),
         author: uid(author),
@@ -1663,7 +1663,7 @@ fn an_edit_by_somebody_else_changes_nothing() {
 fn a_change_to_a_message_not_yet_listed_lists_once_more() {
     let mut c = after_a_break();
     c.on_event(
-        Event::MessageEdited {
+        Event::MessageEdited { pictures: vec![],
             channel: "c1".into(),
             id: "4".into(),
             author: uid("ada"),
@@ -3303,7 +3303,7 @@ fn live_reactions_edits_and_deletes_reach_the_open_thread() {
     c.on_event(Event::MessageNew(thread_msg("m5", "c1", "t1", "ada")), T0);
     c.on_event(Event::MessageNew(thread_msg("m6", "c1", "t1", "ada")), T0);
     c.on_event(
-        Event::Reaction {
+        Event::Reaction { pictures: vec![], tag: None,
             channel: "c1".into(),
             id: "m5".into(),
             emoji: "x".into(),
@@ -3313,7 +3313,7 @@ fn live_reactions_edits_and_deletes_reach_the_open_thread() {
         T0,
     );
     c.on_event(
-        Event::MessageEdited {
+        Event::MessageEdited { pictures: vec![],
             channel: "c1".into(),
             id: "m6".into(),
             author: uid("ada"),
@@ -3653,7 +3653,7 @@ fn an_edit_before_the_second_break_does_not_beat_the_newer_page() {
     let mut c = after_a_break();
     c.catch_up_failed(&"c1".into());
     c.on_event(
-        Event::MessageEdited {
+        Event::MessageEdited { pictures: vec![],
             channel: "c1".into(),
             id: "2".into(),
             author: uid("ada"),

@@ -52,7 +52,7 @@ fn message(
     text: &str,
     at: Millis,
 ) -> Message {
-    Message {
+    Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(id),
         channel: channel.clone(),
         author: UserId::new(who),
@@ -188,11 +188,11 @@ impl MockThreads {
                         mime: "image/png".into(),
                     }];
                     m.reactions = vec![
-                        Reaction {
+                        Reaction { pictures: vec![], tag: None,
                             emoji: "\u{1F44D}".into(),
                             users: vec![UserId::new("u-ada"), inner.me.clone()],
                         },
-                        Reaction {
+                        Reaction { pictures: vec![], tag: None,
                             emoji: "\u{1F389}".into(),
                             users: vec![UserId::new("u-sam")],
                         },

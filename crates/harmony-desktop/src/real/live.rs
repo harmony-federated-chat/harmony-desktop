@@ -458,13 +458,13 @@ impl Live {
         call(self.client.download_attachment(&channel, &file).await)
     }
 
-    /// The people who reacted to a message with `emoji`.
-    pub async fn reactors(&self, channel: &str, id: &str, emoji: &str) -> Result<Vec<User>> {
+    /// The people who reacted to a message with the reaction `key`: its tag, else its emoji.
+    pub async fn reactors(&self, channel: &str, id: &str, key: &str) -> Result<Vec<User>> {
         let message = call(self.client.get_message(channel, id).await)?;
         let Some(tag) = message
             .reactions
             .iter()
-            .find(|r| r.emoji.as_deref() == Some(emoji))
+            .find(|r| r.tag == key || r.emoji.as_deref() == Some(key))
             .map(|r| r.tag.clone())
         else {
             return Ok(vec![]);
@@ -1414,6 +1414,7 @@ impl Live {
                     id: MessageId::new(message_id),
                     author: UserId::new(author),
                     content: body.text,
+                    pictures: body.expressions,
                     device: map::device_mark(body.verification),
                 })
                 .into_iter()
@@ -1436,11 +1437,12 @@ impl Live {
                 message_id,
                 tag,
                 emoji,
+                pictures,
                 fid,
                 ..
             } => {
                 let mut cache = lock(&self.cache);
-                let key = (message_id.clone(), tag);
+                let key = (message_id.clone(), tag.clone());
                 let emoji = emoji.or_else(|| cache.emoji.get(&key).cloned());
                 let Some(emoji) = emoji else { return vec![] };
                 cache.emoji.insert(key, emoji.clone());
@@ -1448,6 +1450,8 @@ impl Live {
                     channel: ChannelId::new(channel_id),
                     id: MessageId::new(message_id),
                     emoji,
+                    tag: Some(tag),
+                    pictures,
                     user: UserId::new(fid),
                     added: true,
                 }]
@@ -1461,13 +1465,15 @@ impl Live {
             } => {
                 let emoji = lock(&self.cache)
                     .emoji
-                    .get(&(message_id.clone(), tag))
+                    .get(&(message_id.clone(), tag.clone()))
                     .cloned();
                 emoji
                     .map(|emoji| Event::Reaction {
                         channel: ChannelId::new(channel_id),
                         id: MessageId::new(message_id),
                         emoji,
+                        tag: Some(tag),
+                        pictures: vec![],
                         user: UserId::new(fid),
                         added: false,
                     })

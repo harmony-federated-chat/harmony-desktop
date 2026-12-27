@@ -245,6 +245,21 @@ pub struct CommunityDetail {
     pub integrations: Integrations,
 }
 
+/// The picture sent with a message or reaction, for an emoji of another community.
+pub use harmony_e2ee::expression::{Expression, Picture};
+
+/// The custom emoji of one community, as usable in one channel (harmony-chat §2.16.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmojiGroup {
+    pub community: CommunityId,
+    pub name: String,
+    /// Whether the channel is in this community.
+    pub own: bool,
+    /// Whether these can be used in the channel.
+    pub sendable: bool,
+    pub emoji: Vec<CustomEmoji>,
+}
+
 /// A custom emoji of a community. Its picture has the same id (see [`Backend::load_image`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomEmoji {
@@ -795,6 +810,11 @@ impl Attachment {
 pub struct Reaction {
     pub emoji: String,
     pub users: Vec<UserId>,
+    /// What the server knows the reaction by (two may show the same emoji); `None` until an
+    /// own new one is confirmed.
+    pub tag: Option<String>,
+    /// The pictures of an emoji from another community.
+    pub pictures: Vec<Picture>,
 }
 
 /// Prefix of the stand-in ids for reacting users the backend has not named yet. The list of
@@ -809,6 +829,20 @@ impl Reaction {
     /// Whether some of the users are placeholders that [`Backend::reaction_users`] can name.
     pub fn unresolved(&self) -> bool {
         self.users.iter().any(is_placeholder)
+    }
+
+    /// What tells the reaction apart: its tag, else its emoji.
+    pub fn key(&self) -> &str {
+        self.tag.as_deref().unwrap_or(&self.emoji)
+    }
+
+    /// Adds pictures, each once.
+    pub fn add_pictures(&mut self, more: &[Picture]) {
+        for p in more {
+            if !self.pictures.contains(p) {
+                self.pictures.push(p.clone());
+            }
+        }
     }
 }
 
@@ -867,6 +901,10 @@ pub struct Message {
     pub reply_to: Option<ReplyRef>,
     pub reactions: Vec<Reaction>,
     pub attachments: Vec<Attachment>,
+    /// The pictures of emoji from other communities in `content`.
+    pub emoji_pictures: Vec<Expression>,
+    /// Only on what `send_message` returns: emoji that went without their picture.
+    pub dropped_pictures: Vec<String>,
     pub delivery: Delivery,
     /// Set when the device it was sent from is not known to be approved. It is shown all the same.
     pub device: Option<DeviceMark>,
@@ -1472,6 +1510,8 @@ pub enum Event {
         /// Who signed the edit: it changes no message of anybody else.
         author: UserId,
         content: String,
+        /// The pictures of emoji from other communities in `content`.
+        pictures: Vec<Expression>,
         /// A mark that the edit adds. Without one the message keeps its own, until
         /// [`Event::MessageChecked`].
         device: Option<DeviceMark>,
@@ -1490,6 +1530,9 @@ pub enum Event {
         channel: ChannelId,
         id: MessageId,
         emoji: String,
+        tag: Option<String>,
+        /// Pictures that came with this one.
+        pictures: Vec<Picture>,
         user: UserId,
         added: bool,
     },
@@ -2366,15 +2409,36 @@ pub trait Backend: Send + Sync + 'static {
     fn find_sent(&self, _channel: ChannelId, _client_id: MessageId) -> Fut<'_, Option<Message>> {
         Box::pin(async { Ok(None) })
     }
-    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()>;
+    /// Returns the ids of emoji that went without their picture.
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        content: String,
+    ) -> Fut<'_, Vec<String>>;
     fn delete_message(&self, channel: ChannelId, id: MessageId) -> Fut<'_, ()>;
     fn set_reaction(
         &self,
         channel: ChannelId,
         id: MessageId,
         emoji: String,
+        tag: Option<String>,
         added: bool,
-    ) -> Fut<'_, ()>;
+    ) -> Fut<'_, Vec<String>>;
+    /// The custom emoji of all communities, for choosing one in `channel`.
+    fn usable_emoji(&self, _channel: ChannelId) -> Fut<'_, Vec<EmojiGroup>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    /// The picture of an emoji from another community, from what came with a message of
+    /// `channel`. The emoji's community is never asked.
+    fn emoji_image(
+        &self,
+        _channel: ChannelId,
+        _id: String,
+        _pictures: Vec<Picture>,
+    ) -> Fut<'_, Vec<u8>> {
+        Box::pin(async { Err(BackendError("No pictures here.".into())) })
+    }
     /// What the server that hosts `channel` takes. Ask for every file: a changed setting
     /// arrives when the server is reached again.
     fn file_limits(&self, _channel: &ChannelId) -> Limits {
@@ -2388,7 +2452,7 @@ pub trait Backend: Send + Sync + 'static {
     fn forget_upload(&self, _attachment: &Attachment) {}
     /// Downloads and decrypts the file of a message's attachment.
     fn download_attachment(&self, attachment: Attachment) -> Fut<'_, Vec<u8>>;
-    /// Who reacted to a message with `emoji`.
+    /// Who reacted to a message with the reaction `key` ([`Reaction::key`]).
     fn reaction_users(
         &self,
         channel: ChannelId,

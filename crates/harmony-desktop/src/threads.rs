@@ -982,7 +982,7 @@ mod tests {
     }
 
     fn msg(id: &str, thread: &str, who: &str, at: Millis) -> Message {
-        Message {
+        Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id: MessageId::new(id),
             channel: ch(),
             author: UserId::new(who),

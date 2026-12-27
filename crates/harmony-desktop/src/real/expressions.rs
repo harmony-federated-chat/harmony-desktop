@@ -9,13 +9,25 @@ use std::path::Path;
 use harmony_client::chat::{self as sdk};
 
 use super::{fail, mime_of};
-use crate::backend::{BackendError, CustomEmoji, Expressions, Result, Sticker};
+use crate::backend::{
+    BackendError, CommunityId, CustomEmoji, EmojiGroup, Expressions, Result, Sticker,
+};
 
 pub fn emoji(e: &sdk::CustomEmoji) -> CustomEmoji {
     CustomEmoji {
         id: e.id.clone(),
         name: e.name.clone(),
         animated: e.animated,
+    }
+}
+
+pub fn group(g: &sdk::EmojiGroup) -> EmojiGroup {
+    EmojiGroup {
+        community: CommunityId::new(&g.community_id),
+        name: g.community_name.clone(),
+        own: g.own,
+        sendable: g.sendable,
+        emoji: g.emoji.iter().map(emoji).collect(),
     }
 }
 

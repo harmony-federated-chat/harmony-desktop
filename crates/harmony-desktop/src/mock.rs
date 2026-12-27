@@ -282,7 +282,7 @@ impl State {
         now: Millis,
     ) -> Message {
         let id = MessageId::new(self.id("m"));
-        let msg = Message {
+        let msg = Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id,
             channel: channel.clone(),
             author: user.clone(),
@@ -393,12 +393,12 @@ impl State {
                     {
                         match m.reactions.iter_mut().find(|r| r.emoji == emoji) {
                             Some(r) => r.users.push(user.clone()),
-                            None => m.reactions.push(Reaction {
+                            None => m.reactions.push(Reaction { pictures: vec![], tag: None,
                                 emoji: emoji.clone(),
                                 users: vec![user.clone()],
                             }),
                         }
-                        events.push(Event::Reaction {
+                        events.push(Event::Reaction { pictures: vec![], tag: None,
                             channel,
                             id: m.id.clone(),
                             emoji,
@@ -1989,7 +1989,7 @@ impl Backend for MockBackend {
             let me = s.me.id.clone();
             let id = s.id("m");
             let at = now_ms();
-            s.messages.entry(dm.id.clone()).or_default().push(Message {
+            s.messages.entry(dm.id.clone()).or_default().push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
                 id: MessageId::new(id),
                 channel: dm.id.clone(),
                 author: me,
@@ -2079,7 +2079,7 @@ impl Backend for MockBackend {
                 })
             });
             let id = MessageId::new(s.id("m"));
-            let sent = Message {
+            let sent = Message { dropped_pictures: vec![], emoji_pictures: vec![],
                 id,
                 channel: msg.channel.clone(),
                 author: me,
@@ -2133,7 +2133,12 @@ impl Backend for MockBackend {
         })
     }
 
-    fn edit_message(&self, channel: ChannelId, id: MessageId, content: String) -> Fut<'_, ()> {
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        content: String,
+    ) -> Fut<'_, Vec<String>> {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
@@ -2149,14 +2154,14 @@ impl Backend for MockBackend {
                     m.edited = true;
                 });
                 return if done {
-                    Ok(())
+                    Ok(vec![])
                 } else {
                     Err(BackendError("Message not found".into()))
                 };
             };
             m.content = content;
             m.edited = true;
-            Ok(())
+            Ok(vec![])
         })
     }
 
@@ -2370,7 +2375,7 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
-            let m = Message {
+            let m = Message { dropped_pictures: vec![], emoji_pictures: vec![],
                 id: MessageId::new(s.id("m")),
                 channel: channel.clone(),
                 author: s.me.id.clone(),
@@ -2426,8 +2431,9 @@ impl Backend for MockBackend {
         channel: ChannelId,
         id: MessageId,
         emoji: String,
+        _tag: Option<String>,
         added: bool,
-    ) -> Fut<'_, ()> {
+    ) -> Fut<'_, Vec<String>> {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
@@ -2444,6 +2450,8 @@ impl Backend for MockBackend {
                 (None, true) => m.reactions.push(Reaction {
                     emoji,
                     users: vec![me],
+                    tag: None,
+                    pictures: vec![],
                 }),
                 (Some(i), false) => {
                     m.reactions[i].users.retain(|u| u != &me);
@@ -2459,7 +2467,7 @@ impl Backend for MockBackend {
                 drop(s);
                 self.threads.change_message(&id, react);
             }
-            Ok(())
+            Ok(vec![])
         })
     }
 
@@ -3702,7 +3710,7 @@ fn seed(now: Millis) -> State {
             } else {
                 me.id.clone()
             };
-            v.push(Message {
+            v.push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
                 id: MessageId::new(format!("{id}-{i}")),
                 channel: ch.clone(),
                 author,
@@ -3728,7 +3736,7 @@ fn seed(now: Millis) -> State {
             .iter()
             .enumerate()
             {
-                v.push(Message {
+                v.push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
                     id: MessageId::new(format!("{id}-x{i}")),
                     channel: ch.clone(),
                     author: who.clone(),
@@ -3836,7 +3844,7 @@ fn showcase(s: &mut State, now: Millis) {
         return;
     };
     let me = s.me.id.clone();
-    let mk = |i: usize, author: &str, content: &str| Message {
+    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-show{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -3859,11 +3867,11 @@ fn showcase(s: &mut State, now: Millis) {
         "Release is out 🎉🚀 thanks everyone, ❤️ you all 👍🏽",
     );
     a.reactions = vec![
-        Reaction {
+        Reaction { pictures: vec![], tag: None,
             emoji: "🎉".to_owned(),
             users: vec![UserId::new("u-bob"), me.clone(), UserId::new("u-grace")],
         },
-        Reaction {
+        Reaction { pictures: vec![], tag: None,
             emoji: "👍".to_owned(),
             users: vec![UserId::new("u-bob")],
         },
@@ -3965,7 +3973,7 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
             avatar_url: None,
         }];
     }
-    let mk = |i: usize, author: &str, content: &str| Message {
+    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-int{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -4041,7 +4049,7 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
             },
         ];
     }
-    let mk = |i: usize, author: &str, content: &str| Message {
+    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-expr{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -4063,7 +4071,7 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         "u-ada",
         "Shipped it <:ship_it:emojiship> and the cat approves <:blob_cat:emojicat>, see the notes above",
     );
-    a.reactions = vec![Reaction {
+    a.reactions = vec![Reaction { pictures: vec![], tag: None,
         emoji: "<:party_parrot:emojiparty>".to_owned(),
         users: vec![UserId::new("u-bob"), UserId::new("u-grace")],
     }];
@@ -4110,7 +4118,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         if rng.below(12) == 0 {
             content.push_str("\nSecond line with a bit more detail so the layout wraps nicely when the window is narrow.");
         }
-        let mut m = Message {
+        let mut m = Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id: MessageId::new(format!("{channel}-h{i}")),
             channel: channel.clone(),
             author,
@@ -4129,7 +4137,7 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);
-            m.reactions.push(Reaction {
+            m.reactions.push(Reaction { pictures: vec![], tag: None,
                 emoji: (*rng.pick(&["👍", "❤️", "😂", "🎉"])).to_owned(),
                 users: (0..n)
                     .map(|_| rng.pick(members).clone())

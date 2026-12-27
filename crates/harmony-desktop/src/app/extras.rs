@@ -1360,7 +1360,7 @@ pub(super) mod tests {
         let id = app.lanes.extras()[0].0;
         let b = ChannelId::new("b");
         let incoming = |app: &mut App, mid: &str| {
-            let m = crate::backend::Message {
+            let m = crate::backend::Message { dropped_pictures: vec![], emoji_pictures: vec![],
                 id: mid.into(),
                 channel: ChannelId::new("b"),
                 author: crate::backend::UserId::new("someone"),

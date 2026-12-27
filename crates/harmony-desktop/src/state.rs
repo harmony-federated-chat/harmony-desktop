@@ -552,7 +552,7 @@ pub(crate) fn apply_reaction_to(m: &mut Message, emoji: &str, user: &UserId, add
             true
         }
         (None, true) => {
-            m.reactions.push(Reaction {
+            m.reactions.push(Reaction { pictures: vec![], tag: None,
                 emoji: emoji.to_owned(),
                 users: vec![user.clone()],
             });
@@ -2385,7 +2385,7 @@ impl Chat {
                 webhook: m.webhook.is_some(),
             })
         });
-        let local = Message {
+        let local = Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id: client_id.clone(),
             channel: channel.clone(),
             author: self.me.id.clone(),
@@ -2718,6 +2718,7 @@ impl Chat {
                 author,
                 content,
                 device,
+                ..
             } => {
                 let shown = (self.timelines.get(&channel).and_then(|t| t.get(&id)))
                     .or_else(|| self.threads.message(&id));
@@ -2748,6 +2749,7 @@ impl Chat {
                 emoji,
                 user,
                 added,
+                ..
             } => {
                 if let Some(t) = self.timelines.get_mut(&channel) {
                     t.apply_reaction(&id, &emoji, &user, added);
@@ -3496,7 +3498,7 @@ impl Chat {
         self.sticker(sticker)?;
         let channel = self.current_channel()?.clone();
         let client_id = local_id();
-        let local = Message {
+        let local = Message { dropped_pictures: vec![], emoji_pictures: vec![],
             id: client_id.clone(),
             channel: channel.clone(),
             author: self.me.id.clone(),

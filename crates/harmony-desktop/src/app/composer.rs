@@ -54,7 +54,7 @@ impl App {
         chat.edit_local(&channel, &id, content.clone());
         let (ch, mid, text) = (channel.clone(), id.clone(), content.clone());
         self.call(
-            move |b| Box::pin(async move { b.edit_message(ch, mid, text).await }),
+            move |b| Box::pin(async move { b.edit_message(ch, mid, text).await.map(|_| ()) }),
             move |result| Msg::EditDone {
                 channel: channel.clone(),
                 id: id.clone(),
@@ -384,7 +384,11 @@ impl App {
                     }
                     return self.call(
                         move |b| {
-                            Box::pin(async move { b.set_reaction(ch, id, emoji, added).await })
+                            Box::pin(async move {
+                                b.set_reaction(ch, id, emoji, None, added)
+                                    .await
+                                    .map(|_| ())
+                            })
                         },
                         Msg::Ignored,
                     );

@@ -559,7 +559,7 @@ fn in_the_app_the_newest_selection_is_copied_and_the_menu_offers_it() {
     let channel = chat.current_channel().expect("a channel").clone();
     let emoji = chat.current_expressions().expect("the community's").emoji[0].clone();
     let pictures = format!("look {} there <@u-ada>", emoji.token());
-    let message = |id: &str, content: &str| crate::backend::Message {
+    let message = |id: &str, content: &str| crate::backend::Message { dropped_pictures: vec![], emoji_pictures: vec![],
         id: MessageId::new(id),
         channel: channel.clone(),
         author: crate::backend::UserId::new("u-ada"),

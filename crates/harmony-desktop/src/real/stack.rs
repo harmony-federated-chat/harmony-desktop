@@ -94,7 +94,7 @@ async fn two_profiles_chat_on_the_real_stack() {
         })
         .await
         .unwrap();
-    bob.set_reaction(channel.clone(), got.id.clone(), "👍".into(), true)
+    bob.set_reaction(channel.clone(), got.id.clone(), "👍".into(), None, true)
         .await
         .unwrap();
     alice
