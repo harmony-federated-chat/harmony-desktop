@@ -5,6 +5,7 @@
 //! text goes in as text. The clipboard is read off the UI thread, because the program that holds
 //! it may answer late or never: under Wayland by `harmony_drop`, elsewhere through `arboard`.
 
+use harmony_client::chat::Limits;
 use iced::futures::channel::oneshot;
 use iced::widget::text_editor::{Action, Edit};
 
@@ -119,16 +120,27 @@ impl App {
         }
     }
 
-    /// Reads what is on the clipboard now.
-    fn read_clipboard(&self) -> Task<Pasted> {
+    /// What the server of the conversation at `place` takes; a thread is on the server of the
+    /// channel it is open beside.
+    fn limits_of(&self, place: &Place) -> Limits {
+        match (place, &self.chat) {
+            (Place::Chat(nav), _) => self.limits_at(nav),
+            (Place::Thread(_), Some(chat)) => self.limits_at(&chat.nav),
+            (Place::Thread(_), None) => Limits::default(),
+        }
+    }
+
+    /// Reads what is on the clipboard now, for a conversation whose server has `limits`.
+    #[cfg_attr(any(not(unix), target_os = "macos"), allow(unused_variables))]
+    fn read_clipboard(&self, limits: Limits) -> Task<Pasted> {
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(listener) = &self.drop_listener {
             let (tx, rx) = oneshot::channel();
-            let max = usize::try_from(crate::files::MAX_ATTACHMENT_BYTES).unwrap_or(usize::MAX);
+            let max = usize::try_from(limits.max_file_bytes()).unwrap_or(usize::MAX);
             listener.paste(max, move |pasted| {
                 let _ = tx.send(pasted);
             });
-            return Task::perform(from_listener(rx), |p| p);
+            return Task::perform(from_listener(rx, limits), |p| p);
         }
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
@@ -143,7 +155,7 @@ impl App {
                 let Some(place) = self.place(target) else {
                     return Task::none();
                 };
-                self.read_clipboard()
+                self.read_clipboard(self.limits_of(&place))
                     .map(move |found| PasteMsg::Got(place.clone(), found).into())
             }
             PasteMsg::Got(place, Pasted::Other) => {
@@ -204,7 +216,7 @@ impl App {
 
 /// The answer of the Wayland listener, with its files looked at.
 #[cfg(all(unix, not(target_os = "macos")))]
-async fn from_listener(answer: oneshot::Receiver<harmony_drop::Pasted>) -> Pasted {
+async fn from_listener(answer: oneshot::Receiver<harmony_drop::Pasted>, limits: Limits) -> Pasted {
     use harmony_drop::Pasted as P;
     match answer.await {
         Ok(P::Files(what)) => match super::drops::read(what.into()).await {
@@ -212,7 +224,7 @@ async fn from_listener(answer: oneshot::Receiver<harmony_drop::Pasted>) -> Paste
             Err(e) => Pasted::Failed(format!("Could not read the copied files: {e}")),
         },
         Ok(P::Picture { name, data }) => Pasted::Picture(Attachable::bytes(name, data)),
-        Ok(P::TooLarge) => Pasted::Failed(crate::files::too_large("The picture")),
+        Ok(P::TooLarge) => Pasted::Failed(crate::files::too_large(limits)),
         Ok(P::Failed) => Pasted::Failed(NO_ANSWER.into()),
         // The listener has ended.
         Ok(P::Other) | Err(_) => Pasted::Other,

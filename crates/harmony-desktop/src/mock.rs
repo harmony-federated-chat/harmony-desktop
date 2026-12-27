@@ -2486,9 +2486,9 @@ impl Backend for MockBackend {
         })
     }
 
-    fn upload_bytes(&self, name: String, data: Vec<u8>) -> Fut<'_, Attachment> {
+    fn upload_bytes(&self, name: String, data: Vec<u8>, limits: Limits) -> Fut<'_, Attachment> {
         Box::pin(async move {
-            let mut file = self.upload_attachment(name.into()).await?;
+            let mut file = self.upload_attachment(name.into(), limits).await?;
             file.size = data.len() as u64;
             Ok(file)
         })

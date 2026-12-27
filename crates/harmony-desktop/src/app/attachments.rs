@@ -4,15 +4,13 @@
 //! Attachments and images: previews, saving, uploads and the image cache.
 
 use harmony_client::chat::Limits;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::Task;
 use iced::widget::image::Handle;
 
 use crate::backend::{Attachment, BackendError};
-use crate::files::{self, Preview, Work};
-use crate::files::{self, Attachable, Work};
+use crate::files::{self, Attachable, Preview, Work};
 use crate::images::{self};
 use crate::picker::{self, PickError};
 use crate::state::Effect;
@@ -137,19 +135,16 @@ impl App {
             return Task::none();
         };
         let limits = self.limits_at(&nav);
-        for path in paths {
-            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0, limits) {
         for file in files {
             let file = file.into();
-            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0, limits) {
                 self.toast(e);
                 break;
             }
             self.uploading += 1;
             let nav = nav.clone();
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
-                move |b| Box::pin(file.upload(b)),
+                move |b| Box::pin(file.upload(b, limits)),
                 move |r| Msg::Uploaded(nav.clone(), r),
             ));
         }
@@ -189,7 +184,6 @@ impl App {
         let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
             return Task::none();
         };
-        for path in paths {
         for file in files {
             let file = file.into();
             let ui = &mut self.thread_ui;
@@ -199,8 +193,7 @@ impl App {
             }
             self.thread_ui.uploading += 1;
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
-                move |b| Box::pin(file.upload(b)),
+                move |b| Box::pin(file.upload(b, limits)),
                 |r| crate::threads::ThreadMsg::Uploaded(r).into(),
             ));
         }

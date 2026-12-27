@@ -406,11 +406,9 @@ impl App {
         files: Vec<impl Into<Attachable>>,
     ) -> Task<Msg> {
         let mut tasks = vec![];
-        for path in paths {
-            let Some(nav) = self.extras.get(id).map(|x| x.nav.clone()) else {
-                break;
-            };
-            let limits = self.limits_at(&nav);
+        let Some(limits) = self.extras.get(id).map(|x| self.limits_at(&x.nav)) else {
+            return Task::none();
+        };
         for file in files {
             let file = file.into();
             let Some(x) = self.extras.get_mut(id) else {
@@ -423,8 +421,7 @@ impl App {
             x.ui.uploading += 1;
             let nav = x.nav.clone();
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
-                move |b| Box::pin(file.upload(b)),
+                move |b| Box::pin(file.upload(b, limits)),
                 move |r| Msg::Extra(ExtraMsg::Uploaded(nav.clone(), r)),
             ));
         }

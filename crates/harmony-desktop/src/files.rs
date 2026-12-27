@@ -39,6 +39,9 @@ pub fn too_large(limits: Limits) -> String {
     format!(
         "That file is larger than {} MB, the most this server takes.",
         limits.megabytes()
+    )
+}
+
 /// Something to attach: a file, or a picture that was pasted and has none.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attachable {
@@ -54,10 +57,14 @@ impl Attachable {
         }
     }
 
-    pub async fn upload(self, to: Arc<dyn Backend>) -> Result<Attachment, BackendError> {
+    pub async fn upload(
+        self,
+        to: Arc<dyn Backend>,
+        limits: Limits,
+    ) -> Result<Attachment, BackendError> {
         match self {
-            Self::Path(path) => to.upload_attachment(path).await,
-            Self::Bytes { name, data } => to.upload_bytes(name, data).await,
+            Self::Path(path) => to.upload_attachment(path, limits).await,
+            Self::Bytes { name, data } => to.upload_bytes(name, data, limits).await,
         }
     }
 }
@@ -66,14 +73,6 @@ impl From<PathBuf> for Attachable {
     fn from(path: PathBuf) -> Self {
         Self::Path(path)
     }
-}
-
-/// Why a file of too many bytes is not sent.
-pub fn too_large(name: &str) -> String {
-    format!(
-        "{name} is larger than {} MB, the most this app sends.",
-        MAX_ATTACHMENT_BYTES / 1024 / 1024
-    )
 }
 
 /// Whether one more file may be attached to a message that has `attached` files and

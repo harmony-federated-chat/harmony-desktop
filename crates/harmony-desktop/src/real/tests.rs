@@ -586,6 +586,16 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
         (file.name.as_str(), file.size, file.mime.as_str()),
         ("notes.txt", 10, "text/plain")
     );
+    // Something pasted is held to the limit of the conversation's server too.
+    let tiny = Limits {
+        attachment_bytes: 64,
+    };
+    let refused = alice
+        .backend
+        .upload_bytes("pasted-image.png".into(), vec![0; 65], tiny)
+        .await
+        .unwrap_err();
+    assert!(refused.0.contains("pasted-image.png"), "{refused:?}");
     alice
         .backend
         .send_message(OutgoingMessage {
