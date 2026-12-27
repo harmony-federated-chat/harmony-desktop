@@ -5,6 +5,9 @@
 //! ([`real::RealBackend`], sign-in through the browser and end-to-end encrypted chat) or the
 //! demo data of `--mock`.
 
+// A release build for Windows is a GUI program: no console window opens with it. Debug builds
+// keep theirs. `winshell` takes care of what is printed.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // UI code is long and literal-heavy by nature (colours, layouts); these pedantic lints add noise only.
 #![allow(
     clippy::unreadable_literal,
@@ -102,6 +105,8 @@ mod view_usermenu;
 mod view_voice;
 mod voice;
 mod wayout;
+#[cfg(any(windows, test))]
+mod winshell;
 mod write;
 
 use std::sync::Arc;
@@ -171,6 +176,28 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
+/// Prints a line. On Windows a program started without a terminal (from Explorer or a shortcut)
+/// has nowhere to print to: a message box shows it then.
+fn say(text: &str, error: bool) {
+    if error {
+        eprintln!("{text}");
+    } else {
+        println!("{text}");
+    }
+    #[cfg(windows)]
+    {
+        use harmony_media::windows::shell;
+        let seen = if error {
+            shell::has_stderr()
+        } else {
+            shell::has_stdout()
+        };
+        if !seen {
+            shell::message_box("Harmony", text);
+        }
+    }
+}
+
 /// `--enrol`: the browser step of a sign-in is done, this finishes it.
 fn enrol(args: &Args) -> i32 {
     let Some(hsat) = env_nonempty("HARMONY_HSAT") else {
@@ -206,15 +233,17 @@ fn enrol(args: &Args) -> i32 {
 }
 
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    winshell::start();
     let given: Vec<String> = std::env::args().skip(1).collect();
     if given.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{HELP}");
+        say(HELP, false);
         return Ok(());
     }
     let args = match parse_args(given) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("harmony-desktop: {e}\n\n{HELP}");
+            say(&format!("harmony-desktop: {e}\n\n{HELP}"), true);
             std::process::exit(2);
         }
     };
@@ -277,6 +306,17 @@ fn main() -> iced::Result {
     .run();
     // A ring's notification does not outlive the app.
     quit_notifier.withdraw_all();
+    // The window could not be opened or the event loop failed. Returning the error prints it;
+    // without a terminal that goes nowhere.
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        if !harmony_media::windows::shell::has_stderr() {
+            harmony_media::windows::shell::message_box(
+                "Harmony",
+                &format!("Harmony could not run: {e}"),
+            );
+        }
+    }
     result
 }
 

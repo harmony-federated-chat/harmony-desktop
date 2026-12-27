@@ -19,6 +19,7 @@
 
 pub mod camera;
 pub mod screen;
+pub mod shell;
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 

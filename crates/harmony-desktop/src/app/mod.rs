@@ -858,6 +858,14 @@ impl Hash for EventSource {
     }
 }
 
+/// The local time's distance from UTC.
+#[cfg(windows)]
+fn local_offset_minutes() -> i32 {
+    harmony_media::windows::shell::local_offset_minutes()
+}
+
+/// The local time's distance from UTC.
+#[cfg(not(windows))]
 fn local_offset_minutes() -> i32 {
     let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
         return 0;
