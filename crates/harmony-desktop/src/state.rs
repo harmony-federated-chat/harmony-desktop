@@ -3516,6 +3516,12 @@ fn snippet_labelled(
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 80 {
         let mut s: String = line.chars().take(80).collect();
+        // Not half a channel link, which could not be named where the preview is drawn.
+        if let Some(at) = s.rfind("<#")
+            && !s[at..].contains('>')
+        {
+            s.truncate(at);
+        }
         s.push_str("...");
         s
     } else {

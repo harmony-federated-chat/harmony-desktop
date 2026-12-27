@@ -4165,3 +4165,9 @@ fn editing_shows_the_channel_name_and_previews_name_it() {
     assert_eq!(snippet("in <#c2>"), "in <#c2>");
     assert_eq!(c.name_links("in <#c2> <#zz>"), "in #c2 #unknown");
 }
+
+#[test]
+fn a_cut_preview_leaves_no_half_channel_link() {
+    let long = format!("{} <#abcdefghijklmnop> end", "x".repeat(70));
+    assert_eq!(snippet(&long), format!("{} ...", "x".repeat(70)));
+}
