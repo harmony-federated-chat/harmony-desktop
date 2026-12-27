@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "harmony-drop"
+description = "Files dropped on the window under Wayland, which winit 0.30 does not report"
+license = "Apache-2.0 OR MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Only Wayland needs this; elsewhere the crate is empty. All of these are in the tree through winit.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+raw-window-handle = "0.6"
+rustix = { version = "1", features = ["event"] }
+
+# The connection to the compositor is winit's, and taking it over from a raw pointer is unsafe:
+# `unsafe_code` is denied here instead of forbidden, and only src/display.rs allows it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

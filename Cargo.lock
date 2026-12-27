@@ -2498,12 +2498,14 @@ dependencies = [
 name = "harmony-desktop"
 version = "0.0.0"
 dependencies = [
+ "ashpd",
  "axum",
  "base64 0.22.1",
  "dirs",
  "embed-resource",
  "harmony-client",
  "harmony-core",
+ "harmony-drop",
  "harmony-e2ee",
  "harmony-markdown",
  "harmony-media",
@@ -2524,6 +2526,15 @@ dependencies = [
  "tokio",
  "windows 0.62.2",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "harmony-drop"
+version = "0.0.0"
+dependencies = [
+ "raw-window-handle",
+ "rustix 1.1.6",
+ "wayland-client",
 ]
 
 [[package]]
