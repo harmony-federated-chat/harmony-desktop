@@ -154,12 +154,27 @@ fn ours_path(target: &Path) -> PathBuf {
     beside(target, ".", ".update-old")
 }
 
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+}
+
+/// Only names an update gives: in a shared folder somebody else may have written the list.
 fn ours(target: &Path) -> Vec<String> {
+    if is_link(&ours_path(target)) {
+        return Vec::new();
+    }
     let list = fs::read_to_string(ours_path(target)).unwrap_or_default();
-    list.lines().map(str::to_owned).collect()
+    let listed: Vec<_> = list.lines().collect();
+    (1..100)
+        .filter_map(|n| old_name(target, n).file_name()?.to_str().map(str::to_owned))
+        .filter(|name| listed.contains(&name.as_str()))
+        .collect()
 }
 
 fn set_ours(target: &Path, names: &[String]) -> io::Result<()> {
+    if is_link(&ours_path(target)) {
+        return Err(io::Error::other("the list of old programs is a link"));
+    }
     if names.is_empty() {
         let _ = fs::remove_file(ours_path(target));
         return Ok(());

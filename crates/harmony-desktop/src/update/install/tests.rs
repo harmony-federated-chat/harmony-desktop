@@ -146,6 +146,28 @@ fn cleaning_removes_only_what_updates_leave() {
 }
 
 #[test]
+fn a_list_somebody_else_wrote_removes_nothing() {
+    let (dir, target) = folder(b"app", b"new");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let secret = elsewhere.path().join("precious");
+    let neighbour = dir.path().join("neighbour");
+    let up = dir.path().parent().unwrap().join(format!(
+        "{}-up",
+        dir.path().file_name().unwrap().to_str().unwrap()
+    ));
+    for file in [&secret, &neighbour, &up] {
+        fs::write(file, "keep").unwrap();
+    }
+    let up_name = format!("../{}", up.file_name().unwrap().to_str().unwrap());
+    let list = [secret.to_str().unwrap(), "neighbour", &up_name, "harmony"].join("\n");
+    fs::write(ours_path(&target), list).unwrap();
+    clean(&target);
+    let kept = [&secret, &neighbour, &up, &target].map(|f| f.exists());
+    let _ = fs::remove_file(&up);
+    assert_eq!(kept, [true; 4]);
+}
+
+#[test]
 fn the_next_update_replaces_what_the_last_one_left() {
     let (_dir, target) = folder(b"one", b"two");
     let first = go(&target, b"two", Style::Over).unwrap();
