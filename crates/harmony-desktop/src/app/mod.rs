@@ -812,7 +812,7 @@ pub struct App {
     pub files: Files,
     pub mention: Option<MentionPopup>,
     /// Reactions whose users are being fetched.
-    asking: std::collections::HashSet<(MessageId, String)>,
+    pub(crate) asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
     pub message_menu: Option<crate::msgactions::Open>,
     /// The text marked in the message history.

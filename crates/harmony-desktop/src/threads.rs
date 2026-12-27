@@ -326,10 +326,11 @@ impl Threads {
         user: &UserId,
         added: bool,
     ) -> bool {
-        self.apply_tagged(id, emoji, None, &[], user, added)
+        self.apply_tagged(id, emoji, None, &[], user, added, &UserId::new(""))
     }
 
     /// The same for the reaction `tag`, with the pictures that came with the change.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_tagged(
         &mut self,
         id: &MessageId,
@@ -338,6 +339,7 @@ impl Threads {
         pictures: &[crate::backend::Picture],
         user: &UserId,
         added: bool,
+        me: &UserId,
     ) -> bool {
         if let Some(o) = &mut self.open {
             let shown = o.messages.iter().any(|m| &m.id == id);
@@ -348,7 +350,7 @@ impl Threads {
         self.open
             .as_mut()
             .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
-            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, tag, pictures, user, added))
+            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, tag, pictures, user, added, me))
     }
 
     /// Toggles `user`'s reaction on a message of the open thread. `None` if it is not there.
@@ -359,7 +361,8 @@ impl Threads {
         user: &UserId,
     ) -> Option<Toggled> {
         let done = crate::state::toggled(self.message(id)?, emoji, user);
-        self.apply_tagged(id, &done.emoji, done.tag.as_deref(), &[], user, done.added);
+        let tag = done.tag.as_deref();
+        self.apply_tagged(id, &done.emoji, tag, &[], user, done.added, user);
         Some(done)
     }
 

@@ -506,10 +506,12 @@ impl Timeline {
         user: &UserId,
         added: bool,
     ) -> bool {
-        self.apply_tagged(id, emoji, None, &[], user, added)
+        self.apply_tagged(id, emoji, None, &[], user, added, &UserId::new(""))
     }
 
-    /// The same for the reaction `tag`, with the pictures that came with the change.
+    /// The same for the reaction `tag`, with the pictures that came with the change. `me` is
+    /// this account.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_tagged(
         &mut self,
         id: &MessageId,
@@ -518,13 +520,14 @@ impl Timeline {
         pictures: &[Picture],
         user: &UserId,
         added: bool,
+        me: &UserId,
     ) -> bool {
         let shown = self.messages.iter().any(|m| &m.id == id);
         if let Some(r) = &mut self.refresh {
             r.reacted(id, shown);
         }
         (self.messages.iter_mut().find(|m| &m.id == id))
-            .is_some_and(|m| apply_reaction_to(m, emoji, tag, pictures, user, added))
+            .is_some_and(|m| apply_reaction_to(m, emoji, tag, pictures, user, added, me))
     }
 
     /// Replaces a reaction's users with the full list fetched from the host.
@@ -554,7 +557,8 @@ impl Timeline {
         user: &UserId,
     ) -> Option<Toggled> {
         let done = toggled(self.get(id)?, emoji, user);
-        self.apply_tagged(id, &done.emoji, done.tag.as_deref(), &[], user, done.added);
+        let tag = done.tag.as_deref();
+        self.apply_tagged(id, &done.emoji, tag, &[], user, done.added, user);
         Some(done)
     }
 }
@@ -568,12 +572,16 @@ pub struct Toggled {
 }
 
 /// What pressing `key` does: a reaction's tag or emoji (this account's own first), else an emoji
-/// nobody has reacted with yet.
+/// nobody has reacted with yet. A custom emoji chosen by name never joins another's reaction: that
+/// may show another picture, and the server compares them when no tag is given.
 pub(crate) fn toggled(m: &Message, key: &str, user: &UserId) -> Toggled {
     let mine = |r: &&Reaction| r.users.contains(user);
+    let custom = crate::expressions::parse_token(key).is_some();
     let found = (m.reactions.iter().find(|r| r.tag.as_deref() == Some(key)))
         .or_else(|| m.reactions.iter().filter(|r| r.emoji == key).find(mine))
-        .or_else(|| m.reactions.iter().find(|r| r.emoji == key));
+        .or_else(|| {
+            (m.reactions.iter()).find(|r| r.emoji == key && (!custom || r.tag.is_none()))
+        });
     Toggled {
         emoji: found.map_or_else(|| key.to_owned(), |r| r.emoji.clone()),
         tag: found.and_then(|r| r.tag.clone()),
@@ -590,15 +598,30 @@ pub(crate) fn apply_reaction_to(
     pictures: &[Picture],
     user: &UserId,
     added: bool,
+    me: &UserId,
 ) -> bool {
+    let mine = user == me;
+    let untagged = |r: &Reaction| r.tag.is_none() && r.emoji == emoji;
+    // An own unconfirmed one may turn out to be a reaction that is already there.
+    if mine && added && tag.is_some() && m.reactions.iter().any(|r| r.tag.as_deref() == tag) {
+        for r in m.reactions.iter_mut().filter(|r| untagged(r)) {
+            r.users.retain(|u| u != user);
+        }
+        m.reactions.retain(|r| !r.users.is_empty());
+    }
     let all = &m.reactions;
     let pos = match tag {
         Some(t) => (all.iter().position(|r| r.tag.as_deref() == Some(t)))
             // An own new one has no tag until the server says it.
-            .or_else(|| (all.iter()).position(|r| r.tag.is_none() && r.emoji == emoji)),
+            .or_else(|| all.iter().position(|r| mine && untagged(r))),
         None => (all.iter())
             .position(|r| r.emoji == emoji && !added && r.users.contains(user))
-            .or_else(|| all.iter().position(|r| r.emoji == emoji)),
+            .or_else(|| {
+                let own = mine && added && crate::expressions::parse_token(emoji).is_some();
+                (all.iter()).position(|r| {
+                    r.emoji == emoji && (!own || r.tag.is_none() || r.users.contains(user))
+                })
+            }),
     };
     if let Some(i) = pos {
         let r = &mut m.reactions[i];
@@ -609,8 +632,9 @@ pub(crate) fn apply_reaction_to(
     }
     match (pos, added) {
         (Some(i), true) if !m.reactions[i].users.contains(user) => {
-            // A reactor we could not name yet is now known: it was one of the unnamed.
-            if let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
+            // A reactor we could not name yet is now known: it was one of the unnamed. This
+            // account is always named, so it never was.
+            if !mine && let Some(p) = m.reactions[i].users.iter().position(is_placeholder) {
                 m.reactions[i].users.remove(p);
             }
             m.reactions[i].users.push(user.clone());
@@ -2856,10 +2880,10 @@ impl Chat {
             } => {
                 let tag = tag.as_deref();
                 if let Some(t) = self.timelines.get_mut(&channel) {
-                    t.apply_tagged(&id, &emoji, tag, &pictures, &user, added);
+                    t.apply_tagged(&id, &emoji, tag, &pictures, &user, added, &self.me.id);
                 }
                 self.threads
-                    .apply_tagged(&id, &emoji, tag, &pictures, &user, added);
+                    .apply_tagged(&id, &emoji, tag, &pictures, &user, added, &self.me.id);
                 vec![]
             }
             Event::Typing { channel, user } => {
@@ -3700,7 +3724,8 @@ impl Chat {
         if !pictures.is_empty() {
             let mut kept: Vec<Picture> = Vec::new();
             for p in pictures {
-                if !kept.iter().any(|k| k.digest == p.digest) {
+                // The same picture in another file is kept: one of them may be broken.
+                if !kept.contains(p) {
                     kept.push(p.clone());
                 }
             }

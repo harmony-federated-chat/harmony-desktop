@@ -425,3 +425,83 @@ async fn the_mock_shows_emoji_of_other_communities() {
         .unwrap();
     assert!(crate::images::decode_picture(&bytes).is_ok());
 }
+
+/// An app with one message `m` in the open channel.
+fn app_with(reactions: Vec<Reaction>) -> App {
+    let mut app = app();
+    let mut m = message("m", "hi");
+    m.reactions = reactions;
+    let _ = app.chat.as_mut().unwrap().on_page(
+        &c1(),
+        MessagePage {
+            messages: vec![m],
+            has_more: false,
+        },
+        false,
+    );
+    app
+}
+
+fn reaction(tag: &str, emoji: &str, users: &[&str]) -> Reaction {
+    Reaction {
+        emoji: emoji.into(),
+        users: users.iter().map(|u| UserId::new(*u)).collect(),
+        tag: Some(tag.into()),
+        pictures: vec![],
+    }
+}
+
+#[test]
+fn hovering_a_reaction_asks_who_and_joining_keeps_the_unnamed() {
+    let mut app = app_with(vec![reaction("t1", "+1", &["someone-t1-0"])]);
+    let id = MessageId::new("m");
+    let _ = app.update(Msg::ReactionHover(id.clone(), "t1".into()));
+    assert!(app.asking.contains(&(id.clone(), "t1".into())));
+
+    let chat = app.chat.as_mut().unwrap();
+    chat.toggle_reaction(&c1(), &id, "t1").unwrap();
+    assert_eq!(reactions(chat), [(Some("t1".into()), 2, 0)]);
+}
+
+#[test]
+fn pictures_of_one_emoji_in_other_files_are_all_kept() {
+    let c = chat();
+    let mut other = mock_picture("x");
+    other.id = "att-other".into();
+    let got = c.emoji_ref(&here(), "x", &[mock_picture("x"), other], false);
+    let Some(EmojiRef::Sent { pictures, .. }) = got else {
+        panic!("sent pictures");
+    };
+    assert_eq!(pictures.len(), 2);
+}
+
+#[test]
+fn my_choice_of_an_emoji_does_not_join_anothers_picture() {
+    let mut app = app_with(vec![reaction("tm", "<:ferris:fer>", &["mallory"])]);
+    let chat = app.chat.as_mut().unwrap();
+    let id = MessageId::new("m");
+    let done = chat.toggle_reaction(&c1(), &id, "<:ferris:fer>").unwrap();
+    assert_eq!((done.tag, done.added), (None, true));
+    assert_eq!(
+        reactions(chat),
+        [(Some("tm".into()), 1, 0), (None, 1, 0)]
+    );
+    // The server says it is the same one after all: counted once, in that one.
+    react(chat, "tm", "me", vec![], true);
+    assert_eq!(reactions(chat), [(Some("tm".into()), 2, 0)]);
+}
+
+#[test]
+fn an_unconfirmed_own_reaction_is_not_anothers() {
+    let mut app = app_with(vec![]);
+    let chat = app.chat.as_mut().unwrap();
+    let id = MessageId::new("m");
+    chat.toggle_reaction(&c1(), &id, "<:ferris:fer>").unwrap();
+    react(chat, "t2", "bob", vec![], true);
+    assert_eq!(reactions(chat), [(None, 1, 0), (Some("t2".into()), 1, 0)]);
+    react(chat, "t1", "me", vec![], true);
+    assert_eq!(
+        reactions(chat),
+        [(Some("t1".into()), 1, 0), (Some("t2".into()), 1, 0)]
+    );
+}

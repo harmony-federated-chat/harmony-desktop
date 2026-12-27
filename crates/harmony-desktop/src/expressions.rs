@@ -78,10 +78,25 @@ impl EmojiRef {
             Self::Community(_, id) => id.clone(),
             // By what the pictures are, never the emoji's id: that is the community's copy.
             Self::Sent { pictures, .. } => {
-                let digests: Vec<_> = pictures.iter().map(|p| p.digest.to_b64u()).collect();
+                let mut digests: Vec<_> = pictures.iter().map(|p| p.digest.to_b64u()).collect();
+                digests.dedup();
                 format!("sent:{}", digests.join(","))
             }
         }
+    }
+
+    /// Which files a fetch of it tries. Pictures of the same [`EmojiRef::key`] look alike, but
+    /// one that failed says nothing about other files.
+    pub fn attempt(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        if let Self::Sent { pictures, .. } = self {
+            for p in pictures {
+                let file = &p.file;
+                (&p.id, p.size, &file.key.0, &file.nonce_prefix.0, &file.sha256.0).hash(&mut h);
+            }
+        }
+        h.finish()
     }
 }
 

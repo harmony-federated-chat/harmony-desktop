@@ -411,7 +411,7 @@ impl App {
                     .timeline(&ch)
                     .and_then(|t| t.get(&id))
                     .or_else(|| chat.threads.message(&id))
-                    .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+                    .and_then(|m| m.reactions.iter().find(|r| r.key() == emoji))
                     .is_some_and(crate::backend::Reaction::unresolved);
                 if unresolved && self.asking.insert((id.clone(), emoji.clone())) {
                     let (ch2, id2, emoji2) = (ch.clone(), id.clone(), emoji.clone());

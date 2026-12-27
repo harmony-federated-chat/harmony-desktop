@@ -2611,7 +2611,7 @@ impl Backend for MockBackend {
             Ok(s.messages
                 .get(&channel)
                 .and_then(|v| v.iter().find(|m| m.id == id))
-                .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+                .and_then(|m| (m.reactions.iter()).find(|r| r.key() == emoji || r.emoji == emoji))
                 .map(|r| r.users.iter().map(|u| s.user(&u.0)).collect())
                 .unwrap_or_default())
         })
