@@ -158,7 +158,7 @@ fn reads_markup_once(cell: &std::sync::OnceLock<bool>, ask: impl FnOnce() -> Opt
     if let Some(&markup) = cell.get() {
         return markup;
     }
-    ask().map_or(true, |markup| *cell.get_or_init(|| markup))
+    ask().is_none_or(|markup| *cell.get_or_init(|| markup))
 }
 
 /// The toast tag of a call: at most 64 characters (the platform's limit).
