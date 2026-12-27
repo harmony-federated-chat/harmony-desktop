@@ -4371,10 +4371,14 @@ async fn a_voice_order_is_saved_and_leaves_categories_and_text_alone() {
     let one = make("one", ChannelKind::Voice).await.unwrap().id;
     let two = make("two", ChannelKind::Voice).await.unwrap().id;
     let parents = async || -> Vec<(String, Option<String>)> {
-        sqlx::query_as("SELECT id, parent_id FROM chat_channels ORDER BY id")
-            .fetch_all(&world.pool)
-            .await
-            .unwrap()
+        // Of this community: the tests share a database.
+        sqlx::query_as(
+            "SELECT id, parent_id FROM chat_channels WHERE community_id = $1 ORDER BY id",
+        )
+        .bind(club.0.as_str())
+        .fetch_all(&world.pool)
+        .await
+        .unwrap()
     };
     let before = b.community_detail(club.clone()).await.unwrap();
     let parents_before = parents().await;
@@ -4383,7 +4387,7 @@ async fn a_voice_order_is_saved_and_leaves_categories_and_text_alone() {
         .await
         .unwrap();
 
-    let after = b.community_detail(club).await.unwrap();
+    let after = b.community_detail(club.clone()).await.unwrap();
     let voice: Vec<_> = after.voice.into_iter().map(|c| c.id).collect();
     assert_eq!(voice, [two, one]);
     assert_eq!(after.categories, before.categories);
