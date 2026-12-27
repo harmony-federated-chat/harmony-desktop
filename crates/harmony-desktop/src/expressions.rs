@@ -676,11 +676,19 @@ impl App {
         if !same {
             return Task::none();
         }
-        match from {
+        let answered = |app: &mut Self, yes| {
+            if let Some(chat) = &mut app.chat {
+                chat.usable_answered = yes;
+            }
+        };
+        answered(self, true);
+        let task = match from {
             SendFrom::Composer => self.update(Msg::Submit),
             SendFrom::Thread => self.update(Msg::Thread(crate::threads::ThreadMsg::Send)),
             SendFrom::Lane(id) => self.update(Msg::Extra(crate::extras::ExtraMsg::Send(id))),
-        }
+        };
+        answered(self, false);
+        task
     }
 
     /// Where the pictures of the custom emoji in view come from.

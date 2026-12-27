@@ -197,6 +197,10 @@ fn a_name_not_loaded_yet_asks_for_the_list_first() {
         !loaded().needs_usable(&c1(), "hi :ferris:"),
         "asked already"
     );
+    assert!(
+        loaded().needs_usable(&c1(), "hi :party_dice:"),
+        "it could not be used when last asked"
+    );
 }
 
 #[test]
@@ -351,6 +355,32 @@ fn a_typed_name_is_sent_once_the_list_arrived() {
         }),
     )));
     assert_eq!(sent(&app), ["<:ferris:fer>"]);
+}
+
+#[test]
+fn a_name_refused_last_time_is_asked_about_once_more_and_then_sent() {
+    for (now_sendable, expected) in [(true, "<:party_dice:dice>"), (false, ":party_dice:")] {
+        let mut app = app();
+        app.chat.as_mut().unwrap().set_usable(c1(), usable());
+        app.composer = text_editor::Content::with_text(":party_dice:");
+        let _ = app.update(Msg::Submit);
+        assert_eq!(sent(&app), Vec::<String>::new());
+        let mut groups = usable();
+        groups[2].sendable = now_sendable;
+        let _ = app.update(Msg::Expr(ExprMsg::Usable(
+            c1(),
+            Ok(groups),
+            Some(Resume {
+                from: SendFrom::Composer,
+                text: app.composer.text(),
+            }),
+        )));
+        assert_eq!(sent(&app), [expected]);
+        assert!(
+            (app.chat.as_ref().unwrap()).needs_usable(&c1(), ":party_dice:") != now_sendable,
+            "the next send asks again only if it was refused"
+        );
+    }
 }
 
 #[test]

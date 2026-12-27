@@ -856,6 +856,8 @@ pub struct Chat {
     /// The emoji usable in each conversation that was asked about.
     usable: HashMap<ChannelId, Vec<EmojiGroup>>,
     usable_asked: HashSet<ChannelId>,
+    /// A send goes on with the answer it asked for: it does not ask again.
+    pub usable_answered: bool,
     pub nav: Nav,
     history: crate::navhistory::NavHistory<Place>,
     /// Where the user went last, for the empty quick search; saved per profile.
@@ -923,6 +925,7 @@ impl Chat {
             timelines: HashMap::new(),
             usable: HashMap::new(),
             usable_asked: HashSet::new(),
+            usable_answered: false,
             nav: Nav::Home,
             history: crate::navhistory::NavHistory::default(),
             recent: crate::prefs::load_recent_channels(),
@@ -3734,12 +3737,22 @@ impl Chat {
     }
 
     /// Whether `text` names an emoji that may be one of another community, and the list for
-    /// `channel` was not asked for yet.
+    /// `channel` was not asked for yet, or said that it could not be used (a DM that was not
+    /// accepted then).
     pub fn needs_usable(&self, channel: &ChannelId, text: &str) -> bool {
+        if self.usable_answered && self.has_usable(channel) {
+            return false;
+        }
+        let nav = self.nav_of(channel);
+        let text = self.expand_shortcodes_in(&nav, text);
+        if !crate::expressions::has_shortcode(&text) {
+            return false;
+        }
         !self.has_usable(channel)
-            && crate::expressions::has_shortcode(
-                &self.expand_shortcodes_in(&self.nav_of(channel), text),
-            )
+            || (self.emoji_groups(&nav).iter())
+                .filter(|g| !g.sendable)
+                .flat_map(|g| &g.emoji)
+                .any(|e| text.contains(&format!(":{}:", e.name)))
     }
 
     /// Where the picture of the emoji `id` in a message or reaction of `nav` comes from: its
