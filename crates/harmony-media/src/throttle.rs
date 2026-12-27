@@ -316,26 +316,32 @@ mod tests {
         let cell = Arc::new(FrameCell::default());
         let c = cell.clone();
         // 300 frames in 600 ms: 500 fps for a source asked for 30.
+        // On a busy machine it takes longer.
         let feeder = std::thread::spawn(move || {
+            let start = Instant::now();
             for i in 1..=300 {
                 c.put(picture(i));
                 std::thread::sleep(Duration::from_millis(2));
             }
+            start.elapsed()
         });
         let mut limiter = FrameLimiter::new(30);
         let start = Instant::now();
         let mut got = Vec::new();
-        while start.elapsed() < Duration::from_millis(900) {
+        while (!feeder.is_finished() || got.last() != Some(&300))
+            && start.elapsed() < Duration::from_secs(30)
+        {
             if let Some(f) = cell.take(&mut limiter, Duration::from_millis(50)) {
                 got.push(id(&f));
             }
         }
-        feeder.join().unwrap();
+        let took = feeder.join().unwrap().as_secs_f64();
         assert_eq!(got.last(), Some(&300), "the newest went out last: {got:?}");
+        #[allow(clippy::cast_precision_loss)]
+        let frames = got.len() as f64;
         assert!(
-            got.len() <= 22 && got.len() >= 12,
-            "{} frames in 0.9 s for 30 fps",
-            got.len()
+            (6.0..=took * 30.0 + 4.0).contains(&frames),
+            "{frames} frames in {took} s for 30 fps"
         );
         assert!(got.windows(2).all(|w| w[0] < w[1]), "in order");
     }

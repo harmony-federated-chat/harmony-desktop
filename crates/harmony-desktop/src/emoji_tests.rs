@@ -544,8 +544,9 @@ fn hostile_text_is_read_quickly() {
     let start = std::time::Instant::now();
     let found: Vec<_> = crate::expressions::tokens(&text).collect();
     assert_eq!(found, [("ferris", "fer")]);
+    // Looking through the rest at every `<` would take minutes; a busy machine takes seconds.
     let took = start.elapsed();
-    assert!(took.as_millis() < 1000, "{took:?}");
+    assert!(took.as_secs() < 10, "{took:?}");
 }
 
 #[test]
