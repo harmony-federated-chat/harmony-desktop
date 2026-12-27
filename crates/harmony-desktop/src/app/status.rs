@@ -38,20 +38,21 @@ impl App {
             }
         }
         let (offset, now) = (self.tz_offset_min, self.now);
-        // The custom emoji of the open community are the only ones the host lets us use.
-        let community = self
-            .chat
-            .as_ref()
-            .and_then(|c| c.current_community().cloned());
+        // A custom emoji goes with its own community, whichever is open.
+        let chat = self.chat.as_ref();
         let emoji_name = |text: &str| -> Option<StatusEmoji> {
             match crate::expressions::parse_token(text) {
                 Some((name, id)) => Some(StatusEmoji::Custom {
-                    community: community.as_ref()?.0.clone(),
+                    community: chat?.emoji_community(id)?.0.clone(),
                     id: id.to_owned(),
                     name: name.to_owned(),
                 }),
                 None => Some(StatusEmoji::Unicode(text.to_owned())),
             }
+        };
+        let picked = match &msg {
+            S::PickEmoji(t) => emoji_name(t),
+            _ => None,
         };
         let Some(Dialog::Status(f)) = &mut self.dialog else {
             return Task::none();
@@ -63,9 +64,9 @@ impl App {
                 f.emoji_query.clear();
             }
             S::EmojiQuery(q) => f.emoji_query = q,
-            S::PickEmoji(t) => {
-                if let Some(e) = emoji_name(&t) {
-                    f.emoji = Some(e);
+            S::PickEmoji(_) => {
+                if picked.is_some() {
+                    f.emoji = picked;
                 }
                 f.choosing = false;
             }

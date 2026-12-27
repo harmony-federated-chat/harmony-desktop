@@ -2416,7 +2416,10 @@ fn custom_emoji_belong_to_the_community_of_the_open_channel() {
     assert!(c.custom_emoji("E1").is_none() && c.sticker("S1").is_none());
     c.select_dm(&ChannelId::new("d1"));
     assert!(c.custom_emoji("E1").is_none());
-    assert!(c.picker_emoji().is_empty() && c.picker_stickers().is_empty());
+    assert!(
+        c.current_expressions().is_none_or(|e| e.emoji.is_empty())
+            && c.picker_stickers().is_empty()
+    );
 }
 
 #[test]

@@ -262,19 +262,15 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
     .style(theme::round(theme::t().bg_sidebar, AVATAR));
     let mut beside = row![face].spacing(6);
     let status: Option<El<'_>> = match (custom, &user.status.activity) {
-        (Some(c), _) => {
-            let line = match &c.emoji {
-                Some(e) => format!("{} {}", e.glyph(), c.text),
-                None => c.text.clone(),
-            };
-            Some(crate::view::rich(
-                chat,
-                line.trim(),
-                13.0,
-                theme::t().text_muted,
-                accent,
-            ))
-        }
+        (Some(c), _) => Some(crate::view::status_line(
+            app,
+            chat,
+            c.emoji.as_ref(),
+            &c.text,
+            13.0,
+            theme::t().text_muted,
+            accent,
+        )),
         (None, Some(a)) => Some(muted(a.line()).size(13).into()),
         (None, None) => None,
     };

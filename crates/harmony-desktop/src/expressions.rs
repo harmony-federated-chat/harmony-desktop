@@ -11,6 +11,7 @@ use std::sync::Arc;
 use iced::widget::{image as iced_image, operation, text_editor};
 use iced::{Task, widget::scrollable};
 
+use crate::app::Dialog;
 use crate::app::{App, Msg, TIMELINE};
 use crate::backend::{
     BackendError, ChannelId, CommunityId, CustomEmoji, Delivery, EmojiGroup, MAX_PINS, Message,
@@ -765,6 +766,21 @@ impl App {
         for e in self.emoji_usage.quick(self.now, |_| true) {
             if let Some((_, id)) = parse_token(&e) {
                 out.extend(chat.emoji_ref(&chat.nav, id, &[], true));
+            }
+        }
+        out.extend(chat.status_emoji_refs(self.now));
+        if let Some(Dialog::Status(f)) = &self.dialog {
+            out.extend(f.emoji.as_ref().and_then(|e| chat.status_emoji_ref(e)));
+            if f.choosing {
+                let all = chat.all_emoji();
+                let shown = search_emoji(&f.emoji_query, &all).into_iter();
+                for pick in shown.take(crate::view_status::SHOWN) {
+                    if let Pick::Custom(e) = pick
+                        && let Some(g) = chat.emoji_community(&e.id)
+                    {
+                        out.push(EmojiRef::Community(g.clone(), e.id.clone()));
+                    }
+                }
             }
         }
         out

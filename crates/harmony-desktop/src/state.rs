@@ -5,6 +5,7 @@
 //! methods mutate the model and return [`Effect`]s that the app turns into backend calls.
 
 use crate::refresh::Refresh;
+use crate::status::StatusEmoji;
 use harmony_e2ee::B64;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -3648,9 +3649,45 @@ impl Chat {
             .find(|s| s.id == id)
     }
 
-    /// The custom emoji the picker offers: those of the open community.
-    pub fn picker_emoji(&self) -> &[CustomEmoji] {
-        self.current_expressions().map_or(&[], |e| &e.emoji)
+    /// The custom emoji of every community, which a status can have.
+    pub fn all_emoji(&self) -> Vec<CustomEmoji> {
+        (self.communities.iter())
+            .filter_map(|c| self.details.get(&c.id))
+            .flat_map(|d| d.expressions.emoji.iter().cloned())
+            .collect()
+    }
+
+    /// The community the custom emoji `id` is of.
+    pub fn emoji_community(&self, id: &str) -> Option<&CommunityId> {
+        (self.details.iter())
+            .find(|(_, d)| d.expressions.emoji.iter().any(|e| e.id == id))
+            .map(|(g, _)| g)
+    }
+
+    /// Where the picture of a community emoji in a status comes from. It is asked only of the
+    /// server the status came from: that of its community if this account is in it, else the
+    /// own server, if no other is in use (the status does not say which it came from).
+    pub fn status_emoji_ref(&self, emoji: &StatusEmoji) -> Option<EmojiRef> {
+        let StatusEmoji::Custom { community, id, .. } = emoji else {
+            return None;
+        };
+        let community = CommunityId::new(community.clone());
+        let elsewhere = || {
+            let home = host_of(&self.me.handle);
+            (self.communities.iter()).any(|c| self.community_host(&c.id).is_some())
+                || (self.dms.iter()).any(|d| d.host.as_deref().is_some_and(|h| h != home))
+        };
+        (self.communities.iter().any(|c| c.id == community) || !elsewhere())
+            .then(|| EmojiRef::Community(community, id.clone()))
+    }
+
+    /// The pictures of the emoji in the statuses of oneself and the people known.
+    pub fn status_emoji_refs(&self, now: Millis) -> Vec<EmojiRef> {
+        std::iter::once(&self.me)
+            .chain(self.users.values())
+            .filter_map(|u| u.status.custom_at(now)?.emoji.as_ref())
+            .filter_map(|e| self.status_emoji_ref(e))
+            .collect()
     }
 
     pub fn picker_stickers(&self) -> &[Sticker] {

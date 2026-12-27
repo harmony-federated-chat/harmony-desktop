@@ -13,28 +13,38 @@ use crate::state::Chat;
 use crate::status::{ActivityKind, Expiry, StatusEmoji, StatusForm, StatusMsg as S};
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
+use crate::view_expressions::picture;
 
 fn msg(m: S) -> Msg {
     Msg::Status(m)
 }
 
 /// Emoji shown in the chooser at most (the full list is long; typing narrows it).
-const SHOWN: usize = 72;
+pub(crate) const SHOWN: usize = 72;
 const COLUMNS: usize = 9;
 
 pub fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
     let accent = theme::accent(app.accent);
     let left = f.left();
-    let emoji_label = f
-        .emoji
-        .as_ref()
-        .map_or_else(|| "🙂".to_owned(), StatusEmoji::glyph);
+    let face: El<'a> = match &f.emoji {
+        Some(e @ StatusEmoji::Custom { .. }) => {
+            let key = chat.status_emoji_ref(e).map(|r| r.key());
+            picture(app, &key.unwrap_or_default(), &e.glyph(), 22.0)
+        }
+        e => text(
+            e.as_ref()
+                .map_or_else(|| "🙂".to_owned(), StatusEmoji::glyph),
+        )
+        .size(18)
+        .font(crate::fonts::EMOJI)
+        .into(),
+    };
     let mut col = Column::new()
         .spacing(14)
         .push(text("Set status").size(20).font(SERIF))
         .push(
             row![
-                button(text(emoji_label).size(18).font(crate::fonts::EMOJI))
+                button(face)
                     .padding([6, 12])
                     .on_press(msg(S::ToggleChooser))
                     .style(theme::flat(f.choosing, 8.0)),
@@ -132,25 +142,29 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
 
 /// A search box and a grid of emoji (the community's own first).
 fn chooser<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
-    let picks = search_emoji(&f.emoji_query, chat.picker_emoji());
+    let all = chat.all_emoji();
+    let picks = search_emoji(&f.emoji_query, &all);
     let mut grid: Column<'a, Msg> = Column::new().spacing(2);
     let mut line: Row<'a, Msg> = Row::new().spacing(2);
     let mut n = 0;
     for p in picks.iter().take(SHOWN) {
-        let (label, token) = match p {
-            Pick::Custom(c) | Pick::Foreign(c, _) => (format!(":{}:", c.name), c.token()),
-            Pick::Unicode(g, _) => ((*g).to_owned(), (*g).to_owned()),
+        let (face, token): (El<'a>, String) = match p {
+            Pick::Custom(c) | Pick::Foreign(c, _) => (
+                picture(app, &c.id, &format!(":{}:", c.name), 24.0),
+                c.token(),
+            ),
+            Pick::Unicode(g, _) => (
+                text(*g).size(18).font(crate::fonts::EMOJI).into(),
+                (*g).to_owned(),
+            ),
         };
         line = line.push(
-            button(match p {
-                Pick::Custom(_) | Pick::Foreign(..) => text(label).size(10),
-                Pick::Unicode(..) => text(label).size(18).font(crate::fonts::EMOJI),
-            })
-            .width(44)
-            .height(34)
-            .padding(2)
-            .on_press(msg(S::PickEmoji(token)))
-            .style(theme::flat(false, 6.0)),
+            button(face)
+                .width(44)
+                .height(34)
+                .padding(2)
+                .on_press(msg(S::PickEmoji(token)))
+                .style(theme::flat(false, 6.0)),
         );
         n += 1;
         if n % COLUMNS == 0 {

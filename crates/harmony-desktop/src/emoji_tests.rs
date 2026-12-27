@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use iced::widget::text_editor;
 
+use crate::app::Dialog;
 use crate::app::{App, Msg};
 use crate::backend::*;
 use crate::compose_keys::mention_popup_in;
 use crate::expressions::{EmojiRef, ExprMsg, Pick, Resume, SendFrom};
 use crate::mock::{MockBackend, mock_picture};
 use crate::state::{Chat, Nav};
+use crate::status::{CustomStatus, StatusEmoji, StatusMsg, UserStatus};
 
 const AS_TEXT: &str = "An emoji was sent as text.";
 
@@ -654,4 +656,69 @@ fn the_picker_loads_the_groups_that_are_scrolled_to() {
     let _ = app.update(Msg::Expr(ExprMsg::SeenGroup(g2)));
     assert!(asked(&app, "fer"));
     assert!(!asked(&app, "dice"));
+}
+
+// -- the emoji of a status ----------------------------------------------------
+
+fn status_emoji(community: &str, id: &str) -> StatusEmoji {
+    StatusEmoji::Custom {
+        community: community.into(),
+        id: id.into(),
+        name: "ferris".into(),
+    }
+}
+
+/// [`chat`] with the emoji of a second community.
+fn two_communities() -> Chat {
+    let mut c = chat();
+    let mut detail = c.detail(&CommunityId::new("g1")).unwrap().clone();
+    detail.community = community("g2");
+    detail.expressions.emoji = vec![emoji("fer", "ferris")];
+    c.set_detail(detail);
+    c
+}
+
+#[test]
+fn a_status_emoji_is_drawn_from_its_community_and_from_no_other_server() {
+    let mut c = chat();
+    let of = |c: &Chat, g: &str| c.status_emoji_ref(&status_emoji(g, "fer"));
+    let from = |g: &str| Some(EmojiRef::Community(CommunityId::new(g), "fer".into()));
+    assert_eq!(of(&c, "g2"), from("g2"));
+    assert_eq!(c.status_emoji_ref(&StatusEmoji::Unicode("x".into())), None);
+    // Not in it: with everything on the own server, the status came from there.
+    assert_eq!(of(&c, "gone"), from("gone"));
+    // With another server in use the status's host is not known: nothing is asked.
+    let mut far = community("far");
+    far.host = "far.example".into();
+    c.set_communities(vec![community("g1"), far]);
+    assert_eq!(of(&c, "gone"), None);
+    assert_eq!(of(&c, "g1"), from("g1"));
+}
+
+#[test]
+fn status_emoji_are_fetched_and_picked_with_their_own_community() {
+    let mut app = app();
+    app.chat = Some(two_communities());
+    let asked = |app: &App, id: &str| {
+        (app.emoji_refs().iter()).any(|r| matches!(r, EmojiRef::Community(_, e) if e == id))
+    };
+    assert!(!asked(&app, "fer"));
+    let _ = app.update(Msg::OpenStatus);
+    let _ = app.update(Msg::Status(StatusMsg::PickEmoji("<:ferris:fer>".into())));
+    let Some(Dialog::Status(f)) = &app.dialog else {
+        panic!("no status dialog");
+    };
+    assert_eq!(f.emoji, Some(status_emoji("g2", "fer")));
+    assert!(asked(&app, "fer"), "the dialog's button");
+    app.dialog = None;
+    let status = UserStatus {
+        custom: Some(CustomStatus {
+            emoji: Some(status_emoji("g2", "fer")),
+            text: String::new(),
+            expires_at: None,
+        }),
+        activity: None,
+    };
+    let _ = app.update(Msg::Status(StatusMsg::Loaded(Ok(status))));
+    assert!(asked(&app, "fer"), "the own panel");
 }

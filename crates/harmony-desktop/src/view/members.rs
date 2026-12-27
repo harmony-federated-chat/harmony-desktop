@@ -73,7 +73,8 @@ pub(super) fn member_row<'a>(
     } else {
         color
     };
-    let status = chat.user(u).and_then(|x| x.status.line(app.now));
+    let user = chat.user(u);
+    let status = user.as_ref().and_then(|x| x.status.parts(app.now));
     let mut line = row![text(name.clone()).size(14).color(color)]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -81,8 +82,9 @@ pub(super) fn member_row<'a>(
         line = line.push(crate::view_profile::chip("BOT", theme::accent(app.accent)));
     }
     let mut label = column![line];
-    if let Some(s) = status {
-        label = label.push(super::rich(chat, &s, 11.0, theme::t().text_faint, color));
+    if let Some((emoji, s)) = status {
+        let faint = theme::t().text_faint;
+        label = label.push(super::status_line(app, chat, emoji, &s, 11.0, faint, color));
     }
     let row = button(
         row![face(app, chat, u, &name, 32.0, Some(p)), label]

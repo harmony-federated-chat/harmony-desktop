@@ -97,17 +97,22 @@ impl UserStatus {
             .filter(|c| c.expires_at.is_none_or(|t| t > now))
     }
 
-    /// The one line under a name: the custom status (emoji and text), else the activity.
-    pub fn line(&self, now: Millis) -> Option<String> {
+    /// The line under a name as emoji and text: the custom status, else the activity.
+    pub fn parts(&self, now: Millis) -> Option<(Option<&StatusEmoji>, String)> {
         if let Some(c) = self.custom_at(now) {
-            let line = match (&c.emoji, c.text.as_str()) {
-                (Some(e), "") => e.glyph(),
-                (Some(e), t) => format!("{} {t}", e.glyph()),
-                (None, t) => t.to_owned(),
-            };
-            return Some(line);
+            return Some((c.emoji.as_ref(), c.text.clone()));
         }
-        self.activity.as_ref().map(Activity::line)
+        self.activity.as_ref().map(|a| (None, a.line()))
+    }
+
+    /// The same as plain text.
+    pub fn line(&self, now: Millis) -> Option<String> {
+        let (emoji, text) = self.parts(now)?;
+        Some(match emoji {
+            Some(e) if text.is_empty() => e.glyph(),
+            Some(e) => format!("{} {text}", e.glyph()),
+            None => text,
+        })
     }
 }
 
@@ -312,7 +317,9 @@ mod tests {
             id: "i".into(),
             name: "party".into(),
         });
-        assert_eq!(mk(custom, "on").line(NOW).as_deref(), Some(":party: on"));
+        let s = mk(custom.clone(), "on");
+        assert_eq!(s.line(NOW).as_deref(), Some(":party: on"));
+        assert_eq!(s.parts(NOW), Some((custom.as_ref(), "on".to_owned())));
         assert_eq!(UserStatus::default().line(NOW), None);
     }
 

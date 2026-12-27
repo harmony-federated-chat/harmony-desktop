@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Signing in with a code from another device asks for the server's address right there; it could not be given before. The device that makes the code shows the address.
+- A community emoji as status shows its picture instead of `:name:`, and "Set status" offers the emoji of all communities, each saved with its own.
 - The menu button of a channel is part of its row, not a column beside it.
 - Your own profile no longer lists communities in common with yourself.
 - Voice channels have a menu too, by right click and with the button in the row: rename, permissions, delete.

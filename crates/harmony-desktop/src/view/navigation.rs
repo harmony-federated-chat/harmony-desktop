@@ -345,16 +345,24 @@ pub(super) fn channel_list<'a>(
 
 pub(super) fn user_panel<'a>(app: &'a App, chat: &'a Chat, accent: Color) -> El<'a> {
     let me = &chat.me;
-    let status = me
+    let (emoji, status) = me
         .status
-        .line(app.now)
-        .unwrap_or_else(|| chat.choice.own_label().to_owned());
+        .parts(app.now)
+        .unwrap_or_else(|| (None, chat.choice.own_label().to_owned()));
     let mut who = column![
         text(me.name.as_str())
             .size(14)
             .font(BOLD)
             .wrapping(text::Wrapping::WordOrGlyph),
-        super::rich(chat, &status, 11.0, theme::t().text_muted, accent)
+        super::status_line(
+            app,
+            chat,
+            emoji,
+            &status,
+            11.0,
+            theme::t().text_muted,
+            accent
+        )
     ];
     if me.presence != chat.choice {
         let others = format!("{} on another device", me.presence.label());

@@ -21,6 +21,7 @@ use crate::backend::{Presence, User, UserId};
 use crate::fonts::EMOJI;
 use crate::richtext::{self, Token};
 use crate::state::{Chat, colour_seed};
+use crate::status::StatusEmoji;
 use crate::theme::{self, PresenceShape};
 
 mod attachments;
@@ -163,6 +164,42 @@ pub fn view(app: &App) -> El<'_> {
         all = all.on_right_press(Msg::ChannelMenuClose);
     }
     all.into()
+}
+
+/// The line under a name: a status's emoji and text. A community's emoji is its picture, in the
+/// line's height, and `:name:` until that is loaded and if there is none.
+pub(crate) fn status_line<'a>(
+    app: &App,
+    chat: &Chat,
+    emoji: Option<&StatusEmoji>,
+    line: &str,
+    size: f32,
+    color: Color,
+    accent: Color,
+) -> El<'a> {
+    let custom = emoji.filter(|e| matches!(e, StatusEmoji::Custom { .. }));
+    let Some(e) = custom else {
+        let glyph = emoji.map_or_else(String::new, StatusEmoji::glyph);
+        let all = format!("{glyph} {line}");
+        return rich(chat, all.trim(), size, color, accent);
+    };
+    // Inside the text's own line height (1.3).
+    let px = (size * 1.25).floor();
+    let face = chat
+        .status_emoji_ref(e)
+        .and_then(|r| app.images.at(&r.key(), px, px));
+    let face: El<'a> = match face {
+        Some(h) => iced::widget::image(h.clone())
+            .width(px)
+            .height(px)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        None => text(e.glyph()).size(size).color(color).into(),
+    };
+    iced::widget::row![face, rich(chat, line, size, color, accent)]
+        .spacing(4)
+        .align_y(iced::Alignment::Center)
+        .into()
 }
 
 /// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are
