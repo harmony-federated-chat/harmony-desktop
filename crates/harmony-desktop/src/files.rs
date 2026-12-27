@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use harmony_client::chat::Limits;
 use iced::widget::image::Handle;
 
 use crate::backend::{Attachment, Message};
@@ -14,8 +15,8 @@ use crate::images::{self, Decoded};
 
 /// Attachments per message (spec §7).
 pub const MAX_ATTACHMENTS: usize = 10;
-/// Attachment size (spec §7; hosts may allow more, the desktop app sends at most this).
-pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+/// When the server refuses a file for its size although the app let it through.
+pub const REFUSED_AS_TOO_LARGE: &str = "That file is larger than this server takes.";
 /// Larger images are not fetched for a preview, only on request.
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 /// The longest side of a preview in the timeline, in pixels.
@@ -32,19 +33,29 @@ pub fn is_image(mime: &str) -> bool {
     )
 }
 
+/// Why a file that is larger than the server of the conversation takes may not go.
+pub fn too_large(limits: Limits) -> String {
+    format!(
+        "That file is larger than {} MB, the most this server takes.",
+        limits.megabytes()
+    )
+}
+
 /// Whether one more file may be attached to a message that has `attached` files and
-/// `uploading` more on their way.
-pub fn may_attach(attached: usize, uploading: usize, size: u64) -> Result<(), String> {
+/// `uploading` more on their way, in a conversation whose server has `limits`.
+pub fn may_attach(
+    attached: usize,
+    uploading: usize,
+    size: u64,
+    limits: Limits,
+) -> Result<(), String> {
     if attached + uploading >= MAX_ATTACHMENTS {
         return Err(format!(
             "A message can have at most {MAX_ATTACHMENTS} files."
         ));
     }
-    if size > MAX_ATTACHMENT_BYTES {
-        return Err(format!(
-            "That file is larger than {} MB, the most a message can carry.",
-            MAX_ATTACHMENT_BYTES / 1024 / 1024
-        ));
+    if size > limits.max_file_bytes() {
+        return Err(too_large(limits));
     }
     Ok(())
 }
@@ -607,12 +618,27 @@ mod tests {
 
     #[test]
     fn the_spec_limits_are_enforced() {
-        assert!(may_attach(0, 0, 1).is_ok());
-        assert!(may_attach(9, 0, 1).is_ok());
-        assert!(may_attach(10, 0, 1).is_err());
-        assert!(may_attach(8, 2, 1).is_err(), "uploads on their way count");
-        assert!(may_attach(0, 0, MAX_ATTACHMENT_BYTES).is_ok());
-        assert!(may_attach(0, 0, MAX_ATTACHMENT_BYTES + 1).is_err());
+        let default = Limits::default();
+        assert!(may_attach(0, 0, 1, default).is_ok());
+        assert!(may_attach(9, 0, 1, default).is_ok());
+        assert!(may_attach(10, 0, 1, default).is_err());
+        assert!(
+            may_attach(8, 2, 1, default).is_err(),
+            "uploads on their way count"
+        );
+        // What a server that names no limit took before still goes.
+        assert!(may_attach(0, 0, 26_208_000, default).is_ok());
+        assert!(may_attach(0, 0, 26_208_001, default).is_err());
+        // The server's limit: a file exactly at it, and one byte over.
+        let raised = Limits {
+            attachment_bytes: 52_494_336,
+        };
+        let max = raised.max_file_bytes();
+        assert!(may_attach(0, 0, max, raised).is_ok());
+        assert_eq!(
+            may_attach(0, 0, max + 1, raised).unwrap_err(),
+            "That file is larger than 50 MB, the most this server takes."
+        );
     }
 
     #[test]

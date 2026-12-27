@@ -8,6 +8,7 @@
 //! Encryption is invisible: the only trace of it is [`Delivery::Problem`], used when a message
 //! cannot be decrypted or verified.
 
+use harmony_client::chat::Limits;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -2374,7 +2375,13 @@ pub trait Backend: Send + Sync + 'static {
         emoji: String,
         added: bool,
     ) -> Fut<'_, ()>;
-    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment>;
+    /// What the server that hosts `channel` takes. Ask for every file: a changed setting
+    /// arrives when the server is reached again.
+    fn file_limits(&self, _channel: &ChannelId) -> Limits {
+        Limits::default()
+    }
+    /// Reads a file for a message of a conversation whose server has `limits`.
+    fn upload_attachment(&self, path: PathBuf, limits: Limits) -> Fut<'_, Attachment>;
     /// Drops a file made by [`Backend::upload_attachment`] that will not be sent.
     fn forget_upload(&self, _attachment: &Attachment) {}
     /// Downloads and decrypts the file of a message's attachment.

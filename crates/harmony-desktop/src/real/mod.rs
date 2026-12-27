@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use harmony_client::address::{AddressError, check_server_url, is_local_host, server_address};
+use harmony_client::chat::Limits;
 use harmony_client::chat::{
     self as sdk, ChatClient, ChatClientConfig, ChatError, ChatErrorCode, FileStore, MessageDraft,
     MessageQuery, NewChannel, NewInvite, RenewingTokenSource, TokenSource, api_error_text,
@@ -74,8 +75,6 @@ pub use profile::{Profile, SavedSession, data_home};
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
 /// How long the start waits to hear who ended the session before.
 const WHO_WAIT: Duration = Duration::from_secs(5);
-/// Largest file the desktop client attaches.
-const MAX_UPLOAD: u64 = 25 * 1024 * 1024;
 
 type Client = ChatClient<FileStore>;
 
@@ -845,10 +844,21 @@ impl RealBackend {
                     a.name
                 ));
             };
-            out.push(sdk(live
+            let sent = live
                 .client
                 .upload_attachment(channel, &up.name, &up.mime, &up.bytes)
-                .await)?);
+                .await;
+            out.push(sent.map_err(|e| match e {
+                ChatError::Api {
+                    code: ChatErrorCode::PayloadTooLarge,
+                    ..
+                } => BackendError(format!(
+                    "{}: {}",
+                    up.name,
+                    crate::files::REFUSED_AS_TOO_LARGE
+                )),
+                e => describe(&e),
+            })?);
         }
         Ok(out)
     }
@@ -3110,7 +3120,12 @@ impl Backend for RealBackend {
         })
     }
 
-    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment> {
+    fn file_limits(&self, channel: &ChannelId) -> Limits {
+        self.live()
+            .map_or_else(|_| Limits::default(), |live| live.client.limits(&channel.0))
+    }
+
+    fn upload_attachment(&self, path: PathBuf, limits: Limits) -> Fut<'_, Attachment> {
         Box::pin(async move {
             let name = path
                 .file_name()
@@ -3121,10 +3136,8 @@ impl Backend for RealBackend {
             if !meta.is_file() {
                 return fail("Folders cannot be attached yet. Drop a file.");
             }
-            if meta.len() > MAX_UPLOAD {
-                return fail(format!(
-                    "{name} is larger than 25 MB, the most this app sends."
-                ));
+            if meta.len() > limits.max_file_bytes() {
+                return fail(format!("{name}: {}", crate::files::too_large(limits)));
             }
             let bytes = tokio::fs::read(&path)
                 .await
@@ -3861,11 +3874,17 @@ mod fault_tests {
         ));
         let picker = Arc::new(crate::picker::FixedPicker::default());
         let (mut app, _) = App::boot(backend.clone(), picker);
-        let first = backend.upload_attachment(path.clone()).await.unwrap();
+        let first = backend
+            .upload_attachment(path.clone(), Limits::default())
+            .await
+            .unwrap();
         let _ = app.update(Msg::Uploaded(crate::state::Nav::Home, Ok(first.clone())));
         let _ = app.update(Msg::RemoveAttachment(0));
         std::fs::write(&path, "public").unwrap();
-        let second = backend.upload_attachment(path).await.unwrap();
+        let second = backend
+            .upload_attachment(path, Limits::default())
+            .await
+            .unwrap();
         assert!(lock(&backend.uploads).get(&first).is_none());
         let sent = lock(&backend.uploads).get(&second).map(|u| u.bytes);
         assert_eq!(sent.as_deref().map(Vec::as_slice), Some(&b"public"[..]));

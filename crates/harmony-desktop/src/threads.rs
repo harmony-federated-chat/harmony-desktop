@@ -689,9 +689,13 @@ impl App {
                 let picker = std::sync::Arc::clone(&self.picker);
                 let (attached, uploading) =
                     (self.thread_ui.attachments.len(), self.thread_ui.uploading);
+                let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
+                    return Task::none();
+                };
                 return Task::perform(
                     async move {
-                        crate::picker::choose_attachments(&*picker, attached, uploading).await
+                        crate::picker::choose_attachments(&*picker, attached, uploading, limits)
+                            .await
                     },
                     |r| T::Picked(r).into(),
                 );

@@ -6,6 +6,7 @@
 //! Tricks for demos: a message containing `/fail` fails to send, and messages in a DM get an
 //! answer a few seconds later. The invite code `cafe-2026` joins a community you are not in yet.
 
+use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -2462,7 +2463,7 @@ impl Backend for MockBackend {
         })
     }
 
-    fn upload_attachment(&self, path: PathBuf) -> Fut<'_, Attachment> {
+    fn upload_attachment(&self, path: PathBuf, _limits: Limits) -> Fut<'_, Attachment> {
         Box::pin(async move {
             self.latency().await;
             let name = path

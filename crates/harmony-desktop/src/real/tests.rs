@@ -5,6 +5,7 @@
 //! and with a real database (`HARMONY_TEST_DATABASE_URL`; the tests skip without it). Two
 //! users, as two desktop profiles, talk to each other. Nothing here touches MLS or envelopes.
 
+use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -576,7 +577,11 @@ async fn two_desktops_chat_end_to_end_through_the_backend_trait() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, "some notes").unwrap();
-    let file = alice.backend.upload_attachment(path).await.unwrap();
+    let file = alice
+        .backend
+        .upload_attachment(path, Limits::default())
+        .await
+        .unwrap();
     assert_eq!(
         (file.name.as_str(), file.size, file.mime.as_str()),
         ("notes.txt", 10, "text/plain")
@@ -1085,7 +1090,11 @@ async fn members_files_reactions_and_mentions_reach_the_ui_state() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, "some notes").unwrap();
-    let file = alice.backend.upload_attachment(path).await.unwrap();
+    let file = alice
+        .backend
+        .upload_attachment(path, Limits::default())
+        .await
+        .unwrap();
     alice
         .backend
         .send_message(OutgoingMessage {
@@ -2732,7 +2741,11 @@ async fn threads_and_forum_posts_work_through_the_backend() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plan.txt");
     std::fs::write(&path, "thread file").unwrap();
-    let file = alice.backend.upload_attachment(path).await.unwrap();
+    let file = alice
+        .backend
+        .upload_attachment(path, Limits::default())
+        .await
+        .unwrap();
     let with_file = alice
         .backend
         .send_thread_message(

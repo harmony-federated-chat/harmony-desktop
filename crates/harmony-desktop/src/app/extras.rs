@@ -367,8 +367,11 @@ impl App {
                 let picker = Arc::clone(&self.picker);
                 let (attached, uploading) = (x.ui.attachments.len(), x.ui.uploading);
                 let nav = x.nav.clone();
+                let limits = self.limits_at(&nav);
                 return Task::perform(
-                    async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                    async move {
+                        picker::choose_attachments(&*picker, attached, uploading, limits).await
+                    },
                     move |r| Msg::Extra(ExtraMsg::Picked(nav.clone(), r)),
                 );
             }
@@ -400,17 +403,21 @@ impl App {
     pub(super) fn attach_extra_paths(&mut self, id: u32, paths: Vec<PathBuf>) -> Task<Msg> {
         let mut tasks = vec![];
         for path in paths {
+            let Some(nav) = self.extras.get(id).map(|x| x.nav.clone()) else {
+                break;
+            };
+            let limits = self.limits_at(&nav);
             let Some(x) = self.extras.get_mut(id) else {
                 break;
             };
-            if let Err(e) = files::may_attach(x.ui.attachments.len(), x.ui.uploading, 0) {
+            if let Err(e) = files::may_attach(x.ui.attachments.len(), x.ui.uploading, 0, limits) {
                 self.toast(e);
                 break;
             }
             x.ui.uploading += 1;
             let nav = x.nav.clone();
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
                 move |r| Msg::Extra(ExtraMsg::Uploaded(nav.clone(), r)),
             ));
         }

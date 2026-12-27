@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use iced::futures::future::BoxFuture;
 
 use crate::files::{self, may_attach};
+use harmony_client::chat::Limits;
 
 /// Avatars and community icons (the server's limit for images).
 pub const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -115,11 +116,12 @@ pub struct Picked {
 }
 
 /// Asks for files to attach to a message that already has `attached` files, with `uploading`
-/// more on their way. Applies the file count and size limits.
+/// more on their way. Applies the file count and the size limit of the conversation's server.
 pub async fn choose_attachments(
     picker: &dyn FilePicker,
     attached: usize,
     uploading: usize,
+    limits: Limits,
 ) -> Result<Picked, PickError> {
     let mut out = Picked::default();
     for path in picker.pick_files().await? {
@@ -136,7 +138,7 @@ pub async fn choose_attachments(
                 continue;
             }
         };
-        match may_attach(attached + out.accepted.len(), uploading, size) {
+        match may_attach(attached + out.accepted.len(), uploading, size, limits) {
             Ok(()) => out.accepted.push(path),
             Err(e) => out.problems.push(format!("{name}: {e}")),
         }
@@ -358,7 +360,7 @@ mod tests {
             Err(PickError::Unavailable(_))
         ));
         assert!(matches!(
-            choose_attachments(&picker, 0, 0).await,
+            choose_attachments(&picker, 0, 0, Limits::default()).await,
             Err(PickError::Unavailable(_))
         ));
     }
@@ -372,14 +374,16 @@ mod tests {
             files: vec![a.clone(), b.clone()],
             ..FixedPicker::default()
         };
-        let got = choose_attachments(&picker, 0, 0).await.unwrap();
+        let got = choose_attachments(&picker, 0, 0, Limits::default())
+            .await
+            .unwrap();
         assert_eq!(got.accepted, vec![a, b]);
         assert!(got.problems.is_empty());
     }
 
     #[tokio::test]
     async fn cancelled_attach_dialog_adds_nothing() {
-        let got = choose_attachments(&FixedPicker::default(), 3, 0)
+        let got = choose_attachments(&FixedPicker::default(), 3, 0, Limits::default())
             .await
             .unwrap();
         assert_eq!(got, Picked::default());
@@ -388,13 +392,19 @@ mod tests {
     #[tokio::test]
     async fn attachment_over_25_megabytes_is_skipped_with_a_reason() {
         let tmp = tempfile::tempdir().unwrap();
-        let big = sized(tmp.path(), "movie.mkv", files::MAX_ATTACHMENT_BYTES + 1);
+        let big = sized(
+            tmp.path(),
+            "movie.mkv",
+            Limits::default().max_file_bytes() + 1,
+        );
         let ok = file(tmp.path(), "ok.txt", b"x");
         let picker = FixedPicker {
             files: vec![big, ok.clone()],
             ..FixedPicker::default()
         };
-        let got = choose_attachments(&picker, 0, 0).await.unwrap();
+        let got = choose_attachments(&picker, 0, 0, Limits::default())
+            .await
+            .unwrap();
         assert_eq!(got.accepted, vec![ok]);
         assert_eq!(got.problems.len(), 1);
         assert!(got.problems[0].contains("movie.mkv") && got.problems[0].contains("25 MB"));
@@ -411,7 +421,9 @@ mod tests {
             ..FixedPicker::default()
         };
         // 6 attached + 1 uploading leaves room for three.
-        let got = choose_attachments(&picker, 6, 1).await.unwrap();
+        let got = choose_attachments(&picker, 6, 1, Limits::default())
+            .await
+            .unwrap();
         assert_eq!(got.accepted, paths[..3].to_vec());
         assert_eq!(got.problems.len(), 2);
         assert!(got.problems[0].contains("at most 10"));
@@ -424,7 +436,9 @@ mod tests {
             files: vec![tmp.path().to_path_buf()],
             ..FixedPicker::default()
         };
-        let got = choose_attachments(&picker, 0, 0).await.unwrap();
+        let got = choose_attachments(&picker, 0, 0, Limits::default())
+            .await
+            .unwrap();
         assert!(got.accepted.is_empty());
         assert_eq!(got.problems.len(), 1);
     }

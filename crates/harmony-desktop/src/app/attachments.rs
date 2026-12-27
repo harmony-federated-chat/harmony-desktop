@@ -3,6 +3,7 @@
 
 //! Attachments and images: previews, saving, uploads and the image cache.
 
+use harmony_client::chat::Limits;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -117,6 +118,16 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// What the server of the conversation at `nav` takes.
+    pub(crate) fn limits_at(&self, nav: &crate::state::Nav) -> Limits {
+        match nav {
+            crate::state::Nav::Dm(channel) | crate::state::Nav::Channel(_, channel) => {
+                self.backend.file_limits(channel)
+            }
+            crate::state::Nav::Home => Limits::default(),
+        }
+    }
+
     /// Uploads files for the message being written; the limits were checked by the caller for
     /// picked files, and here for dropped ones.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
@@ -124,15 +135,16 @@ impl App {
         let Some(nav) = self.chat.as_ref().map(|c| c.nav.clone()) else {
             return Task::none();
         };
+        let limits = self.limits_at(&nav);
         for path in paths {
-            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0) {
+            if let Err(e) = files::may_attach(self.attachments.len(), self.uploading, 0, limits) {
                 self.toast(e);
                 break;
             }
             self.uploading += 1;
             let nav = nav.clone();
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
                 move |r| Msg::Uploaded(nav.clone(), r),
             ));
         }
@@ -168,15 +180,19 @@ impl App {
     /// The same for the open thread's composer, which keeps its own pending files.
     pub(crate) fn attach_thread_paths(&mut self, paths: Vec<PathBuf>) -> Task<Msg> {
         let mut tasks = vec![];
+        // A thread is on the server of the channel it is open beside.
+        let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
+            return Task::none();
+        };
         for path in paths {
             let ui = &mut self.thread_ui;
-            if let Err(e) = files::may_attach(ui.attachments.len(), ui.uploading, 0) {
+            if let Err(e) = files::may_attach(ui.attachments.len(), ui.uploading, 0, limits) {
                 self.toast(e);
                 break;
             }
             self.thread_ui.uploading += 1;
             tasks.push(self.call(
-                move |b| Box::pin(async move { b.upload_attachment(path).await }),
+                move |b| Box::pin(async move { b.upload_attachment(path, limits).await }),
                 |r| crate::threads::ThreadMsg::Uploaded(r).into(),
             ));
         }
@@ -563,8 +579,11 @@ impl App {
                 {
                     let picker = Arc::clone(&self.picker);
                     let (attached, uploading) = (self.attachments.len(), self.uploading);
+                    let limits = self.limits_at(&nav);
                     return Task::perform(
-                        async move { picker::choose_attachments(&*picker, attached, uploading).await },
+                        async move {
+                            picker::choose_attachments(&*picker, attached, uploading, limits).await
+                        },
                         move |r| Msg::AttachPicked(nav.clone(), r),
                     );
                 }
