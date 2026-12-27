@@ -96,8 +96,19 @@ fn entry(path: &Path, build_time: u64) -> Result<FileEntry, String> {
     })
 }
 
-fn sign(key: &Path, build_time: u64, version: &str, files: &[PathBuf]) -> Result<PathBuf, String> {
+fn sign(
+    key: &Path,
+    build_time: u64,
+    version: &str,
+    files: &[PathBuf],
+    trusted: &[[u8; 32]],
+) -> Result<PathBuf, String> {
     let key = read_key(key)?;
+    if !trusted.contains(&key.public_bytes()) {
+        return Err(
+            "this key's public half is not in PUBLIC_KEYS: no app would take the update".to_owned(),
+        );
+    }
     let manifest = Manifest {
         build_time,
         version: version.to_owned(),
@@ -126,7 +137,8 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, key, time, version, files @ ..] if command == "sign" && !files.is_empty() => {
             let time = time.parse().map_err(|_| format!("{time}: not a time"))?;
             let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-            sign(Path::new(key), time, version, &files)
+            let trusted = manifest::keys(manifest::PUBLIC_KEYS);
+            sign(Path::new(key), time, version, &files, &trusted)
                 .map(|out| format!("wrote {} and its .sig", out.display()))
         }
         _ => Err("usage: sign_update keygen <key file>\n       \
@@ -185,23 +197,38 @@ mod signing {
         fs::write(&file, "program").unwrap();
         let files = [file.clone()];
         assert!(
-            sign(&key, 7, "1", &files)
+            sign(&key, 7, "1", &files, &[public])
                 .unwrap_err()
                 .contains("build-time")
         );
         fs::write(dir.path().join("h.exe.build-time"), "6\n").unwrap();
         assert!(
-            sign(&key, 7, "1", &files)
+            sign(&key, 7, "1", &files, &[public])
                 .unwrap_err()
                 .contains("built at 6")
         );
         fs::write(dir.path().join("h.exe.build-time"), "7\n").unwrap();
-        let out = sign(&key, 7, "1", &files).unwrap();
+        let out = sign(&key, 7, "1", &files, &[public]).unwrap();
         let text = fs::read(&out).unwrap();
         let signature = fs::read(dir.path().join("update.json.sig")).unwrap();
         let read = manifest::open(&text, &signature, &[public]).unwrap();
         assert_eq!(read.build_time, 7);
         assert_eq!(read.files[0].kind, manifest::WINDOWS);
         assert_eq!(read.files[0].size, 7);
+    }
+
+    #[test]
+    fn a_key_the_apps_do_not_know_signs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        keygen(&key).unwrap();
+        let file = dir.path().join("h.exe");
+        fs::write(&file, "program").unwrap();
+        fs::write(dir.path().join("h.exe.build-time"), "7\n").unwrap();
+        for trusted in [&[][..], &[[1; 32]][..]] {
+            let refused = sign(&key, 7, "1", std::slice::from_ref(&file), trusted);
+            assert!(refused.unwrap_err().contains("PUBLIC_KEYS"));
+        }
+        assert!(!dir.path().join("update.json").exists());
     }
 }

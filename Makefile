@@ -36,20 +36,32 @@ BUILD_TIME := $(shell date -u +%s)
 endif
 # The private key that signs updates, outside every repository.
 KEY ?= $(HOME)/.config/harmony/update-key
-RUN_KEY = $(subst $(IMAGE),-v "$(abspath $(dir $(KEY)))":/key $(IMAGE),$(RUN))
+# The signer is built first, then run alone: no network, and of the key's folder nothing but
+# what it needs, so that no dependency's build script ever sees the key.
+BUILD_SIGNER = $(RUN) cargo build -p harmony-desktop --example sign_update
+SIGNER = /cache/target/debug/examples/sign_update
+RUN_ALONE = $(PODMAN) run --rm --network none --security-opt label=disable \
+	-v $(CARGO_TARGET_VOL):/cache/target:ro
+# Printed after a release build: without a built-in key it never looks for updates.
+WARN_NO_KEY = @if grep -qF 'PUBLIC_KEYS: &[&str] = &[];' crates/harmony-desktop/src/update/manifest.rs; then \
+	printf '\n*** WARNING: PUBLIC_KEYS is empty: this build never updates itself. ***\n\n' >&2; fi
 
 .PHONY: update-key sign-update
 
 # Writes a new private key and prints the public one (for src/update/manifest.rs).
 update-key:
 	mkdir -p -m 700 "$(dir $(KEY))"
-	$(RUN_KEY) cargo run -p harmony-desktop --example sign_update -- keygen "/key/$(notdir $(KEY))"
+	$(BUILD_SIGNER)
+	$(RUN_ALONE) -v "$(abspath $(dir $(KEY)))":/key $(IMAGE) $(SIGNER) keygen "/key/$(notdir $(KEY))"
 
 # Signs built programs: writes update.json and update.json.sig beside the first one, e.g.
 #   make sign-update VERSION=1.2.0 FILES="dist/harmony-desktop.exe dist/harmony-desktop-x86_64.AppImage"
 sign-update:
-	$(RUN_KEY) sh -ec 'set -- $(FILES); cargo run -p harmony-desktop --example sign_update -- \
-		sign "/key/$(notdir $(KEY))" "$$(cat "$$1.build-time")" "$(VERSION)" "$$@"'
+	$(BUILD_SIGNER)
+	mkdir -p dist
+	$(RUN_ALONE) -w /src -v "$(CURDIR)":/src:ro -v "$(CURDIR)/dist":/src/dist \
+		-v "$(abspath $(KEY))":/key:ro $(IMAGE) sh -ec 'set -- $(FILES); \
+		$(SIGNER) sign /key "$$(cat "$$1.build-time")" "$(VERSION)" "$$@"'
 
 # The Windows cross-build image (mingw-w64 + Wine) is built on top of the dev image.
 WIN_IMAGE := localhost/harmony-desktop-win
@@ -73,6 +85,7 @@ windows:
 		echo $(BUILD_TIME) > dist/harmony-desktop.exe.build-time; \
 		python3 scripts/check-windows-exe.py dist/harmony-desktop.exe \
 			"$$(cargo pkgid -p harmony-desktop | sed "s/.*[#@]//")"'
+	$(WARN_NO_KEY)
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -150,6 +163,7 @@ desktop:
 	$(RUN) sh -ec 'HARMONY_BUILD_TIME=$(BUILD_TIME) cargo build --release -p harmony-desktop && \
 		cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/ && \
 		echo $(BUILD_TIME) > dist/harmony-desktop.build-time'
+	$(WARN_NO_KEY)
 
 # The manual check of the media engine's real devices (microphone and speakers, the Camera and
 # ScreenCast portals): builds the example into dist/; run it on the desktop, not in a container:
@@ -175,8 +189,10 @@ flatpak: desktop
 		-v harmony-flatpak-data:/var/lib/flatpak -v harmony-flatpak-cache:/cache \
 		localhost/harmony-flatpak /src/scripts/build-flatpak.sh
 	cp dist/harmony-desktop.build-time dist/harmony-desktop.flatpak.build-time
+	$(WARN_NO_KEY)
 
 appimage: desktop
 	$(PODMAN) build -t localhost/harmony-appimage -f containers/appimage.Containerfile containers
 	$(PODMAN) run --rm -v "$(CURDIR)":/src:Z localhost/harmony-appimage /src/scripts/build-appimage.sh
 	cp dist/harmony-desktop.build-time dist/harmony-desktop-x86_64.AppImage.build-time
+	$(WARN_NO_KEY)
