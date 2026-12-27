@@ -1505,8 +1505,13 @@ impl Chat {
 
     /// The conversation a channel or DM id belongs to (the open one when it is not found).
     pub fn nav_of(&self, channel: &ChannelId) -> Nav {
+        self.known_nav_of(channel)
+            .unwrap_or_else(|| self.nav.clone())
+    }
+
+    fn known_nav_of(&self, channel: &ChannelId) -> Option<Nav> {
         if self.dm(channel).is_some() {
-            return Nav::Dm(channel.clone());
+            return Some(Nav::Dm(channel.clone()));
         }
         self.details
             .iter()
@@ -1517,10 +1522,7 @@ impl Chat {
                     .chain(&d.voice)
                     .any(|ch| &ch.id == channel)
             })
-            .map_or_else(
-                || self.nav.clone(),
-                |(g, _)| Nav::Channel(g.clone(), channel.clone()),
-            )
+            .map(|(g, _)| Nav::Channel(g.clone(), channel.clone()))
     }
 
     // -- lookups --
@@ -1594,22 +1596,27 @@ impl Chat {
     }
 
     /// The voice snapshot names people by their account: the rooms and the pictures name them
-    /// as the call's place does.
+    /// as the call's place does. In a place nothing is known of, everybody is a stranger, and a
+    /// picture whose sender no room lists has no name of theirs.
     pub fn name_participants(&self, snap: &mut crate::voice::VoiceSnapshot) {
         let mut named = HashMap::new();
         for (channel, members) in &mut snap.rooms {
-            let nav = self.nav_of(channel);
+            // Not the place in view, as `nav_of` would have it: what that shows of somebody
+            // says nothing of this one.
+            let nav = self
+                .known_nav_of(channel)
+                .unwrap_or_else(|| Nav::Dm(channel.clone()));
             for m in members {
                 if let Some(u) = self.user_in(&nav, &m.user) {
                     m.name.clone_from(&u.name);
-                    named.insert(m.connection_id.clone(), u.name.clone());
                 }
+                named.insert(m.connection_id.clone(), m.name.clone());
             }
         }
         for t in &mut snap.tiles {
-            if let Some(name) = named.get(&t.tile.connection_id) {
-                t.name.clone_from(name);
-            }
+            t.name = named
+                .get(&t.tile.connection_id)
+                .map_or_else(|| "Someone".to_owned(), Clone::clone);
         }
     }
 

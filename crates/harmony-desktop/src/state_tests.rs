@@ -3998,6 +3998,43 @@ fn a_ring_and_a_call_name_the_persona() {
     assert_eq!(snap.tiles[0].name, "Ada (work)");
 }
 
+#[test]
+fn a_call_in_a_place_not_known_yet_never_names_the_account() {
+    let chat = masked();
+    let member = |user: &str, connection: &str| crate::voice::RoomMember {
+        user: uid(user),
+        connection_id: connection.into(),
+        name: format!("account {user}"),
+        is_me: user == "me",
+        ..crate::voice::RoomMember::default()
+    };
+    let tile = |connection: &str| crate::voice::VideoTile {
+        tile: crate::voice::TileRef {
+            id: connection.into(),
+            kind: crate::voice::TileKind::Camera,
+            connection_id: connection.into(),
+            local: false,
+        },
+        name: "account gone".into(),
+        picture: None,
+    };
+    let mut snap = crate::voice::VoiceSnapshot::default();
+    // No community known has `v9`, and `zed` is nobody the chat has met.
+    snap.rooms.insert(
+        ChannelId::new("v9"),
+        vec![member("zed", "1"), member("me", "2")],
+    );
+    snap.tiles = vec![tile("1"), tile("7")];
+    chat.name_participants(&mut snap);
+    let members = &snap.rooms[&ChannelId::new("v9")];
+    let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["zed", "me"], "in the order they joined");
+    assert!(members[1].is_me);
+    assert_eq!(snap.tiles[0].name, "zed");
+    // A picture whose sender the room does not list (yet).
+    assert_eq!(snap.tiles[1].name, "Someone");
+}
+
 // ---- a chat beside the main one, people who left, and nicks ----
 
 /// [`masked`] with ada also in a conversation `d1`, where she is herself, and `g1` open.
