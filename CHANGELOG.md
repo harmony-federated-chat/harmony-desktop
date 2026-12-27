@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The menu button of a channel is part of its row, not a column beside it.
+- Your own profile no longer lists communities in common with yourself.
+- Voice channels have a menu too, by right click and with the button in the row: rename, permissions, delete.
+- In a call, the small tiles under the large picture are in the middle.
 - After a break in the connection, an edit no longer stays hidden because the device of the message was checked, or somebody reacted, at the same moment.
 - A message you send is no longer shown twice for a moment, and sending it again after a lost answer no longer posts it twice (channels and direct messages).
 - A server that does not answer no longer keeps messages and direct messages of other servers from arriving.

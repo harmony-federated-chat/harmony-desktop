@@ -2344,7 +2344,13 @@ impl Chat {
             Some(
                 crate::chanlayout::MenuTarget::Channel(c)
                 | crate::chanlayout::MenuTarget::Pinned(c),
-            ) => self.channel(c).is_none(),
+            ) => {
+                self.channel(c).is_none()
+                    && !self
+                        .details
+                        .values()
+                        .any(|d| d.voice.iter().any(|v| &v.id == c))
+            }
             Some(crate::chanlayout::MenuTarget::Dm(c)) => self.dm(c).is_none(),
             Some(crate::chanlayout::MenuTarget::Category(k)) => !self
                 .details

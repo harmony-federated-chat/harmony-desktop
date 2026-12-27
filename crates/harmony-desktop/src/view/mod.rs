@@ -44,7 +44,7 @@ use composer::*;
 use dialog::*;
 use login::*;
 use navigation::*;
-pub(crate) use navigation::{lock_button, lock_mark};
+pub(crate) use navigation::{lock_button, lock_mark, row_more};
 use rail::*;
 use settings::*;
 use timeline::*;

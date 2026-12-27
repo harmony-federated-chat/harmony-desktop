@@ -616,7 +616,7 @@ pub(super) fn channel_menu<'a>(app: &'a App, chat: &'a Chat) -> Option<El<'a>> {
 
 /// The "more" button of a channel, category or conversation row. While it is not `shown` its
 /// place stays, so nothing moves when it appears.
-pub(super) fn row_more<'a>(target: MenuTarget, label: &'static str, shown: bool) -> El<'a> {
+pub(crate) fn row_more<'a>(target: MenuTarget, label: &'static str, shown: bool) -> El<'a> {
     if !shown {
         return row_space();
     }
@@ -690,10 +690,15 @@ fn channel_entry<'a>(
     // With `manage_channels` the row is not a button: a press may start a drag, and the release
     // then selects the channel if nothing was dragged.
     let drag_in = category.filter(|_| detail.perms.manage_channels);
+    // The "more" button lies in the row, so the row keeps its place for it.
+    let pad = Padding {
+        right: 6.0 + Size::Small.sides().0,
+        ..Padding::from([5, 10])
+    };
     let body: El<'a> = if drag_in.is_some() {
         container(r)
             .width(Length::Fill)
-            .padding([5, 10])
+            .padding(pad)
             .style(theme::round(
                 if selected {
                     theme::t().bg_selected
@@ -706,7 +711,7 @@ fn channel_entry<'a>(
     } else {
         button(r)
             .width(Length::Fill)
-            .padding([5, 10])
+            .padding(pad)
             .on_press(Msg::SelectChannel(g.clone(), ch.id.clone()))
             .style(theme::flat(selected, 6.0))
             .into()
@@ -722,7 +727,11 @@ fn channel_entry<'a>(
     .into();
     let shown = row_actions_shown(target, hovered, selected, chat.channel_menu.as_ref());
     let more = row_more(target.clone(), "Channel actions", shown);
-    let mut line = mouse_area(row![body, more].align_y(Alignment::Center))
+    let more = container(more)
+        .padding([0, 4])
+        .align_right(Length::Fill)
+        .center_y(Length::Fill);
+    let mut line = mouse_area(iced::widget::stack![body, more])
         .on_enter(Msg::RowHover(target.clone()))
         .on_exit(Msg::RowUnhover(target.clone()))
         .on_right_press(Msg::ChannelMenu(target.clone()))

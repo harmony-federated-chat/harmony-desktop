@@ -1254,6 +1254,16 @@ impl App {
                     }
                     items
                 })
+                .or_else(|| {
+                    // A voice channel has no notifications, pins or place in a category.
+                    let ch = detail.voice.iter().find(|ch| &ch.id == id)?;
+                    let may = detail.perms.manage_channels;
+                    Some(if may {
+                        edit_entries(g, detail, ch, true)
+                    } else {
+                        Vec::new()
+                    })
+                })
                 .unwrap_or_default(),
             MenuTarget::Dm(_) => Vec::new(),
         }
@@ -1366,6 +1376,18 @@ fn manage_entries(
             Msg::ChannelMoveTo(g.clone(), ch.id.clone(), other.id.clone()),
         ));
     }
+    items.extend(edit_entries(g, detail, ch, false));
+    items
+}
+
+/// Rename, permissions and delete, for a text or a voice channel.
+fn edit_entries(
+    g: &CommunityId,
+    detail: &CommunityDetail,
+    ch: &Channel,
+    voice: bool,
+) -> Vec<(String, Msg)> {
+    let mut items = Vec::new();
     items.push(entry(
         "Rename...",
         Msg::OpenDialog(Dialog::RenameChannel(
@@ -1388,10 +1410,17 @@ fn manage_entries(
         Msg::OpenDialog(Dialog::DeleteChannel {
             community: g.clone(),
             id: ch.id.0.clone(),
-            title: format!("Delete #{}?", ch.name),
-            body:
+            title: if voice {
+                format!("Delete {}?", ch.name)
+            } else {
+                format!("Delete #{}?", ch.name)
+            },
+            body: if voice {
+                "The voice channel is deleted for everyone. This cannot be undone."
+            } else {
                 "The channel and all its messages are deleted for everyone. This cannot be undone."
-                    .to_owned(),
+            }
+            .to_owned(),
             form: Form::default(),
         }),
     ));
@@ -1532,6 +1561,39 @@ mod menu_tests {
             app.channel_menu_entries(&MenuTarget::Channel(ChannelId::new("gone")))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_voice_channel_has_the_menu_of_those_who_manage_channels() {
+        let (mut app, g, _) = setup();
+        let mut detail = app.chat.as_ref().unwrap().detail(&g).unwrap().clone();
+        let mut room = detail.categories[0].channels[0].clone();
+        room.id = ChannelId::new("a-voice-room");
+        room.name = "Lounge".to_owned();
+        detail.voice = vec![room.clone()];
+        detail.perms.manage_channels = true;
+        detail.perms.manage_roles = true;
+        let cats = detail.categories.clone();
+        app.chat.as_mut().unwrap().set_detail(detail.clone());
+        let target = MenuTarget::Channel(room.id.clone());
+        let labels = |app: &App| -> Vec<String> {
+            let entries = app.channel_menu_entries(&target);
+            entries.into_iter().map(|(l, _)| l).collect()
+        };
+        assert_eq!(
+            labels(&app),
+            ["Rename...", "Permissions...", "Delete channel..."]
+        );
+        // It stays open when the text channels are arranged anew.
+        let _ = app.update(Msg::ChannelMenu(target.clone()));
+        app.chat.as_mut().unwrap().set_categories(&g, cats);
+        assert_eq!(menu(&app), Some(target.clone()));
+
+        let _ = app.update(Msg::ChannelMenuClose);
+        detail.perms.manage_channels = false;
+        app.chat.as_mut().unwrap().set_detail(detail);
+        let _ = app.update(Msg::ChannelMenu(target.clone()));
+        assert_eq!(menu(&app), None);
     }
 
     #[test]

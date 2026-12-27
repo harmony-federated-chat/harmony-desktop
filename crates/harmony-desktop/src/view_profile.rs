@@ -122,12 +122,12 @@ pub struct CardFacts<'a> {
 }
 
 /// A persona's card (`masked`) tells neither the account's age nor its communities. Its bio and
-/// banner are the persona's already.
-pub fn card_facts(view: &ProfileView, masked: bool) -> CardFacts<'_> {
+/// banner are the persona's already. The own profile (`mine`) names no communities in common.
+pub fn card_facts(view: &ProfileView, masked: bool, mine: bool) -> CardFacts<'_> {
     CardFacts {
         joined: view.joined,
         created: view.created.filter(|_| !masked),
-        mutual: if masked { &[] } else { &view.mutual },
+        mutual: if masked || mine { &[] } else { &view.mutual },
     }
 }
 
@@ -415,7 +415,7 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         if let Some(part) = roles_part(v, page) {
             col = col.push(part);
         }
-        let facts = card_facts(v, masked);
+        let facts = card_facts(v, masked, mine);
         let mut dates = row![].spacing(12);
         if let Some(j) = facts.joined {
             dates = dates.push(muted(format!("Joined {}", date(j, app.tz_offset_min))));
@@ -913,16 +913,17 @@ mod tests {
     #[test]
     fn a_personas_card_tells_nothing_of_the_account() {
         let v = view_of();
-        let open = card_facts(&v, false);
+        let open = card_facts(&v, false, false);
         assert_eq!(
             (open.joined, open.created, open.mutual.len()),
             (Some(1), Some(2), 1)
         );
-        let masked = card_facts(&v, true);
+        let masked = card_facts(&v, true, false);
         assert_eq!(
             (masked.joined, masked.created, masked.mutual.len()),
             (Some(1), None, 0)
         );
+        assert!(card_facts(&v, false, true).mutual.is_empty());
     }
 
     #[test]

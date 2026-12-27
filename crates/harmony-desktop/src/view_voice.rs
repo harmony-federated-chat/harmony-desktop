@@ -13,10 +13,11 @@ use iced::{Alignment, Color, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
+use crate::chanlayout::{MenuTarget, row_actions_shown};
 use crate::icons::{self, Look, Size, icon_button};
 use crate::state::{Chat, Nav};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, SERIF, avatar, face_in, muted};
+use crate::view::{BOLD, El, SEMI, SERIF, avatar, face_in, muted, row_more};
 use crate::voice::{
     DeviceKind, MENU_WIDTH, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject,
     menu_origin, panel, voice_item_label, voice_items,
@@ -57,24 +58,46 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
         v(VoiceMsg::Join(ch.id.clone()))
     };
     let mut col = Column::new().spacing(1);
-    col = col.push(
-        button(
-            row![
-                icons::icon(icons::SPEAKER, 15.0, theme::t().text_faint),
-                text(ch.name.as_str())
-                    .size(14)
-                    .font(if inside { BOLD } else { SEMI })
-                    .width(Length::Fill),
-            ]
-            .push(ch.private.then(crate::view::lock_mark))
-            .spacing(8)
-            .align_y(Alignment::Center),
+    let target = MenuTarget::Channel(ch.id.clone());
+    let manage = detail.perms.manage_channels;
+    let chosen = inside && ui.view;
+    // The "more" button lies in the row, so the row keeps its place for it.
+    let mut pad = Padding::from([5, 8]);
+    if manage {
+        pad.right = 6.0 + Size::Small.sides().0;
+    }
+    let body = button(
+        row![
+            icons::icon(icons::SPEAKER, 15.0, theme::t().text_faint),
+            text(ch.name.as_str())
+                .size(14)
+                .font(if inside { BOLD } else { SEMI })
+                .width(Length::Fill),
+        ]
+        .push(ch.private.then(crate::view::lock_mark))
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(pad)
+    .on_press(msg)
+    .style(theme::flat(chosen, 6.0));
+    col = col.push(if manage {
+        let open = app.chat.as_ref().and_then(|c| c.channel_menu.as_ref());
+        let shown = row_actions_shown(&target, app.hovered_row.as_ref(), chosen, open);
+        let more = container(row_more(target.clone(), "Channel actions", shown))
+            .padding([0, 4])
+            .align_right(Length::Fill)
+            .center_y(Length::Fill);
+        El::from(
+            mouse_area(iced::widget::stack![body, more])
+                .on_enter(Msg::RowHover(target.clone()))
+                .on_exit(Msg::RowUnhover(target.clone()))
+                .on_right_press(Msg::ChannelMenu(target)),
         )
-        .width(Length::Fill)
-        .padding([5, 8])
-        .on_press(msg)
-        .style(theme::flat(inside && ui.view, 6.0)),
-    );
+    } else {
+        body.into()
+    });
     for m in ui
         .snap
         .rooms
@@ -757,13 +780,11 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
             col = col.push(tile_el(app, m, Length::Fill, true));
         }
         // Room under the tiles for the scrollbar, so it does not cover their name labels.
-        col = col.push(
-            scrollable(container(thumbs).padding(iced::Padding::ZERO.bottom(12))).direction(
-                iced::widget::scrollable::Direction::Horizontal(
-                    iced::widget::scrollable::Scrollbar::default(),
-                ),
-            ),
-        );
+        let strip = scrollable(container(thumbs).padding(iced::Padding::ZERO.bottom(12)))
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::default(),
+            ));
+        col = col.push(container(strip).center_x(Length::Fill));
         col.into()
     } else {
         let n = ui.snap.tiles.len() + members.len();
