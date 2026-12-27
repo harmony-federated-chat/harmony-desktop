@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - The app updates itself: it looks on your server at the start and every 6 hours, shows "Update ready", and after "Update" downloads the new version, puts it in place and starts again. It takes only newer versions signed by the project, waits while you are in a call or have something unsent, and keeps the old one if the new one does not start. Settings shows the version and "Check for updates". The Flatpak says that a new version is out and opens the download page.
+- A reminder while there is no key backup: "Set up" opens it, "Later" puts the reminder off for a week on this computer. The settings say it too. It replaces the one notice after a week.
 - Emoji of all your communities can be used in every conversation, in messages and reactions, and readers who are not in their community see them. What cannot be sent somewhere is shown dimmed. Stickers stay in their community. Needs servers that are up to date.
 - Your devices sign your name, bio, picture and banner. A profile card says when a profile was signed before and is not now, when it is not right, or when it could not be checked. If a device that is signed out changed something in yours, you are asked whether it is still your profile. Avatar and banner can be removed, and a new picture is shown as it will look before you use it.
 

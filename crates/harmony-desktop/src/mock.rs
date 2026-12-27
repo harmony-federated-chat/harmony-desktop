@@ -99,6 +99,7 @@ struct State {
     sessions: Vec<SessionInfo>,
     backup: bool,
     recovery_code: bool,
+    backup_deleted: bool,
     /// After a loss: nothing opens the new backup yet.
     needs_new_way: bool,
     /// Sessions whose keys still count.
@@ -1080,8 +1081,11 @@ impl Backend for MockBackend {
     fn backup_info(&self) -> Fut<'_, BackupInfo> {
         Box::pin(async move {
             let s = self.lock();
+            // The mock's account has a backup until it is deleted, or
+            // `HARMONY_MOCK_OPEN=no-backup`.
+            let none = std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "no-backup");
             let mut info = BackupInfo {
-                exists: s.backup,
+                exists: s.backup || !(s.backup_deleted || none),
                 passkey: false,
                 holds_key: true,
                 recovery_code: s.recovery_code,
@@ -1930,6 +1934,7 @@ impl Backend for MockBackend {
             self.latency().await;
             let mut s = self.lock();
             s.backup = false;
+            s.backup_deleted = true;
             s.recovery_code = false;
             Ok(())
         })
@@ -3745,6 +3750,7 @@ fn seed(now: Millis) -> State {
         },
         messages: HashMap::new(),
         backup: false,
+        backup_deleted: false,
         recovery_code: false,
         needs_new_way: false,
         pending: Vec::new(),

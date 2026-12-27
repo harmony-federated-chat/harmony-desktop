@@ -104,6 +104,33 @@ pub(super) fn set_at_risk(profile: &Path, account: &str, on: bool) {
     }
 }
 
+const NO_BACKUP_LATER: &str = "no-backup-later";
+const WEEK_MS: u64 = 7 * 24 * 3600 * 1000;
+
+/// One file per account: another one on this profile has its own answer.
+fn later_file(profile: &Path, account: &str) -> std::path::PathBuf {
+    let name: String = account
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    profile.join(format!("{NO_BACKUP_LATER}-{name}"))
+}
+
+pub(super) fn is_put_off(profile: &Path, account: &str, now_ms: u64) -> bool {
+    std::fs::read_to_string(later_file(profile, account))
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|until| now_ms < until)
+}
+
+/// Without the file "Later" lasts as long as the app runs.
+pub(super) fn put_off(profile: &Path, account: &str, now_ms: u64) {
+    let path = later_file(profile, account);
+    if let Err(e) = std::fs::write(&path, (now_ms + WEEK_MS).to_string()) {
+        eprintln!("harmony-desktop: cannot update {}: {e}", path.display());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +144,20 @@ mod tests {
         assert!(!at_risk(dir.path(), "b@example.org"));
         set_at_risk(dir.path(), "a@example.org", false);
         assert!(!at_risk(dir.path(), "a@example.org"));
+    }
+
+    #[test]
+    fn later_about_a_missing_backup_lasts_a_week_for_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_put_off(dir.path(), "a@example.org", 0));
+        put_off(dir.path(), "a@example.org", 0);
+        assert!(is_put_off(dir.path(), "a@example.org", WEEK_MS - 1));
+        assert!(!is_put_off(dir.path(), "a@example.org", WEEK_MS));
+        assert!(!is_put_off(dir.path(), "b@example.org", 1));
+        put_off(dir.path(), "b@example.org", 0);
+        assert!(
+            is_put_off(dir.path(), "a@example.org", 1),
+            "each has its own"
+        );
     }
 }

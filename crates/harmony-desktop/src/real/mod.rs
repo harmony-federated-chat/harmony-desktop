@@ -20,7 +20,6 @@ mod live;
 mod lost_tests;
 mod map;
 mod moderation;
-mod nudge;
 mod profile;
 mod rail;
 mod roles;
@@ -694,18 +693,6 @@ impl RealBackend {
         {
             eprintln!("harmony-desktop: warning: proving the new-device link failed: {err}");
         }
-        {
-            // Weak: a sign-out in the meantime must not be kept waiting for this.
-            let live = Arc::downgrade(&live);
-            let profile = self.profile.clone();
-            tokio::spawn(async move {
-                // Later than the sign-in, so the first screen is not crowded.
-                tokio::time::sleep(Duration::from_secs(20)).await;
-                let Some(live) = live.upgrade() else { return };
-                let backend = RealBackend::new(profile, None);
-                backend.maybe_nudge(&live).await;
-            });
-        }
         // Held until the client is in place: "Cancel" comes before all of this, or after it.
         let attempt = attempt.map(|a| lock(a));
         if attempt.as_ref().is_some_and(|a| a.cancelled) {
@@ -803,34 +790,6 @@ impl RealBackend {
             return fail("The image is larger than 2 MB. Choose a smaller one.");
         }
         Ok((bytes, mime))
-    }
-
-    /// The reminder to make a recovery code, once, after a week (see [`nudge`]).
-    async fn maybe_nudge(&self, live: &Live) {
-        let dir = self.profile.dir();
-        let now = u64::try_from(crate::backend::now_ms()).unwrap_or(0);
-        let first = nudge::first_used(dir, now);
-        if nudge::was_shown(dir) || now.saturating_sub(first) < 7 * 24 * 3600 * 1000 {
-            return;
-        }
-        let devices = match Self::sessions_client(live) {
-            Ok(c) => c
-                .list()
-                .await
-                .map_or(2, |l| l.iter().filter(|r| r.session_id.is_some()).count()),
-            Err(_) => 2,
-        };
-        let backed_up = live
-            .client
-            .vault_status()
-            .await
-            .is_ok_and(|v| v.has_recovery_code || v.has_passkey);
-        if nudge::due(first, now, devices, backed_up, false) {
-            nudge::mark_shown(dir);
-            live.notice(
-                "You use Harmony on one device only. Create a recovery code under Settings, Security, so you can get your messages back if you lose it.",
-            );
-        }
     }
 
     /// Encrypts and uploads the files picked earlier, for a message in `channel`.
@@ -1422,6 +1381,27 @@ impl Backend for RealBackend {
             let live = self.live()?;
             let ways = sdk(live.client.old_vault_wrappers().await)?;
             Ok(ways.iter().map(devices::old_way).collect())
+        })
+    }
+
+    fn no_backup_later(&self) -> Fut<'_, bool> {
+        Box::pin(async move {
+            Ok(devices::is_put_off(
+                self.profile.dir(),
+                &self.live()?.saved.fid,
+                u64::try_from(crate::backend::now_ms()).unwrap_or(0),
+            ))
+        })
+    }
+
+    fn put_off_no_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            devices::put_off(
+                self.profile.dir(),
+                &self.live()?.saved.fid,
+                u64::try_from(crate::backend::now_ms()).unwrap_or(0),
+            );
+            Ok(())
         })
     }
 

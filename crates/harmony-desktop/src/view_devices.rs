@@ -285,12 +285,25 @@ fn small<'a>(
         .into()
 }
 
+const NO_BACKUP: &str = "No key backup. If you lose your devices, you lose your old messages.";
+
 const NEEDS_NEW_WAY: &str =
     "Your backup needs a new recovery code. New messages are kept only on your devices until then.";
 
 /// Above the main view, until it is put off or done.
 pub fn reminder(app: &App) -> Option<El<'_>> {
     let accent = theme::accent(app.accent);
+    if app.remind_no_backup() {
+        let bar = container(notice(
+            NO_BACKUP,
+            vec![
+                small("Set up", Some(msg(M::SetUpBackup)), theme::primary(accent)),
+                small("Later", Some(msg(M::PutOffNoBackup)), theme::secondary),
+            ],
+            false,
+        ));
+        return Some(bar.padding([8, 12]).into());
+    }
     app.devices.remind().then(|| {
         container(notice(
             NEEDS_NEW_WAY,
@@ -330,6 +343,17 @@ pub fn backup_notices(app: &App) -> Vec<El<'_>> {
         }
         buttons
     };
+    if app.no_backup() {
+        out.push(notice(
+            NO_BACKUP,
+            vec![small(
+                "Set up",
+                Some(Msg::OpenDialog(Dialog::Recovery(None, Form::default()))),
+                theme::primary(accent),
+            )],
+            false,
+        ));
+    }
     if info.needs_new_way {
         out.push(notice(
             NEEDS_NEW_WAY,

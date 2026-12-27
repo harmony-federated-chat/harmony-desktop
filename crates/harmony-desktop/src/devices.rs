@@ -82,6 +82,8 @@ pub struct DevicesUi {
     /// The backup may be open to a lost device, until it has a new key.
     pub at_risk: bool,
     pub reminder_put_off: bool,
+    /// "Later" about there being no backup: `None` until it was looked up.
+    pub no_backup_later: Option<bool>,
     /// A new backup key is being made.
     pub replacing: bool,
     /// The user cancelled the wait for the browser: the error that follows is nothing to say.
@@ -128,6 +130,11 @@ pub enum DevicesMsg {
     PendingLoaded(Res<Vec<String>>),
     AtRiskLoaded(Res<bool>),
     PutOff,
+    /// "Later" about there being no backup.
+    PutOffNoBackup,
+    LaterLoaded(Res<bool>),
+    /// "Set up" of that reminder: Settings, Security.
+    SetUpBackup,
     OldCodeInput(String),
     OpenOld,
     OldOpened(Res<Restored>),
@@ -154,6 +161,13 @@ impl DevicesUi {
     /// Whether the reminder shows above the main view.
     pub fn remind(&self) -> bool {
         self.backup.as_ref().is_some_and(|b| b.needs_new_way) && !self.reminder_put_off
+    }
+
+    /// Looked up, and there is no backup. One that needs a new way has its own words.
+    pub fn no_backup(&self) -> bool {
+        self.backup
+            .as_ref()
+            .is_some_and(|b| !b.exists && !b.needs_new_way)
     }
 
     /// Everything about the account that ended; who signed this device out stays.
@@ -354,6 +368,18 @@ pub(crate) fn is_devices_event(ev: &Event) -> bool {
 }
 
 impl App {
+    /// Whether to say that there is no key backup.
+    pub(crate) fn no_backup(&self) -> bool {
+        self.devices.no_backup()
+            && self.approval.state == crate::backend::Approval::Approved
+            && !self.passkey.missing
+    }
+
+    /// The same as a bar over the main view, which "Later" puts off.
+    pub(crate) fn remind_no_backup(&self) -> bool {
+        self.no_backup() && self.devices.no_backup_later == Some(false)
+    }
+
     /// Starting fresh from the dialogs here is for a device that may read already; one that
     /// waits for approval has it on its own screen.
     pub(crate) fn may_start_fresh(&self) -> bool {
@@ -377,6 +403,10 @@ impl App {
             self.call(
                 |b| Box::pin(async move { b.backup_info().await }),
                 |r| DevicesMsg::BackupLoaded(r).into(),
+            ),
+            self.call(
+                |b| Box::pin(async move { b.no_backup_later().await }),
+                |r| DevicesMsg::LaterLoaded(r).into(),
             ),
             self.call(
                 |b| Box::pin(async move { b.backup_at_risk().await }),
@@ -792,7 +822,21 @@ impl App {
             M::BackupLoaded(Err(_))
             | M::OldWaysLoaded(Err(_))
             | M::PendingLoaded(Err(_))
-            | M::AtRiskLoaded(Err(_)) => {}
+            | M::AtRiskLoaded(Err(_))
+            | M::LaterLoaded(Err(_)) => {}
+            M::LaterLoaded(Ok(on)) => self.devices.no_backup_later = Some(on),
+            M::PutOffNoBackup => {
+                self.devices.no_backup_later = Some(true);
+                return self.call(
+                    |b| Box::pin(async move { b.put_off_no_backup().await }),
+                    Msg::Ignored,
+                );
+            }
+            M::SetUpBackup => {
+                let open = self.update(Msg::OpenSettings);
+                let tab = self.update(Msg::SettingsTab(crate::app::SettingsTab::Security));
+                return Task::batch([open, tab]);
+            }
             M::PutOff => self.devices.reminder_put_off = true,
             M::OldCodeInput(s) => self.devices.old_code = s,
             M::OpenOld => {

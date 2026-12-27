@@ -1817,6 +1817,14 @@ pub trait Backend: Send + Sync + 'static {
     fn backup_info(&self) -> Fut<'_, BackupInfo> {
         Box::pin(async { Ok(BackupInfo::default()) })
     }
+    /// Whether "Later" about there being no backup still holds on this computer.
+    fn no_backup_later(&self) -> Fut<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// "Later" about there being no backup: nothing more about it for a week.
+    fn put_off_no_backup(&self) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// What opens the replaced backups.
     fn old_backup_ways(&self) -> Fut<'_, Vec<OldWay>> {
         Box::pin(async { Ok(Vec::new()) })

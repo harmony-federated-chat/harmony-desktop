@@ -822,3 +822,44 @@ fn a_late_cancel_does_not_hide_the_next_failure() {
     let _ = app.update(Msg::DialogDone(Err(denied())));
     assert!(matches!(&app.dialog, Some(Dialog::Confirm(_, f)) if f.error.is_some()));
 }
+
+#[test]
+fn a_missing_backup_is_reminded_of_until_put_off_or_made() {
+    let mut app = app();
+    let none = BackupInfo::default();
+    send(&mut app, DevicesMsg::BackupLoaded(Ok(none.clone())));
+    assert!(
+        !app.remind_no_backup(),
+        "not before \"Later\" was looked up"
+    );
+    send(&mut app, DevicesMsg::LaterLoaded(Ok(false)));
+    assert!(app.remind_no_backup());
+    // Not beside the passkey dialog, nor on a device that waits for approval.
+    app.passkey.missing = true;
+    assert!(!app.remind_no_backup());
+    app.passkey.missing = false;
+    app.approval.state = crate::backend::Approval::Waiting;
+    assert!(!app.remind_no_backup());
+    app.approval.state = crate::backend::Approval::Approved;
+    send(&mut app, DevicesMsg::PutOffNoBackup);
+    assert!(!app.remind_no_backup());
+    assert!(app.no_backup(), "the note in the settings stays");
+    send(&mut app, DevicesMsg::LaterLoaded(Ok(false)));
+    assert!(app.remind_no_backup());
+    // Made on another device.
+    let _ = app.update(Msg::Event(Event::BackupChanged(info(false))));
+    assert!(!app.remind_no_backup());
+    assert!(!app.no_backup());
+}
+
+#[test]
+fn a_backup_that_cannot_be_looked_up_is_not_called_missing() {
+    let mut app = app();
+    send(&mut app, DevicesMsg::LaterLoaded(Ok(false)));
+    send(
+        &mut app,
+        DevicesMsg::BackupLoaded(Err(crate::backend::BackendError("offline".into()))),
+    );
+    assert!(!app.no_backup());
+    assert!(!app.remind_no_backup());
+}
