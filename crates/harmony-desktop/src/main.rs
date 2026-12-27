@@ -68,6 +68,7 @@ mod msgactions;
 mod navhistory;
 mod notif;
 mod own_profile;
+mod passkey_gate;
 mod picker;
 mod pins;
 mod pointer;

@@ -67,6 +67,7 @@ impl App {
         self.screen = Screen::Main;
         self.approval = crate::approval::ApprovalUi::default();
         self.devices = crate::devices::DevicesUi::default();
+        self.passkey = crate::passkey_gate::PasskeyGate::default();
         // Also what is still pending: signing out warns of it.
         let backup = Task::batch([self.load_backup_info(), self.load_pending_sign_outs()]);
         let approval = self.load_approval();
@@ -122,6 +123,7 @@ impl App {
             status,
             self.load_notifications(),
             self.load_blocks(),
+            self.check_passkey(),
         ])
     }
 

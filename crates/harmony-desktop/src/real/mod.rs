@@ -73,7 +73,9 @@ use live::Live;
 use profile::{Forgot, SignedOutNote};
 pub use profile::{Profile, SavedSession, data_home};
 
-/// How long the browser has to complete a sign-in.
+/// How long the browser has to complete a sign-in: long enough to add a passkey on the way.
+const SIGN_IN_WAIT: Duration = Duration::from_mins(15);
+/// How long the browser has to confirm a sensitive action.
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
 /// How long the start waits to hear who ended the session before.
 const WHO_WAIT: Duration = Duration::from_secs(5);
@@ -872,7 +874,7 @@ impl RealBackend {
             .map_err(|e| BackendError(login_text(&e)))?;
         open_in_browser(login.authorize_url());
         let outcome = login
-            .complete(&http, LOGIN_WAIT)
+            .complete(&http, SIGN_IN_WAIT)
             .await
             .map_err(|e| BackendError(login_text(&e)))?;
         let Some(fid) = outcome.session.fid.clone() else {
@@ -1828,6 +1830,10 @@ impl Backend for RealBackend {
                 format!("Confirmed. {source} still has to start the move from its side.")
             })
         })
+    }
+
+    fn needs_passkey(&self) -> Fut<'_, bool> {
+        Box::pin(async move { self.account()?.needs_passkey().await.map_err(account::bad) })
     }
 
     fn manage_passkeys(&self) -> Fut<'_, ()> {

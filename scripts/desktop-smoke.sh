@@ -35,6 +35,7 @@ ADMIN_EMAIL=admin@example.org
 HARMONY_PORT=$HARMONY_PORT
 POCKET_ID_PORT=$POCKET_ID_PORT
 POCKET_ID_APP_URL=http://localhost:$POCKET_ID_PORT
+HARMONY_REQUIRE_PASSKEY=false
 EOT
 # Own image name, so the stack does not replace the image of other work.
 cat > "$work/override.yaml" <<EOT

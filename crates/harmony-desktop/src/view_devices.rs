@@ -533,6 +533,8 @@ pub fn sign_out_risk<'a>(app: &'a App, risk: crate::wayout::LogoutRisk) -> El<'a
             ]
             .push(match risk {
                 LogoutRisk::Unsaved => None,
+                // The settings are not reachable under the passkey dialog.
+                LogoutRisk::Unopened if app.passkey_gate_open() => None,
                 LogoutRisk::Unopened => Some(
                     choice("Open the backup")
                         .on_press(Msg::Devices(M::OpenBackup))

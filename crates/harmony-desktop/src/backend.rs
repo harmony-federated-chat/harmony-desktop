@@ -2230,6 +2230,11 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Opens the identity provider's own page, signed in, to add or rename passkeys.
+    /// Whether the server requires a passkey and the account has none; `false` with an older
+    /// server.
+    fn needs_passkey(&self) -> Fut<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

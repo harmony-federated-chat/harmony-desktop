@@ -130,6 +130,7 @@ pub enum Msg {
     CopyUnsent,
     SignIn,
     LoggedIn(Res<User>),
+    Passkey(crate::passkey_gate::PasskeyMsg),
     LoginInviteToggle,
     LoginInviteInput(String),
     LoginInviteCheck,
@@ -904,6 +905,7 @@ pub struct App {
     pub(crate) demo_member_roles: Option<UserId>,
     /// How often somebody signed in since the app started.
     pub(crate) sign_ins: u64,
+    pub(crate) passkey: crate::passkey_gate::PasskeyGate,
     pub devices: crate::devices::DevicesUi,
     pub add_device: crate::add_device::AddDevice,
     pub approval: crate::approval::ApprovalUi,
@@ -1064,6 +1066,7 @@ impl App {
                 .ok()
                 .map(UserId::new),
             sign_ins: 0,
+            passkey: crate::passkey_gate::PasskeyGate::default(),
             devices: crate::devices::DevicesUi::default(),
             add_device: crate::add_device::AddDevice::default(),
             approval: crate::approval::ApprovalUi::default(),
@@ -1274,6 +1277,7 @@ impl App {
                     .map(|_| Msg::Update(UpdateMsg::Progress)),
             );
         }
+        subs.push(self.passkey_subscription());
         if let Some(source) = self.event_source() {
             subs.push(Subscription::run_with(source, |src| {
                 src.0.events().map(Msg::Event).boxed()
@@ -1299,6 +1303,9 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if self.under_passkey_gate(&msg) {
+            return Task::none();
+        }
         // Who is in a call is named by what these bring: the members and the conversations.
         let names = matches!(
             msg,
@@ -1576,6 +1583,7 @@ impl App {
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Update(m) => self.update_update(m),
             Msg::Devices(m) => self.update_devices(m),
+            Msg::Passkey(m) => self.update_passkey(m),
             Msg::AddDevice(m) => self.update_add_device(m),
             Msg::CommunityMenu(m) => self.update_community_menu(m),
             Msg::Expr(m) => self.update_expr(m),

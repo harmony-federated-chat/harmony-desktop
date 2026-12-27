@@ -1580,6 +1580,13 @@ impl Backend for MockBackend {
         Box::pin(async move { self.admin.remove_my_passkey(&id) })
     }
 
+    /// `HARMONY_MOCK_OPEN=passkey-gate`: the account has no passkey.
+    fn needs_passkey(&self) -> Fut<'_, bool> {
+        Box::pin(async {
+            Ok(std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "passkey-gate"))
+        })
+    }
+
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Ok(()) })
     }

@@ -83,6 +83,7 @@ impl App {
             ..Default::default()
         };
         self.approval.comparing = None;
+        self.passkey = crate::passkey_gate::PasskeyGate::default();
         self.search_hits.clear();
         self.approval.waiting = false;
         self.approval.comparison += 1;
@@ -661,6 +662,41 @@ mod code_tests {
         let _ = app.update(Msg::LoginCodeOpened(Ok(())));
         let _ = app.update(Msg::LoginCodeInput("two".into()));
         assert_eq!(login(&app).code_step, CodeStep::Entering);
+    }
+
+    #[test]
+    fn an_account_without_a_passkey_is_asked_for_one_it_cannot_close() {
+        use crate::passkey_gate::PasskeyMsg;
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let _ = app.update(Msg::LoggedIn(Ok(me())));
+        let n = app.sign_ins;
+        // The answer for an account that has left.
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n - 1, Ok(true))));
+        assert!(!app.passkey_gate_open());
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n, Ok(true))));
+        assert!(app.passkey_gate_open());
+        for msg in [
+            Msg::Escape,
+            Msg::CloseDialog,
+            Msg::OpenDialog(Dialog::Switcher {
+                query: String::new(),
+                selected: 0,
+            }),
+        ] {
+            let _ = app.update(msg);
+            assert!(app.passkey_gate_open());
+            assert!(app.dialog.is_none());
+        }
+        app.approval.state = crate::backend::Approval::Waiting;
+        assert!(!app.passkey_gate_open(), "a device that waits is not asked");
+        app.approval.state = crate::backend::Approval::Approved;
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Add));
+        assert!(app.passkey.waiting);
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n, Ok(false))));
+        assert!(!app.passkey_gate_open());
     }
 
     #[test]
