@@ -236,14 +236,15 @@ impl App {
                     return Task::none();
                 };
                 if let Some(chat) = &mut self.chat {
-                    chat.note_pick(&x.nav, &pop, i);
+                    let before = crate::compose_keys::before_completion(&x.ui.draft, &pop);
+                    chat.note_pick(&x.nav, Field::Draft, &before, &pop, i);
                 }
                 if crate::compose_keys::complete_mention(&mut x.ui.draft, &pop, i) {
                     return operation::focus(composer_id(id));
                 }
             }
             ExtraMsg::Edit(id, mid) => {
-                let (Some(chat), Some(x)) = (&self.chat, self.extras.get_mut(id)) else {
+                let (Some(chat), Some(x)) = (&mut self.chat, self.extras.get_mut(id)) else {
                     return Task::none();
                 };
                 let Some(m) = x
@@ -253,9 +254,9 @@ impl App {
                 else {
                     return Task::none();
                 };
-                x.ui.draft = text_editor::Content::with_text(
-                    &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
-                );
+                let (nav, content) = (chat.nav_of(&m.channel), m.content.clone());
+                x.ui.draft = text_editor::Content::with_text(&chat.edit_text_in(&nav, &content));
+                chat.keep_picks(&nav, Field::Draft, &content);
                 x.ui.draft
                     .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                 x.ui.editing = Some(mid);
@@ -479,7 +480,7 @@ impl App {
         }
         if let Some(mid) = x.ui.editing.take() {
             let content = chat
-                .resolve_edit(&channel, &mid, x.ui.draft.text().trim())
+                .resolve_edit(&channel, Field::Draft, x.ui.draft.text().trim())
                 .text;
             x.ui.draft = text_editor::Content::new();
             x.ui.mention = None;

@@ -79,10 +79,9 @@ impl App {
             return;
         }
         if let Some(m) = chat.take_back(channel, client_id) {
-            chat.keep_picks(&chat.nav_of(&m.channel), &m.content);
-            self.composer = text_editor::Content::with_text(
-                &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
-            );
+            let nav = chat.nav_of(&m.channel);
+            chat.keep_picks(&nav, Field::Draft, &m.content);
+            self.composer = text_editor::Content::with_text(&chat.edit_text_in(&nav, &m.content));
             self.composer
                 .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
             self.reply_to = m.reply_to.map(|r| r.id);
@@ -98,7 +97,7 @@ impl App {
             let Some(ch) = chat.current_channel().cloned() else {
                 return Task::none();
             };
-            let content = chat.resolve_edit(&ch, &id, text.trim()).text;
+            let content = chat.resolve_edit(&ch, Field::Draft, text.trim()).text;
             self.composer = text_editor::Content::new();
             if content.is_empty() {
                 return Task::none();
@@ -187,7 +186,8 @@ impl App {
                     return Task::none();
                 };
                 if let Some(chat) = &mut self.chat {
-                    chat.note_pick(&chat.nav.clone(), &pop, i);
+                    let before = crate::compose_keys::before_completion(&self.composer, &pop);
+                    chat.note_pick(&chat.nav.clone(), Field::Draft, &before, &pop, i);
                 }
                 if !crate::compose_keys::complete_mention(&mut self.composer, &pop, i) {
                     return Task::none();
@@ -282,14 +282,18 @@ impl App {
                 if let (true, Some(chat), Some(before)) = (opened, &mut self.chat, before) {
                     // The others still see the old text.
                     chat.edit_local(&channel, &id, before);
-                    chat.keep_picks(&chat.nav.clone(), &content);
-                    let text = chat.mention_text(&content);
+                    let nav = chat.nav_of(&channel);
+                    let text = chat.edit_text_in(&nav, &content);
                     if chat.threads.message(&id).is_some() {
-                        self.thread_ui.edit.get_or_insert((id, text));
+                        if self.thread_ui.edit.is_none() {
+                            chat.keep_picks(&nav, Field::ThreadEdit, &content);
+                            self.thread_ui.edit = Some((id, text));
+                        }
                     } else if chat.current_channel() == Some(&channel)
                         && self.editing.is_none()
                         && self.composer.text().trim().is_empty()
                     {
+                        chat.keep_picks(&nav, Field::Draft, &content);
                         self.composer = text_editor::Content::with_text(&text);
                         self.editing = Some(id);
                     }
@@ -313,12 +317,14 @@ impl App {
                 return operation::focus("composer");
             }
             Msg::Edit(id) => {
-                let Some(chat) = &self.chat else {
+                let Some(chat) = &mut self.chat else {
                     return Task::none();
                 };
                 if let Some(m) = chat.threads.message(&id) {
                     // A message of the open thread is edited in the panel.
-                    let text = chat.mention_text_in(&chat.nav_of(&m.channel), &m.content);
+                    let (nav, content) = (chat.nav_of(&m.channel), m.content.clone());
+                    let text = chat.edit_text_in(&nav, &content);
+                    chat.keep_picks(&nav, Field::ThreadEdit, &content);
                     self.thread_ui.edit = Some((id, text));
                     return Task::none();
                 }
@@ -326,9 +332,10 @@ impl App {
                     return Task::none();
                 };
                 if let Some(m) = chat.timeline(ch).and_then(|t| t.get(&id)) {
-                    self.composer = text_editor::Content::with_text(
-                        &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
-                    );
+                    let (nav, content) = (chat.nav_of(&m.channel), m.content.clone());
+                    self.composer =
+                        text_editor::Content::with_text(&chat.edit_text_in(&nav, &content));
+                    chat.keep_picks(&nav, Field::Draft, &content);
                     self.composer
                         .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                     self.editing = Some(id);
@@ -574,5 +581,186 @@ mod markdown_tests {
             let _ = app.update(Msg::OpenLink(bad.to_owned()));
             assert!(app.toast.is_none(), "{bad}");
         }
+    }
+
+    use crate::backend::{Channel, ChannelId, ChannelKind, MessageId};
+    use iced::widget::text_editor::{Action, Edit, Motion};
+
+    /// An app in a community with two text channels and a voice channel all called "general".
+    fn twins() -> (App, ChannelId) {
+        let (mut app, g) = crate::wayout::app_tests::app();
+        let chat = app.chat.as_mut().expect("signed in");
+        let _ = chat.select_community(&g);
+        let mut d = chat.detail(&g).expect("loaded").clone();
+        let template = d.categories[0].channels[0].clone();
+        let channel = |id: &str, name: &str, kind| Channel {
+            id: ChannelId::new(id),
+            name: name.into(),
+            kind,
+            ..template.clone()
+        };
+        d.categories.truncate(1);
+        d.categories[0].channels = vec![
+            channel("here", "here", ChannelKind::Text),
+            channel("one", "general", ChannelKind::Text),
+            channel("two", "general", ChannelKind::Text),
+        ];
+        d.voice = vec![channel("talk", "General", ChannelKind::Voice)];
+        chat.set_detail(d);
+        let here = ChannelId::new("here");
+        let _ = app.update(Msg::SelectChannel(g, here.clone()));
+        (app, here)
+    }
+
+    fn act(app: &mut App, action: Action) {
+        let _ = app.update(Msg::Composer(action));
+    }
+
+    fn typed(app: &mut App, s: &str) {
+        act(app, Action::Edit(Edit::Paste(Arc::new(s.to_owned()))));
+    }
+
+    /// Types `#gen` and picks the channel `id` from the suggestions.
+    fn pick(app: &mut App, id: &str) {
+        typed(app, "#gen");
+        let pop = app.mention.as_ref().expect("suggestions");
+        let id = crate::richtext::MentionKind::Channel(ChannelId::new(id));
+        let i = pop
+            .candidates
+            .iter()
+            .position(|c| c.kind == id)
+            .expect("offered");
+        let _ = app.update(Msg::MentionPick(i));
+    }
+
+    fn erase_all(app: &mut App) {
+        act(app, Action::SelectAll);
+        act(app, Action::Edit(Edit::Backspace));
+    }
+
+    /// Sends what is in the composer and returns the content of the new message.
+    fn sent(app: &mut App, here: &ChannelId) -> String {
+        let _ = app.update(Msg::Submit);
+        let chat = app.chat.as_ref().unwrap();
+        let t = chat.timeline(here).expect("timeline");
+        t.messages
+            .last()
+            .expect("a message")
+            .content
+            .trim()
+            .to_owned()
+    }
+
+    /// A message of mine in `here`, with `content`.
+    fn mine(app: &mut App, here: &ChannelId, content: &str) -> MessageId {
+        typed(app, "x");
+        let _ = app.update(Msg::Submit);
+        let chat = app.chat.as_mut().unwrap();
+        let id = chat
+            .timeline(here)
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        chat.edit_local(here, &id, content.to_owned());
+        id
+    }
+
+    /// What saving the open edit stores.
+    fn saved(app: &mut App, here: &ChannelId, id: &MessageId) -> String {
+        let _ = app.update(Msg::Submit);
+        let chat = app.chat.as_ref().unwrap();
+        let m = chat
+            .timeline(here)
+            .and_then(|t| t.get(id))
+            .expect("still there");
+        m.content.trim().to_owned()
+    }
+
+    #[test]
+    fn an_erased_pick_does_not_decide_the_next_one() {
+        let (mut app, here) = twins();
+        pick(&mut app, "talk");
+        erase_all(&mut app);
+        pick(&mut app, "two");
+        assert_eq!(sent(&mut app, &here), "<#two>");
+    }
+
+    #[test]
+    fn a_pick_erased_next_to_other_text_does_not_decide_either() {
+        let (mut app, here) = twins();
+        typed(&mut app, "see ");
+        pick(&mut app, "talk");
+        for _ in 0.."#General ".len() {
+            act(&mut app, Action::Edit(Edit::Backspace));
+        }
+        pick(&mut app, "two");
+        assert_eq!(sent(&mut app, &here), "see <#two>");
+    }
+
+    #[test]
+    fn an_emptied_field_forgets_its_picks() {
+        let (mut app, here) = twins();
+        pick(&mut app, "talk");
+        erase_all(&mut app);
+        typed(&mut app, "#general");
+        assert_eq!(sent(&mut app, &here), "<#one>");
+    }
+
+    #[test]
+    fn leaving_the_channel_forgets_the_picks() {
+        let (mut app, here) = twins();
+        pick(&mut app, "talk");
+        let g = app.chat.as_ref().unwrap().communities[0].id.clone();
+        let _ = app.update(Msg::SelectChannel(g.clone(), ChannelId::new("one")));
+        let _ = app.update(Msg::SelectChannel(g, here.clone()));
+        typed(&mut app, "#general");
+        assert_eq!(sent(&mut app, &here), "<#one>");
+    }
+
+    #[test]
+    fn deleting_the_first_of_two_links_leaves_the_second_where_it_led() {
+        let (mut app, here) = twins();
+        pick(&mut app, "two");
+        pick(&mut app, "talk");
+        act(&mut app, Action::Move(Motion::DocumentStart));
+        for _ in 0.."#general ".len() {
+            act(&mut app, Action::Edit(Edit::Delete));
+        }
+        assert_eq!(sent(&mut app, &here), "<#talk>");
+    }
+
+    #[test]
+    fn a_pick_made_while_editing_counts() {
+        let (mut app, here) = twins();
+        let id = mine(&mut app, &here, "old");
+        let _ = app.update(Msg::Edit(id.clone()));
+        erase_all(&mut app);
+        pick(&mut app, "two");
+        assert_eq!(saved(&mut app, &here, &id), "<#two>");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_links_and_loses_the_deleted_one() {
+        let (mut app, here) = twins();
+        let id = mine(&mut app, &here, "<#two> and <#talk>");
+        let _ = app.update(Msg::Edit(id.clone()));
+        act(&mut app, Action::Move(Motion::DocumentStart));
+        for _ in 0.."#general and ".len() {
+            act(&mut app, Action::Edit(Edit::Delete));
+        }
+        assert_eq!(saved(&mut app, &here, &id), "<#talk>");
+    }
+
+    #[test]
+    fn a_cancelled_edit_leaves_no_picks_behind() {
+        let (mut app, here) = twins();
+        let id = mine(&mut app, &here, "<#talk>");
+        let _ = app.update(Msg::Edit(id));
+        let _ = app.update(Msg::CancelCompose);
+        typed(&mut app, "#general");
+        assert_eq!(sent(&mut app, &here), "<#one>");
     }
 }

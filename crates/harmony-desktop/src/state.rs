@@ -723,6 +723,25 @@ fn by_address(id: &UserId) -> User {
     }
 }
 
+/// A field a message is written in; each has channel picks of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The message box of a conversation, in the middle or beside.
+    Draft,
+    /// The thread panel's message box.
+    Thread,
+    /// The message being edited in the thread panel.
+    ThreadEdit,
+}
+
+/// The channels picked or linked in a field, and the text it held when last seen.
+struct Picks {
+    nav: Nav,
+    field: Field,
+    text: String,
+    list: Vec<richtext::ChannelPick>,
+}
+
 pub struct Chat {
     pub me: User,
     /// The status chosen on this computer. `me.presence` is what others see, which another
@@ -753,7 +772,7 @@ pub struct Chat {
     /// Where the pointer was when that menu opened; it is drawn there.
     pub channel_menu_at: iced::Point,
     /// Channels picked from the suggestions, or already linked, for what is being written.
-    channel_picks: Vec<(Nav, richtext::ChannelPick)>,
+    channel_picks: Vec<Picks>,
     /// A channel or category being pressed or dragged in the sidebar.
     pub chan_drag: Option<crate::chanlayout::ChanDrag>,
     /// The channels the user pinned, per community, in their order (may name gone channels).
@@ -1363,6 +1382,7 @@ impl Chat {
     }
 
     /// Message text for editing: `<@fid>` shown as `@Name`.
+    #[cfg(test)]
     pub fn mention_text(&self, content: &str) -> String {
         self.mention_text_in(&self.nav, content)
     }
@@ -1413,44 +1433,133 @@ impl Chat {
         })
     }
 
-    /// Remembers which channel suggestion `i` stands for, if it is one.
-    pub fn note_pick(&mut self, nav: &Nav, pop: &crate::app::MentionPopup, i: usize) {
-        if let Some(c) = pop.candidates.get(i)
-            && let richtext::MentionKind::Channel(id) = &c.kind
-        {
-            self.channel_picks
-                .push((nav.clone(), (c.name.clone(), id.clone())));
+    /// What tells channel `id` apart in the suggestions: whether it is a voice channel, and its
+    /// category if another text channel has its name.
+    pub fn channel_hint(&self, nav: &Nav, id: &ChannelId) -> (bool, Option<String>) {
+        let Some(d) = (match nav {
+            Nav::Channel(g, _) => self.details.get(g),
+            _ => None,
+        }) else {
+            return (false, None);
+        };
+        if d.voice.iter().any(|c| c.id == *id) {
+            return (true, None);
+        }
+        let all = || d.categories.iter().flat_map(|c| &c.channels);
+        let category = all().find(|c| c.id == *id).and_then(|c| {
+            let name = c.name.to_lowercase();
+            (all().filter(|c| c.name.to_lowercase() == name).count() > 1)
+                .then(|| d.categories.iter().find(|k| k.channels.contains(c)))?
+                .map(|k| k.name.clone())
+        });
+        (false, category)
+    }
+
+    /// Remembers which channel suggestion `i` stands for, if it is one. `before` is the text of
+    /// the field up to the `#` being completed.
+    pub fn note_pick(
+        &mut self,
+        nav: &Nav,
+        field: Field,
+        before: &str,
+        pop: &crate::app::MentionPopup,
+        i: usize,
+    ) {
+        let Some(c) = pop.candidates.get(i) else {
+            return;
+        };
+        let richtext::MentionKind::Channel(id) = &c.kind else {
+            return;
+        };
+        let channels = self.channel_mentionables(nav);
+        let pick = (c.name.clone(), id.clone());
+        let at = self
+            .channel_picks
+            .iter()
+            .position(|p| p.nav == *nav && p.field == field)
+            .unwrap_or_else(|| {
+                self.channel_picks.push(Picks {
+                    nav: nav.clone(),
+                    field,
+                    text: before.to_owned(),
+                    list: Vec::new(),
+                });
+                self.channel_picks.len() - 1
+            });
+        richtext::add_pick(&mut self.channel_picks[at].list, before, &channels, pick);
+    }
+
+    /// Remembers the links of a message whose text goes into `field` (as [`Chat::edit_text_in`]).
+    pub fn keep_picks(&mut self, nav: &Nav, field: Field, content: &str) {
+        let (text, picks) = richtext::edit_text(content, &self.channel_mentionables(nav));
+        self.channel_picks
+            .retain(|p| p.nav != *nav || p.field != field);
+        if !picks.is_empty() {
+            self.channel_picks.push(Picks {
+                nav: nav.clone(),
+                field,
+                text,
+                list: picks,
+            });
         }
     }
 
-    /// Remembers the links of a message whose text goes back into an input field.
-    pub fn keep_picks(&mut self, nav: &Nav, content: &str) {
-        let picks = richtext::channel_picks(content, |c| self.channel_name(c));
-        self.channel_picks
-            .extend(picks.into_iter().map(|p| (nav.clone(), p)));
+    /// Message text as it goes back into an input field: `<@fid>` shown as `@Name`, and `<#id>`
+    /// as `#name` where that leads back to the channel.
+    pub fn edit_text_in(&self, nav: &Nav, content: &str) -> String {
+        let shown = richtext::to_display(
+            content,
+            |u| self.user_in(nav, u).map(|x| x.name.clone()),
+            |r| self.role_name(r),
+        );
+        richtext::edit_text(&shown, &self.channel_mentionables(nav)).0
     }
 
-    /// As [`Chat::resolve_mentions_in`], for the new text of the message `id`: the names it
-    /// showed stay the channels it linked to.
+    /// Brings the picks in line with what the fields hold now: `held` gives a field's text and
+    /// where its cursor is, if known. An emptied or closed field forgets its picks.
+    pub fn sync_picks(&mut self, held: impl Fn(&Nav, Field) -> Option<(String, Option<usize>)>) {
+        let mut all = std::mem::take(&mut self.channel_picks);
+        all.retain_mut(|p| {
+            let Some((text, cursor)) = held(&p.nav, p.field) else {
+                return false;
+            };
+            if text.trim().is_empty() {
+                return false;
+            }
+            if text != p.text {
+                let channels = self.channel_mentionables(&p.nav);
+                richtext::picks_after_edit(&mut p.list, &channels, &p.text, &text, cursor);
+                p.text = text;
+            }
+            true
+        });
+        self.channel_picks = all;
+    }
+
+    fn picks_of(&self, nav: &Nav, field: Field) -> &[richtext::ChannelPick] {
+        self.channel_picks
+            .iter()
+            .find(|p| p.nav == *nav && p.field == field)
+            .map_or(&[], |p| &p.list)
+    }
+
+    /// The new text of a message in `channel`, edited in `field`.
     pub fn resolve_edit(
         &self,
         channel: &ChannelId,
-        id: &MessageId,
+        field: Field,
         text: &str,
     ) -> richtext::Resolved {
-        let nav = self.nav_of(channel);
-        let before = self
-            .timelines
-            .get(channel)
-            .and_then(|t| t.get(id))
-            .or_else(|| self.threads.message(id))
-            .map_or("", |m| m.content.as_str());
-        let picks = richtext::channel_picks(before, |c| self.channel_name(c));
+        self.resolve_field(&self.nav_of(channel), field, text)
+    }
+
+    /// Turns what was typed into `field` into the text to send and who it mentions.
+    pub fn resolve_field(&self, nav: &Nav, field: Field, text: &str) -> richtext::Resolved {
         richtext::resolve_linked(
             text,
-            &self.mentionables(&nav),
-            &self.channel_mentionables(&nav),
-            &picks,
+            &self.mentionables(nav),
+            &self.channel_mentionables(nav),
+            self.picks_of(nav, field),
         )
     }
 
@@ -1489,18 +1598,7 @@ impl Chat {
 
     /// As [`Chat::resolve_mentions`], for the conversation `nav`.
     pub fn resolve_mentions_in(&self, nav: &Nav, text: &str) -> richtext::Resolved {
-        let picks: Vec<_> = self
-            .channel_picks
-            .iter()
-            .filter(|(n, _)| n == nav)
-            .map(|(_, p)| p.clone())
-            .collect();
-        richtext::resolve_linked(
-            text,
-            &self.mentionables(nav),
-            &self.channel_mentionables(nav),
-            &picks,
-        )
+        self.resolve_field(nav, Field::Draft, text)
     }
 
     /// The conversation a channel or DM id belongs to (the open one when it is not found).
@@ -2272,7 +2370,8 @@ impl Chat {
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
-        self.channel_picks.retain(|(n, _)| n != &nav);
+        self.channel_picks
+            .retain(|p| p.nav != nav || p.field != Field::Draft);
         let client_id = local_id();
         let reply_ref = reply_to.as_ref().and_then(|id| {
             let m = self.timelines.get(&channel)?.get(id)?;
@@ -2325,7 +2424,7 @@ impl Chat {
         text: &str,
         attachments: Vec<Attachment>,
     ) -> Option<OutgoingMessage> {
-        let resolved = self.resolve_mentions(text.trim());
+        let resolved = self.resolve_field(&self.nav_of(channel), Field::Thread, text.trim());
         let command = if attachments.is_empty() {
             self.parse_command(text)
         } else {

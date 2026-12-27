@@ -207,6 +207,23 @@ pub fn mention_popup_in(
     })
 }
 
+/// The text of `content` before the sign of what `pop` completes.
+pub fn before_completion(content: &Content, pop: &MentionPopup) -> String {
+    let (mut text, cursor) = (content.text(), cursor_byte(content));
+    text.truncate(cursor.saturating_sub(pop.query.len() + 1));
+    text
+}
+
+/// Where the cursor of `content` is, in bytes of its text.
+pub fn cursor_byte(content: &Content) -> usize {
+    let at = content.cursor().position;
+    (0..at.line)
+        .filter_map(|i| content.line(i))
+        .map(|l| l.text.len() + 1)
+        .sum::<usize>()
+        + at.column
+}
+
 /// Moves the selected row of `pop` by `delta`, wrapping around.
 pub fn step_selection(pop: &mut MentionPopup, delta: isize) {
     let n = pop

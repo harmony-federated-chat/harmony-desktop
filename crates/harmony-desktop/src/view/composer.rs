@@ -396,7 +396,21 @@ pub(crate) fn mention_list<'a>(
                     text("Role").size(11).color(theme::t().text_faint),
                 ]
             }
-            MentionKind::Channel(_) => row![text(format!("#{}", c.name)).size(13)],
+            MentionKind::Channel(id) => {
+                let (voice, category) = chat.channel_hint(nav, id);
+                let mut line = if voice {
+                    row![
+                        icons::icon(icons::SPEAKER, 14.0, theme::t().text_faint),
+                        text(c.name.as_str()).size(13),
+                    ]
+                } else {
+                    row![text(format!("#{}", c.name)).size(13)]
+                };
+                if let Some(category) = category {
+                    line = line.push(text(category).size(11).color(theme::t().text_faint));
+                }
+                line
+            }
             MentionKind::Everyone => row![
                 text("@everyone").size(13),
                 text("Notify everyone here")

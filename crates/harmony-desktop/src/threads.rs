@@ -15,6 +15,7 @@ use crate::backend::{
 };
 use crate::refresh::{Part, Refresh};
 use crate::state::Effect;
+use crate::state::Field;
 
 type Res<T> = Result<T, crate::backend::BackendError>;
 
@@ -559,7 +560,10 @@ impl App {
                 let last = open
                     .and_then(|o| crate::compose_keys::last_own_to_edit(&o.messages, &chat.me.id));
                 if let Some(m) = last {
-                    self.thread_ui.edit = Some((m.id.clone(), chat.mention_text(&m.content)));
+                    let (id, content) = (m.id.clone(), m.content.clone());
+                    let nav = chat.nav_of(&m.channel);
+                    self.thread_ui.edit = Some((id, chat.edit_text_in(&nav, &content)));
+                    chat.keep_picks(&nav, Field::ThreadEdit, &content);
                     return Task::batch([
                         iced::widget::operation::focus("thread-edit"),
                         iced::widget::operation::move_cursor_to_end("thread-edit"),
@@ -573,7 +577,9 @@ impl App {
                 let Some(channel) = chat.threads.open.as_ref().map(|o| o.channel.clone()) else {
                     return Task::none();
                 };
-                let content = chat.resolve_edit(&channel, &id, text.trim()).text;
+                let content = chat
+                    .resolve_edit(&channel, Field::ThreadEdit, text.trim())
+                    .text;
                 if content.is_empty() || chat.threads.message(&id).is_none() {
                     return Task::none();
                 }
@@ -639,7 +645,9 @@ impl App {
                 };
                 let nav = chat.threads.open.as_ref().map(|o| chat.nav_of(&o.channel));
                 if let Some(nav) = nav {
-                    chat.note_pick(&nav, &pop, i);
+                    let draft = &self.thread_ui.draft;
+                    let before = crate::compose_keys::before_completion(draft, &pop);
+                    chat.note_pick(&nav, Field::Thread, &before, &pop, i);
                 }
                 if crate::compose_keys::complete_mention(&mut self.thread_ui.draft, &pop, i) {
                     return iced::widget::operation::focus("thread-composer");
@@ -679,8 +687,9 @@ impl App {
                     && self.thread_ui.draft.text().trim().is_empty()
                     && self.thread_ui.attachments.is_empty()
                 {
-                    chat.keep_picks(&chat.nav_of(&out.channel), &out.content);
-                    let text = chat.mention_text(&out.content);
+                    let nav = chat.nav_of(&out.channel);
+                    chat.keep_picks(&nav, Field::Thread, &out.content);
+                    let text = chat.edit_text_in(&nav, &out.content);
                     self.thread_ui.draft = iced::widget::text_editor::Content::with_text(&text);
                     self.thread_ui.attachments.clone_from(&out.attachments);
                 }
@@ -847,7 +856,10 @@ impl App {
             return;
         };
         if chat.threads.open.as_ref().is_some_and(|o| o.id == thread)
-            && self.thread_ui.draft.text().trim() == chat.mention_text(&out.content).trim()
+            && self.thread_ui.draft.text().trim()
+                == chat
+                    .edit_text_in(&chat.nav_of(&out.channel), &out.content)
+                    .trim()
             && (self.thread_ui.attachments.iter().map(|a| &a.id))
                 .eq(out.attachments.iter().map(|a| &a.id))
         {

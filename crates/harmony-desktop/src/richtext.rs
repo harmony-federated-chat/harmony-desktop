@@ -463,8 +463,7 @@ pub fn resolve_linked(
     let mut out = Resolved::default();
     let mut i = 0;
     while i < chars.len() {
-        let at_word_start =
-            i == 0 || chars[i - 1].is_whitespace() || "([{\"'".contains(chars[i - 1]);
+        let at_word_start = i == 0 || starts_word(chars[i - 1]);
         if chars[i] == '@' && at_word_start && !in_code[i] {
             if everyone_at(&chars[i..]) {
                 out.everyone = true;
@@ -587,12 +586,119 @@ pub fn name_channels(text: &str, name: impl Fn(&str) -> Option<String>) -> Strin
     replace_links(text, |id| name(&id.0).map(|n| format!("#{n}")))
 }
 
-/// The channels `text` links to, by the name [`name_channels`] shows them with.
-pub fn channel_picks(text: &str, name: impl Fn(&str) -> Option<String>) -> Vec<ChannelPick> {
-    channel_links(text)
-        .into_iter()
-        .filter_map(|(_, id)| Some((name(&id.0)?, id)))
-        .collect()
+/// `text` as it is edited: the links to `channels` as `#name`, and the picks that lead back to
+/// them. A link stays `<#id>` if `#name` would not become one again: another community's channel,
+/// or a link glued to what is around it.
+pub fn edit_text(text: &str, channels: &[Mentionable]) -> (String, Vec<ChannelPick>) {
+    let ranges = channel_links(text);
+    let mut ranges = ranges.iter().map(|(r, _)| r);
+    let mut picks = Vec::new();
+    let out = replace_links(text, |id| {
+        let range = ranges.next()?;
+        let starts = text[..range.start]
+            .chars()
+            .next_back()
+            .is_none_or(starts_word);
+        let ends = !text[range.end..].starts_with(char::is_alphanumeric);
+        let c = channels
+            .iter()
+            .find(|c| matches!(&c.kind, MentionKind::Channel(x) if x == id))?;
+        (starts && ends).then(|| {
+            picks.push((c.name.clone(), id.clone()));
+            format!("#{}", c.name)
+        })
+    });
+    (out, picks)
+}
+
+/// Whether `@` or `#` right after `before` can begin a mention or a link.
+fn starts_word(before: char) -> bool {
+    before.is_whitespace() || "([{\"'".contains(before)
+}
+
+/// Where `text` has a `#name` that becomes a link: the bytes, and the name in lower case.
+fn link_sites(text: &str, channels: &[Mentionable]) -> Vec<(std::ops::Range<usize>, String)> {
+    let by_len = longest_first(channels.iter());
+    let code = harmony_markdown::code_ranges(text);
+    let (at, chars): (Vec<usize>, Vec<char>) = text.char_indices().unzip();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '#'
+            && (i == 0 || starts_word(chars[i - 1]))
+            && !code.iter().any(|r| r.contains(&at[i]))
+            && let Some((c, end)) = name_at(&chars, i + 1, &by_len)
+        {
+            let to = at.get(end).copied().unwrap_or(text.len());
+            out.push((at[i]..to, c.name.to_lowercase()));
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Adds the pick made after the text `before`: of its name, only as many earlier picks stay as
+/// there are links before it.
+pub fn add_pick(
+    picks: &mut Vec<ChannelPick>,
+    before: &str,
+    channels: &[Mentionable],
+    pick: ChannelPick,
+) {
+    let name = pick.0.to_lowercase();
+    let stay = link_sites(before, channels)
+        .iter()
+        .filter(|(_, n)| *n == name)
+        .count();
+    let mut seen = 0;
+    picks.retain(|(n, _)| {
+        n.to_lowercase() != name || {
+            seen += 1;
+            seen <= stay
+        }
+    });
+    picks.push(pick);
+}
+
+/// Drops the picks of links that were taken out, going from `old` to `new`, while others of the
+/// same name remain, so that those keep leading where they did. (The last link of a name keeps its
+/// pick: it may be being retyped.) `cursor` is where the change ended in `new`, if known.
+pub fn picks_after_edit(
+    picks: &mut Vec<ChannelPick>,
+    channels: &[Mentionable],
+    old: &str,
+    new: &str,
+    cursor: Option<usize>,
+) {
+    let same: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let changed_at = cursor.map_or(same, |c| c.min(same));
+    let (before, after) = (link_sites(old, channels), link_sites(new, channels));
+    let mut names: Vec<&String> = before.iter().map(|(_, n)| n).collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let was = before.iter().filter(|(_, n)| n == name).count();
+        let left: Vec<_> = after.iter().filter(|(_, n)| n == name).collect();
+        if left.is_empty() || left.len() >= was {
+            continue;
+        }
+        let first = left.iter().filter(|(r, _)| r.end <= changed_at).count();
+        let gone = first..first + was - left.len();
+        let mut nth = 0;
+        picks.retain(|(n, _)| {
+            n.to_lowercase() != *name || {
+                nth += 1;
+                !gone.contains(&(nth - 1))
+            }
+        });
+    }
 }
 
 /// `plain(text)` with each channel link replaced by its `label`. The labels go in afterwards, so
@@ -999,6 +1105,21 @@ mod tests {
 
     #[test]
     fn a_picked_channel_wins_over_the_first() {
+        let channel = |id: &str| ("general".to_owned(), ChannelId::new(id));
+        let mut picks = vec![channel("c1"), channel("c4")];
+        add_pick(&mut picks, "#general and ", &channels(), channel("c4"));
+        assert_eq!(picks, [channel("c1"), channel("c4")]);
+        // Retyping the only link keeps its pick; breaking one of two drops that one's.
+        picks_after_edit(
+            &mut picks,
+            &channels(),
+            "#general #general",
+            "#general #genera",
+            None,
+        );
+        assert_eq!(picks, [channel("c1")]);
+        picks_after_edit(&mut picks, &channels(), "#general", "#genera", None);
+        assert_eq!(picks, [channel("c1")]);
         assert_eq!(linked("#general", &[("general", "c4")]), "<#c4>");
         assert_eq!(
             linked(
@@ -1016,10 +1137,6 @@ mod tests {
         assert_eq!(
             name_channels("<#c1> `<#c1>` <#zz>", name),
             "#_dev_ `<#c1>` <#zz>"
-        );
-        assert_eq!(
-            channel_picks("<#c1> `<#c1>` <#zz>", name),
-            [("_dev_".to_owned(), ChannelId::new("c1"))]
         );
         let plain = plain_with_channels("**in** <#c1> <#zz>", name, |s| s.replace('*', ""));
         assert_eq!(plain, "in #_dev_ #unknown");

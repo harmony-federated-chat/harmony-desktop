@@ -4208,3 +4208,39 @@ fn a_cut_preview_leaves_no_half_channel_link() {
     let long = format!("{} <#abcdefghijklmnop> end", "x".repeat(70));
     assert_eq!(snippet(&long), format!("{} ...", "x".repeat(70)));
 }
+
+#[test]
+fn an_edit_names_only_links_that_become_links_again() {
+    let mut c = chat();
+    c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    let nav = c.nav.clone();
+    // Another community's channel and links glued to what is around stay as they are.
+    assert_eq!(
+        c.edit_text_in(&nav, "<#c2> <#c3> **<#c2>** x<#c2> <#c2>s (<#c2>)"),
+        "#c2 <#c3> **<#c2>** x<#c2> <#c2>s (#c2)"
+    );
+    c.select_dm(&ChannelId::new("d1"));
+    let nav = c.nav.clone();
+    assert_eq!(c.edit_text_in(&nav, "<#c2>"), "<#c2>");
+}
+
+#[test]
+fn suggestions_tell_same_named_channels_apart() {
+    let mut c = chat();
+    let g = CommunityId::new("g1");
+    let mut d = c.detail(&g).unwrap().clone();
+    let mut twin = d.categories[0].channels[0].clone();
+    twin.id = ChannelId::new("twin");
+    let mut room = twin.clone();
+    room.id = ChannelId::new("room");
+    d.categories[0].channels.push(twin);
+    d.voice = vec![room];
+    let category = d.categories[0].name.clone();
+    c.set_detail(d);
+    c.select_channel(&g, &ChannelId::new("c1"));
+    let nav = c.nav.clone();
+    let hint = |id: &str| c.channel_hint(&nav, &ChannelId::new(id));
+    assert_eq!(hint("twin"), (false, Some(category)));
+    assert_eq!(hint("c2"), (false, None));
+    assert_eq!(hint("room"), (true, None));
+}

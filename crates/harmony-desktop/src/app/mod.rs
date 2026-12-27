@@ -29,7 +29,7 @@ use crate::images::{Decoded, ImageCache};
 use crate::picker::{ChosenImage, FilePicker, PickError, Picked};
 use crate::rail::{RailItem, Target};
 use crate::richtext::Mentionable;
-use crate::state::{Chat, Nav};
+use crate::state::{Chat, Field, Nav};
 
 mod attachments;
 mod chanperms;
@@ -1270,6 +1270,7 @@ impl App {
         self.note_typing(&msg);
         let task = self.update_msg(msg);
         self.place_dialog(open);
+        self.sync_picks();
         let held = self.keep_place(pictures);
         let voice = if names {
             self.voice_refresh()
@@ -1297,6 +1298,31 @@ impl App {
             records,
             self.fetch_images(),
         ])
+    }
+
+    /// An emptied, left or changed input field forgets the channel picks that no longer apply.
+    fn sync_picks(&mut self) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let open = chat.nav.clone();
+        let thread = chat.threads.open.as_ref().map(|o| o.channel.clone());
+        let thread = thread.map(|c| chat.nav_of(&c));
+        let (composer, extras, ui) = (&self.composer, &self.extras, &self.thread_ui);
+        let held = |content: &text_editor::Content| {
+            let cursor = crate::compose_keys::cursor_byte(content);
+            (content.text(), Some(cursor))
+        };
+        chat.sync_picks(|nav, field| match field {
+            Field::Draft if *nav == open => Some(held(composer)),
+            Field::Draft => {
+                let x = extras.get(extras.find(nav)?)?;
+                Some(held(&x.ui.draft))
+            }
+            Field::Thread => (thread.as_ref() == Some(nav)).then(|| held(&ui.draft)),
+            Field::ThreadEdit => (thread.as_ref() == Some(nav))
+                .then(|| ui.edit.as_ref().map(|(_, text)| (text.clone(), None)))?,
+        });
     }
 
     fn update_msg(&mut self, msg: Msg) -> Task<Msg> {
