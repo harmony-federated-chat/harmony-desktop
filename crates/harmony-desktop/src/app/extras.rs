@@ -235,6 +235,9 @@ impl App {
                 let Some(pop) = x.ui.mention.take() else {
                     return Task::none();
                 };
+                if let Some(chat) = &mut self.chat {
+                    chat.note_pick(&x.nav, &pop, i);
+                }
                 if crate::compose_keys::complete_mention(&mut x.ui.draft, &pop, i) {
                     return operation::focus(composer_id(id));
                 }
@@ -465,7 +468,7 @@ impl App {
         }
         if let Some(mid) = x.ui.editing.take() {
             let content = chat
-                .resolve_mentions_in(&x.nav, x.ui.draft.text().trim())
+                .resolve_edit(&channel, &mid, x.ui.draft.text().trim())
                 .text;
             x.ui.draft = text_editor::Content::new();
             x.ui.mention = None;

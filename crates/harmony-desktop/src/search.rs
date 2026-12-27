@@ -290,7 +290,11 @@ impl Chat {
                     self.user_in(&nav, &UserId::new(fid))
                         .map(|u| u.name.clone())
                 };
-                let text = harmony_markdown::parse(&m.content).to_plain_text_with(&name_of);
+                let text = crate::richtext::plain_with_channels(
+                    &m.content,
+                    |c| self.channel_name(c),
+                    |s| harmony_markdown::parse(s).to_plain_text_with(&name_of),
+                );
                 if matches(&text, query).is_empty() {
                     return None;
                 }

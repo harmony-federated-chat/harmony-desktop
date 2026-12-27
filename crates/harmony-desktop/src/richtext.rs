@@ -7,7 +7,7 @@
 //! Emoji are found here because the text renderer cannot be trusted to pick a colour emoji
 //! font by itself: the view draws them in the bundled font, see `crate::fonts`.
 
-use crate::backend::{RoleId, UserId};
+use crate::backend::{ChannelId, RoleId, UserId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
@@ -229,7 +229,12 @@ pub enum MentionKind {
     Role(RoleId),
     /// `@everyone`.
     Everyone,
+    /// `#channel`: a link, nobody is mentioned.
+    Channel(ChannelId),
 }
+
+/// Which channel a name stands for, for names picked from the list or already linked.
+pub type ChannelPick = (String, ChannelId);
 
 /// Something that can be mentioned: a member, a role or everyone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +259,14 @@ impl Mentionable {
             kind: MentionKind::Role(id),
             name: name.into(),
             color,
+        }
+    }
+
+    pub fn channel(id: ChannelId, name: impl Into<String>) -> Self {
+        Self {
+            kind: MentionKind::Channel(id),
+            name: name.into(),
+            color: None,
         }
     }
 
@@ -282,6 +295,37 @@ pub fn mention_query(line_before_cursor: &str) -> Option<(usize, &str)> {
     let query = &line_before_cursor[at + 1..];
     (query.chars().count() <= 32 && !query.contains('@') && !query.ends_with(char::is_whitespace))
         .then_some((at, query))
+}
+
+/// The same for a `#` channel link. A `#` followed by a space, or by another `#`, is a heading.
+pub fn channel_query(line_before_cursor: &str) -> Option<(usize, &str)> {
+    let at = line_before_cursor.rfind('#')?;
+    if line_before_cursor[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        return None;
+    }
+    let query = &line_before_cursor[at + 1..];
+    (query.chars().count() <= 32
+        && !query.starts_with(char::is_whitespace)
+        && !query.ends_with(char::is_whitespace))
+    .then_some((at, query))
+}
+
+/// The channels whose name contains `query`, in the order given (that of the channel list).
+pub fn channel_suggestions<'a>(
+    query: &str,
+    channels: &'a [Mentionable],
+    limit: usize,
+) -> Vec<&'a Mentionable> {
+    let q = query.to_lowercase();
+    channels
+        .iter()
+        .filter(|c| c.name.to_lowercase().contains(&q))
+        .take(limit)
+        .collect()
 }
 
 /// The `:name` being typed: the text after the last `:` of `line_before_cursor`, when it is at
@@ -330,7 +374,7 @@ pub fn suggestions<'a>(
                 MentionKind::Everyone if q.is_empty() => 3,
                 MentionKind::Everyone => 0,
                 MentionKind::User(_) => 1,
-                MentionKind::Role(_) => 2,
+                MentionKind::Role(_) | MentionKind::Channel(_) => 2,
             };
             Some((rank, kind, m))
         })
@@ -364,14 +408,51 @@ pub struct Resolved {
     pub everyone: bool,
 }
 
+/// Longest name first, without the empty ones.
+fn longest_first<'a>(list: impl Iterator<Item = &'a Mentionable>) -> Vec<&'a Mentionable> {
+    let mut out: Vec<&Mentionable> = list.filter(|m| !m.name.is_empty()).collect();
+    out.sort_by_key(|m| std::cmp::Reverse(m.name.chars().count()));
+    out
+}
+
+/// The first of `list` whose name is at `from`, not followed by a letter or a digit, and where it
+/// ends.
+fn name_at<'a>(
+    chars: &[char],
+    from: usize,
+    list: &[&'a Mentionable],
+) -> Option<(&'a Mentionable, usize)> {
+    list.iter().find_map(|m| {
+        let name: Vec<char> = m.name.to_lowercase().chars().collect();
+        let end = from + name.len();
+        let cand: Vec<char> = chars
+            .get(from..end)?
+            .iter()
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        (cand == name && chars.get(end).is_none_or(|c| !c.is_alphanumeric())).then_some((*m, end))
+    })
+}
+
 /// Replaces `@Name` (a member's or role's name, longest match first, not followed by a letter)
 /// by `<@fid>` or `<@&role_id>` and collects who is mentioned. `@everyone` is kept as it is.
+#[cfg(test)]
 pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
-    let mut by_len: Vec<&Mentionable> = members
-        .iter()
-        .filter(|m| !m.name.is_empty() && m.kind != MentionKind::Everyone)
-        .collect();
-    by_len.sort_by_key(|m| std::cmp::Reverse(m.name.chars().count()));
+    resolve_linked(text, members, &[], &[])
+}
+
+/// [`resolve`], and `#name` of one of `channels` becomes `<#id>`: of two with the name the first,
+/// unless `picks` says otherwise (the picks of a name are used in turn, the last one for the
+/// rest).
+pub fn resolve_linked(
+    text: &str,
+    members: &[Mentionable],
+    channels: &[Mentionable],
+    picks: &[ChannelPick],
+) -> Resolved {
+    let by_len = longest_first(members.iter().filter(|m| m.kind != MentionKind::Everyone));
+    let channels_by_len = longest_first(channels.iter());
+    let mut used = std::collections::HashMap::<String, usize>::new();
     let chars: Vec<char> = text.chars().collect();
     // Code is literal (chat spec §2.9.6.3): no mentions are made inside it.
     let code = harmony_markdown::code_ranges(text);
@@ -391,17 +472,7 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
                 i += "@everyone".len();
                 continue;
             }
-            let found = by_len.iter().find_map(|m| {
-                let name: Vec<char> = m.name.to_lowercase().chars().collect();
-                let end = i + 1 + name.len();
-                let cand: Vec<char> = chars
-                    .get(i + 1..end)?
-                    .iter()
-                    .flat_map(|c| c.to_lowercase())
-                    .collect();
-                (cand == name && chars.get(end).is_none_or(|c| !c.is_alphanumeric()))
-                    .then_some((*m, end))
-            });
+            let found = name_at(&chars, i + 1, &by_len);
             if let Some((m, end)) = found {
                 match &m.kind {
                     MentionKind::User(id) => {
@@ -420,11 +491,42 @@ pub fn resolve(text: &str, members: &[Mentionable]) -> Resolved {
                             out.roles.push(id.clone());
                         }
                     }
-                    MentionKind::Everyone => {}
+                    MentionKind::Everyone | MentionKind::Channel(_) => {}
                 }
                 i = end;
                 continue;
             }
+        }
+        if chars[i] == '#'
+            && at_word_start
+            && !in_code[i]
+            && let Some((first, end)) = name_at(&chars, i + 1, &channels_by_len)
+            && let MentionKind::Channel(first_id) = &first.kind
+        {
+            let name = first.name.to_lowercase();
+            let picked: Vec<&ChannelId> = picks
+                .iter()
+                .filter(|(n, id)| {
+                    n.to_lowercase() == name
+                        && channels.iter().any(|c| {
+                            c.name.to_lowercase() == name
+                                && matches!(&c.kind, MentionKind::Channel(x) if x == id)
+                        })
+                })
+                .map(|(_, id)| id)
+                .collect();
+            let nth = used.entry(name).or_default();
+            let id = picked
+                .get(*nth)
+                .or_else(|| picked.last())
+                .copied()
+                .unwrap_or(first_id);
+            *nth += 1;
+            out.text.push_str("<#");
+            out.text.push_str(&id.0);
+            out.text.push('>');
+            i = end;
+            continue;
         }
         out.text.push(chars[i]);
         i += 1;
@@ -449,6 +551,78 @@ pub fn to_display(
             Token::Everyone => "@everyone".to_owned(),
         })
         .collect()
+}
+
+/// The `<#id>` links of `text` that are not in code: where they stand, and the channel.
+fn channel_links(text: &str) -> Vec<(std::ops::Range<usize>, ChannelId)> {
+    let code = harmony_markdown::code_ranges(text);
+    text.match_indices("<#")
+        .filter(|(at, _)| !code.iter().any(|r| r.contains(at)))
+        .filter_map(|(at, _)| {
+            let rest = &text[at + 2..];
+            let id = &rest[..rest.find('>')?];
+            ((1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric()))
+                .then(|| (at..at + 3 + id.len(), ChannelId::new(id)))
+        })
+        .collect()
+}
+
+/// `text` with each channel link replaced by what `with` gives for it; `None` keeps the link.
+fn replace_links(text: &str, mut with: impl FnMut(&ChannelId) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut done = 0;
+    for (range, id) in channel_links(text) {
+        if let Some(new) = with(&id) {
+            out.push_str(&text[done..range.start]);
+            out.push_str(&new);
+            done = range.end;
+        }
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// `<#id>` shown as `#name` where the name is known, for editing.
+pub fn name_channels(text: &str, name: impl Fn(&str) -> Option<String>) -> String {
+    replace_links(text, |id| name(&id.0).map(|n| format!("#{n}")))
+}
+
+/// The channels `text` links to, by the name [`name_channels`] shows them with.
+pub fn channel_picks(text: &str, name: impl Fn(&str) -> Option<String>) -> Vec<ChannelPick> {
+    channel_links(text)
+        .into_iter()
+        .filter_map(|(_, id)| Some((name(&id.0)?, id)))
+        .collect()
+}
+
+/// `plain(text)` with each channel link replaced by its `label`. The labels go in afterwards, so
+/// `plain` does not read them as formatting.
+pub fn plain_labelling_channels(
+    text: &str,
+    label: impl Fn(&ChannelId) -> String,
+    plain: impl FnOnce(&str) -> String,
+) -> String {
+    let mut labels = Vec::new();
+    let marked = replace_links(text, |id| {
+        labels.push(label(id));
+        Some(format!("\u{E000}{}\u{E001}", labels.len() - 1))
+    });
+    let mut out = plain(&marked);
+    for (i, l) in labels.iter().enumerate() {
+        out = out.replace(&format!("\u{E000}{i}\u{E001}"), l);
+    }
+    out
+}
+
+/// [`plain_labelling_channels`] with `#name`, or `#unknown` where the name is not known.
+pub fn plain_with_channels(
+    text: &str,
+    name: impl Fn(&str) -> Option<String>,
+    plain: impl FnOnce(&str) -> String,
+) -> String {
+    let label =
+        |id: &ChannelId| format!("#{}", name(&id.0).unwrap_or_else(|| "unknown".to_owned()));
+    plain_labelling_channels(text, label, plain)
 }
 
 /// Whether `text` mentions `me`: by `<@fid>`, by `@everyone`, or by a role in `my_roles`.
@@ -787,5 +961,89 @@ mod tests {
         assert!(!mentions_user("hey <@&r2>", &me, &mine));
         assert!(!mentions_user("hey `<@&r1>`", &me, &mine));
         assert!(!mentions_user("hey <@&r1>", &me, &[]));
+    }
+
+    fn channels() -> Vec<Mentionable> {
+        [
+            ("c1", "general"),
+            ("c2", "general-chat"),
+            ("c3", "Voice lounge"),
+            ("c4", "general"),
+        ]
+        .map(|(id, name)| Mentionable::channel(ChannelId::new(id), name))
+        .into()
+    }
+
+    fn linked(text: &str, picks: &[(&str, &str)]) -> String {
+        let picks: Vec<ChannelPick> = picks
+            .iter()
+            .map(|(n, id)| ((*n).to_owned(), ChannelId::new(*id)))
+            .collect();
+        resolve_linked(text, &people(), &channels(), &picks).text
+    }
+
+    #[test]
+    fn a_channel_name_becomes_a_link_the_longest_and_first_one() {
+        assert_eq!(
+            linked("see #general, #General-Chat and #voice lounge", &[]),
+            "see <#c1>, <#c2> and <#c3>"
+        );
+        assert_eq!(linked("(#general) @Bob", &[]), "(<#c1>) <@bob@x.org>");
+    }
+
+    #[test]
+    fn code_headings_words_and_unknown_names_are_no_links() {
+        let text = "`#general`\n```\n#general\n```\n# general\nnr#general #generals #nope";
+        assert_eq!(linked(text, &[]), text);
+    }
+
+    #[test]
+    fn a_picked_channel_wins_over_the_first() {
+        assert_eq!(linked("#general", &[("general", "c4")]), "<#c4>");
+        assert_eq!(
+            linked(
+                "#general #general #general",
+                &[("general", "c1"), ("general", "c4")]
+            ),
+            "<#c1> <#c4> <#c4>"
+        );
+        assert_eq!(linked("#general", &[("general", "gone")]), "<#c1>");
+    }
+
+    #[test]
+    fn links_are_named_outside_code() {
+        let name = |id: &str| (id == "c1").then(|| "_dev_".to_owned());
+        assert_eq!(
+            name_channels("<#c1> `<#c1>` <#zz>", name),
+            "#_dev_ `<#c1>` <#zz>"
+        );
+        assert_eq!(
+            channel_picks("<#c1> `<#c1>` <#zz>", name),
+            [("_dev_".to_owned(), ChannelId::new("c1"))]
+        );
+        let plain = plain_with_channels("**in** <#c1> <#zz>", name, |s| s.replace('*', ""));
+        assert_eq!(plain, "in #_dev_ #unknown");
+    }
+
+    #[test]
+    fn a_hash_word_is_a_channel_query_but_a_heading_is_not() {
+        assert_eq!(channel_query("see #gen"), Some((4, "gen")));
+        assert_eq!(channel_query("#"), Some((0, "")));
+        for line in ["# Title", "## Title", "##", "issue#4", "#gen ", "none"] {
+            assert_eq!(channel_query(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn channel_suggestions_keep_the_order_of_the_list() {
+        let c = channels();
+        let got = |q: &str, n| -> Vec<String> {
+            channel_suggestions(q, &c, n)
+                .iter()
+                .map(|m| m.name.clone())
+                .collect()
+        };
+        assert_eq!(got("LOU", 8), ["Voice lounge"]);
+        assert_eq!(got("gen", 2), ["general", "general-chat"]);
     }
 }

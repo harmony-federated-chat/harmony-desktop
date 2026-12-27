@@ -752,6 +752,8 @@ pub struct Chat {
     pub channel_menu: Option<crate::chanlayout::MenuTarget>,
     /// Where the pointer was when that menu opened; it is drawn there.
     pub channel_menu_at: iced::Point,
+    /// Channels picked from the suggestions, or already linked, for what is being written.
+    channel_picks: Vec<(Nav, richtext::ChannelPick)>,
     /// A channel or category being pressed or dragged in the sidebar.
     pub chan_drag: Option<crate::chanlayout::ChanDrag>,
     /// The channels the user pinned, per community, in their order (may name gone channels).
@@ -812,6 +814,7 @@ impl Chat {
             collapsed: HashSet::new(),
             channel_menu: None,
             channel_menu_at: iced::Point::ORIGIN,
+            channel_picks: Vec::new(),
             chan_drag: None,
             pinned: HashMap::new(),
             typing: Typing::default(),
@@ -1366,10 +1369,88 @@ impl Chat {
 
     /// As [`Chat::mention_text`], for the conversation `nav`.
     pub fn mention_text_in(&self, nav: &Nav, content: &str) -> String {
-        richtext::to_display(
+        let shown = richtext::to_display(
             content,
             |u| self.user_in(nav, u).map(|x| x.name.clone()),
             |r| self.role_name(r),
+        );
+        richtext::name_channels(&shown, |c| self.channel_name(c))
+    }
+
+    /// The name of a channel of any community, text or voice.
+    pub fn channel_name(&self, id: &str) -> Option<String> {
+        let id = ChannelId::new(id);
+        self.details
+            .values()
+            .find_map(|d| {
+                d.categories
+                    .iter()
+                    .flat_map(|c| c.channels.iter())
+                    .chain(&d.voice)
+                    .find(|c| c.id == id)
+            })
+            .map(|c| c.name.clone())
+    }
+
+    /// The channel links of a preview as `#name`, or `#unknown`.
+    pub fn name_links(&self, content: &str) -> String {
+        richtext::plain_with_channels(content, |c| self.channel_name(c), ToOwned::to_owned)
+    }
+
+    /// The channels `#` can link to: those of the community, in the order of the channel list.
+    /// None in a DM.
+    pub fn channel_mentionables(&self, nav: &Nav) -> Vec<Mentionable> {
+        let Nav::Channel(g, _) = nav else {
+            return Vec::new();
+        };
+        self.details.get(g).map_or_else(Vec::new, |d| {
+            d.categories
+                .iter()
+                .flat_map(|c| c.channels.iter())
+                .chain(&d.voice)
+                .map(|c| Mentionable::channel(c.id.clone(), c.name.clone()))
+                .collect()
+        })
+    }
+
+    /// Remembers which channel suggestion `i` stands for, if it is one.
+    pub fn note_pick(&mut self, nav: &Nav, pop: &crate::app::MentionPopup, i: usize) {
+        if let Some(c) = pop.candidates.get(i)
+            && let richtext::MentionKind::Channel(id) = &c.kind
+        {
+            self.channel_picks
+                .push((nav.clone(), (c.name.clone(), id.clone())));
+        }
+    }
+
+    /// Remembers the links of a message whose text goes back into an input field.
+    pub fn keep_picks(&mut self, nav: &Nav, content: &str) {
+        let picks = richtext::channel_picks(content, |c| self.channel_name(c));
+        self.channel_picks
+            .extend(picks.into_iter().map(|p| (nav.clone(), p)));
+    }
+
+    /// As [`Chat::resolve_mentions_in`], for the new text of the message `id`: the names it
+    /// showed stay the channels it linked to.
+    pub fn resolve_edit(
+        &self,
+        channel: &ChannelId,
+        id: &MessageId,
+        text: &str,
+    ) -> richtext::Resolved {
+        let nav = self.nav_of(channel);
+        let before = self
+            .timelines
+            .get(channel)
+            .and_then(|t| t.get(id))
+            .or_else(|| self.threads.message(id))
+            .map_or("", |m| m.content.as_str());
+        let picks = richtext::channel_picks(before, |c| self.channel_name(c));
+        richtext::resolve_linked(
+            text,
+            &self.mentionables(&nav),
+            &self.channel_mentionables(&nav),
+            &picks,
         )
     }
 
@@ -1408,7 +1489,18 @@ impl Chat {
 
     /// As [`Chat::resolve_mentions`], for the conversation `nav`.
     pub fn resolve_mentions_in(&self, nav: &Nav, text: &str) -> richtext::Resolved {
-        richtext::resolve(text, &self.mentionables(nav))
+        let picks: Vec<_> = self
+            .channel_picks
+            .iter()
+            .filter(|(n, _)| n == nav)
+            .map(|(_, p)| p.clone())
+            .collect();
+        richtext::resolve_linked(
+            text,
+            &self.mentionables(nav),
+            &self.channel_mentionables(nav),
+            &picks,
+        )
     }
 
     /// The conversation a channel or DM id belongs to (the open one when it is not found).
@@ -2173,6 +2265,7 @@ impl Chat {
         if content.is_empty() && attachments.is_empty() {
             return None;
         }
+        self.channel_picks.retain(|(n, _)| n != &nav);
         let client_id = local_id();
         let reply_ref = reply_to.as_ref().and_then(|id| {
             let m = self.timelines.get(&channel)?.get(id)?;
@@ -3385,9 +3478,14 @@ impl Chat {
 
     /// As [`Chat::snippet`], for the conversation `nav`.
     pub fn snippet_in(&self, nav: &Nav, content: &str) -> String {
-        snippet_with(content, &|fid| {
-            self.user_in(nav, &UserId::new(fid)).map(|u| u.name.clone())
-        })
+        snippet_labelled(
+            content,
+            &|fid| self.user_in(nav, &UserId::new(fid)).map(|u| u.name.clone()),
+            |c| {
+                let name = self.channel_name(&c.0);
+                format!("#{}", name.unwrap_or_else(|| "unknown".to_owned()))
+            },
+        )
     }
 
     pub fn presence_of(&self, id: &UserId) -> Presence {
@@ -3401,9 +3499,20 @@ pub fn snippet(content: &str) -> String {
     snippet_with(content, &|_| None)
 }
 
-/// Like [`snippet`], with the display names of mentioned users.
+/// Like [`snippet`], with the display names of mentioned users. Channel links stay as they are,
+/// to be named where the preview is drawn ([`Chat::name_links`]).
 pub fn snippet_with(content: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
-    let plain = harmony_markdown::parse(content).to_plain_text_with(name_of);
+    snippet_labelled(content, name_of, |c| format!("<#{c}>"))
+}
+
+fn snippet_labelled(
+    content: &str,
+    name_of: &dyn Fn(&str) -> Option<String>,
+    channel: impl Fn(&ChannelId) -> String,
+) -> String {
+    let plain = richtext::plain_labelling_channels(content, channel, |s| {
+        harmony_markdown::parse(s).to_plain_text_with(name_of)
+    });
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 80 {
         let mut s: String = line.chars().take(80).collect();

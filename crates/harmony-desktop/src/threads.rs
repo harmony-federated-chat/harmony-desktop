@@ -567,10 +567,10 @@ impl App {
                 let Some((id, text)) = self.thread_ui.edit.take() else {
                     return Task::none();
                 };
-                let content = chat.resolve_mentions(text.trim()).text;
                 let Some(channel) = chat.threads.open.as_ref().map(|o| o.channel.clone()) else {
                     return Task::none();
                 };
+                let content = chat.resolve_edit(&channel, &id, text.trim()).text;
                 if content.is_empty() || chat.threads.message(&id).is_none() {
                     return Task::none();
                 }
@@ -634,6 +634,10 @@ impl App {
                 let Some(pop) = self.thread_ui.mention.take() else {
                     return Task::none();
                 };
+                let nav = chat.threads.open.as_ref().map(|o| chat.nav_of(&o.channel));
+                if let Some(nav) = nav {
+                    chat.note_pick(&nav, &pop, i);
+                }
                 if crate::compose_keys::complete_mention(&mut self.thread_ui.draft, &pop, i) {
                     return iced::widget::operation::focus("thread-composer");
                 }
@@ -672,6 +676,7 @@ impl App {
                     && self.thread_ui.draft.text().trim().is_empty()
                     && self.thread_ui.attachments.is_empty()
                 {
+                    chat.keep_picks(&chat.nav_of(&out.channel), &out.content);
                     let text = chat.mention_text(&out.content);
                     self.thread_ui.draft = iced::widget::text_editor::Content::with_text(&text);
                     self.thread_ui.attachments.clone_from(&out.attachments);

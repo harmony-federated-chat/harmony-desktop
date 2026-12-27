@@ -385,6 +385,7 @@ pub(crate) fn mention_list<'a>(
                     text("Role").size(11).color(theme::t().text_faint),
                 ]
             }
+            MentionKind::Channel(_) => row![text(format!("#{}", c.name)).size(13)],
             MentionKind::Everyone => row![
                 text("@everyone").size(13),
                 text("Notify everyone here")

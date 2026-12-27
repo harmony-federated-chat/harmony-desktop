@@ -32,6 +32,8 @@ pub enum MdLink {
     Spoiler(usize),
     /// A marker where a custom emoji (by id) is drawn as a picture; not clickable.
     Emoji(String),
+    /// A link to a channel.
+    Channel(String),
 }
 
 /// What the renderer needs to know about the message and the viewer.
@@ -108,6 +110,7 @@ fn click(message: &MessageId, link: MdLink) -> Msg {
         MdLink::Url(u) => Msg::OpenLink(u),
         MdLink::Spoiler(i) => Msg::RevealSpoiler(message.clone(), i),
         MdLink::Emoji(_) => Msg::Hover(None),
+        MdLink::Channel(c) => Msg::OpenChannelLink(ChannelId::new(c)),
     }
 }
 
@@ -526,11 +529,17 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
             out.push(s);
         }
         Inline::Channel(id) => {
-            let name = ctx
-                .chat
-                .channel(&ChannelId::new(id.clone()))
-                .map_or_else(|| "channel".to_owned(), |c| c.name.clone());
-            out.push(chip(format!("#{name}"), false));
+            let name = ctx.chat.channel_name(id);
+            let known = name.is_some();
+            let mut s = chip(
+                format!("#{}", name.unwrap_or_else(|| "unknown".to_owned())),
+                false,
+            );
+            // Hidden in a spoiler, the press reveals it instead.
+            if known && style.hidden.is_none() {
+                s = s.link(MdLink::Channel(id.clone()));
+            }
+            out.push(s);
         }
         Inline::Emoji { name, id } => {
             // Only the emoji of this community have a picture; others stay `:name:`.

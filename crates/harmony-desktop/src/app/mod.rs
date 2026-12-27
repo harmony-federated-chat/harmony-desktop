@@ -265,6 +265,8 @@ pub enum Msg {
     Hover(Option<MessageId>),
     /// A link in a message was clicked (only valid targets are opened).
     OpenLink(String),
+    /// A press on a `#channel` link in a message.
+    OpenChannelLink(ChannelId),
     /// A spoiler (its number in the message) was clicked.
     RevealSpoiler(MessageId, usize),
     /// The pointer left this message. Ignored if another message is hovered by now: moving up,
@@ -1262,6 +1264,7 @@ impl App {
             | Msg::ToggleMembers
             | Msg::ChannelMenu(..)
             | Msg::ChannelMenuClose
+            | Msg::OpenChannelLink(..)
             | Msg::ChannelMenuPick(..)
             | Msg::ChannelMove(..)
             | Msg::ChannelMoveTo(..)

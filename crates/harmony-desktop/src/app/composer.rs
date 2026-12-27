@@ -79,6 +79,7 @@ impl App {
             return;
         }
         if let Some(m) = chat.take_back(channel, client_id) {
+            chat.keep_picks(&chat.nav_of(&m.channel), &m.content);
             self.composer = text_editor::Content::with_text(
                 &chat.mention_text_in(&chat.nav_of(&m.channel), &m.content),
             );
@@ -94,10 +95,10 @@ impl App {
             return Task::none();
         };
         if let Some(id) = self.editing.take() {
-            let content = chat.resolve_mentions(text.trim()).text;
             let Some(ch) = chat.current_channel().cloned() else {
                 return Task::none();
             };
+            let content = chat.resolve_edit(&ch, &id, text.trim()).text;
             self.composer = text_editor::Content::new();
             if content.is_empty() {
                 return Task::none();
@@ -185,6 +186,9 @@ impl App {
                 let Some(pop) = self.mention.take() else {
                     return Task::none();
                 };
+                if let Some(chat) = &mut self.chat {
+                    chat.note_pick(&chat.nav.clone(), &pop, i);
+                }
                 if !crate::compose_keys::complete_mention(&mut self.composer, &pop, i) {
                     return Task::none();
                 }
@@ -278,6 +282,7 @@ impl App {
                 if let (true, Some(chat), Some(before)) = (opened, &mut self.chat, before) {
                     // The others still see the old text.
                     chat.edit_local(&channel, &id, before);
+                    chat.keep_picks(&chat.nav.clone(), &content);
                     let text = chat.mention_text(&content);
                     if chat.threads.message(&id).is_some() {
                         self.thread_ui.edit.get_or_insert((id, text));

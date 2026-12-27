@@ -508,8 +508,9 @@ impl App {
                             }
                         }
                     }
-                    Ok("mention") => {
-                        self.composer = text_editor::Content::with_text("@");
+                    Ok(name @ ("mention" | "channel-link")) => {
+                        let sign = if name == "mention" { "@" } else { "see #" };
+                        self.composer = text_editor::Content::with_text(sign);
                         self.composer
                             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         self.refresh_mention();
@@ -821,6 +822,7 @@ impl App {
                     return self.after_navigation(fx);
                 }
             }
+            Msg::OpenChannelLink(channel) => return self.open_channel_link(channel),
             Msg::ToggleCategory(id) => {
                 if let Some(chat) = &mut self.chat {
                     chat.toggle_category(&id);
@@ -1234,6 +1236,38 @@ impl App {
     }
 }
 
+impl App {
+    /// A press on a `#channel` link: what a press in the channel list does.
+    fn open_channel_link(&mut self, channel: ChannelId) -> Task<Msg> {
+        let Some(chat) = &self.chat else {
+            return Task::none();
+        };
+        let text = chat.communities.iter().find_map(|g| {
+            let d = chat.detail(&g.id)?;
+            d.categories
+                .iter()
+                .any(|c| c.channels.iter().any(|c| c.id == channel))
+                .then(|| g.id.clone())
+        });
+        if let Some(g) = text {
+            return self.update(Msg::SelectChannel(g, channel));
+        }
+        let voice = chat.communities.iter().any(|g| {
+            chat.detail(&g.id)
+                .is_some_and(|d| d.voice.iter().any(|c| c.id == channel))
+        });
+        if !voice || !self.backend.voice_available() {
+            return Task::none();
+        }
+        let msg = if self.voice.snap.channel.as_ref() == Some(&channel) {
+            crate::voice::VoiceMsg::OpenView
+        } else {
+            crate::voice::VoiceMsg::Join(channel)
+        };
+        self.update(Msg::Voice(msg))
+    }
+}
+
 fn entry(label: impl Into<String>, msg: Msg) -> (String, Msg) {
     (label.into(), msg)
 }
@@ -1455,7 +1489,7 @@ mod menu_tests {
     fn channels_categories_and_conversations_have_their_entries() {
         let (app, g, ids) = setup();
         let chat = app.chat.as_ref().unwrap();
-        let cat = chat.detail(&g).unwrap().categories[0].id.clone();
+        let first = chat.detail(&g).unwrap().categories[0].id.clone();
         let dm = chat.listed_dms().next().unwrap().id.clone();
         let has = |target: MenuTarget, label: &str| {
             app.channel_menu_entries(&target)
@@ -1464,7 +1498,7 @@ mod menu_tests {
         };
         assert!(has(MenuTarget::Channel(ids[0].clone()), "Notifications..."));
         assert!(has(MenuTarget::Pinned(ids[0].clone()), "Unpin"));
-        assert!(has(MenuTarget::Category(cat), "Rename..."));
+        assert!(has(MenuTarget::Category(first), "Rename..."));
         assert!(has(MenuTarget::Dm(dm), "Open beside"));
         assert!(
             app.channel_menu_entries(&MenuTarget::Channel(ChannelId::new("gone")))
@@ -1487,6 +1521,21 @@ mod menu_tests {
         assert!(offers(&app, &other));
         let _ = app.update(Msg::OpenBeside(Nav::Channel(g, ids[1].clone())));
         assert!(!offers(&app, &other));
+    }
+
+    #[test]
+    fn a_channel_link_opens_text_and_voice_as_the_list_does() {
+        let (mut app, g, ids) = setup();
+        let _ = app.update(Msg::SelectChannel(g.clone(), ids[0].clone()));
+        let _ = app.update(Msg::OpenChannelLink(ids[1].clone()));
+        let chat = app.chat.as_ref().unwrap();
+        assert_eq!(chat.nav, Nav::Channel(g.clone(), ids[1].clone()));
+        let _ = app.update(Msg::OpenChannelLink(ChannelId::new("gone")));
+        let chat = app.chat.as_ref().unwrap();
+        assert_eq!(chat.nav, Nav::Channel(g.clone(), ids[1].clone()));
+        let room = chat.detail(&g).unwrap().voice[0].id.clone();
+        let _ = app.update(Msg::OpenChannelLink(room.clone()));
+        assert_eq!(app.voice.joining, Some(room));
     }
 
     #[test]

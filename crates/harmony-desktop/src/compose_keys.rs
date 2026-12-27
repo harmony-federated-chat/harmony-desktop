@@ -171,7 +171,27 @@ pub fn mention_popup_in(
             selected: 0,
         });
     }
-    let (_, query) = crate::richtext::mention_query(before)?;
+    let mention = crate::richtext::mention_query(before);
+    // Whichever sign was typed last, if a channel matches (names may contain both).
+    if let Some((at, query)) = crate::richtext::channel_query(before)
+        && mention.is_none_or(|(m, _)| at > m)
+    {
+        let channels = chat.channel_mentionables(nav);
+        let candidates: Vec<_> = crate::richtext::channel_suggestions(query, &channels, 8)
+            .into_iter()
+            .cloned()
+            .collect();
+        if !candidates.is_empty() {
+            return Some(MentionPopup {
+                query: query.to_owned(),
+                candidates,
+                commands: Vec::new(),
+                emoji: Vec::new(),
+                selected: 0,
+            });
+        }
+    }
+    let (_, query) = mention?;
     let candidates = chat.mention_candidates_in(nav, query);
     (!candidates.is_empty()).then(|| MentionPopup {
         query: query.to_owned(),
@@ -199,7 +219,13 @@ pub fn complete_mention(content: &mut Content, pop: &MentionPopup, i: usize) -> 
     let picked = if !pop.emoji.is_empty() {
         pop.emoji.get(i).map(crate::expressions::Pick::text)
     } else if pop.commands.is_empty() {
-        pop.candidates.get(i).map(|c| format!("@{} ", c.name))
+        pop.candidates.get(i).map(|c| {
+            let sign = match c.kind {
+                crate::richtext::MentionKind::Channel(_) => '#',
+                _ => '@',
+            };
+            format!("{sign}{} ", c.name)
+        })
     } else {
         pop.commands.get(i).map(|c| format!("/{} ", c.name))
     };

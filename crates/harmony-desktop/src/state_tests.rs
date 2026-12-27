@@ -4134,3 +4134,34 @@ fn a_name_beside_the_main_chat_takes_no_role_colour_from_it() {
     m.channel = ChannelId::new("d1");
     assert_eq!(chat.author_colour(&m), None);
 }
+
+#[test]
+fn a_hash_suggests_channels_and_the_picked_one_is_linked() {
+    use iced::widget::text_editor::{Action, Content, Motion};
+    let mut c = chat();
+    c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    let mut content = Content::with_text("go #c");
+    content.perform(Action::Move(Motion::DocumentEnd));
+    let pop = crate::compose_keys::mention_popup(&c, &content).expect("popup");
+    let names: Vec<&str> = pop.candidates.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["c1", "c2"]);
+    assert!(crate::compose_keys::complete_mention(&mut content, &pop, 1));
+    assert_eq!(content.text().trim_end(), "go #c2");
+    assert_eq!(c.resolve_mentions("go #c2").text, "go <#c2>");
+    // Another community's channels are not offered or linked; a DM has none.
+    assert_eq!(c.resolve_mentions("#c3").text, "#c3");
+    c.select_dm(&ChannelId::new("d1"));
+    assert!(crate::compose_keys::mention_popup(&c, &content).is_none());
+    assert_eq!(c.resolve_mentions("#c2").text, "#c2");
+}
+
+#[test]
+fn editing_shows_the_channel_name_and_previews_name_it() {
+    let mut c = chat();
+    c.select_channel(&CommunityId::new("g1"), &ChannelId::new("c1"));
+    assert_eq!(c.mention_text("in <#c2> <#zz>"), "in #c2 <#zz>");
+    assert_eq!(c.snippet("in <#c2> <#zz>"), "in #c2 #unknown");
+    // Without names a preview keeps the link, to be named where it is drawn.
+    assert_eq!(snippet("in <#c2>"), "in <#c2>");
+    assert_eq!(c.name_links("in <#c2> <#zz>"), "in #c2 #unknown");
+}

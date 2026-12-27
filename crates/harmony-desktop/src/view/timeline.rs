@@ -609,7 +609,7 @@ pub(super) fn message<'a>(
                         .size(12)
                         .font(BOLD)
                         .color(theme::t().text_muted),
-                    text(r.snippet.as_str())
+                    text(chat.name_links(&r.snippet))
                         .size(12)
                         .color(theme::t().text_faint),
                 ]
