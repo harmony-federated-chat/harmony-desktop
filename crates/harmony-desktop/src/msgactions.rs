@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the buttons over a message offer, in the web app's order and words: the usual ones as
-//! icons, deleting and reporting with their words in the "more" menu.
+//! icons, copying, deleting and reporting with their words in the "more" menu.
 
 use iced::Point;
 
@@ -16,6 +16,7 @@ pub enum Action {
     Pin,
     Unpin,
     Edit,
+    Copy,
     Delete,
     Report,
 }
@@ -31,6 +32,7 @@ pub struct Caps {
     pub can_pin: bool,
     pub pinned: bool,
     pub can_delete_others: bool,
+    pub has_text: bool,
 }
 
 /// The "more" menu that is open.
@@ -51,6 +53,7 @@ impl Action {
             Self::Pin => "Pin message",
             Self::Unpin => "Unpin message",
             Self::Edit => "Edit message",
+            Self::Copy => "Copy text",
             Self::Delete => "Delete message",
             Self::Report => "Report message",
         }
@@ -58,6 +61,10 @@ impl Action {
 
     /// Rare and dangerous ones keep their words, in the "more" menu.
     pub fn in_menu(self) -> bool {
+        matches!(self, Self::Copy) || self.dangerous()
+    }
+
+    pub fn dangerous(self) -> bool {
         matches!(self, Self::Delete | Self::Report)
     }
 }
@@ -102,7 +109,13 @@ pub fn actions(c: Caps) -> Vec<Action> {
         list.push(if c.pinned { Action::Unpin } else { Action::Pin });
     }
     if c.own {
-        list.extend([Action::Edit, Action::Delete]);
+        list.push(Action::Edit);
+    }
+    if c.has_text {
+        list.push(Action::Copy);
+    }
+    if c.own {
+        list.push(Action::Delete);
     } else if c.sent {
         if c.can_delete_others {
             list.push(Action::Delete);
@@ -194,6 +207,35 @@ mod tests {
         };
         assert!(actions(c).contains(&Action::Unpin));
         assert_eq!(Action::Unpin.label(), "Unpin message");
+    }
+
+    #[test]
+    fn a_message_with_text_offers_copying_it_first_in_the_menu() {
+        let c = Caps {
+            has_text: true,
+            ..sent()
+        };
+        assert_eq!(labels(c, true), ["Copy text", "Report message"]);
+        let own = Caps { own: true, ..c };
+        assert_eq!(labels(own, true), ["Copy text", "Delete message"]);
+        assert!(!labels(sent(), true).contains(&"Copy text"), "a picture");
+    }
+
+    #[test]
+    fn copying_takes_the_text_as_it_is_written_with_the_names_of_the_mentioned() {
+        let (mut app, own, mut other) = chat_app();
+        let chat = app.chat.as_ref().unwrap();
+        assert!(matches!(
+            action_msg(chat, &own, None, Action::Copy),
+            Msg::CopyText(t) if t == "hi"
+        ));
+        other.content = "two\n**lines**".into();
+        let copy = action_msg(chat, &other, None, Action::Copy);
+        assert!(matches!(&copy, Msg::CopyText(t) if t == "two\n**lines**"));
+        let _ = app.update(open(&other));
+        let _ = app.update(Msg::MessagePick(Box::new(copy)));
+        assert!(app.message_menu.is_none());
+        assert_eq!(app.copied.as_deref(), Some("two\n**lines**"));
     }
 
     /// The mock app with a channel holding one own and one other's message.

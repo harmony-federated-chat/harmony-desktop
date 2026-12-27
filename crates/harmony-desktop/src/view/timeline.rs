@@ -845,6 +845,11 @@ pub(super) fn message<'a>(
     mouse_area(layered)
         .on_enter(Msg::Hover(Some(m.id.clone())))
         .on_exit(Msg::Unhover(m.id.clone()))
+        .on_right_press(Msg::MessageMenu(Some((
+            m.channel.clone(),
+            m.id.clone(),
+            extra,
+        ))))
         .into()
 }
 
@@ -1006,6 +1011,7 @@ fn caps(chat: &Chat, m: &Message) -> msgactions::Caps {
         can_pin: chat.can_pin(&m.channel),
         pinned: chat.is_pinned(&m.channel, &m.id),
         can_delete_others: chat.can_delete_others(&m.channel),
+        has_text: !m.content.is_empty(),
     }
 }
 
@@ -1025,6 +1031,7 @@ pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action
             Some(x) => Msg::Extra(crate::extras::ExtraMsg::Edit(x, id)),
             None => Msg::Edit(id),
         },
+        Action::Copy => Msg::CopyText(chat.mention_text_in(&chat.nav_of(&channel), &m.content)),
         Action::Delete if m.author == chat.me.id => Msg::Delete(id),
         Action::Delete => Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(channel, id)),
         Action::Report => Msg::OpenDialog(Dialog::Report {
@@ -1049,7 +1056,11 @@ pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Optio
     let mut col = Column::new().spacing(2).padding(6);
     for a in &entries {
         col = col.push(
-            button(text(a.label()).size(13).color(theme::t().danger))
+            button(text(a.label()).size(13).color(if a.dangerous() {
+                theme::t().danger
+            } else {
+                theme::t().text
+            }))
                 .width(Length::Fill)
                 .padding([6, 12])
                 .on_press(Msg::MessagePick(Box::new(action_msg(
