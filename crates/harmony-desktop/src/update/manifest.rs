@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 /// The public keys whose signature is believed, as 64 hex digits. The private halves stay with
 /// whoever releases; a second one lets the key be changed. Empty: the app never asks.
-pub const PUBLIC_KEYS: &[&str] = &[];
+pub const PUBLIC_KEYS: &[&str] =
+    &["565c5af53082c825aaebf5538a2ff5a310ed7e131b205425bdd7488aea048155"];
 
 /// What is signed: these bytes, then the manifest's own.
 const PREFIX: &[u8] = b"harmony-desktop-update-v1\n";
