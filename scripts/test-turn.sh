@@ -15,14 +15,14 @@
 #   HARMONY_TEST_TURN_CA      the CA certificate (PEM) the TLS listener's certificate chains to
 #   HARMONY_TEST_DATABASE_URL the PostgreSQL for the desktop's server tests
 #
-# Environment: PODMAN, IMAGE, CARGO_TARGET_VOL, CORE_DIR, COTURN_IMAGE, T (cargo test arguments).
+# Environment: PODMAN, IMAGE, HARMONY_CACHE, CORE_DIR, COTURN_IMAGE, T (cargo test arguments).
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 PODMAN=${PODMAN:-podman}
 IMAGE=${IMAGE:-localhost/harmony-desktop-dev}
-TARGET_VOL=${CARGO_TARGET_VOL:-harmony-cargo-target}
+TARGET_VOL=${HARMONY_CACHE:-harmony-cargo-target}
 CORE_DIR=$(cd "${CORE_DIR:-../harmony}" && pwd)
 COTURN=${COTURN_IMAGE:-docker.io/coturn/coturn:latest}
 NAME=harmony-test-turn-$$
@@ -49,9 +49,9 @@ openssl x509 -req -in "$certs/turn.csr" -CA "$certs/ca.pem" -CAkey "$certs/ca.ke
 chmod 755 "$certs"; chmod 644 "$certs"/*
 
 $PODMAN network create "$NET" >/dev/null
-$PODMAN run -d --name "$NAME-pg" --network "$NET" -e POSTGRES_PASSWORD=test \
+$PODMAN run -d --tmpfs /var/lib/postgresql/data --name "$NAME-pg" --network "$NET" -e POSTGRES_PASSWORD=test \
     docker.io/library/postgres:17 -c max_connections=1000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
-$PODMAN run -d --name "$NAME" --network "$NET" -v "$certs":/certs:ro,Z --entrypoint turnserver \
+$PODMAN run -d --name "$NAME" --network "$NET" -v "$certs":/certs:ro,Z --tmpfs /var/lib/coturn --entrypoint turnserver \
     "$COTURN" \
     --use-auth-secret --static-auth-secret="$SECRET" --realm=harmony.test \
     --listening-port=3478 --tls-listening-port=5349 --cert=/certs/turn.pem --pkey=/certs/turn.key \
@@ -65,6 +65,7 @@ $PODMAN run --rm -v "$PWD":/src:Z --security-opt label=disable -v "$CORE_DIR":/h
     -v "$PWD/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro \
     -v "$certs":/certs:ro -v harmony-cargo-registry:/usr/local/cargo/registry \
     -v "$TARGET_VOL":/cache/target -e CARGO_TARGET_DIR=/cache/target \
+    -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0 \
     ${CARGO_BUILD_JOBS:+-e CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
     -e HARMONY_TEST_DATABASE_URL="postgres://postgres:test@$pg:5432/postgres" \
     -e HARMONY_TEST_TURN_SECRET="$SECRET" -e HARMONY_TEST_TURN_HOST=127.0.0.1 \

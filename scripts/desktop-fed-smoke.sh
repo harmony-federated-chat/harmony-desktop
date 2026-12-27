@@ -14,7 +14,7 @@
 # listens on that port there too (voice needs the host network: see in_dev). Always tears the stacks down
 # unless SMOKE_KEEP is set.
 #
-# Environment: PODMAN, IMAGE, CARGO_TARGET_VOL, FED_SMOKE_PORT (proxy, host side, for the
+# Environment: PODMAN, IMAGE, HARMONY_CACHE, FED_SMOKE_PORT (proxy, host side, for the
 # script's own curl calls), FED_SMOKE_PORT_POCKET_A/B, FED_SMOKE_PROJECT, SMOKE_TIMEOUT.
 
 set -euo pipefail
@@ -27,7 +27,7 @@ CORE_DIR=$(cd "${CORE_DIR:-../harmony}" && pwd)
 export WEB_DIR=${WEB_DIR:-$CORE_DIR/../harmony-web}
 PODMAN=${PODMAN:-$(command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)}
 IMAGE=${IMAGE:-localhost/harmony-desktop-dev}
-TARGET_VOL=${CARGO_TARGET_VOL:-harmony-cargo-target}
+TARGET_VOL=${HARMONY_CACHE:-harmony-cargo-target}
 TIMEOUT=${SMOKE_TIMEOUT:-300}
 PORT=${FED_SMOKE_PORT:-20043}
 PA=${FED_SMOKE_PORT_POCKET_A:-20010}
@@ -130,6 +130,7 @@ in_dev() {
         -v harmony-cargo-registry:/usr/local/cargo/registry \
         -v "$TARGET_VOL":/cache/target -v "$workdir/data":/data -v "$FED_DIR":/fed:ro \
         -e CARGO_TARGET_DIR=/cache/target -e XDG_DATA_HOME=/data -e HARMONY_EXTRA_CA_FILE=/fed/ca.pem \
+        -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0 \
         -w /src "$@"
 }
 in_dev "$IMAGE" cargo build -p harmony-desktop

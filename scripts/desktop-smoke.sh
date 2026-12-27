@@ -22,7 +22,7 @@ HARMONY_PORT=${SMOKE_HARMONY_PORT:-20000}
 POCKET_ID_PORT=${SMOKE_POCKET_ID_PORT:-20001}
 PROJECT=${SMOKE_PROJECT:-harmony-desktop-smoke}
 IMAGE=${IMAGE:-localhost/harmony-desktop-dev}
-TARGET_VOL=${CARGO_TARGET_VOL:-harmony-cargo-target}
+TARGET_VOL=${HARMONY_CACHE:-harmony-cargo-target}
 TIMEOUT=${SMOKE_TIMEOUT:-300}
 work=${DESKTOP_SMOKE_DIR:-$(mktemp -d)}
 mkdir -p "$work"
@@ -66,8 +66,7 @@ pid_api() { curl -fsS --max-time 5 -H "X-API-KEY: $api_key" "http://localhost:$P
 
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 # podman-compose cannot pass the web client as a build context, so the image is built here.
-$PODMAN build --format docker --build-context websrc="$WEB_DIR" \
-    -t localhost/harmony-server:desktop-smoke -f "$CORE_DIR/Containerfile" "$CORE_DIR"
+PODMAN="$PODMAN" "$CORE_DIR/scripts/server-image.sh" localhost/harmony-server:desktop-smoke "$WEB_DIR"
 compose up -d
 deadline=$((SECONDS + TIMEOUT))
 until [ "$(fetch "$base/readyz" 2>/dev/null || true)" = ready ]; do
@@ -120,7 +119,8 @@ in_dev() { # extra podman args are in $EXTRA; command is the remaining arguments
         -v "$PWD":/src -v "$CORE_DIR":/harmony:ro -v "$PWD/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro \
         -v harmony-cargo-registry:/usr/local/cargo/registry \
         -v "$TARGET_VOL":/cache/target -v "$work/data":/data -e CARGO_TARGET_DIR=/cache/target \
-        -e XDG_DATA_HOME=/data "$@"
+        -e XDG_DATA_HOME=/data \
+        -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0 "$@"
 }
 in_dev -w /src "$IMAGE" cargo build -p harmony-desktop
 # Profiles ending in a digit are further devices of the user without it (alice2: alice again).
