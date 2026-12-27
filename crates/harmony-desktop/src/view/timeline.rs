@@ -719,6 +719,9 @@ pub(super) fn message<'a>(
                 line = line.push(text(" (edited)").size(11).color(theme::t().text_faint));
             }
             body = body.push(line);
+            for invite in app.invites_in(chat, &m.content) {
+                body = body.push(crate::view_invite::card(app, chat, m, &invite));
+            }
         }
         _ => {}
     }

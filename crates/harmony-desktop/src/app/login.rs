@@ -101,6 +101,7 @@ impl App {
         self.voice.records.clear();
         self.voice.records_asked.clear();
         self.files = crate::files::Files::default();
+        self.invites.clear();
         self.settings = None;
         self.dialog = None;
     }
@@ -399,6 +400,9 @@ mod invite_tests {
 
     fn info(signup: bool) -> InviteInfo {
         InviteInfo {
+            description: String::new(),
+            members: 0,
+            community: None,
             dm: true,
             title: "Alice".into(),
             detail: "Alice invites you to chat.".into(),
@@ -876,6 +880,9 @@ mod one_sign_in_tests {
 
     fn invite_of_b() -> InviteInfo {
         InviteInfo {
+            description: String::new(),
+            members: 0,
+            community: None,
             dm: true,
             title: "Bob".into(),
             detail: String::new(),

@@ -26,10 +26,10 @@ use crate::backend::{
 };
 use crate::backend::{
     Attachment, Backend, BackendError, Category, CategoryId, Channel, ChannelId, Community,
-    CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, Invite, InviteInfo, LoginStatus,
-    Member, Message, MessageId, MessagePage, Millis, OutgoingMessage, PersonaInfo, Presence,
-    Reaction, ReplyRef, Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo, User,
-    UserId, now_ms,
+    CommunityDetail, CommunityId, Delivery, DmChannel, Event, Fut, INVITE_GONE, Invite, InviteInfo,
+    LoginStatus, Member, Message, MessageId, MessagePage, Millis, OutgoingMessage, PersonaInfo,
+    Presence, Reaction, ReplyRef, Role, RoleId, SecurityInfo, ServiceInfo, SessionId, SessionInfo,
+    User, UserId, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -2976,8 +2976,18 @@ impl Backend for MockBackend {
             if input.is_empty() {
                 return Err(BackendError("Paste an invite code or link.".into()));
             }
+            if input.ends_with("gone") {
+                return Err(BackendError(INVITE_GONE.into()));
+            }
             let dm = input.contains("dm");
             Ok(InviteInfo {
+                description: if dm {
+                    String::new()
+                } else {
+                    "Borrow checker support group. Bring your lifetimes.".to_owned()
+                },
+                members: if dm { 0 } else { 42 },
+                community: (!dm).then(|| CommunityId::new("g-rust-friends")),
                 dm,
                 title: if dm { "Ada Lovelace" } else { "Rust Friends" }.to_owned(),
                 detail: if dm {
@@ -2991,6 +3001,10 @@ impl Backend for MockBackend {
                 icon: None,
             })
         })
+    }
+
+    fn home_hosts(&self) -> Vec<String> {
+        vec!["chat.example.org".into()]
     }
 
     fn accept_invite(&self, code: String) -> Fut<'_, Community> {
@@ -3886,6 +3900,16 @@ fn showcase(s: &mut State, now: Millis) {
     s.messages.entry(ch.clone()).or_default().push(thanks);
     seed_expressions(s, &ch, now);
     seed_integrations(s, &ch, now);
+    // `HARMONY_MOCK_OPEN=invite-cards`: messages that link to invites, for screenshots.
+    if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|v| v == "invite-cards") {
+        let mut invite = mk(
+            10,
+            "u-bob",
+            "Come along: https://chat.example.org/invite/rust-42 or https://other.example/invite/garden, not https://chat.example.org/invite/gone",
+        );
+        invite.timestamp = now;
+        s.messages.entry(ch.clone()).or_default().push(invite);
+    }
 }
 
 /// A webhook with a message, a bot's commands and a message that uses one, for the first

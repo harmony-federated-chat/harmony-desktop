@@ -926,6 +926,9 @@ pub struct Invite {
     pub community: CommunityId,
 }
 
+/// The preview's error for an invite that does not work any more.
+pub const INVITE_GONE: &str = "That invite is not valid any more.";
+
 /// What an invite link is for, as shown before anyone has signed in or joined.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InviteInfo {
@@ -935,6 +938,11 @@ pub struct InviteInfo {
     pub title: String,
     /// One line below it: members, or who invites.
     pub detail: String,
+    /// What the community is about; empty if nobody wrote anything.
+    pub description: String,
+    pub members: u64,
+    /// The community's ID, to tell whether the person is a member already.
+    pub community: Option<CommunityId>,
     /// Whether the server lets a person without an account create one from this invite.
     pub signup_available: bool,
     /// The server the invite is on (where to sign in).
@@ -2473,6 +2481,11 @@ pub trait Backend: Send + Sync + 'static {
     /// is looked up (a link names its own server).
     fn preview_invite(&self, _input: String, _server: Option<String>) -> Fut<'_, InviteInfo> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The names of the signed-in server (its domain and where it is reached), by which its
+    /// invite links are known.
+    fn home_hosts(&self) -> Vec<String> {
+        Vec::new()
     }
     /// Joins with a community invite or opens the DM of a personal one.
     fn join_invite(&self, code: String) -> Fut<'_, Joined> {

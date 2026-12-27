@@ -106,6 +106,8 @@ pub enum DialogOk {
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Msg {
+    /// The invite cards under messages.
+    Invite(crate::invite_card::InviteMsg),
     // startup, sign-in and sign-out
     LoginChecked(Res<LoginStatus>),
     /// Closes the app.
@@ -824,6 +826,8 @@ pub struct App {
     pending_join: Option<String>,
     /// Pictures of avatars and icons by id.
     pub images: ImageCache,
+    /// The previews of the invites linked in messages.
+    pub invites: crate::invite_card::Invites,
     /// The rail item held by the mouse.
     pub rail_drag: Option<RailDrag>,
     pub rail_menu: Option<RailMenuState>,
@@ -968,6 +972,7 @@ impl App {
             profile_shot: std::env::var_os("HARMONY_DESKTOP_SHOT").map(PathBuf::from),
             pending_join: None,
             images: ImageCache::default(),
+            invites: crate::invite_card::Invites::default(),
             rail_drag: None,
             rail_menu: None,
             community_menu: None,
@@ -1222,6 +1227,7 @@ impl App {
                 self.open_chan_perms(g, id, name, category)
             }
             Msg::ChanPerms(m) => self.update_chan_perms(m),
+            Msg::Invite(m) => self.update_invite(m),
             Msg::OpenStatus | Msg::Status(..) => self.update_status(msg),
             Msg::Voice(m) => self.update_voice(m),
             Msg::OpenNotifications(..)

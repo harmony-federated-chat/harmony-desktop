@@ -330,6 +330,7 @@ impl App {
             messages.extend(open.messages.iter().cloned());
         }
         self.files.viewing(&channel.to_string());
+        self.invites.viewing(channel);
         let wanted = self.files.start_previews(&messages);
         Task::batch(wanted.into_iter().map(|a| self.fetch_image(a, false)))
     }

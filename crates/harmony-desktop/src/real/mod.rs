@@ -56,10 +56,10 @@ use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, AroundPage, Attachment,
     AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
     ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite, Event,
-    Fut, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage,
-    NewGroup, OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem, Restored, Result,
-    RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo, SignInCode,
-    SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
+    Fut, INVITE_GONE, Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId,
+    MessagePage, NewGroup, OutgoingMessage, Presence, RailEntry, ReportAction, ReportItem,
+    Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo, SessionId, SessionInfo,
+    SignInCode, SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
 };
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
@@ -399,7 +399,7 @@ async fn fetch_preview(server_url: &str, code: &str) -> Result<sdk::InvitePrevie
             .json()
             .await
             .map_err(|_| BackendError("That server sent an unexpected answer.".to_owned())),
-        404 | 410 => fail("That invite is not valid any more."),
+        404 | 410 => fail(INVITE_GONE),
         _ => fail("That server did not accept the invite link."),
     }
 }
@@ -438,6 +438,12 @@ fn invite_info(preview: &sdk::InvitePreview, server_url: &str, code: &str) -> In
         dm: preview.is_dm(),
         title,
         detail,
+        description: preview.community["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        members: preview.community["member_count"].as_u64().unwrap_or(0),
+        community: preview.community["id"].as_str().map(CommunityId::new),
         signup_available: preview.signup_available,
         server: server_url.to_owned(),
         page_url: format!("{}/invite/{code}", server_url.trim_end_matches('/')),
@@ -3585,6 +3591,13 @@ impl Backend for RealBackend {
             }
             Ok(info)
         })
+    }
+
+    fn home_hosts(&self) -> Vec<String> {
+        lock(&self.live)
+            .as_ref()
+            .map(|l| vec![l.domain.clone(), l.server_host.clone()])
+            .unwrap_or_default()
     }
 
     fn join_invite(&self, code: String) -> Fut<'_, Joined> {
