@@ -289,7 +289,7 @@ fn main() -> iced::Result {
         Some(path) => Arc::new(picker::FixedPicker::always(path.into())),
         None => Arc::new(picker::PortalPicker),
     };
-    // Incoming calls show a system notification (not in the mock: it has no D-Bus to talk to).
+    // Calls and messages show system notifications (not in the mock: it has no D-Bus to talk to).
     let notifier: Arc<dyn callnotify::Notifier> = if args.mock {
         Arc::new(callnotify::Silent)
     } else {

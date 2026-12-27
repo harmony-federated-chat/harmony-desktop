@@ -689,7 +689,7 @@ pub fn content(content: &sdk::MessageContent) -> (String, Delivery) {
     match content {
         sdk::MessageContent::Ready(body) => (body.text.clone(), Delivery::Sent),
         sdk::MessageContent::Pending(_) => (
-            "Waiting for the keys to read this message...".to_owned(),
+            crate::backend::LOCKED_TEXT.to_owned(),
             Delivery::Problem(
                 "This message cannot be read yet. It appears once this device has the keys."
                     .to_owned(),

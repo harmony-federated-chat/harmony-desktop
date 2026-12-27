@@ -376,6 +376,7 @@ impl App {
                     ev,
                     Event::CommunityRemoved { .. } | Event::CommunityDeleted { .. }
                 );
+                self.message_notices(&ev);
                 if let Some(chat) = &mut self.chat {
                     let fx = chat.on_event(ev, now);
                     if removed {
@@ -386,6 +387,8 @@ impl App {
                     return Task::batch([self.run_effects(fx), self.fetch_previews(), extra]);
                 }
             }
+            Msg::WindowFocus(focused) => self.focused = focused,
+            Msg::NotificationClicked(id) => return self.open_notified(&id),
             Msg::CaughtUp { channel, result } => {
                 let Some(chat) = &mut self.chat else {
                     return Task::none();

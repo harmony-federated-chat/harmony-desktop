@@ -1756,7 +1756,7 @@ impl Chat {
             .unwrap_or_else(|| self.nav.clone())
     }
 
-    fn known_nav_of(&self, channel: &ChannelId) -> Option<Nav> {
+    pub fn known_nav_of(&self, channel: &ChannelId) -> Option<Nav> {
         if self.dm(channel).is_some() {
             return Some(Nav::Dm(channel.clone()));
         }
@@ -2066,7 +2066,7 @@ impl Chat {
     }
 
     /// Whether the user is looking at the channel: it is the open one or shows in an extra lane.
-    fn is_viewing(&self, channel: &ChannelId) -> bool {
+    pub fn is_viewing(&self, channel: &ChannelId) -> bool {
         self.current_channel() == Some(channel) || self.watching.contains(channel)
     }
 
@@ -3092,6 +3092,8 @@ impl Chat {
             | Event::SignInApproved(_)
             | Event::OwnVerificationCode(_)
             | Event::ReportsChanged(_)
+            // Only the notifications care (`app/msgnotify.rs`).
+            | Event::ReadElsewhere { .. }
             | Event::VoiceChanged
             | Event::ApprovalChanged(_) => vec![],
         }
@@ -3391,9 +3393,7 @@ impl Chat {
         let channel = m.channel.clone();
         let mine = m.author == self.me.id;
         let viewing = self.is_viewing(&channel);
-        let mention = !mine
-            && (richtext::mentions_user(&m.content, &self.me.id, &self.my_roles_in(&channel))
-                || m.content.contains(&format!("@{}", self.me.name)));
+        let mention = !mine && self.mentions_me(&m);
         let id = m.id.clone();
         if let Some(tl) = self.timelines.get_mut(&channel) {
             if !tl.push_incoming(m) {
@@ -3414,6 +3414,12 @@ impl Chat {
             d.last_activity = d.last_activity.max(0);
         }
         vec![]
+    }
+
+    /// Whether the message mentions this account: by name, by a role of theirs, or everyone.
+    pub fn mentions_me(&self, m: &Message) -> bool {
+        richtext::mentions_user(&m.content, &self.me.id, &self.my_roles_in(&m.channel))
+            || m.content.contains(&format!("@{}", self.me.name))
     }
 
     // -- writing to somebody --

@@ -1372,6 +1372,10 @@ impl Live {
                 channel: ChannelId::new(channel_id),
                 thread: crate::backend::ThreadId::new(thread_id),
             }],
+            E::ReadStateUpdated(r) => vec![Event::ReadElsewhere {
+                channel: ChannelId::new(r.channel_id),
+                up_to: r.last_read_id.map(MessageId::new),
+            }],
             E::ThreadReadStateUpdated(r) => vec![Event::ThreadRead {
                 channel: ChannelId::new(r.channel_id),
                 thread: crate::backend::ThreadId::new(r.thread_id),

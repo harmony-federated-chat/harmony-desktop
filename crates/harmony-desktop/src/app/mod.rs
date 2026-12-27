@@ -43,6 +43,7 @@ mod extras;
 mod lanes;
 pub(crate) use lanes::LaneMsg;
 mod login;
+mod msgnotify;
 mod navigation;
 mod notif;
 mod paste;
@@ -297,6 +298,10 @@ pub enum Msg {
     // attachments and images
     ImageLoaded(String, Result<Vec<Decoded>, String>),
     WindowOpened(iced::window::Id),
+    /// The window got or lost the focus.
+    WindowFocus(bool),
+    /// The user clicked a message's notification (its id).
+    NotificationClicked(String),
     /// The window's scale factor, at its start and when it changes.
     Rescaled(f32),
     PreviewLoaded(String, Res<crate::files::Picture>),
@@ -895,8 +900,12 @@ pub struct App {
     pub conv_menu: Option<ChannelId>,
     /// Voice: the latest snapshot and what the user looks at.
     pub voice: crate::voice::VoiceUi,
-    /// Shows the system notification of an incoming call.
+    /// Shows the system notifications of incoming calls and new messages.
     pub notifier: Arc<dyn crate::callnotify::Notifier>,
+    /// Whether the window has the focus.
+    pub focused: bool,
+    /// The message notifications on screen.
+    pub(crate) notices: msgnotify::Notices,
     /// The thread panel: list, open thread and composer.
     pub thread_ui: crate::threads::ThreadUi,
     /// A test hook (`HARMONY_DESKTOP_OPEN_MODERATION=reports|audit|rules|roles`): open that tab of
@@ -1099,6 +1108,8 @@ impl App {
                 ..crate::voice::VoiceUi::default()
             },
             notifier: Arc::new(crate::callnotify::Silent),
+            focused: true,
+            notices: msgnotify::Notices::default(),
         };
         let task = app.sign_in_status();
         (app, task)
@@ -1211,6 +1222,14 @@ impl App {
             // Every release, so that a rail item let go anywhere is seen.
             event::listen_with(|event, _, _| rail::drag_end(&event)),
             event::listen_with(|event, _, id| drops::window_event(&event, id)),
+            event::listen_with(|event, _, _| match event {
+                iced::Event::Window(window::Event::Focused) => Some(Msg::WindowFocus(true)),
+                iced::Event::Window(window::Event::Unfocused) => Some(Msg::WindowFocus(false)),
+                _ => None,
+            }),
+            Subscription::run_with(NotifierSource(Arc::clone(&self.notifier)), |src| {
+                src.0.clicks().map(Msg::NotificationClicked).boxed()
+            }),
         ];
         if let Some(drag) = &self.rail_drag {
             subs.push(event::listen_with(|event, _, _| match event {
@@ -1341,6 +1360,11 @@ impl App {
         let task = self.update_msg(msg);
         self.place_dialog(open);
         self.sync_picks();
+        if names {
+            self.notify_waiting();
+        }
+        // What is on screen with the focus has been read.
+        self.sweep_notices();
         let held = self.keep_place(pictures);
         let voice = if names {
             self.voice_refresh()
@@ -1521,6 +1545,8 @@ impl App {
             | Msg::Scrolled(..)
             | Msg::ReleaseHold
             | Msg::Event(..)
+            | Msg::WindowFocus(..)
+            | Msg::NotificationClicked(..)
             | Msg::Tick
             | Msg::Hover(..)
             | Msg::MessageMenu(..)
@@ -1729,6 +1755,15 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+/// The notifier as the source of its clicks: one stream for as long as it is the same one.
+struct NotifierSource(Arc<dyn crate::callnotify::Notifier>);
+
+impl std::hash::Hash for NotifierSource {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).cast::<u8>().hash(state);
     }
 }
 

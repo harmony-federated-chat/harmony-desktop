@@ -78,6 +78,7 @@ impl App {
     pub(crate) fn reset_session(&mut self) {
         // Nothing waits for the browser on behalf of the account that left.
         self.backend.cancel_confirmation(None);
+        self.drop_notices();
         self.add_device = crate::add_device::AddDevice {
             run: self.add_device.run + 1,
             ..Default::default()

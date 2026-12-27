@@ -890,6 +890,9 @@ pub enum HostMode {
     Baseline,
 }
 
+/// What a message says while this device lacks the keys to read it.
+pub const LOCKED_TEXT: &str = "Waiting for the keys to read this message...";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub id: MessageId,
@@ -1689,6 +1692,11 @@ pub enum Event {
     CommunityDeleted {
         community: CommunityId,
         name: String,
+    },
+    /// This account's read position in a conversation moved (maybe on another device).
+    ReadElsewhere {
+        channel: ChannelId,
+        up_to: Option<MessageId>,
     },
     /// A thread was started or changed (renamed, archived, locked, new message).
     ThreadChanged(ThreadInfo),
