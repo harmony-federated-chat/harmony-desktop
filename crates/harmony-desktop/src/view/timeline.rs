@@ -1061,12 +1061,12 @@ pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Optio
             } else {
                 theme::t().text
             }))
-                .width(Length::Fill)
-                .padding([6, 12])
-                .on_press(Msg::MessagePick(Box::new(action_msg(
-                    chat, m, open.extra, *a,
-                ))))
-                .style(theme::flat(false, 6.0)),
+            .width(Length::Fill)
+            .padding([6, 12])
+            .on_press(Msg::MessagePick(Box::new(action_msg(
+                chat, m, open.extra, *a,
+            ))))
+            .style(theme::flat(false, 6.0)),
         );
     }
     const WIDTH: f32 = 180.0;
