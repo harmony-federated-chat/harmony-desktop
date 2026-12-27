@@ -182,6 +182,7 @@ impl App {
                 last_read: Some(up_to),
                 ..
             } => self.read_elsewhere(&thread.0, up_to),
+            Event::ThreadRemoved { thread, .. } => self.thread_removed(thread),
             _ => {}
         }
     }
@@ -334,6 +335,7 @@ impl App {
 
     /// Withdraws the notifications of what is open while the window has the focus.
     pub(super) fn sweep_notices(&mut self) {
+        self.sweep_gone();
         let Some(chat) = self.chat.as_ref().filter(|_| self.focused) else {
             return;
         };
@@ -350,6 +352,33 @@ impl App {
         for id in seen {
             self.withdraw_notice(&id);
         }
+    }
+
+    /// What is in a channel that is not there any more (its community left or deleted, the
+    /// channel deleted or closed to the user) goes, focus or not.
+    fn sweep_gone(&mut self) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let gone = |nav: &Nav| match nav {
+            Nav::Channel(_, c) => chat.known_nav_of(c).is_none(),
+            _ => false,
+        };
+        self.notices.locked.retain(|l| !gone(&l.nav));
+        let ids: Vec<String> = (self.notices.shown.iter())
+            .filter(|(_, n)| gone(&n.nav))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.withdraw_notice(&id);
+        }
+    }
+
+    fn thread_removed(&mut self, thread: &ThreadId) {
+        let of = |t: &Option<ThreadId>| t.as_ref() == Some(thread);
+        self.notices.waiting.retain(|m| !of(&m.thread));
+        self.notices.locked.retain(|l| !of(&l.thread));
+        self.withdraw_notice(&key(&thread.0));
     }
 
     /// The session is over: its notifications go.
@@ -769,5 +798,46 @@ mod tests {
         assert_eq!(take(&rec), []);
         let _ = app.update(Msg::DmsLoaded(Ok(dms)));
         assert_eq!(take(&rec), [shown("first", false)]);
+    }
+
+    #[tokio::test]
+    async fn leaving_a_community_or_losing_its_channel_or_thread_withdraws() {
+        use crate::backend::ThreadId;
+        let at_me = |app: &App| format!("hi @{}", app.chat.as_ref().unwrap().me.name);
+        for how in ["removed", "deleted", "channel", "thread"] {
+            let (mut app, rec) = signed_in().await;
+            let (g, c, _, _) = other_channel(&app);
+            let mut m = message("m900", &c.0, "u-ada", &at_me(&app));
+            m.thread = (how == "thread").then(|| ThreadId::new("t1"));
+            arrives(&mut app, m);
+            let Some(Seen::Message { id, .. }) = take(&rec).pop() else {
+                panic!("{how}: nothing shown");
+            };
+            let event = match how {
+                "removed" => Event::CommunityRemoved {
+                    community: g.clone(),
+                    reason: String::new(),
+                },
+                "deleted" => Event::CommunityDeleted {
+                    community: g.clone(),
+                    name: String::new(),
+                },
+                "thread" => Event::ThreadRemoved {
+                    channel: c.clone(),
+                    thread: ThreadId::new("t1"),
+                },
+                _ => {
+                    let chat = app.chat.as_mut().unwrap();
+                    let mut detail = chat.detail(&g).unwrap().clone();
+                    for cat in &mut detail.categories {
+                        cat.channels.retain(|ch| ch.id != c);
+                    }
+                    chat.set_detail(detail);
+                    Event::VoiceChanged
+                }
+            };
+            let _ = app.update(Msg::Event(event));
+            assert_eq!(take(&rec), [Seen::Withdraw(id)], "{how}");
+        }
     }
 }
