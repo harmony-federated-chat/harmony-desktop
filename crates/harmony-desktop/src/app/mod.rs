@@ -366,6 +366,8 @@ pub enum Msg {
     DialogSubmit,
     DialogDone(Res<DialogOk>),
     CloseDialog,
+    /// A press beside the dialog.
+    DialogPressedOutside,
     CopyText(String),
     /// The user scrolled, or pressed something: the message jumped to is no longer held.
     ReleaseHold,
@@ -617,6 +619,33 @@ pub enum Dialog {
     Notifications(crate::notif::Scope, String),
 }
 
+impl Dialog {
+    /// Whether it is a small one that stands beside what was pressed. Warnings, search, long
+    /// texts and the big editors stay in the middle.
+    pub(crate) fn pops(&self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Create(..)
+                | Self::Join(..)
+                | Self::NewChannel(..)
+                | Self::NewCategory(..)
+                | Self::RenameChannel(..)
+                | Self::FolderName(..)
+                | Self::Invite(..)
+                | Self::Readers(..)
+                | Self::DmInvites(..)
+                | Self::DmRequests
+                | Self::DmPrivacy(..)
+                | Self::Write(..)
+                | Self::StartThread(..)
+                | Self::Status(..)
+                | Self::Notifications(..)
+                | Self::ChoosePersona { .. }
+        )
+    }
+}
+
 /// A profile page being shown: what is known at once, and the full view once loaded.
 #[derive(Debug, Clone)]
 pub struct ProfilePage {
@@ -777,6 +806,10 @@ pub struct App {
     /// The spoilers the user clicked open: the message and the spoiler's number in it.
     pub revealed: std::collections::HashSet<(MessageId, usize)>,
     pub dialog: Option<Dialog>,
+    /// Where the dialog stands, beside what was pressed; `None` is the middle of the screen.
+    pub dialog_at: Option<iced::Point>,
+    /// Something was typed or chosen in it: a press outside must not throw it away.
+    pub dialog_typed: bool,
     /// The messages the search lists, found when what is typed changes.
     pub(crate) search_hits: Vec<crate::search::MessageHit>,
     /// The message requests, newest last.
@@ -939,6 +972,8 @@ impl App {
             hovered_row: None,
             revealed: std::collections::HashSet::new(),
             dialog: None,
+            dialog_at: None,
+            dialog_typed: false,
             search_hits: Vec::new(),
             dm_requests: Vec::new(),
             write_attempt: 0,
@@ -1029,6 +1064,10 @@ impl App {
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
             event::listen_with(|event, status, id| match event {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                    // A shortcut is not where the last press was.
+                    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+                        crate::pointer::forget_press();
+                    }
                     match key.as_ref() {
                         Key::Named(Named::Escape) => Some(Msg::Escape),
                         // Not when a text input took the key (Alt+arrow moves its cursor).
@@ -1078,6 +1117,11 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) if status == event::Status::Ignored => Some(Msg::RailCancelDrag),
+                // Where a small dialog then opens.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+                    crate::pointer::pressed();
+                    None
+                }
                 // Remembered without a message, so moving the pointer redraws nothing.
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     crate::pointer::moved(position);
@@ -1204,7 +1248,10 @@ impl App {
         {
             chat.channel_menu = None;
         }
+        let open = self.dialog_kind();
+        self.note_typing(&msg);
         let task = self.update_msg(msg);
+        self.place_dialog(open);
         let held = self.keep_place(pictures);
         let voice = if names {
             self.voice_refresh()
@@ -1398,6 +1445,7 @@ impl App {
             | Msg::DialogSubmit
             | Msg::DialogDone(..)
             | Msg::CloseDialog
+            | Msg::DialogPressedOutside
             | Msg::CopyText(..)
             | Msg::SwitcherQuery(..)
             | Msg::SwitcherMove(..)

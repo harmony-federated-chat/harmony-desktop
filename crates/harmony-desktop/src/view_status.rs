@@ -4,10 +4,7 @@
 //! The "Set status" dialog. The form is in [`crate::status`]; opening and saving are in
 //! `app/status.rs`.
 
-use iced::widget::{
-    Column, Row, button, center, column, container, mouse_area, opaque, row, space, text,
-    text_input,
-};
+use iced::widget::{Column, Row, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Length};
 
 use crate::app::{App, Msg};
@@ -130,16 +127,7 @@ pub fn dialog<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
         .spacing(8)
         .align_y(Alignment::Center),
     );
-    let card = container(col).padding(24).width(560).style(theme::card);
-    opaque(
-        mouse_area(
-            container(center(opaque(card)))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::scrim),
-        )
-        .on_press(Msg::CloseDialog),
-    )
+    crate::view::modal_wide(col.into(), 560.0)
 }
 
 /// A search box and a grid of emoji (the community's own first).

@@ -11,7 +11,8 @@ use iced::advanced::text::Highlighter;
 use iced::widget::image::Handle;
 use iced::widget::text::Span;
 use iced::widget::{
-    Row, center, column, container, image, mouse_area, opaque, rich_text, span, stack, svg, text,
+    Row, center, column, container, image, mouse_area, opaque, rich_text, scrollable, span, stack,
+    svg, text,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, font};
 
@@ -28,6 +29,7 @@ pub(crate) mod dialog;
 mod login;
 pub(crate) mod members;
 mod navigation;
+pub(crate) mod near;
 mod rail;
 pub(crate) mod settings;
 pub(crate) mod stepper;
@@ -133,7 +135,7 @@ pub fn view(app: &App) -> El<'_> {
         layers.push(incoming);
     }
     if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
-        layers.push(dialog(app, chat, d));
+        layers.push(near::opened_at(app.dialog_at, || dialog(app, chat, d)));
     }
     if let Some((msg, _, kind)) = &app.toast {
         let (bg, fg) = theme::toast_colors(*kind, theme::t(), theme::accent(app.accent));
@@ -437,14 +439,28 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
 }
 
 pub(crate) fn modal<'a>(content: El<'a>) -> El<'a> {
-    let card = container(content).padding(24).width(420).style(theme::card);
-    opaque(
-        mouse_area(
-            container(center(opaque(card)))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::scrim),
-        )
-        .on_press(Msg::CloseDialog),
-    )
+    modal_wide(content, 420.0)
+}
+
+/// A dialog's card over the window: beside what was pressed with nothing dimmed, or else in the
+/// middle. A press outside it closes it unless something was typed.
+pub(crate) fn modal_wide<'a>(content: El<'a>, width: f32) -> El<'a> {
+    let inner = container(content).padding(24);
+    let window = crate::pointer::window().width;
+    let at = near::current().filter(|at| near::has_room(*at, width, window));
+    let layer: El<'a> = if let Some(at) = at {
+        // It scrolls when the window is lower than it.
+        let card = container(scrollable(inner).height(Length::Shrink))
+            .width(width)
+            .style(theme::card);
+        near::beside(opaque(card), at)
+    } else {
+        let card = inner.width(width).style(theme::card);
+        container(center(opaque(card)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::scrim)
+            .into()
+    };
+    opaque(mouse_area(layer).on_press(Msg::DialogPressedOutside))
 }

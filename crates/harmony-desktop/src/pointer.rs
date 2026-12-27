@@ -6,6 +6,7 @@
 //! frequent and nothing needs to redraw for them.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use iced::{Point, Size};
 
@@ -34,6 +35,35 @@ pub fn window() -> Size {
     *WINDOW
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// After this a press and a dialog have nothing to do with each other.
+const FRESH: Duration = Duration::from_secs(10);
+
+static PRESS: Mutex<Option<(Point, Instant)>> = Mutex::new(None);
+
+fn press() -> std::sync::MutexGuard<'static, Option<(Point, Instant)>> {
+    PRESS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A button went down where the pointer is.
+pub fn pressed() {
+    *press() = Some((position(), Instant::now()));
+}
+
+/// A shortcut was used: what was pressed before has nothing to do with what opens now.
+pub fn forget_press() {
+    *press() = None;
+}
+
+/// Where the last press was, if it was just now: an answer from the server may lie between a
+/// press and its dialog, but not for long.
+pub fn last_press() -> Option<Point> {
+    press()
+        .filter(|(_, when)| when.elapsed() <= FRESH)
+        .map(|(at, _)| at)
 }
 
 /// Where a card of `width` opened at `at` goes in a window of `window`, as padding from the

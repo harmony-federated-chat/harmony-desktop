@@ -3,6 +3,7 @@
 
 //! Dialogs: opening, input, submitting and the results of every dialog kind.
 
+use std::mem::Discriminant;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -781,6 +782,11 @@ impl App {
             }
             Msg::DialogSubmit => return self.dialog_submit(),
             Msg::DialogDone(result) => return self.dialog_done(result),
+            Msg::DialogPressedOutside => {
+                if !self.dialog_typed {
+                    return self.update(Msg::CloseDialog);
+                }
+            }
             Msg::CloseDialog => {
                 let made_code = match self.dialog {
                     Some(Dialog::Recovery(Some(_), _)) => Some(SettingsTab::Security),
@@ -809,6 +815,57 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+impl App {
+    /// Which dialog is open, and whether it is one that stands beside something.
+    pub(super) fn dialog_kind(&self) -> Option<(Discriminant<Dialog>, bool)> {
+        self.dialog
+            .as_ref()
+            .map(|d| (std::mem::discriminant(d), d.pops()))
+    }
+
+    /// Remembers that the open dialog was typed or chosen in.
+    pub(super) fn note_typing(&mut self, msg: &Msg) {
+        use crate::status::StatusMsg as S;
+        let typed = match msg {
+            Msg::DialogInput(..)
+            | Msg::PickPersona(..)
+            | Msg::Thread(crate::threads::ThreadMsg::ChannelKind(..))
+            | Msg::Account(AccountMsg::CreateWhere(..)) => true,
+            Msg::Status(m) => !matches!(
+                m,
+                S::ToggleChooser | S::Save | S::Clear | S::Saved(..) | S::Loaded(..)
+            ),
+            Msg::Write(m) => matches!(
+                m,
+                WriteMsg::Query(..)
+                    | WriteMsg::Name(..)
+                    | WriteMsg::Choose(..)
+                    | WriteMsg::AddTyped
+                    | WriteMsg::Remove(..)
+            ),
+            _ => false,
+        };
+        if typed && self.dialog.is_some() {
+            self.dialog_typed = true;
+        }
+    }
+
+    /// Gives a dialog that just opened its place; `before` is what was open until then.
+    pub(super) fn place_dialog(&mut self, before: Option<(Discriminant<Dialog>, bool)>) {
+        let now = self.dialog_kind();
+        if now.map(|d| d.0) == before.map(|d| d.0) {
+            return;
+        }
+        self.dialog_typed = false;
+        self.dialog_at = match (now, before) {
+            // What one small dialog leads to stands where it stood: the press was inside it.
+            (Some((_, true)), Some((_, true))) => self.dialog_at,
+            (Some((_, true)), _) => crate::pointer::last_press(),
+            _ => None,
+        };
     }
 }
 
@@ -863,5 +920,121 @@ mod new_channel_tests {
                 ChannelKind::Voice
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod near_tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::*;
+    use crate::wayout::app_tests::app;
+
+    /// The last press is one for the whole program.
+    static PRESS: Mutex<()> = Mutex::new(());
+
+    fn press() -> MutexGuard<'static, ()> {
+        let lock = PRESS.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::pointer::pressed();
+        lock
+    }
+
+    #[test]
+    fn a_small_dialog_opens_where_the_press_was_and_a_warning_in_the_middle() {
+        let _lock = press();
+        let (mut app, g) = app();
+        let _ = app.update(Msg::OpenStatus);
+        // Other tests move the pointer: what counts is where it was at the press.
+        assert_eq!(app.dialog_at, crate::pointer::last_press());
+        assert!(app.dialog_at.is_some());
+        let _ = app.update(Msg::CloseDialog);
+        assert_eq!(app.dialog_at, None);
+        let _ = app.update(Msg::OpenDialog(Dialog::Leave(g, Form::default())));
+        assert_eq!(app.dialog_at, None);
+    }
+
+    #[test]
+    fn opened_by_a_shortcut_it_is_in_the_middle() {
+        let _lock = press();
+        crate::pointer::forget_press();
+        let (mut app, _) = app();
+        let _ = app.update(Msg::OpenStatus);
+        assert!(app.dialog.is_some());
+        assert_eq!(app.dialog_at, None);
+    }
+
+    #[test]
+    fn what_a_dialog_leads_to_stands_where_it_stood() {
+        let _lock = press();
+        let (mut app, _) = app();
+        let _ = app.update(Msg::OpenDialog(Dialog::Add));
+        let at = app.dialog_at;
+        assert!(at.is_some());
+        crate::pointer::forget_press();
+        let _ = app.update(Msg::OpenDialog(Dialog::Join(Form::default())));
+        assert_eq!(app.dialog_at, at);
+    }
+
+    #[test]
+    fn a_press_outside_closes_it_unless_something_was_typed() {
+        let _lock = press();
+        let (mut app, g) = app();
+        let _ = app.update(Msg::OpenStatus);
+        let _ = app.update(Msg::DialogPressedOutside);
+        assert!(app.dialog.is_none());
+
+        let _ = app.update(Msg::OpenStatus);
+        let _ = app.update(Msg::Status(crate::status::StatusMsg::Text("tea".into())));
+        let _ = app.update(Msg::DialogPressedOutside);
+        assert!(app.dialog.is_some());
+        let _ = app.update(Msg::Escape);
+        assert!(app.dialog.is_none());
+
+        let _ = app.update(Msg::OpenDialog(Dialog::NewCategory(g, Form::default())));
+        let _ = app.update(Msg::DialogInput(0, "Games".into()));
+        let _ = app.update(Msg::DialogPressedOutside);
+        assert!(app.dialog.is_some());
+        // The next one starts untouched.
+        let _ = app.update(Msg::CloseDialog);
+        let _ = app.update(Msg::OpenDialog(Dialog::Join(Form::default())));
+        let _ = app.update(Msg::DialogPressedOutside);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn the_small_dialogs_draw_beside_the_press() {
+        let _lock = press();
+        let (mut app, g) = app();
+        let form = Form::default;
+        let channel = app
+            .chat
+            .as_ref()
+            .and_then(|c| c.detail(&g))
+            .map(|d| d.categories[0].channels[0].id.clone())
+            .unwrap();
+        for d in [
+            Dialog::Add,
+            Dialog::Create(form()),
+            Dialog::Join(form()),
+            Dialog::NewChannel(g.clone(), form()),
+            Dialog::NewCategory(g.clone(), form()),
+            Dialog::RenameChannel(g.clone(), channel.0.clone(), form()),
+            Dialog::Invite(g.clone(), Some("abc".into())),
+            Dialog::DmRequests,
+            Dialog::DmPrivacy(None, None),
+            Dialog::DmInvites(None, None),
+            Dialog::Write(crate::write::WriteForm::new("")),
+            Dialog::StartThread(channel.clone(), MessageId("1".into()), form()),
+            Dialog::Readers(channel.clone(), MessageId("1".into())),
+            Dialog::Notifications(crate::notif::Scope::Community, g.0.clone()),
+        ] {
+            let name = format!("{d:?}");
+            let _ = app.update(Msg::OpenDialog(d));
+            assert!(app.dialog_at.is_some(), "{name}");
+            let _ = crate::view::view(&app);
+            let _ = app.update(Msg::CloseDialog);
+        }
+        let _ = app.update(Msg::OpenStatus);
+        let _ = crate::view::view(&app);
     }
 }
