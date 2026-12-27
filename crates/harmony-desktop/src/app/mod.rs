@@ -169,6 +169,10 @@ pub enum Msg {
     // channel management: menus, moving, categories
     /// Opens or closes the menu of a channel or category in the sidebar.
     ChannelMenu(crate::chanlayout::MenuTarget),
+    /// A press or a scroll outside that menu.
+    ChannelMenuClose,
+    /// An entry of that menu: it is done and the menu closes.
+    ChannelMenuPick(Box<Msg>),
     ChannelMove(
         CommunityId,
         crate::chanlayout::MenuTarget,
@@ -1171,6 +1175,17 @@ impl App {
             msg,
             Msg::ImageLoaded(..) | Msg::PreviewLoaded(..) | Msg::PreviewDecoded(..)
         );
+        // A right click that opens another menu passes the sidebar's by.
+        if matches!(
+            msg,
+            Msg::RailMenu(..)
+                | Msg::UserMenu(..)
+                | Msg::MessageMenu(..)
+                | Msg::Voice(crate::voice::VoiceMsg::Menu(..))
+        ) && let Some(chat) = &mut self.chat
+        {
+            chat.channel_menu = None;
+        }
         let task = self.update_msg(msg);
         let held = self.keep_place(pictures);
         let voice = if names {
@@ -1246,6 +1261,8 @@ impl App {
             | Msg::ToggleCategory(..)
             | Msg::ToggleMembers
             | Msg::ChannelMenu(..)
+            | Msg::ChannelMenuClose
+            | Msg::ChannelMenuPick(..)
             | Msg::ChannelMove(..)
             | Msg::ChannelMoveTo(..)
             | Msg::ChanDragPress(..)

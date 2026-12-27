@@ -99,6 +99,14 @@ pub fn view(app: &App) -> El<'_> {
     if let (Some(m), Some(chat)) = (&app.rail_menu, &app.chat) {
         layers.push(rail_menu(chat, &m.item, m.y));
     }
+    if let Some(chat) = &app.chat
+        && matches!(app.screen, Screen::Main)
+        && app.settings.is_none()
+        && app.moderation.is_none()
+        && let Some(menu) = channel_menu(app, chat)
+    {
+        layers.push(menu);
+    }
     if let (Some(open), Some(chat)) = (&app.community_menu, &app.chat)
         && app.settings.is_none()
         && app.moderation.is_none()
@@ -145,7 +153,13 @@ pub fn view(app: &App) -> El<'_> {
             .into(),
         );
     }
-    stack(layers).into()
+    // Always wrapped, so that opening the sidebar's menu keeps the widgets' state. A right click
+    // that nothing takes closes the menu.
+    let mut all = mouse_area(stack(layers));
+    if app.chat.as_ref().is_some_and(|c| c.channel_menu.is_some()) {
+        all = all.on_right_press(Msg::ChannelMenuClose);
+    }
+    all.into()
 }
 
 /// Message text as a widget. Emoji are drawn in the bundled emoji font and mentions are

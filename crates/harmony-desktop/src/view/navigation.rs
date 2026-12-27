@@ -13,10 +13,11 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg};
 use crate::backend::{CategoryId, CommunityId, NO_CATEGORY};
-use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget, Step};
+use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget};
 use crate::communitymenu::{Action, MenuMsg, Open};
 use crate::state::{Chat, Nav};
 use crate::theme::{self};
+use crate::voice::menu_origin;
 
 use super::*;
 
@@ -119,12 +120,6 @@ pub(super) fn dm_list<'a>(app: &App, chat: &'a Chat) -> El<'a> {
             .on_middle_press(Msg::OpenBeside(Nav::Dm(d.id.clone())))
             .on_right_press(Msg::ChannelMenu(target.clone())),
         );
-        if chat.channel_menu.as_ref() == Some(&target) {
-            col = col.push(menu_card(vec![menu_item(
-                "Open beside",
-                Msg::OpenBeside(Nav::Dm(d.id.clone())),
-            )]));
-        }
     }
     column![
         row![
@@ -286,9 +281,6 @@ pub(super) fn channel_list<'a>(
             header = header.on_move(move |p| Msg::ChanDragHover(row.clone(), p.y < HALF_ROW));
         }
         col = col.push(header);
-        if manage && chat.channel_menu == Some(MenuTarget::Category(cat.id.clone())) {
-            col = col.push(category_menu(g, detail, cat));
-        }
         if at == Some(&DropAt::CategoryTop(cat.id.clone())) {
             col = col.push(drop_line(accent));
         }
@@ -586,6 +578,42 @@ pub(super) fn community_menu<'a>(chat: &'a Chat, open: &Open) -> Option<El<'a>> 
     )
 }
 
+/// The menu of a channel, category or conversation at the pointer, over everything else. A press
+/// or a scroll outside closes it; a right click goes on to what is there.
+pub(super) fn channel_menu<'a>(app: &'a App, chat: &'a Chat) -> Option<El<'a>> {
+    const WIDTH: f32 = 228.0;
+    let entries = app.channel_menu_entries(chat.channel_menu.as_ref()?);
+    if entries.is_empty() {
+        return None;
+    }
+    let window = crate::pointer::window();
+    #[allow(clippy::cast_precision_loss)]
+    let height = (entries.len() as f32 * 31.0 + 16.0).min(window.height - 16.0);
+    let (left, top) = menu_origin(chat.channel_menu_at, WIDTH + 12.0, height, window);
+    let items = entries
+        .into_iter()
+        .map(|(label, msg)| menu_item(label, Msg::ChannelMenuPick(Box::new(msg))));
+    let card = container(
+        scrollable(Column::with_children(items).spacing(2).width(WIDTH)).height(Length::Shrink),
+    )
+    .max_height(height)
+    .padding(6)
+    .style(theme::card);
+    Some(
+        iced::widget::stack![
+            mouse_area(space().width(Length::Fill).height(Length::Fill))
+                .on_press(Msg::ChannelMenuClose)
+                .on_scroll(|_| Msg::ChannelMenuClose),
+            container(iced::widget::opaque(card)).padding(iced::Padding {
+                left,
+                top,
+                ..iced::Padding::ZERO
+            }),
+        ]
+        .into(),
+    )
+}
+
 /// The "more" button of a channel, category or conversation row. While it is not `shown` its
 /// place stays, so nothing moves when it appears.
 pub(super) fn row_more<'a>(target: MenuTarget, label: &'static str, shown: bool) -> El<'a> {
@@ -608,19 +636,8 @@ fn row_space<'a>() -> El<'a> {
     space().width(side).height(side).into()
 }
 
-/// The menu under a row, in the style of the rail's context menu.
-fn menu_card<'a>(items: Vec<El<'a>>) -> El<'a> {
-    container(
-        container(Column::with_children(items).spacing(2))
-            .padding(6)
-            .style(theme::card),
-    )
-    .padding([2, 8])
-    .into()
-}
-
-/// A channel's row in the list, with its menu under it when open. `cat` is the category of a
-/// row inside one; the "Pinned" section has none. A right click opens the menu as well.
+/// A channel's row in the list, `cat` is the category of a
+/// row inside one; the "Pinned" section has none. A right click opens its menu.
 #[allow(clippy::too_many_arguments)]
 fn channel_entry<'a>(
     chat: &'a Chat,
@@ -730,165 +747,5 @@ fn channel_entry<'a>(
     if at == Some(&DropAt::Channel(ch.id.clone(), Half::Lower)) {
         col = col.push(drop_line(accent));
     }
-    if chat.channel_menu.as_ref() == Some(target) {
-        let is_pinned = chat.pinned_channels(g).iter().any(|c| c.id == ch.id);
-        col = col.push(channel_menu(g, detail, category, ch, target, is_pinned));
-    }
     col.into()
-}
-
-fn channel_menu<'a>(
-    g: &CommunityId,
-    detail: &'a crate::backend::CommunityDetail,
-    category: Option<&'a crate::backend::Category>,
-    ch: &'a crate::backend::Channel,
-    menu: &MenuTarget,
-    is_pinned: bool,
-) -> El<'a> {
-    let pinned = matches!(menu, MenuTarget::Pinned(_));
-    let mut items = vec![
-        menu_item(
-            "Open beside",
-            Msg::OpenBeside(Nav::Channel(g.clone(), ch.id.clone())),
-        ),
-        menu_item(
-            "Notifications...",
-            Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
-        ),
-    ];
-    if pinned {
-        items.push(menu_item(
-            "Move up",
-            Msg::MovePinned(g.clone(), ch.id.clone(), Step::Up),
-        ));
-        items.push(menu_item(
-            "Move down",
-            Msg::MovePinned(g.clone(), ch.id.clone(), Step::Down),
-        ));
-        items.push(menu_item(
-            "Unpin",
-            Msg::UnpinChannel(g.clone(), ch.id.clone()),
-        ));
-    } else {
-        // Pinning is the user's own, so everyone has it; the rest needs manage_channels.
-        items.push(if is_pinned {
-            menu_item("Unpin", Msg::UnpinChannel(g.clone(), ch.id.clone()))
-        } else {
-            menu_item("Pin to top", Msg::PinChannel(g.clone(), ch.id.clone()))
-        });
-        if let (true, Some(category)) = (detail.perms.manage_channels, category) {
-            items.extend(manage_items(g, detail, category, ch));
-        }
-    }
-    menu_card(items)
-}
-
-/// The channel management entries of a channel menu.
-fn manage_items<'a>(
-    g: &CommunityId,
-    detail: &'a crate::backend::CommunityDetail,
-    cat: &'a crate::backend::Category,
-    ch: &'a crate::backend::Channel,
-) -> Vec<El<'a>> {
-    let target = MenuTarget::Channel(ch.id.clone());
-    let mv = |step| Msg::ChannelMove(g.clone(), target.clone(), step);
-    let mut items = vec![
-        menu_item("Move up", mv(Step::Up)),
-        menu_item("Move down", mv(Step::Down)),
-    ];
-    if cat.id.0 != NO_CATEGORY {
-        items.push(menu_item(
-            "Move out of its category",
-            Msg::ChannelMoveTo(g.clone(), ch.id.clone(), CategoryId::new(NO_CATEGORY)),
-        ));
-    }
-    for other in detail
-        .categories
-        .iter()
-        .filter(|c| c.id != cat.id && c.id.0 != NO_CATEGORY)
-    {
-        items.push(menu_item(
-            format!("Move to {}", other.name),
-            Msg::ChannelMoveTo(g.clone(), ch.id.clone(), other.id.clone()),
-        ));
-    }
-    items.push(menu_item(
-        "Rename...",
-        Msg::OpenDialog(Dialog::RenameChannel(
-            g.clone(),
-            ch.id.0.clone(),
-            Form {
-                a: ch.name.clone(),
-                ..Form::default()
-            },
-        )),
-    ));
-    if detail.perms.manage_roles {
-        items.push(menu_item(
-            "Permissions...",
-            Msg::OpenChanPerms(g.clone(), ch.id.0.clone(), ch.name.clone(), false),
-        ));
-    }
-    items.push(menu_item(
-        "Delete channel...",
-        Msg::OpenDialog(Dialog::DeleteChannel {
-            community: g.clone(),
-            id: ch.id.0.clone(),
-            title: format!("Delete #{}?", ch.name),
-            body:
-                "The channel and all its messages are deleted for everyone. This cannot be undone."
-                    .to_owned(),
-            form: Form::default(),
-        }),
-    ));
-    items
-}
-
-fn category_menu<'a>(
-    g: &CommunityId,
-    detail: &'a crate::backend::CommunityDetail,
-    cat: &'a crate::backend::Category,
-) -> El<'a> {
-    let target = MenuTarget::Category(cat.id.clone());
-    let mv = |step| Msg::ChannelMove(g.clone(), target.clone(), step);
-    let body = if cat.channels.is_empty() {
-        "The category is deleted.".to_owned()
-    } else {
-        format!(
-            "Its {} channel(s) are kept and move out of the category.",
-            cat.channels.len()
-        )
-    };
-    let mut items = vec![
-        menu_item("Move up", mv(Step::Up)),
-        menu_item("Move down", mv(Step::Down)),
-        menu_item(
-            "Rename...",
-            Msg::OpenDialog(Dialog::RenameChannel(
-                g.clone(),
-                cat.id.0.clone(),
-                Form {
-                    a: cat.name.clone(),
-                    ..Form::default()
-                },
-            )),
-        ),
-    ];
-    if detail.perms.manage_roles {
-        items.push(menu_item(
-            "Permissions...",
-            Msg::OpenChanPerms(g.clone(), cat.id.0.clone(), cat.name.clone(), true),
-        ));
-    }
-    items.push(menu_item(
-        "Delete category...",
-        Msg::OpenDialog(Dialog::DeleteChannel {
-            community: g.clone(),
-            id: cat.id.0.clone(),
-            title: format!("Delete {}?", cat.name),
-            body,
-            form: Form::default(),
-        }),
-    ));
-    menu_card(items)
 }
