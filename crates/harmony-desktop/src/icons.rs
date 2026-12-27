@@ -17,7 +17,7 @@ macro_rules! icons {
 }
 
 icons! {
-    BELL_OFF => "bell-off", CHEVRON => "chevron", CLIP => "clip", EDIT => "edit",
+    BELL_OFF => "bell-off", CHECKS => "checks", CHEVRON => "chevron", CLIP => "clip", EDIT => "edit",
     HEADPHONES => "headphones", HEADPHONES_OFF => "headphones-off", LEFT => "left", LINK => "link",
     LOCK => "lock", MIC => "mic", MIC_OFF => "mic-off", MIC_OFF_SERVER => "mic-off-server",MORE => "more", PEOPLE => "people",
     PHONE => "phone", PHONE_OFF => "phone-off", PIN => "pin", PLUS => "plus", REPLY => "reply",

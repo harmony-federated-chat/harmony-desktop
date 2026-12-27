@@ -9,6 +9,7 @@ use iced::{Alignment, Length};
 
 use crate::app::Msg;
 use crate::backend::{ChannelId, Message, MessageId};
+use crate::icons;
 use crate::receipts::{self, Reader};
 use crate::state::{Chat, Nav, format_ago};
 use crate::theme;
@@ -34,7 +35,11 @@ pub(crate) fn row_under<'a>(
     let nav = chat.nav_of(&m.channel);
     let community = matches!(nav, Nav::Channel(..));
     let (shown, more) = receipts::split(readers, community);
-    let mut faces = Row::new().spacing(3).align_y(Alignment::Center);
+    // The two ticks say what the pictures are: who has read this far.
+    let mut faces = Row::new()
+        .spacing(3)
+        .align_y(Alignment::Center)
+        .push(icons::icon(icons::CHECKS, 14.0, theme::t().text_muted));
     for r in shown {
         faces = faces.push(face_in(
             app,
