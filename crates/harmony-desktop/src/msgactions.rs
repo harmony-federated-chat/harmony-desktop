@@ -16,6 +16,7 @@ pub enum Action {
     Pin,
     Unpin,
     Edit,
+    CopySelection,
     Copy,
     Delete,
     Report,
@@ -53,6 +54,7 @@ impl Action {
             Self::Pin => "Pin message",
             Self::Unpin => "Unpin message",
             Self::Edit => "Edit message",
+            Self::CopySelection => "Copy selection",
             Self::Copy => "Copy text",
             Self::Delete => "Delete message",
             Self::Report => "Report message",
@@ -61,7 +63,7 @@ impl Action {
 
     /// Rare and dangerous ones keep their words, in the "more" menu.
     pub fn in_menu(self) -> bool {
-        matches!(self, Self::Copy) || self.dangerous()
+        matches!(self, Self::Copy | Self::CopySelection) || self.dangerous()
     }
 
     pub fn dangerous(self) -> bool {
@@ -123,6 +125,16 @@ pub fn actions(c: Caps) -> Vec<Action> {
         list.push(Action::Report);
     }
     list
+}
+
+/// The entries of the "more" menu; `marked` is whether text in the history is marked.
+pub fn menu(c: Caps, marked: bool) -> Vec<Action> {
+    let own = actions(c).into_iter().filter(|a| a.in_menu());
+    marked
+        .then_some(Action::CopySelection)
+        .into_iter()
+        .chain(own)
+        .collect()
 }
 
 #[cfg(test)]
@@ -219,6 +231,17 @@ mod tests {
         let own = Caps { own: true, ..c };
         assert_eq!(labels(own, true), ["Copy text", "Delete message"]);
         assert!(!labels(sent(), true).contains(&"Copy text"), "a picture");
+    }
+
+    #[test]
+    fn marked_text_is_offered_first_in_the_menu() {
+        let c = Caps {
+            has_text: true,
+            ..sent()
+        };
+        assert_eq!(menu(c, true)[..2], [Action::CopySelection, Action::Copy]);
+        assert_eq!(Action::CopySelection.label(), "Copy selection");
+        assert!(!menu(c, false).contains(&Action::CopySelection));
     }
 
     #[test]

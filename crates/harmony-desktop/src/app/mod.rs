@@ -759,6 +759,8 @@ pub struct App {
     asking: std::collections::HashSet<(MessageId, String)>,
     pub hovered: Option<MessageId>,
     pub message_menu: Option<crate::msgactions::Open>,
+    /// The text marked in the message history.
+    pub marking: crate::select::Marking,
     /// The sidebar row under the pointer: its buttons show.
     pub hovered_row: Option<crate::chanlayout::MenuTarget>,
     /// The spoilers the user clicked open: the message and the spoiler's number in it.
@@ -921,6 +923,7 @@ impl App {
             asking: std::collections::HashSet::new(),
             hovered: None,
             message_menu: None,
+            marking: crate::select::Marking::default(),
             hovered_row: None,
             revealed: std::collections::HashSet::new(),
             dialog: None,

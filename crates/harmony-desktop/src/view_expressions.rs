@@ -360,7 +360,16 @@ pub fn pins_panel<'a>(app: &'a App, chat: &'a Chat, channel: &'a ChannelId) -> E
                 .size(12)
                 .into(),
         ),
-        scrollable(list).height(Length::Fill).into(),
+        crate::select::area::area(
+            &app.marking,
+            format!("pins {}", channel.0),
+            false,
+            |id| {
+                let pin = pins.iter().find(|p| p.message.id == *id)?;
+                Some(chat.author_name(&pin.message))
+            },
+            scrollable(list).height(Length::Fill),
+        ),
     )
 }
 

@@ -179,10 +179,16 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         };
         // Its own panel, so it doesn't read as one more line of the facts below.
         col = col.push(
-            container(crate::mdview::render(&ctx, bio))
-                .padding([10, 12])
-                .width(Length::Fill)
-                .style(theme::chip),
+            container(crate::select::area::area(
+                &app.marking,
+                key.0.clone(),
+                false,
+                |_| None,
+                crate::mdview::render(&ctx, bio),
+            ))
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(theme::chip),
         );
     }
     if let Some(v) = v {

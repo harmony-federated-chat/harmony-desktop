@@ -11,16 +11,14 @@ use std::sync::{LazyLock, Mutex};
 
 use harmony_markdown::{Block, Inline, ListItem};
 use iced::widget::text::Span;
-use iced::widget::{Column, button, column, container, rich_text, row, span, text};
-
-/// A word longer than the line (an address, say) breaks inside instead of running out of it.
-const LONG_WORDS: text::Wrapping = text::Wrapping::WordOrGlyph;
+use iced::widget::{Column, button, column, container, row, span, text};
 use iced::{Color, Font, Length, Padding, font};
 
 use crate::app::Msg;
 use crate::backend::{ChannelId, MessageId};
 use crate::fonts::EMOJI;
 use crate::richtext::{self, Token};
+use crate::select::text::{Info, Picture, Text};
 use crate::state::Chat;
 use crate::theme;
 use crate::view::El;
@@ -105,33 +103,53 @@ pub fn render(ctx: &Ctx<'_>, content: &str) -> El<'static> {
     blocks(ctx, &doc.blocks, &mut spoilers, size)
 }
 
-fn click(message: &MessageId) -> impl Fn(MdLink) -> Msg + 'static {
-    let message = message.clone();
-    move |l| match l {
+fn click(message: &MessageId, link: MdLink) -> Msg {
+    match link {
         MdLink::Url(u) => Msg::OpenLink(u),
         MdLink::Spoiler(i) => Msg::RevealSpoiler(message.clone(), i),
         MdLink::Emoji(_) => Msg::Hover(None),
     }
 }
 
+/// Text of the message that can be marked.
+fn selectable(ctx: &Ctx<'_>, info: Info, spans: Vec<Sp>, size: f32) -> Text {
+    Text::new(info, spans, size, marked(ctx), click).line_height(LINE)
+}
+
+/// `lead` is the mark of a list item before the text, `glue` that it goes on in the line of the
+/// text before it.
+fn info(ctx: &Ctx<'_>, lead: &str, glue: bool) -> Info {
+    Info {
+        message: ctx.message.clone(),
+        lead: lead.to_owned(),
+        glue,
+    }
+}
+
+/// The colour over marked text, as in the text fields.
+fn marked(ctx: &Ctx<'_>) -> Color {
+    theme::with_alpha(ctx.accent, 0.4)
+}
+
 fn blocks(ctx: &Ctx<'_>, bs: &[Block], spoilers: &mut usize, size: f32) -> El<'static> {
     let mut col = Column::new().spacing(4);
     for b in bs {
-        col = col.push(block(ctx, b, spoilers, size));
+        col = col.push(block(ctx, b, spoilers, size, 0));
     }
     col.into()
 }
 
-fn block(ctx: &Ctx<'_>, b: &Block, spoilers: &mut usize, size: f32) -> El<'static> {
+/// `level` is how deep a list is inside others.
+fn block(ctx: &Ctx<'_>, b: &Block, spoilers: &mut usize, size: f32, level: usize) -> El<'static> {
     match b {
-        Block::Paragraph(c) => paragraph(ctx, c, spoilers, size, false),
+        Block::Paragraph(c) => paragraph(ctx, c, spoilers, size, false, ""),
         Block::Heading { level, content } => {
             let size = match level {
                 1 => size * 1.6,
                 2 => size * 1.35,
                 _ => size * 1.15,
             };
-            paragraph(ctx, content, spoilers, size, true)
+            paragraph(ctx, content, spoilers, size, true, "")
         }
         Block::Quote(inner) => {
             // A left bar from a hard-edged gradient: a bar widget that fills the height collapses
@@ -154,22 +172,22 @@ fn block(ctx: &Ctx<'_>, b: &Block, spoilers: &mut usize, size: f32) -> El<'stati
                 })
                 .into()
         }
-        Block::CodeBlock { lang, text } => code_block(lang.as_deref(), text, size),
+        Block::CodeBlock { lang, text } => code_block(ctx, lang.as_deref(), text, size),
         Block::List {
             ordered,
             start,
             items,
-        } => list(ctx, *ordered, *start, items, spoilers, size),
+        } => list(ctx, (*ordered, *start), items, spoilers, size, level),
     }
 }
 
 fn list(
     ctx: &Ctx<'_>,
-    ordered: bool,
-    start: u32,
+    (ordered, start): (bool, u32),
     items: &[ListItem],
     spoilers: &mut usize,
     size: f32,
+    level: usize,
 ) -> El<'static> {
     let mut col = Column::new().spacing(2);
     for (i, it) in items.iter().enumerate() {
@@ -178,10 +196,11 @@ fn list(
         } else {
             "\u{2022}".to_owned()
         };
+        let lead = format!("{}{marker} ", "  ".repeat(level));
         let mut body = Column::new().spacing(2);
-        body = body.push(paragraph(ctx, &it.content, spoilers, size, false));
+        body = body.push(paragraph(ctx, &it.content, spoilers, size, false, &lead));
         for sub in &it.sub {
-            body = body.push(block(ctx, sub, spoilers, size));
+            body = body.push(block(ctx, sub, spoilers, size, level + 1));
         }
         col = col.push(
             row![
@@ -202,6 +221,7 @@ fn paragraph(
     spoilers: &mut usize,
     size: f32,
     heading: bool,
+    lead: &str,
 ) -> El<'static> {
     let style = Style {
         bold: heading,
@@ -217,14 +237,9 @@ fn paragraph(
         .iter()
         .any(|s| matches!(s.link, Some(MdLink::Emoji(_))))
     {
-        return flow(ctx, spans, size);
+        return flow(ctx, spans, size, lead);
     }
-    rich_text::<MdLink, Msg, _, _>(spans)
-        .size(size)
-        .line_height(LINE)
-        .wrapping(LONG_WORDS)
-        .on_link_click(click(ctx.message))
-        .into()
+    selectable(ctx, info(ctx, lead, false), spans, size).into()
 }
 
 /// Whether the document is one paragraph of emoji, Unicode or custom, and white space.
@@ -253,26 +268,30 @@ fn emoji_only(bs: &[Block]) -> bool {
 
 /// A paragraph with custom emoji pictures in it: words and pictures in a wrapping row, line by
 /// line (a picture cannot sit inside one run of text). Words keep their style.
-fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
+fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32, lead: &str) -> El<'static> {
     let mut lines: Vec<Vec<El<'static>>> = vec![vec![]];
     let mut word: Vec<Sp> = vec![];
-    let flush = |word: &mut Vec<Sp>, line: &mut Vec<El<'static>>| {
+    // The first piece starts the paragraph, the others go on in it.
+    let mut first = true;
+    let place = |first: &mut bool| {
+        let first = std::mem::take(first);
+        info(ctx, if first { lead } else { "" }, !first)
+    };
+    let flush = |word: &mut Vec<Sp>, line: &mut Vec<El<'static>>, first: &mut bool| {
         if !word.is_empty() {
-            line.push(
-                rich_text::<MdLink, Msg, _, _>(std::mem::take(word))
-                    .size(size)
-                    .line_height(LINE)
-                    .wrapping(LONG_WORDS)
-                    .on_link_click(click(ctx.message))
-                    .into(),
-            );
+            line.push(selectable(ctx, place(first), std::mem::take(word), size).into());
         }
     };
     for sp in spans {
         if let Some(MdLink::Emoji(id)) = &sp.link {
             let line = lines.last_mut().expect("a line");
-            flush(&mut word, line);
-            line.push(emoji_picture(ctx, id, size));
+            flush(&mut word, line, &mut first);
+            let words = ctx
+                .chat
+                .custom_emoji(id)
+                .map_or_else(String::new, |e| format!(":{}:", e.name));
+            let picture = emoji_picture(ctx, id, size);
+            line.push(Picture::new(place(&mut first), words, picture, marked(ctx)).into());
             continue;
         }
         for piece in sp.text.split_inclusive(char::is_whitespace) {
@@ -280,14 +299,14 @@ fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32) -> El<'static> {
             s.text = piece.to_owned().into();
             word.push(s);
             if piece.ends_with('\n') {
-                flush(&mut word, lines.last_mut().expect("a line"));
+                flush(&mut word, lines.last_mut().expect("a line"), &mut first);
                 lines.push(vec![]);
             } else if piece.ends_with(char::is_whitespace) {
-                flush(&mut word, lines.last_mut().expect("a line"));
+                flush(&mut word, lines.last_mut().expect("a line"), &mut first);
             }
         }
     }
-    flush(&mut word, lines.last_mut().expect("a line"));
+    flush(&mut word, lines.last_mut().expect("a line"), &mut first);
     let mut col = Column::new();
     for l in lines {
         col = col.push(row(l).wrap());
@@ -481,7 +500,8 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
                         .link(MdLink::Url(url.clone())),
                     );
                 }
-                for s in &mut out[start..] {
+                // A spoiler in the label is still hidden, and an emoji a picture.
+                for s in out[start..].iter_mut().filter(|s| s.link.is_none()) {
                     *s = s.clone().link(MdLink::Url(url.clone()));
                 }
             }
@@ -533,7 +553,7 @@ fn plain_of(nodes: &[Inline]) -> String {
 
 // ---- code blocks ----
 
-fn code_block(lang: Option<&str>, code: &str, size: f32) -> El<'static> {
+fn code_block(ctx: &Ctx<'_>, lang: Option<&str>, code: &str, size: f32) -> El<'static> {
     let header = row![
         text(lang.unwrap_or("code").to_owned())
             .size(11)
@@ -545,11 +565,14 @@ fn code_block(lang: Option<&str>, code: &str, size: f32) -> El<'static> {
             .style(theme::secondary),
     ]
     .align_y(iced::Alignment::Center);
-    let body = rich_text::<MdLink, Msg, _, _>(highlight(lang, code))
-        .size(size - 1.0)
-        .font(Font::MONOSPACE)
-        .on_link_click(|_| Msg::Hover(None))
-        .wrapping(LONG_WORDS);
+    let body = Text::new(
+        info(ctx, "", false),
+        highlight(lang, code),
+        size - 1.0,
+        marked(ctx),
+        click,
+    )
+    .font(Font::MONOSPACE);
     container(column![header, body].spacing(4))
         .padding(Padding {
             top: 6.0,

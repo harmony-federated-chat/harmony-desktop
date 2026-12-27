@@ -499,15 +499,21 @@ pub(crate) fn timeline_in<'a>(
         }
     }
     let list = scrollable(col).anchor_bottom();
-    match extra {
+    let list = match extra {
         Some(id) => list
             .id(crate::extras::timeline_id(id))
             .on_scroll(move |vp| Msg::Extra(crate::extras::ExtraMsg::Scrolled(id, vp))),
         None => list.id(TIMELINE).on_scroll(Msg::Scrolled),
     }
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    crate::select::area::area(
+        &app.marking,
+        format!("{} {extra:?}", channel.0),
+        true,
+        |id| tl.get(id).map(|m| chat.author_name(m)),
+        list,
+    )
 }
 
 /// The line in the place of hidden messages of one chat, with "Show".
@@ -1037,7 +1043,10 @@ pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action
             Some(x) => Msg::Extra(crate::extras::ExtraMsg::Edit(x, id)),
             None => Msg::Edit(id),
         },
-        Action::Copy => Msg::CopyText(chat.mention_text_in(&chat.nav_of(&channel), &m.content)),
+        // The menu knows what is marked; the message alone copies as a whole.
+        Action::Copy | Action::CopySelection => {
+            Msg::CopyText(chat.mention_text_in(&chat.nav_of(&channel), &m.content))
+        }
         Action::Delete if m.author == chat.me.id => Msg::Delete(id),
         Action::Delete => Msg::UserMenu(crate::usermenu::UserMenuMsg::DeleteMessage(channel, id)),
         Action::Report => Msg::OpenDialog(Dialog::Report {
@@ -1050,15 +1059,16 @@ pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action
 }
 
 /// The "more" menu of a message, over everything: a click outside closes it.
-pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Option<El<'a>> {
+pub(crate) fn message_menu<'a>(
+    chat: &'a Chat,
+    open: &msgactions::Open,
+    marked: Option<String>,
+) -> Option<El<'a>> {
     let m = chat
         .threads
         .message(&open.message)
         .or_else(|| chat.timeline(&open.channel)?.get(&open.message))?;
-    let entries: Vec<Action> = msgactions::actions(caps(chat, m))
-        .into_iter()
-        .filter(|a| a.in_menu())
-        .collect();
+    let entries = msgactions::menu(caps(chat, m), marked.is_some());
     let mut col = Column::new().spacing(2).padding(6);
     for a in &entries {
         col = col.push(
@@ -1069,9 +1079,10 @@ pub(crate) fn message_menu<'a>(chat: &'a Chat, open: &msgactions::Open) -> Optio
             }))
             .width(Length::Fill)
             .padding([6, 12])
-            .on_press(Msg::MessagePick(Box::new(action_msg(
-                chat, m, open.extra, *a,
-            ))))
+            .on_press(Msg::MessagePick(Box::new(match (a, &marked) {
+                (Action::CopySelection, Some(t)) => Msg::CopyText(t.clone()),
+                _ => action_msg(chat, m, open.extra, *a),
+            })))
             .style(theme::flat(false, 6.0)),
         );
     }

@@ -513,7 +513,8 @@ impl App {
                         self.refresh_mention();
                     }
                     Ok(
-                        name @ ("emoji" | "stickers" | "react" | "pins" | "expressions" | "jump"),
+                        name @ ("emoji" | "stickers" | "react" | "pins" | "expressions" | "jump"
+                        | "select"),
                     ) => {
                         if let Some(t) = self.open_expression_demo(name) {
                             hook = t;

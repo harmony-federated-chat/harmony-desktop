@@ -505,12 +505,16 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 col = col.push(r);
             }
             col.push(tools)
-                .push(
+                .push(crate::select::area::area(
+                    &app.marking,
+                    "thread",
+                    true,
+                    |id| chat.threads.message(id).map(|m| chat.author_name(m)),
                     scrollable(msgs)
                         .id(crate::search::THREAD_TIMELINE)
                         .anchor_bottom()
                         .height(Length::Fill),
-                )
+                ))
                 .push(composer)
                 .into()
         },),

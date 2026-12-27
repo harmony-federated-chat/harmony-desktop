@@ -788,7 +788,7 @@ impl App {
         Task::none()
     }
 
-    /// The test hook of `HARMONY_MOCK_OPEN`: `emoji`, `stickers`, `react`, `pins` or
+    /// The test hook of `HARMONY_MOCK_OPEN`: `emoji`, `stickers`, `react`, `pins`, `select` or
     /// `expressions` (the tab of the moderation screen).
     pub(crate) fn open_expression_demo(&mut self, name: &str) -> Option<Task<Msg>> {
         let target = match name {
@@ -814,6 +814,15 @@ impl App {
                     .id
                     .clone();
                 PickTarget::React(id)
+            }
+            "select" => {
+                // Text marked over the last three messages, once they are there.
+                let ch = self.chat.as_ref()?.current_channel()?.clone();
+                let sent = &self.chat.as_ref()?.timeline(&ch)?.messages;
+                let to = sent.last()?.id.clone();
+                let from = sent[sent.len().saturating_sub(3)].id.clone();
+                self.marking.ask(from, to);
+                return None;
             }
             "jump" => {
                 // The history is still loading: jump to a message in the middle of it a
