@@ -3166,6 +3166,21 @@ impl Backend for MockBackend {
         })
     }
 
+    fn set_voice_order(&self, community: CommunityId, ids: Vec<ChannelId>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let d = s
+                .communities
+                .iter_mut()
+                .find(|d| d.community.id == community)
+                .ok_or_else(|| BackendError("Community not found".into()))?;
+            d.voice
+                .sort_by_key(|c| ids.iter().position(|id| id == &c.id));
+            Ok(())
+        })
+    }
+
     fn channel_perms(
         &self,
         community: CommunityId,

@@ -3628,6 +3628,22 @@ impl Backend for RealBackend {
         })
     }
 
+    fn set_voice_order(&self, community: CommunityId, ids: Vec<ChannelId>) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            // The parent as the host has it: left out of a placement, it would be taken away.
+            let view = sdk(live.client.get_community(&community.0).await)?;
+            let items: Vec<_> = (0..)
+                .zip(ids)
+                .map(|(position, id)| {
+                    let channel = view.channels.iter().find(|c| c.id == id.0);
+                    (id.0, position, channel.and_then(|c| c.parent_id.clone()))
+                })
+                .collect();
+            sdk(live.client.reposition_channels(&community.0, &items).await).map(drop)
+        })
+    }
+
     fn channel_perms(
         &self,
         community: CommunityId,

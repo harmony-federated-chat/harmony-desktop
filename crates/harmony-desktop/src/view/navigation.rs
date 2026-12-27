@@ -306,7 +306,7 @@ pub(super) fn channel_list<'a>(
             col = col.push(drop_line(accent));
         }
     }
-    if let Some(v) = crate::view_voice::channels(app, detail) {
+    if let Some(v) = crate::view_voice::channels(app, detail, accent) {
         col = col.push(v);
     }
     if detail.perms.manage_channels {
@@ -428,10 +428,10 @@ const BANNER_H: f32 = 96.0;
 
 /// About half the height of a channel row or category header, in pixels: above it in a row is
 /// the upper half.
-const HALF_ROW: f32 = 14.0;
+pub(crate) const HALF_ROW: f32 = 14.0;
 
 /// Where a drop would land, while a drag is under way.
-fn drop_target(chat: &Chat) -> Option<&DropAt> {
+pub(crate) fn drop_target(chat: &Chat) -> Option<&DropAt> {
     chat.chan_drag
         .as_ref()
         .filter(|d| d.active)
@@ -439,7 +439,7 @@ fn drop_target(chat: &Chat) -> Option<&DropAt> {
 }
 
 /// The thin line that shows where a dragged channel or category will land.
-fn drop_line<'a>(accent: Color) -> El<'a> {
+pub(crate) fn drop_line<'a>(accent: Color) -> El<'a> {
     container(space::horizontal())
         .width(Length::Fill)
         .height(2)

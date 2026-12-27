@@ -133,6 +133,7 @@ pub enum Half {
 pub enum DragItem {
     Channel(ChannelId),
     Category(CategoryId),
+    Voice(ChannelId),
 }
 
 /// A row of the sidebar the pointer can be over while dragging.
@@ -142,6 +143,8 @@ pub enum DragRow {
     Channel(ChannelId, CategoryId),
     /// A category's header.
     Header(CategoryId),
+    /// A voice channel, with the people in it.
+    Voice(ChannelId),
 }
 
 /// Where a drop would land.
@@ -158,8 +161,12 @@ pub enum DropAt {
 /// Where a drop of `item` would land with the pointer in `half` of `row`; `None` if nowhere.
 pub fn drop_at(cats: &[Category], item: &DragItem, row: &DragRow, half: Half) -> Option<DropAt> {
     match (item, row) {
+        // The voice channels are a list of their own: they move among themselves, nothing
+        // else does.
+        (DragItem::Channel(_), DragRow::Channel(id, _))
+        | (DragItem::Voice(_), DragRow::Voice(id)) => Some(DropAt::Channel(id.clone(), half)),
+        (DragItem::Voice(_), _) | (_, DragRow::Voice(_)) => None,
         (DragItem::Category(k), _) if k.0 == NO_CATEGORY => None,
-        (DragItem::Channel(_), DragRow::Channel(id, _)) => Some(DropAt::Channel(id.clone(), half)),
         (DragItem::Channel(_), DragRow::Header(c)) => {
             let first_real = cats.iter().find(|c| !is_loose(c));
             let no_group = !cats.iter().any(is_loose);
@@ -214,6 +221,16 @@ pub fn drop_channel(cats: &[Category], id: &ChannelId, at: &DropAt) -> Option<Ve
     out[to].channels.insert(index, ch);
     out.retain(|c| !is_loose(c) || !c.channels.is_empty());
     (out != cats).then_some(out)
+}
+
+/// The voice list after `id` is dropped at `at`; `None` if nothing changes.
+pub fn drop_voice(voice: &[Channel], id: &ChannelId, at: &DropAt) -> Option<Vec<Channel>> {
+    let list = [Category {
+        id: CategoryId::new(NO_CATEGORY),
+        name: String::new(),
+        channels: voice.to_vec(),
+    }];
+    drop_channel(&list, id, at)?.pop().map(|c| c.channels)
 }
 
 /// The list after a category is dropped at `at`; `None` if nothing changes.
@@ -749,5 +766,39 @@ mod tests {
             d.release(&item),
             Release::Drop(item, DropAt::CategoryTop(kid("k2")))
         );
+    }
+
+    #[test]
+    fn a_dragged_voice_channel_stays_in_the_voice_list() {
+        let cats = sample();
+        let voice = DragItem::Voice(cid("v2"));
+        let v1 = DragRow::Voice(cid("v1"));
+        let at = DropAt::Channel(cid("v1"), Half::Upper);
+        assert_eq!(drop_at(&cats, &voice, &v1, Half::Upper), Some(at));
+        for row in [
+            DragRow::Channel(cid("a"), kid("k1")),
+            DragRow::Header(kid("k1")),
+        ] {
+            assert_eq!(drop_at(&cats, &voice, &row, Half::Upper), None);
+        }
+        for item in [DragItem::Channel(cid("a")), DragItem::Category(kid("k1"))] {
+            assert_eq!(drop_at(&cats, &item, &v1, Half::Upper), None);
+        }
+    }
+
+    #[test]
+    fn a_voice_channel_drops_before_or_after_another() {
+        let voice = sample()[1].channels.clone();
+        let order = |v: Option<Vec<Channel>>| v.map(|v| v.into_iter().map(|c| c.id).collect());
+        let drop = |id: &str, over: &str, half| {
+            let at = DropAt::Channel(cid(over), half);
+            order(drop_voice(&voice, &cid(id), &at))
+        };
+        let ids = |v: [&str; 3]| Some(v.map(cid).to_vec());
+        assert_eq!(drop("c", "a", Half::Upper), ids(["c", "a", "b"]));
+        assert_eq!(drop("a", "b", Half::Lower), ids(["b", "a", "c"]));
+        assert_eq!(drop("a", "b", Half::Upper), None::<Vec<_>>);
+        assert_eq!(drop("a", "a", Half::Lower), None);
+        assert_eq!(drop("a", "zz", Half::Lower), None);
     }
 }

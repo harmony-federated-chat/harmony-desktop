@@ -692,6 +692,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_press_without_a_drag_still_joins_a_voice_channel_with_channel_management() {
+        use crate::chanlayout::DragItem;
+        let (mut app, _b) = signed_in().await;
+        let _ = app.update(Msg::SelectCommunity(CommunityId::new("g-hq")));
+        let ch = DragItem::Voice(ChannelId::new(LOUNGE));
+        let _ = app.update(Msg::ChanDragPress(ch.clone()));
+        let _ = app.update(Msg::ChanDragRelease(ch.clone()));
+        assert_eq!(app.voice.joining, Some(ChannelId::new(LOUNGE)));
+    }
+
+    #[tokio::test]
+    async fn a_dragged_voice_channel_shows_in_its_new_place_at_once() {
+        use crate::chanlayout::{DragItem, DragRow};
+        let (mut app, _b) = signed_in().await;
+        let g = CommunityId::new("g-hq");
+        let _ = app.update(Msg::SelectCommunity(g.clone()));
+        let names = |app: &App| {
+            let d = app.chat.as_ref().unwrap().detail(&g).unwrap();
+            d.voice.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+        };
+        let before = names(&app);
+        let ids = app.chat.as_ref().unwrap().detail(&g).unwrap().voice.clone();
+        let (lounge, games) = (ids[0].id.clone(), ids[1].id.clone());
+        let item = DragItem::Voice(games);
+        let _ = app.update(Msg::ChanDragPress(item.clone()));
+        // The pointer of a test does not move: the press is made a drag by hand.
+        app.chat
+            .as_mut()
+            .unwrap()
+            .chan_drag
+            .as_mut()
+            .unwrap()
+            .active = true;
+        let _ = app.update(Msg::ChanDragHover(DragRow::Voice(lounge), true));
+        let _ = app.update(Msg::ChanDragRelease(item));
+        assert_eq!(names(&app), [before[1].clone(), before[0].clone()]);
+        assert_eq!(app.voice.joining, None, "a drag joins nothing");
+    }
+
+    #[tokio::test]
     async fn a_rail_click_hides_the_view() {
         use crate::rail::RailItem;
         let (mut app, b) = signed_in().await;

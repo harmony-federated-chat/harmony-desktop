@@ -13,9 +13,10 @@ use crate::backend::{
 };
 use crate::chanlayout::{
     ChanDrag, DragItem, DropAt, Half, MenuTarget, Release, Step, drop_at, drop_category,
-    drop_channel, layout, move_category, move_channel, move_channel_to,
+    drop_channel, drop_voice, layout, move_category, move_channel, move_channel_to,
 };
 use crate::state::{Chat, Effect};
+use crate::voice::VoiceMsg;
 
 use super::*;
 use crate::refresh::Part;
@@ -168,6 +169,23 @@ impl App {
         let g2 = g.clone();
         self.call(
             move |b| Box::pin(async move { b.set_channel_layout(g, items).await }),
+            move |r| Msg::ChannelOpDone(g2.clone(), r),
+        )
+    }
+
+    /// As `save_channel_layout`, for the voice list: saved apart from the text channels.
+    fn save_voice_order(
+        &mut self,
+        g: CommunityId,
+        voice: Vec<crate::backend::Channel>,
+    ) -> Task<Msg> {
+        let ids = voice.iter().map(|c| c.id.clone()).collect();
+        if let Some(chat) = &mut self.chat {
+            chat.set_voice(&g, voice);
+        }
+        let g2 = g.clone();
+        self.call(
+            move |b| Box::pin(async move { b.set_voice_order(g, ids).await }),
             move |r| Msg::ChannelOpDone(g2.clone(), r),
         )
     }
@@ -996,12 +1014,28 @@ impl App {
                     Release::Click => match over {
                         DragItem::Channel(c) => return self.update_msg(Msg::SelectChannel(g, c)),
                         DragItem::Category(k) => chat.toggle_category(&k),
+                        DragItem::Voice(c) => {
+                            let inside = self.voice.snap.channel.as_ref() == Some(&c);
+                            let msg = if inside {
+                                VoiceMsg::OpenView
+                            } else {
+                                VoiceMsg::Join(c)
+                            };
+                            return self.update_msg(Msg::Voice(msg));
+                        }
                     },
                     Release::Cancel => {}
+                    Release::Drop(DragItem::Voice(id), at) => {
+                        let voice = chat.detail(&g).and_then(|d| drop_voice(&d.voice, &id, &at));
+                        if let Some(voice) = voice {
+                            return self.save_voice_order(g, voice);
+                        }
+                    }
                     Release::Drop(item, at) => {
                         let cats = chat.detail(&g).and_then(|d| match &item {
                             DragItem::Channel(id) => drop_channel(&d.categories, id, &at),
                             DragItem::Category(id) => drop_category(&d.categories, id, &at),
+                            DragItem::Voice(_) => None,
                         });
                         if let Some(cats) = cats {
                             return self.save_channel_layout(g, cats);

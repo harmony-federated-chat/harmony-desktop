@@ -13,11 +13,13 @@ use iced::{Alignment, Color, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
-use crate::chanlayout::{MenuTarget, row_actions_shown};
+use crate::chanlayout::{DragItem, DragRow, DropAt, Half, MenuTarget, row_actions_shown};
 use crate::icons::{self, Look, Size, icon_button};
 use crate::state::{Chat, Nav};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, SERIF, avatar, face_in, muted, row_more};
+use crate::view::{
+    BOLD, El, HALF_ROW, SEMI, SERIF, avatar, drop_line, drop_target, face_in, muted, row_more,
+};
 use crate::voice::{
     DeviceKind, MENU_WIDTH, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject,
     menu_origin, panel, voice_item_label, voice_items,
@@ -29,7 +31,11 @@ fn v(m: VoiceMsg) -> Msg {
 }
 
 /// The "Voice channels" section of the channel list: each room with its people.
-pub(super) fn channels<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<El<'a>> {
+pub(super) fn channels<'a>(
+    app: &'a App,
+    detail: &'a CommunityDetail,
+    accent: Color,
+) -> Option<El<'a>> {
     if detail.voice.is_empty() || !app.backend.voice_available() {
         return None;
     }
@@ -44,12 +50,12 @@ pub(super) fn channels<'a>(app: &'a App, detail: &'a CommunityDetail) -> Option<
         .padding([8, 6]),
     );
     for ch in &detail.voice {
-        col = col.push(room(app, detail, ch));
+        col = col.push(room(app, detail, ch, accent));
     }
     Some(col.into())
 }
 
-fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a> {
+fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel, accent: Color) -> El<'a> {
     let ui = &app.voice;
     let inside = ui.snap.channel.as_ref() == Some(&ch.id);
     let msg = if inside {
@@ -66,22 +72,39 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
     if manage {
         pad.right = 6.0 + Size::Small.sides().0;
     }
-    let body = button(
-        row![
-            icons::icon(icons::SPEAKER, 15.0, theme::t().text_faint),
-            text(ch.name.as_str())
-                .size(14)
-                .font(if inside { BOLD } else { SEMI })
-                .width(Length::Fill),
-        ]
-        .push(ch.private.then(crate::view::lock_mark))
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(pad)
-    .on_press(msg)
-    .style(theme::flat(chosen, 6.0));
+    // With `manage_channels` the row is not a button: a press may start a drag, and the release
+    // then joins the channel if nothing was dragged.
+    let content = row![
+        icons::icon(icons::SPEAKER, 15.0, theme::t().text_faint),
+        text(ch.name.as_str())
+            .size(14)
+            .font(if inside { BOLD } else { SEMI })
+            .width(Length::Fill),
+    ]
+    .push(ch.private.then(crate::view::lock_mark))
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let body: El<'a> = if manage {
+        container(content)
+            .width(Length::Fill)
+            .padding(pad)
+            .style(theme::round(
+                if chosen {
+                    theme::t().bg_selected
+                } else {
+                    Color::TRANSPARENT
+                },
+                6.0,
+            ))
+            .into()
+    } else {
+        button(content)
+            .width(Length::Fill)
+            .padding(pad)
+            .on_press(msg)
+            .style(theme::flat(chosen, 6.0))
+            .into()
+    };
     col = col.push(if manage {
         let open = app.chat.as_ref().and_then(|c| c.channel_menu.as_ref());
         let shown = row_actions_shown(&target, app.hovered_row.as_ref(), chosen, open);
@@ -93,10 +116,12 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
             mouse_area(iced::widget::stack![body, more])
                 .on_enter(Msg::RowHover(target.clone()))
                 .on_exit(Msg::RowUnhover(target.clone()))
-                .on_right_press(Msg::ChannelMenu(target)),
+                .on_right_press(Msg::ChannelMenu(target))
+                .on_press(Msg::ChanDragPress(DragItem::Voice(ch.id.clone())))
+                .interaction(iced::mouse::Interaction::Pointer),
         )
     } else {
-        body.into()
+        body
     });
     for m in ui
         .snap
@@ -107,7 +132,24 @@ fn room<'a>(app: &'a App, detail: &'a CommunityDetail, ch: &'a Channel) -> El<'a
     {
         col = col.push(member_row(app, detail, &ch.id, m));
     }
-    col.into()
+    let Some(chat) = app.chat.as_ref().filter(|_| manage) else {
+        return col.into();
+    };
+    // The people in the channel belong to it: a drag or a release on them is one on it.
+    let item = DragItem::Voice(ch.id.clone());
+    let mut area = mouse_area(col).on_release(Msg::ChanDragRelease(item));
+    if chat.chan_drag.is_some() {
+        let row = DragRow::Voice(ch.id.clone());
+        area = area.on_move(move |p| Msg::ChanDragHover(row.clone(), p.y < HALF_ROW));
+    }
+    let at = drop_target(chat);
+    let line =
+        |half| (at == Some(&DropAt::Channel(ch.id.clone(), half))).then(|| drop_line(accent));
+    Column::new()
+        .push(line(Half::Upper))
+        .push(area)
+        .push(line(Half::Lower))
+        .into()
 }
 
 pub(crate) fn subject(detail: &CommunityDetail, room: &ChannelId, m: &RoomMember) -> VoiceSubject {

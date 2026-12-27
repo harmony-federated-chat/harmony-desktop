@@ -2365,6 +2365,13 @@ impl Chat {
         }
     }
 
+    /// The voice channels in a new order, shown before the host answers.
+    pub fn set_voice(&mut self, id: &CommunityId, voice: Vec<Channel>) {
+        if let Some(detail) = self.details.get_mut(id) {
+            detail.voice = voice;
+        }
+    }
+
     /// Shows a new arrangement of a community's channels (before the host confirms it).
     pub fn set_categories(&mut self, id: &CommunityId, categories: Vec<Category>) {
         let Some(detail) = self.details.get_mut(id) else {
