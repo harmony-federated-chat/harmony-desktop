@@ -110,6 +110,19 @@ fn body(app: &App) -> Vec<El<'_>> {
     }
 }
 
+fn line_of<'a>(s: String) -> El<'a> {
+    text(s).size(14).width(Length::Fill).center().into()
+}
+
+/// The server of the own account, as the new device wants it.
+fn own_server(app: &App) -> Option<&str> {
+    server_of(&app.chat.as_ref()?.me.handle)
+}
+
+fn server_of(address: &str) -> Option<&str> {
+    address.rsplit_once('@').map(|(_, server)| server)
+}
+
 /// The QR code or the code, and what can be in its place.
 fn code_body(app: &App) -> Vec<El<'_>> {
     let a = &app.add_device;
@@ -163,6 +176,10 @@ fn code_body(app: &App) -> Vec<El<'_>> {
         let url = shown.link.url.clone();
         let copied = app.copied.as_ref() == Some(&url);
         out.push(text(shown.link.code.as_str()).size(30).font(BOLD).into());
+        // The new device asks for it.
+        if let Some(server) = own_server(app) {
+            out.push(line_of(format!("Server: {server}")));
+        }
         out.push(main_button(
             app,
             if copied { "Copied" } else { "Copy link" },
@@ -207,4 +224,15 @@ pub(crate) fn dialog(app: &App) -> El<'_> {
             .spacing(10)
             .into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_of;
+
+    #[test]
+    fn the_server_is_what_follows_the_last_at() {
+        assert_eq!(server_of("ann@chat.example"), Some("chat.example"));
+        assert_eq!(server_of("ann"), None);
+    }
 }

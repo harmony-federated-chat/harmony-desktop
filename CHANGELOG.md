@@ -76,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Signing in with a code from another device asks for the server's address right there; it could not be given before. The device that makes the code shows the address.
 - The menu button of a channel is part of its row, not a column beside it.
 - Your own profile no longer lists communities in common with yourself.
 - Voice channels have a menu too, by right click and with the button in the row: rename, permissions, delete.

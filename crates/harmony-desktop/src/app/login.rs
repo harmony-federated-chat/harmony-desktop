@@ -222,7 +222,12 @@ impl App {
                     };
                     l.error = None;
                     if l.code_step == CodeStep::Entering {
-                        return iced::widget::operation::focus("login-code");
+                        let empty = l.server.trim().is_empty();
+                        return iced::widget::operation::focus(if empty {
+                            "login-server"
+                        } else {
+                            "login-code"
+                        });
                     }
                 }
             }
@@ -736,6 +741,13 @@ mod server_tests {
             login(&app).error.as_deref(),
             Some("Enter your server's address")
         );
+        // It can be given right there, and the code stays.
+        let _ = app.update(Msg::ServerInput("chat.example".into()));
+        assert_eq!(login(&app).code_step, CodeStep::Entering);
+        assert_eq!(login(&app).code_input, "BBmjB5");
+        let _ = app.update(Msg::LoginCodeOpen);
+        assert_eq!(login(&app).code_step, CodeStep::Opening);
+        assert_eq!(login(&app).error, None);
     }
 
     #[test]

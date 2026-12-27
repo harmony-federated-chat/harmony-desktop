@@ -55,13 +55,7 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     ]
     .spacing(6)
     .align_x(Alignment::Center);
-    let mut server = text_input("chat.example.org", &l.server)
-        .padding(10)
-        .style(theme::input(accent));
-    if !l.busy {
-        server = server.on_input(Msg::ServerInput).on_submit(Msg::SignIn);
-    }
-    form = form.push(column![text("Your server").size(13), server].spacing(4));
+    form = form.push(server_field(l, (!l.busy).then_some(Msg::SignIn), accent));
     let mut sign_in = button(center(
         text(if l.checking {
             "Checking the server..."
@@ -116,6 +110,20 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     .into()
 }
 
+/// The server's address; Enter does `submit`. Without `submit` it cannot be changed now.
+fn server_field(l: &Login, submit: Option<Msg>, accent: Color) -> El<'_> {
+    let mut server = text_input("chat.example.org", &l.server)
+        .id("login-server")
+        .padding(10)
+        .style(theme::input(accent));
+    if let Some(submit) = submit {
+        server = server.on_input(Msg::ServerInput).on_submit(submit);
+    }
+    column![text("Your server").size(13), server]
+        .spacing(4)
+        .into()
+}
+
 /// "Enter a code from my other device": the code or link made in Settings → Account of a
 /// signed-in device. The browser opens the link first, then the user continues here.
 fn login_code<'a>() -> El<'a> {
@@ -163,16 +171,19 @@ fn login_code_steps(l: &Login, accent: Color) -> El<'_> {
         crate::view::stepper::step(2, 2, "Finish in your browser", back, body)
     } else {
         body.push(line("There: Settings, Add a device."));
+        // Whoever comes straight here has not named a server yet.
+        let ready = l.code_step != CodeStep::Opening;
+        body.push(server_field(l, ready.then_some(Msg::LoginCodeOpen), accent));
         let mut field = text_input("Paste the code or link", &l.code_input)
             .id("login-code")
             .padding(10)
             .style(theme::input(accent));
-        if l.code_step != CodeStep::Opening {
+        if ready {
             field = field
                 .on_input(Msg::LoginCodeInput)
                 .on_submit(Msg::LoginCodeOpen);
         }
-        body.push(field.into());
+        body.push(column![text("Code").size(13), field].spacing(4).into());
         let mut open = button(center(
             text(if l.code_step == CodeStep::Opening {
                 "Opening..."
