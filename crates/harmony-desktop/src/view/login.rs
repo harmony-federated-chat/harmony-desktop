@@ -45,6 +45,9 @@ pub(super) fn already_running<'a>(accent: Color) -> El<'a> {
 }
 
 pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
+    if l.code_step != CodeStep::Closed {
+        return login_code_steps(l, accent);
+    }
     let mut form = column![
         lockup(),
         text("Chat with your communities and friends.").color(theme::t().text_muted),
@@ -104,7 +107,7 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     }
     form = form.push(crate::view_automation::other_device_button(l.busy));
     form = form.push(login_invite(app, l, accent));
-    form = form.push(login_code(l, accent));
+    form = form.push(login_code());
     center(
         container(form.spacing(12).width(340))
             .padding(32)
@@ -115,43 +118,28 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
 
 /// "Enter a code from my other device": the code or link made in Settings → Account of a
 /// signed-in device. The browser opens the link first, then the user continues here.
-pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
-    let open = l.code_step != CodeStep::Closed;
-    let toggle = button(
-        text(if open {
-            "Hide the code box"
-        } else {
-            "Enter a code from my other device"
-        })
-        .size(13),
-    )
-    .on_press(Msg::LoginCodeToggle)
-    .style(theme::flat(open, 6.0));
-    let mut col = column![toggle].spacing(10).align_x(Alignment::Center);
-    if !open {
-        return col.into();
-    }
-    col = col.push(muted(
-        "On a device where you are signed in, open Settings, Account, Add another device, and show the code. Enter the code or paste the link here.",
-    ));
-    let mut field = text_input("Code or https://.../lc/...", &l.code_input)
-        .padding(10)
-        .style(theme::input(accent));
-    if l.code_step != CodeStep::Opening {
-        field = field
-            .on_input(Msg::LoginCodeInput)
-            .on_submit(Msg::LoginCodeOpen);
-    }
-    col = col.push(field);
-    if l.code_step == CodeStep::Opened {
-        col = col.push(muted(
-            "Your browser opened the link. When it shows you are signed in, press Continue.",
-        ));
+fn login_code<'a>() -> El<'a> {
+    button(text("Enter a code from my other device").size(13))
+        .on_press(Msg::LoginCodeToggle)
+        .style(theme::flat(false, 6.0))
+        .into()
+}
+
+/// One step at a time: the code, then what is left to do in the browser.
+fn login_code_steps(l: &Login, accent: Color) -> El<'_> {
+    let line = |s: &'static str| -> El<'_> { text(s).size(14).width(Length::Fill).center().into() };
+    let error = l
+        .error
+        .as_ref()
+        .map(|e| -> El<'_> { text(e.as_str()).size(13).color(theme::t().danger).into() });
+    let mut body = Vec::new();
+    let step = if l.code_step == CodeStep::Opened {
+        body.push(line("When it says you can sign in, come back."));
         let mut go = button(center(
             text(if l.busy {
                 "Waiting for your browser..."
             } else {
-                "Continue"
+                "Sign in"
             })
             .font(SEMI),
         ))
@@ -161,25 +149,65 @@ pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
         if !l.busy {
             go = go.on_press(Msg::LoginCodeContinue);
         }
-        col = col.push(go);
+        body.push(go.into());
+        body.extend(error);
+        if l.busy {
+            body.push(
+                button(text("Cancel").size(13))
+                    .on_press(Msg::SignInCancel)
+                    .style(theme::secondary)
+                    .into(),
+            );
+        }
+        let back = (!l.busy).then(|| Msg::LoginCodeInput(l.code_input.clone()));
+        crate::view::stepper::step(2, 2, "Finish in your browser", back, body)
     } else {
-        let mut open_link = button(center(
+        body.push(line("There: Settings, Add a device."));
+        let mut field = text_input("Paste the code or link", &l.code_input)
+            .id("login-code")
+            .padding(10)
+            .style(theme::input(accent));
+        if l.code_step != CodeStep::Opening {
+            field = field
+                .on_input(Msg::LoginCodeInput)
+                .on_submit(Msg::LoginCodeOpen);
+        }
+        body.push(field.into());
+        let mut open = button(center(
             text(if l.code_step == CodeStep::Opening {
                 "Opening..."
             } else {
-                "Open the sign-in link"
+                "Open"
             })
             .font(SEMI),
         ))
         .width(Length::Fill)
         .height(38)
-        .style(theme::secondary);
+        .style(theme::primary(accent));
         if l.code_step == CodeStep::Entering && !l.code_input.trim().is_empty() {
-            open_link = open_link.on_press(Msg::LoginCodeOpen);
+            open = open.on_press(Msg::LoginCodeOpen);
         }
-        col = col.push(open_link);
-    }
-    col.into()
+        body.push(open.into());
+        body.extend(error);
+        crate::view::stepper::step(
+            1,
+            2,
+            "Enter a code from my other device",
+            Some(Msg::LoginCodeToggle),
+            body,
+        )
+    };
+    center(
+        container(
+            column![lockup(), step]
+                .spacing(12)
+                .width(340)
+                .align_x(Alignment::Center),
+        )
+        .padding(32)
+        .style(theme::inline_card),
+    )
+    .into()
 }
 
 /// "Join with an invite" below the sign-in button: paste a link, see what it is for, then

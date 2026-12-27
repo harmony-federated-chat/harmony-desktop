@@ -53,6 +53,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::MoveAccount(..) | Dialog::PasskeyOffer | Dialog::Recovery(..) => {
             account::dialog(app, chat, d)
         }
+        Dialog::AddDevice => crate::view_add_device::dialog(app),
         Dialog::SignOutDevice => crate::view_devices::sign_out(app),
         Dialog::SignOutRisk(risk) => crate::view_devices::sign_out_risk(app, *risk),
         Dialog::NewWay => crate::view_devices::new_way(app),

@@ -15,7 +15,7 @@ use crate::theme;
 use crate::view::{BOLD, El, SEMI, SERIF, muted};
 
 /// `471902` as `471 902`, easier to compare.
-fn spaced(code: &str) -> String {
+pub(crate) fn spaced(code: &str) -> String {
     if code.len() == 6 && code.is_ascii() {
         format!("{} {}", &code[..3], &code[3..])
     } else {

@@ -429,6 +429,8 @@ pub enum Msg {
     // misc
     /// A test hook (`HARMONY_DESKTOP_SCREENSHOT`): the window as a picture.
     Screenshot(iced::window::Screenshot),
+    /// "Add a device" (`add_device.rs`).
+    AddDevice(crate::add_device::AddMsg),
     Escape,
     DismissToast,
     Ignored(Res<()>),
@@ -509,6 +511,8 @@ pub struct Form {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Add,
+    /// The stepper of "Add a device"; its state is `App::add_device`.
+    AddDevice,
     /// Whether to block somebody.
     Block(UserId, Form, crate::state::Nav),
     /// Whether to leave a community.
@@ -827,6 +831,7 @@ pub struct App {
     /// How often somebody signed in since the app started.
     pub(crate) sign_ins: u64,
     pub devices: crate::devices::DevicesUi,
+    pub add_device: crate::add_device::AddDevice,
     pub approval: crate::approval::ApprovalUi,
     pub accent: usize,
     pub theme_mode: crate::theme::ThemeMode,
@@ -974,6 +979,7 @@ impl App {
                 .map(UserId::new),
             sign_ins: 0,
             devices: crate::devices::DevicesUi::default(),
+            add_device: crate::add_device::AddDevice::default(),
             approval: crate::approval::ApprovalUi::default(),
             accent: saved.accent.min(crate::theme::ACCENT_NAMES.len() - 1),
             // A test hook (`HARMONY_DESKTOP_THEME`) wins over the saved choice.
@@ -1035,6 +1041,15 @@ impl App {
                             if modifiers.alt() && status == event::Status::Ignored =>
                         {
                             Some(Msg::NavForward)
+                        }
+                        // The stepper has no text field: its keys go to it.
+                        Key::Named(Named::Enter) if status == event::Status::Ignored => {
+                            Some(Msg::AddDevice(crate::add_device::AddMsg::Enter))
+                        }
+                        Key::Named(Named::Tab | Named::ArrowLeft | Named::ArrowRight)
+                            if !modifiers.alt() && status == event::Status::Ignored =>
+                        {
+                            Some(Msg::AddDevice(crate::add_device::AddMsg::Move))
                         }
                         Key::Named(Named::ArrowDown) => Some(Msg::SwitcherMove(1)),
                         Key::Named(Named::ArrowUp) => Some(Msg::SwitcherMove(-1)),
@@ -1202,12 +1217,14 @@ impl App {
         self.sync_readers();
         self.sync_community_menu();
         self.sync_message_menu();
+        let add = self.sync_add_device();
         let screen = self.sync_moderation();
         let extras = self.sync_extras();
         let records = self.records_task();
         Task::batch([
             task,
             voice,
+            add,
             relayer,
             extras,
             screen,
@@ -1400,6 +1417,7 @@ impl App {
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Devices(m) => self.update_devices(m),
+            Msg::AddDevice(m) => self.update_add_device(m),
             Msg::CommunityMenu(m) => self.update_community_menu(m),
             Msg::Expr(m) => self.update_expr(m),
             Msg::Locate(m) => self.update_jump(m),

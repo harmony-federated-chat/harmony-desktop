@@ -307,6 +307,10 @@ impl App {
                         | "remake-backup" | "sessions-fresh" | "devices-result-old"
                         | "logged-out-key"),
                     ) => hook = self.demo_devices(what),
+                    Ok(
+                        what @ ("add-choose" | "add-phone" | "add-computer" | "add-code"
+                        | "add-compare" | "add-done"),
+                    ) => hook = self.demo_add_device(what),
                     // The second community's server does not answer.
                     Ok("unreachable") => {
                         if let Some(chat) = &mut self.chat

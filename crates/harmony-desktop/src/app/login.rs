@@ -78,6 +78,10 @@ impl App {
     pub(super) fn reset_session(&mut self) {
         // Nothing waits for the browser on behalf of the account that left.
         self.backend.cancel_confirmation(None);
+        self.add_device = crate::add_device::AddDevice {
+            run: self.add_device.run + 1,
+            ..Default::default()
+        };
         self.approval.comparing = None;
         self.search_hits.clear();
         self.approval.waiting = false;
@@ -122,9 +126,11 @@ impl App {
             }
             Msg::LoginChecked(Ok(LoginStatus::SignedOut)) => {
                 self.screen = Screen::Login(self.new_login(None));
+                self.demo_enter_code();
             }
             Msg::LoginChecked(Ok(LoginStatus::EndedBy(by))) => {
                 self.screen = Screen::Login(self.new_login(None));
+                self.demo_enter_code();
                 self.devices.signed_out = Some(by);
             }
             Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)) => {
@@ -215,6 +221,9 @@ impl App {
                         CodeStep::Closed
                     };
                     l.error = None;
+                    if l.code_step == CodeStep::Entering {
+                        return iced::widget::operation::focus("login-code");
+                    }
                 }
             }
             Msg::LoginCodeInput(text) => {

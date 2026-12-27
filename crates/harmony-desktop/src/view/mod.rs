@@ -30,6 +30,7 @@ pub(crate) mod members;
 mod navigation;
 mod rail;
 pub(crate) mod settings;
+pub(crate) mod stepper;
 pub(crate) mod timeline;
 
 pub(crate) use attachments::message_files;

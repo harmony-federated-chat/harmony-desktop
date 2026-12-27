@@ -30,6 +30,7 @@
 )]
 
 mod account;
+mod add_device;
 mod app;
 mod approval;
 mod automation;
@@ -87,6 +88,7 @@ mod threads;
 mod usermenu;
 mod view;
 mod view_account;
+mod view_add_device;
 mod view_approval;
 mod view_automation;
 mod view_chanperms;

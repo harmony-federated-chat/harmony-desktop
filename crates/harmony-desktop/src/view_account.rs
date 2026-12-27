@@ -100,17 +100,11 @@ fn warning<'a>(message: &'a str) -> El<'a> {
     .into()
 }
 
-const SHARE_WARNING: &str = "Anyone with this code, link or QR code can sign in as you until it's used or expires in 15 minutes. Don't share it or show it on a screen others can see.";
-
+/// A link an administrator made for somebody else.
 fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     let mut col = Column::new().spacing(8).push(text(title).font(SEMI));
     if let Some(who) = &shown.for_user {
         col = col.push(muted(format!("For {who}. It works once.")));
-    } else {
-        col = col.push(warning(SHARE_WARNING));
-        col = col.push(muted(
-            "Add a passkey on your phone: scan this with your phone's camera. It opens your account page, signed in once, where you can add a passkey to your authenticator app.",
-        ));
     }
     if let Some(qr) = &shown.qr {
         col = col.push(
@@ -127,22 +121,12 @@ fn link_card<'a>(shown: &'a ShownLink, title: &'a str) -> El<'a> {
     if !shown.link.code.is_empty() {
         col = col.push(text("Code").size(12).color(theme::t().text_muted));
         col = col.push(text(shown.link.code.as_str()).size(22).font(BOLD));
-        col = col.push(muted(
-            "On the new device, open Harmony, choose \"Enter a code from my other device\" and paste the link below: this device then approves it by itself. Or enter this code, and compare the code both devices show afterwards. It works once.",
-        ));
     }
     col = col.push(
         row![
             small("Copy link", AccountMsg::HideLink)
                 .on_press(AccountMsg::CopyLink(shown.link.url.clone()).into()),
-            small(
-                if shown.for_user.is_some() {
-                    "Hide"
-                } else {
-                    "Cancel the code"
-                },
-                AccountMsg::HideLink,
-            ),
+            small("Hide", AccountMsg::HideLink),
         ]
         .spacing(8),
     );
@@ -179,45 +163,22 @@ pub fn profile_fields(app: &App) -> Option<El<'_>> {
 
 /// What Settings → Account shows below the profile card.
 pub fn account_extras(app: &App) -> El<'_> {
-    let accent = theme::accent(app.accent);
     let a = &app.account;
     let mut col = column![text("Sign-in").size(18).font(BOLD)].spacing(12);
     let Some(info) = &a.info else {
         return col.push(muted("Loading...")).into();
     };
-    // New device
-    let mut device = column![
-        text("Add another device").font(SEMI),
-        muted("1. On the new device, open Harmony and choose \"Enter a code from my other device\"."),
-        muted("2. Paste the link that is shown here (this device then approves the new one by itself), or enter the code and compare the code both devices show. It works once and expires in 15 minutes."),
-        muted("The QR code opens the same link on a phone's browser, where you can sign in to your account and add a passkey."),
-    ]
-    .spacing(6);
-    if a.confirming_device {
-        device = device.push(warning(SHARE_WARNING)).push(
-            row![
-                button(
-                    text(if a.busy {
-                        "Working..."
-                    } else {
-                        "I understand, show the code"
-                    })
-                    .size(13)
-                )
-                .padding([6, 14])
-                .on_press_maybe((!a.busy).then_some(AccountMsg::NewDeviceConfirm.into()))
-                .style(theme::primary(accent)),
-                small("Cancel", AccountMsg::NewDeviceCancel),
-            ]
-            .spacing(8),
-        );
-    } else if a.link.is_none() {
-        device = device.push(small("Show code", AccountMsg::NewDevice));
-    }
-    col = col.push(card(device));
-    if let Some(shown) = &a.link {
-        col = col.push(link_card(shown, "Code for the new device"));
-    }
+    // New device: how it goes is told one step at a time (`view_add_device.rs`).
+    col = col.push(card(
+        column![
+            text("Add another device").font(SEMI),
+            button(text("Add a device").size(13))
+                .padding([6, 12])
+                .on_press(crate::add_device::AddMsg::Open.into())
+                .style(theme::secondary),
+        ]
+        .spacing(8),
+    ));
     // Passkeys
     let mut keys = Column::new().spacing(8).push(text("Passkeys").font(SEMI));
     for p in &info.passkeys {

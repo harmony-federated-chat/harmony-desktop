@@ -25,6 +25,7 @@ icons! {
     SETTINGS => "settings", SMILE => "smile", SPEAKER => "speaker", THREAD => "thread",
     VIDEO => "video", VIDEO_OFF => "video-off", CLOSE => "x", WRITE => "write",
     EXPAND => "expand", SHRINK => "shrink", DOWN => "down", UP => "up",
+    MOBILE => "mobile", COMPUTER => "computer",
 }
 
 /// An icon, `size` square, in `color`.

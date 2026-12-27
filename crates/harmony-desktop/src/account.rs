@@ -36,7 +36,7 @@ impl std::fmt::Debug for ShownLink {
 }
 
 impl ShownLink {
-    fn new(link: AccessLink, for_user: Option<String>) -> Self {
+    pub(crate) fn new(link: AccessLink, for_user: Option<String>) -> Self {
         let qr = crate::qr::image(&link.url);
         Self { link, qr, for_user }
     }
@@ -129,9 +129,6 @@ pub struct AccountState {
     pub info: Option<AccountInfo>,
     /// The fields of the profile form: display name, email.
     pub profile: (String, String),
-    pub link: Option<ShownLink>,
-    /// The warning before a new-device code is made. No code exists while it is shown.
-    pub confirming_device: bool,
     pub busy: bool,
     pub notice: Option<String>,
     /// Whether the user may create a community on the home server.
@@ -216,18 +213,10 @@ pub enum AccountMsg {
     Profile(usize, String),
     SaveProfile,
     ProfileSaved(Res<()>),
-    /// Shows the warning. Nothing is made yet.
-    NewDevice,
-    /// "I understand": makes the one-time code.
-    NewDeviceConfirm,
-    /// Closes the warning. Nothing was made, so nothing needs cancelling.
-    NewDeviceCancel,
-    LinkMade(Res<AccessLink>),
-    /// Hides the shown code and cancels it at the server.
+    /// Hides the link made for somebody else.
     HideLink,
     /// Copies a link and reminds the user what it allows.
     CopyLink(String),
-    OwnCancelled(Res<()>),
     Arm(String),
     RemovePasskey(String),
     ManagePasskeys,
@@ -545,54 +534,7 @@ impl App {
                 });
                 return self.load_account();
             }
-            M::NewDevice => {
-                self.account.confirming_device = true;
-                self.account.notice = None;
-            }
-            M::NewDeviceCancel => self.account.confirming_device = false,
-            M::NewDeviceConfirm => {
-                if !self.account.confirming_device || self.account.busy {
-                    return Task::none();
-                }
-                self.account.confirming_device = false;
-                self.account.busy = true;
-                self.account.notice = Some("Confirm in your browser to make the code.".into());
-                return self.account_call(
-                    |b| Box::pin(async move { b.new_device_link().await }),
-                    |r| AccountMsg::LinkMade(r).into(),
-                );
-            }
-            M::LinkMade(r) => {
-                self.account.busy = false;
-                match r {
-                    Ok(link) => {
-                        self.account.notice = None;
-                        self.account.link = Some(ShownLink::new(link, None));
-                    }
-                    Err(e) => self.account.notice = Some(format!("Could not make a link: {e}")),
-                }
-            }
-            M::HideLink => {
-                let own = self.account.link.take();
-                self.account.admin.link = None;
-                // Hiding the own code also uses it up, so it cannot be used any more.
-                if let Some(shown) = own
-                    && !shown.link.code.is_empty()
-                {
-                    let code = shown.link.code;
-                    return self.account_call(
-                        move |b| Box::pin(async move { b.cancel_new_device_link(code).await }),
-                        |r| AccountMsg::OwnCancelled(r).into(),
-                    );
-                }
-            }
-            M::OwnCancelled(r) => {
-                if let Err(e) = r {
-                    self.account.notice = Some(format!(
-                        "The code could not be cancelled and works until it expires: {e}"
-                    ));
-                }
-            }
+            M::HideLink => self.account.admin.link = None,
             M::CopyLink(url) => {
                 self.toast_as(crate::theme::ToastKind::Warning, "Copied. Anyone with this link can sign in as you until it is used or expires. Don't share it.");
                 return iced::clipboard::write(url);
@@ -1066,29 +1008,6 @@ mod new_device_tests {
     }
 
     #[test]
-    fn the_warning_comes_first_and_makes_no_code() {
-        let mut app = app();
-        let _ = app.update_account(AccountMsg::NewDevice);
-        assert!(app.account.confirming_device && app.account.link.is_none());
-        // Cancelling at the warning does nothing else.
-        let _ = app.update_account(AccountMsg::NewDeviceCancel);
-        assert!(!app.account.confirming_device && !app.account.busy);
-    }
-
-    #[test]
-    fn confirming_makes_the_code_and_only_then() {
-        let mut app = app();
-        // Without the warning, a stray confirm does nothing.
-        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
-        assert!(!app.account.busy);
-        let _ = app.update_account(AccountMsg::NewDevice);
-        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
-        assert!(app.account.busy && !app.account.confirming_device);
-        let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
-        assert!(app.account.link.is_some() && !app.account.busy);
-    }
-
-    #[test]
     fn removing_your_own_admin_closes_the_panel_and_changing_another_keeps_it() {
         let mut app = app();
         let me = AdminUserDetail {
@@ -1146,26 +1065,6 @@ mod new_device_tests {
         assert!(app.account.busy);
         let _ = app.update_account(AccountMsg::AccountDeleted(Err(BackendError("no".into()))));
         assert!(!app.account.busy && app.account.notice.is_some());
-    }
-
-    #[test]
-    fn hiding_the_code_drops_it() {
-        let mut app = app();
-        app.account.link = Some(ShownLink::new(link(), None));
-        let _ = app.update_account(AccountMsg::HideLink);
-        assert!(app.account.link.is_none());
-    }
-
-    #[test]
-    fn a_failed_cancel_is_reported() {
-        let mut app = app();
-        let _ = app.update_account(AccountMsg::OwnCancelled(Err(BackendError("down".into()))));
-        assert!(
-            app.account
-                .notice
-                .as_deref()
-                .is_some_and(|n| n.contains("expires"))
-        );
     }
 
     fn confirm_asked(notice: Option<&str>) -> bool {
@@ -1229,12 +1128,6 @@ mod new_device_tests {
     #[test]
     fn login_links_and_administrator_rights_ask_for_the_confirmation() {
         let mut app = app();
-        let _ = app.update_account(AccountMsg::NewDevice);
-        let _ = app.update_account(AccountMsg::NewDeviceConfirm);
-        assert!(confirm_asked(app.account.notice.as_deref()));
-        let _ = app.update_account(AccountMsg::LinkMade(Ok(link())));
-        assert!(app.account.notice.is_none() && !app.account.busy);
-
         // Somebody without a passkey must get there too.
         let _ = app.update_account(AccountMsg::ManagePasskeys);
         assert!(!confirm_asked(app.account.notice.as_deref()));
