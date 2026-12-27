@@ -420,6 +420,8 @@ pub enum Msg {
     /// A community in common on a profile was clicked: close the profile and open it.
     ProfileCommunity(CommunityId),
     ProfileLoaded(UserId, Res<crate::backend::ProfileView>),
+    /// Opens or closes a part of the profile card.
+    ProfileCard(crate::view_profile::CardMsg),
     /// The menu on a user, and what it leads to (see `usermenu.rs`).
     UserMenu(crate::usermenu::UserMenuMsg),
     Block(crate::wayout::BlockMsg),
@@ -666,8 +668,10 @@ pub struct ProfilePage {
     pub scope: crate::backend::ProfileScope,
     pub view: Option<crate::backend::ProfileView>,
     pub error: Option<String>,
-    /// The role checklist, while it is open.
+    /// The roles that can be given and taken, for who may manage roles.
     pub roles: Option<crate::roles::MemberRoles>,
+    /// What is open on the card.
+    pub card: crate::view_profile::CardUi,
 }
 
 /// What a persona choice is for.
@@ -1531,6 +1535,7 @@ impl App {
             | Msg::OpenProfileIn(..)
             | Msg::ProfileCommunity(..)
             | Msg::ProfileLoaded(..)
+            | Msg::ProfileCard(..)
             | Msg::AskPersona(..)
             | Msg::MyPersonas(..)
             | Msg::PersonasFor(..)
@@ -1600,6 +1605,7 @@ impl App {
                         .chat
                         .as_mut()
                         .is_some_and(|c| c.channel_menu.take().is_some())
+                    || self.close_card_menu()
                 {
                 } else if self.dialog.is_some() {
                     self.leave_dialog();

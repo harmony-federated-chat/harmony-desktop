@@ -5,7 +5,7 @@
 //! in [`crate::roles`].
 
 use iced::widget::{
-    Column, Row, button, checkbox, column, container, row, scrollable, space, text, text_input,
+    Column, Row, button, checkbox, column, container, row, space, text, text_input,
 };
 use iced::{Alignment, Color, Length};
 
@@ -13,9 +13,7 @@ use crate::app::{App, Msg};
 use crate::backend::{RoleInfo, RoleSet};
 use crate::icons::{self, Look, Size, icon_button};
 use crate::moderation::{ModMsg, ModState};
-use crate::roles::{
-    GROUPS, MemberRoles, MemberRolesMsg, PALETTE, RoleDraft, RolesMsg as R, RolesTab,
-};
+use crate::roles::{GROUPS, PALETTE, RoleDraft, RolesMsg as R, RolesTab};
 use crate::theme;
 use crate::view::{BOLD, El, SEMI, muted};
 
@@ -289,63 +287,4 @@ fn editor<'a>(app: &'a App, m: &'a ModState, t: &'a RolesTab, r: &'a RoleInfo) -
     }
 
     col.into()
-}
-
-/// The "Manage roles" part of a profile: a button, then the checklist.
-pub fn member_roles<'a>(app: &'a App, state: Option<&'a MemberRoles>) -> El<'a> {
-    let accent = theme::accent(app.accent);
-    let Some(s) = state else {
-        return small("Manage roles", Some(MemberRolesMsg::Open.into_msg())).into();
-    };
-    let mut col = Column::new().spacing(6);
-    col = col.push(text("Manage roles").font(SEMI).size(13));
-    let Some(set) = &s.set else {
-        return col
-            .push(match &s.note {
-                Some(n) => muted(n.as_str()),
-                None => muted("Loading the roles..."),
-            })
-            .into();
-    };
-    let mut list = Column::new().spacing(4);
-    for r in set.roles.iter().filter(|r| set.can_assign(r)) {
-        let id = r.id.clone();
-        list = list.push(
-            row![
-                checkbox(s.chosen.contains(&r.id))
-                    .label(r.name.as_str())
-                    .on_toggle_maybe((!s.locked && !s.busy).then(move || {
-                        let id = id.clone();
-                        move |v| Msg::MemberRoles(MemberRolesMsg::Toggle(id.clone(), v))
-                    })),
-                swatch(r.color, 10.0),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
-    col = col.push(scrollable(list).height(Length::Shrink).spacing(4));
-    if let Some(n) = &s.note {
-        col = col.push(muted(n.as_str()));
-    }
-    let mut save = button(text(if s.busy { "Saving..." } else { "Save roles" }).size(13))
-        .padding([6, 14])
-        .style(theme::primary(accent));
-    if !s.locked && !s.busy {
-        save = save.on_press(MemberRolesMsg::Save.into_msg());
-    }
-    col.push(
-        row![
-            save,
-            small("Cancel", Some(MemberRolesMsg::Cancel.into_msg()))
-        ]
-        .spacing(8),
-    )
-    .into()
-}
-
-impl MemberRolesMsg {
-    fn into_msg(self) -> Msg {
-        Msg::MemberRoles(self)
-    }
 }

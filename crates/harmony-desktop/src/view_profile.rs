@@ -4,13 +4,19 @@
 //! The profile page and the persona choice (harmony-chat §2.11). State and messages are in
 //! [`crate::app`]; the pictures come from the image cache like every other avatar.
 
-use iced::widget::{Column, button, column, container, image, row, scrollable, space, text};
+use iced::widget::{
+    Column, button, center, column, container, image, mouse_area, opaque, row, scrollable, space,
+    stack, text,
+};
 use iced::{Alignment, Color, ContentFit, Length};
 
 use std::borrow::Cow;
 
 use crate::app::{App, Dialog, Msg, PersonaFor, ProfilePage};
-use crate::backend::{PersonaInfo, PersonaMark, ProfileView, User};
+use crate::backend::{
+    Community, PersonaInfo, PersonaMark, ProfileView, Role, RoleInfo, RoleSet, User,
+};
+use crate::roles::MemberRolesMsg;
 use crate::state::{Chat, civil_from_days, day_number};
 use crate::theme;
 use crate::view::{El, SEMI, SERIF, avatar, modal, muted};
@@ -33,11 +39,18 @@ fn date(ms: i64, offset: i32) -> String {
     format!("{y}-{m:02}-{d:02}")
 }
 
-/// Corner radius of the profile banner.
-const BANNER_RADIUS: f32 = 16.0;
-const BANNER_HEIGHT: f32 = 110.0;
-/// The widest the banner gets: in the dialog, a little narrower in the popout.
-const BANNER_WIDTH: f32 = 372.0;
+const CARD_WIDTH: f32 = 320.0;
+/// Inside the card's border (`theme::card`).
+const CARD_RADIUS: f32 = 9.0;
+/// The band without a picture, and the banner with one.
+const BAND_HEIGHT: f32 = 72.0;
+const BANNER_HEIGHT: f32 = 104.0;
+const AVATAR: f32 = 80.0;
+/// How far the picture reaches up over the banner, and down under it.
+const OVERLAP: f32 = 40.0;
+const UNDER: f32 = 52.0;
+/// The longest role name a chip shows.
+const ROLE_NAME: usize = 30;
 
 /// What the profile page says about a persona. Whose account it is shows by its address (core
 /// §8.1); the account's own name only to its owner.
@@ -65,6 +78,115 @@ fn seen_as(view: &ProfileView, user: User, masked: bool) -> ProfileView {
     view
 }
 
+/// The one button under the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainAction {
+    EditProfile,
+    Message,
+    Unblock,
+}
+
+/// What is behind "…".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKind {
+    Status,
+    Block,
+}
+
+/// The rules of the card are the web app's (`logic/profile-card.ts`): the button, and what is
+/// behind "…" with its words, dangerous ones last.
+pub fn card_actions(
+    mine: bool,
+    blocked: bool,
+    has_status: bool,
+) -> (MainAction, Vec<(MenuKind, &'static str)>) {
+    if mine {
+        let words = if has_status {
+            "Change status"
+        } else {
+            "Set status"
+        };
+        (MainAction::EditProfile, vec![(MenuKind::Status, words)])
+    } else if blocked {
+        (MainAction::Unblock, vec![])
+    } else {
+        (MainAction::Message, vec![(MenuKind::Block, "Block")])
+    }
+}
+
+/// What the card shows of a profile.
+pub struct CardFacts<'a> {
+    pub joined: Option<i64>,
+    pub created: Option<i64>,
+    pub mutual: &'a [Community],
+}
+
+/// A persona's card (`masked`) tells neither the account's age nor its communities. Its bio and
+/// banner are the persona's already.
+pub fn card_facts(view: &ProfileView, masked: bool) -> CardFacts<'_> {
+    CardFacts {
+        joined: view.joined,
+        created: view.created.filter(|_| !masked),
+        mutual: if masked { &[] } else { &view.mutual },
+    }
+}
+
+/// Role chips shown before the rest is folded away.
+pub const ROLE_LIMIT: usize = 8;
+
+/// The roles held, each with whether the user may take it away, and those they may give. `set` is
+/// `None` for who may not manage roles (or before it is loaded).
+pub fn role_chips<'a>(
+    held: &'a [Role],
+    set: Option<&'a RoleSet>,
+    locked: bool,
+) -> (Vec<(&'a Role, bool)>, Vec<&'a RoleInfo>) {
+    let set = set.filter(|_| !locked);
+    let may = |id| set.is_some_and(|s| s.get(id).is_some_and(|r| s.can_assign(r)));
+    let addable = set
+        .into_iter()
+        .flat_map(|s| s.roles.iter().filter(|r| s.can_assign(r)))
+        .filter(|r| !held.iter().any(|h| h.id == r.id))
+        .collect();
+    (held.iter().map(|r| (r, may(&r.id))).collect(), addable)
+}
+
+/// The lines of the bio that show before "Show all".
+const BIO_LINES: usize = 3;
+/// The height they take.
+const BIO_HEIGHT: f32 = 60.0;
+
+/// Whether the bio is longer than the three lines that show of it (an estimate: the text is laid
+/// out only when drawn).
+pub fn bio_is_long(bio: &str) -> bool {
+    // About this many letters fit on a line of the card.
+    const LINE: usize = 40;
+    let lines: usize = bio
+        .trim_end()
+        .lines()
+        .map(|l| l.chars().count().div_ceil(LINE).max(1))
+        .sum();
+    lines > BIO_LINES
+}
+
+/// What is open on the card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CardUi {
+    pub menu: bool,
+    pub adding: bool,
+    pub all_bio: bool,
+    pub all_roles: bool,
+}
+
+/// Opens or closes a part of the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardMsg {
+    Menu,
+    Adding,
+    Bio,
+    Roles,
+}
+
 pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a> {
     let accent = theme::accent(app.accent);
     let nav = chat.scope_nav(&page.scope);
@@ -83,33 +205,147 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
                 .map(std::borrow::Cow::into_owned)
         });
     let Some(user) = known else {
-        return popout(page.at, muted("Loading...").into());
+        return popout(page.at, container(muted("Loading...")).padding(20).into());
     };
     let v: Option<&ProfileView> = view.as_deref();
-    let banner: El<'_> = match v
-        .and_then(|v| v.banner.as_ref())
-        .and_then(|id| app.images.at(id, BANNER_WIDTH, BANNER_HEIGHT))
-    {
-        Some(h) => image(h.clone())
-            .width(Length::Fill)
-            .height(BANNER_HEIGHT)
-            .content_fit(ContentFit::Cover)
-            .border_radius(BANNER_RADIUS)
-            .into(),
-        None => container(space::horizontal())
-            .width(Length::Fill)
-            .height(BANNER_HEIGHT)
-            // No banner: a calm wash of the accent colour, in both themes.
-            .style(theme::round(theme::with_alpha(accent, 0.55), BANNER_RADIUS))
-            .into(),
+    let mine = chat.me.id == page.user;
+    let masked =
+        !mine && (user.persona.is_some() || gone.as_ref().is_some_and(|(_, masked)| *masked));
+    let blocked = chat.is_blocked(&page.user);
+    let custom = user.status.custom_at(app.now);
+    let (main, menu) = card_actions(mine, blocked, custom.is_some());
+
+    let banner_id = v.and_then(|v| v.banner.as_ref());
+    let picture = banner_id.and_then(|id| app.images.at(id, CARD_WIDTH, BANNER_HEIGHT));
+    let height = if picture.is_some() {
+        BANNER_HEIGHT
+    } else {
+        BAND_HEIGHT
     };
+    let top = iced::border::Radius::default()
+        .top_left(CARD_RADIUS)
+        .top_right(CARD_RADIUS);
+    let banner: El<'_> = if let Some(h) = picture {
+        image(h.clone())
+            .width(Length::Fill)
+            .height(height)
+            .content_fit(ContentFit::Cover)
+            .border_radius(top)
+            .into()
+    } else {
+        // No picture: a band in the person's own hue, as their letters have.
+        let hue = theme::avatar_color(&crate::state::colour_seed(&user));
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(height)
+            .style(move |_| container::Style {
+                background: Some(hue.into()),
+                border: iced::border::rounded(top),
+                ..container::Style::default()
+            })
+            .into()
+    };
+
     let pic = user
         .avatar
         .as_ref()
-        .and_then(|id| app.images.at(id, 64.0, 64.0));
-    let mut name_row = row![text(user.name.clone()).size(20).font(SERIF)]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        .and_then(|id| app.images.at(id, AVATAR, AVATAR));
+    // Ringed in the card's colour, over the banner's lower edge.
+    let face = container(avatar(
+        pic,
+        &user.name,
+        &crate::state::colour_seed(&user),
+        AVATAR,
+        Some(chat.presence_of(&user.id)),
+    ))
+    .padding(4)
+    .style(theme::round(theme::t().bg_sidebar, AVATAR));
+    let mut beside = row![face].spacing(6);
+    let status: Option<El<'_>> = match (custom, &user.status.activity) {
+        (Some(c), _) => {
+            let line = match &c.emoji {
+                Some(e) => format!("{} {}", e.glyph(), c.text),
+                None => c.text.clone(),
+            };
+            Some(crate::view::rich(
+                chat,
+                line.trim(),
+                13.0,
+                theme::t().text_muted,
+                accent,
+            ))
+        }
+        (None, Some(a)) => Some(muted(a.line()).size(13).into()),
+        (None, None) => None,
+    };
+    let bubble: Option<El<'_>> = match status {
+        Some(status) => Some(
+            container(container(status).max_height(36).clip(true))
+                .padding([6, 10])
+                .style(theme::chip)
+                .into(),
+        ),
+        None if mine => Some(
+            button(
+                row![
+                    crate::icons::icon(crate::icons::PLUS, 14.0, theme::t().text_muted),
+                    text("Set a status").size(13),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .on_press(Msg::OpenStatus)
+            .style(theme::secondary)
+            .into(),
+        ),
+        None => None,
+    };
+    if let Some(bubble) = bubble {
+        beside = beside.push(container(bubble).padding(iced::Padding {
+            top: OVERLAP + 8.0,
+            ..iced::Padding::ZERO
+        }));
+    }
+    let mut head = stack![
+        column![banner, space().height(UNDER)],
+        container(beside).padding(iced::Padding {
+            top: height - OVERLAP - 4.0,
+            left: 10.0,
+            right: 10.0,
+            bottom: 0.0,
+        }),
+    ];
+    if !menu.is_empty() {
+        head = head.push(
+            container(
+                button(
+                    text("\u{2026}")
+                        .size(16)
+                        .font(SEMI)
+                        .center()
+                        .width(Length::Fill),
+                )
+                .width(32)
+                .height(32)
+                .padding([4, 0])
+                .on_press(Msg::ProfileCard(CardMsg::Menu))
+                .style(over_banner),
+            )
+            .align_right(Length::Fill)
+            .padding(8),
+        );
+    }
+
+    let wrapping = text::Wrapping::WordOrGlyph;
+    let mut name_row = row![
+        text(user.name.clone())
+            .size(21)
+            .font(SERIF)
+            .wrapping(wrapping)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     if user.bot {
         name_row = name_row.push(chip("BOT", accent));
     }
@@ -118,52 +354,16 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
     if let Some(p) = persona {
         name_row = name_row.push(chip(format!("persona {}", p.pid), accent));
     }
-    let mut col = Column::new().spacing(10);
-    col = col.push(banner);
-    col = col.push(
-        row![
-            avatar(
-                pic,
-                &user.name,
-                &crate::state::colour_seed(&user),
-                64.0,
-                Some(chat.presence_of(&user.id))
-            ),
-            column![name_row, muted(user.handle.clone()),].spacing(2),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    );
+    let mut who = column![
+        name_row.wrap(),
+        muted(user.handle.clone()).size(13).wrapping(wrapping),
+    ]
+    .spacing(1);
     if let Some(p) = persona {
-        col = col.push(
-            container(
-                column![
-                    text("A persona").font(SEMI).size(13),
-                    muted(persona_note(p, &user.handle, user.id == chat.me.id)),
-                ]
-                .spacing(2),
-            )
-            .padding(10)
-            .width(Length::Fill)
-            .style(theme::chip),
-        );
+        who = who.push(muted(persona_note(p, &user.handle, mine)));
     }
-    if let Some(c) = user.status.custom_at(app.now) {
-        let line = match &c.emoji {
-            Some(e) => format!("{} {}", e.glyph(), c.text),
-            None => c.text.clone(),
-        };
-        col = col.push(crate::view::rich(
-            chat,
-            line.trim(),
-            13.0,
-            theme::t().text_muted,
-            accent,
-        ));
-    }
-    if let Some(a) = &user.status.activity {
-        col = col.push(muted(a.line()));
-    }
+    let mut col = column![who].spacing(10).width(Length::Fill);
+
     if let Some(bio) = v.and_then(|v| v.bio.as_ref()).filter(|b| !b.is_empty()) {
         // Markdown, like a message (chat spec §2.11.1); spoilers reveal per profile.
         let key = crate::backend::MessageId::new(format!("bio:{}", user.id.0));
@@ -177,172 +377,328 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             color: theme::t().text,
             accent,
         };
-        // Its own panel, so it doesn't read as one more line of the facts below.
-        col = col.push(
-            container(crate::select::area::area(
-                &app.marking,
-                key.0.clone(),
-                false,
-                |_| None,
-                crate::mdview::render(&ctx, bio),
-            ))
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(theme::chip),
-        );
-    }
-    if let Some(v) = v {
-        col = col.push(muted(format!("Server: {}", v.server)));
-        if let Some(j) = v.joined {
-            col = col.push(muted(format!(
-                "Joined this community on {}",
-                date(j, app.tz_offset_min)
-            )));
+        let long = bio_is_long(bio);
+        let mut shown = container(crate::select::area::area(
+            &app.marking,
+            key.0.clone(),
+            false,
+            |_| None,
+            crate::mdview::render(&ctx, bio),
+        ))
+        .width(Length::Fill);
+        if long && !page.card.all_bio {
+            shown = shown.max_height(BIO_HEIGHT).clip(true);
         }
-        if let Some(c) = v.created {
-            col = col.push(muted(format!(
-                "Account made on {}",
+        let mut part = column![shown].spacing(2);
+        if long {
+            let words = if page.card.all_bio {
+                "Show less"
+            } else {
+                "Show all"
+            };
+            part = part.push(
+                button(text(words).size(12).font(SEMI))
+                    .padding([2, 0])
+                    .on_press(Msg::ProfileCard(CardMsg::Bio))
+                    .style(theme::flat(false, 4.0)),
+            );
+        }
+        col = col.push(part);
+    }
+
+    if let Some(v) = v {
+        if let Some(n) = &v.note {
+            col = col.push(text(n.clone()).size(12).color(theme::t().warning));
+        }
+        if let Some(part) = roles_part(v, page) {
+            col = col.push(part);
+        }
+        let facts = card_facts(v, masked);
+        let mut dates = row![].spacing(12);
+        if let Some(j) = facts.joined {
+            dates = dates.push(muted(format!("Joined {}", date(j, app.tz_offset_min))));
+        }
+        if let Some(c) = facts.created {
+            dates = dates.push(muted(format!(
+                "Account made {}",
                 date(c, app.tz_offset_min)
             )));
         }
-        if !v.roles.is_empty() {
-            let mut roles = Column::new().spacing(2);
-            roles = roles.push(text("Roles").font(SEMI).size(13));
-            let mut line = iced::widget::Row::new().spacing(6);
-            for r in &v.roles {
-                let [rr, gg, bb] = r.color.unwrap_or([0x99, 0xaa, 0xb5]);
-                line = line.push(chip(r.name.clone(), Color::from_rgb8(rr, gg, bb)));
-            }
-            col = col.push(roles.push(line.wrap()));
-        }
-        if !v.mutual.is_empty() {
+        col = col.push(dates.wrap());
+        if !facts.mutual.is_empty() {
             // Each one opens that community.
-            let mut links = iced::widget::Row::new().spacing(4);
-            for c in &v.mutual {
+            let mut links = row![muted(format!("{} in common:", facts.mutual.len()))]
+                .spacing(4)
+                .align_y(Alignment::Center);
+            for c in facts.mutual {
                 links = links.push(
-                    button(text(c.name.clone()).size(13).color(theme::t().text_link))
-                        .padding([2, 6])
+                    button(text(c.name.clone()).size(12).color(theme::t().text_link))
+                        .padding([1, 4])
                         .on_press(Msg::ProfileCommunity(c.id.clone()))
                         .style(theme::flat(false, 6.0)),
                 );
             }
-            col = col.push(
-                column![
-                    text(format!("Communities in common ({})", v.mutual.len()))
-                        .font(SEMI)
-                        .size(13),
-                    links.wrap(),
-                ]
-                .spacing(2),
-            );
-        }
-        if let Some(n) = &v.note {
-            col = col.push(text(n.clone()).size(12).color(theme::t().warning));
+            col = col.push(links.wrap());
         }
     } else if let Some(e) = &page.error {
         col = col.push(text(e.clone()).size(13).color(theme::t().danger));
     } else {
-        col = col.push(muted("Loading the full profile..."));
+        col = col.push(muted("Loading..."));
     }
-    let may_manage_roles = page.view.is_some()
-        && page
-            .scope
-            .community
-            .as_ref()
-            .and_then(|c| chat.detail(c))
-            .is_some_and(|d| d.perms.manage_roles);
-    if may_manage_roles {
-        col = col.push(crate::view_roles::member_roles(app, page.roles.as_ref()));
+    if v.is_some()
+        && let Some(e) = &page.error
+    {
+        col = col.push(text(e.clone()).size(13).color(theme::t().danger));
     }
-    if chat.me.id == page.user {
-        col = col.push(
-            column![
-                text("Status").font(SEMI).size(13),
-                crate::view::settings::presence_picker(chat.choice).wrap(),
-                button(text("Set custom status").size(13))
-                    .padding([6, 12])
-                    .on_press(Msg::OpenStatus)
-                    .style(theme::secondary),
-            ]
-            .spacing(4),
-        );
-    }
-    let mut actions = row![space::horizontal()].spacing(8);
-    if chat.me.id == page.user {
-        actions = actions.push(
-            button(text("Edit bio"))
-                .padding([8, 14])
-                .on_press(Msg::EditBio)
-                .style(theme::secondary),
-        );
+
+    let (words, msg) = match main {
+        MainAction::EditProfile => ("Edit profile", Msg::OpenSettings),
+        MainAction::Message => ("Message", Msg::OpenDm(page.user.clone())),
+        MainAction::Unblock => (
+            "Unblock",
+            crate::wayout::BlockMsg::Unblock(page.user.clone()).into(),
+        ),
+    };
+    let main_button = button(text(words).font(SEMI).center().width(Length::Fill))
+        .width(Length::Fill)
+        .padding([8, 14])
+        .on_press(msg);
+    col = col.push(if main == MainAction::Unblock {
+        main_button.style(theme::secondary)
     } else {
-        if !chat.is_blocked(&page.user) {
-            actions = actions.push(
-                button(text("Message").font(SEMI))
-                    .padding([8, 18])
-                    .on_press(Msg::OpenDm(page.user.clone()))
-                    .style(theme::primary(accent)),
-            );
+        main_button.style(theme::primary(accent))
+    });
+
+    let mut card: El<'_> = column![
+        head,
+        container(col).padding(iced::Padding {
+            top: 0.0,
+            left: 14.0,
+            right: 14.0,
+            bottom: 14.0,
+        }),
+    ]
+    .spacing(2)
+    .into();
+    if page.card.menu && !menu.is_empty() {
+        let mut list = Column::new().spacing(2);
+        for (kind, words) in menu {
+            let item = button(text(words).size(13))
+                .width(Length::Fill)
+                .padding([6, 10]);
+            list = list.push(match kind {
+                MenuKind::Status => item
+                    .on_press(Msg::OpenStatus)
+                    .style(theme::flat(false, 6.0)),
+                MenuKind::Block => item
+                    .on_press(
+                        crate::wayout::BlockMsg::Ask(
+                            page.user.clone(),
+                            chat.scope_nav(&page.scope),
+                        )
+                        .into(),
+                    )
+                    .style(theme::danger_item),
+            });
         }
-        let (label, msg) = if chat.is_blocked(&page.user) {
-            (
-                "Unblock",
-                crate::wayout::BlockMsg::Unblock(page.user.clone()),
-            )
-        } else {
-            (
-                "Block",
-                crate::wayout::BlockMsg::Ask(page.user.clone(), chat.scope_nav(&page.scope)),
-            )
-        };
-        actions = actions.push(
-            button(text(label))
-                .padding([8, 14])
-                .on_press(msg.into())
-                .style(theme::secondary),
+        if mine {
+            list = list.push(crate::view::settings::presence_picker(chat.choice).wrap());
+        }
+        // A press anywhere else on the card closes it.
+        card = stack![
+            mouse_area(card).on_press(Msg::ProfileCard(CardMsg::Menu)),
+            container(opaque(
+                container(list).padding(6).width(220).style(theme::card)
+            ))
+            .align_right(Length::Fill)
+            .padding(iced::Padding {
+                top: 44.0,
+                right: 8.0,
+                ..iced::Padding::ZERO
+            }),
+        ]
+        .into();
+    }
+    popout(page.at, card)
+}
+
+/// The "…" button: it stands on the banner, whatever its colours are.
+fn over_banner(_: &iced::Theme, status: button::Status) -> button::Style {
+    let alpha = match status {
+        button::Status::Hovered | button::Status::Pressed => 0.75,
+        _ => 0.55,
+    };
+    button::Style {
+        background: Some(Color::from_rgba(0.0, 0.0, 0.0, alpha).into()),
+        text_color: Color::WHITE,
+        border: iced::border::rounded(16.0),
+        ..button::Style::default()
+    }
+}
+
+fn role_dot<'a>(color: Option<[u8; 3]>) -> El<'a> {
+    let color = color.map_or(theme::t().text_muted, |[r, g, b]| Color::from_rgb8(r, g, b));
+    container(space().width(10).height(10))
+        .style(theme::round(color, 5.0))
+        .into()
+}
+
+fn short(name: &str) -> String {
+    if name.chars().count() <= ROLE_NAME {
+        return name.to_owned();
+    }
+    let cut: String = name.chars().take(ROLE_NAME).collect();
+    format!("{cut}\u{2026}")
+}
+
+/// The role chips, with × and + for who may give and take them, and the list behind +.
+fn roles_part<'a>(v: &ProfileView, page: &'a ProfilePage) -> Option<El<'a>> {
+    let state = page.roles.as_ref();
+    let set = state.and_then(|s| s.set.as_ref());
+    let locked = state.is_some_and(|s| s.locked);
+    let busy = state.is_some_and(|s| s.busy);
+    let (held, addable) = role_chips(&v.roles, set, locked);
+    // Why nothing came of it: the roles did not load, or the change was refused.
+    let note = state
+        .filter(|s| {
+            s.set
+                .as_ref()
+                .is_none_or(|set| !s.locked && set.roles.iter().any(|r| set.can_assign(r)))
+        })
+        .and_then(|s| s.note.clone());
+    if held.is_empty() && addable.is_empty() && note.is_none() {
+        return None;
+    }
+    let mut line = row![].spacing(6);
+    let folded = held.len().saturating_sub(ROLE_LIMIT);
+    let shown = if page.card.all_roles {
+        held.len()
+    } else {
+        held.len().min(ROLE_LIMIT)
+    };
+    for (r, removable) in held.into_iter().take(shown) {
+        let mut inside = row![role_dot(r.color), text(short(&r.name)).size(12)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if removable {
+            let mut x = button(text("\u{d7}").size(14))
+                .padding([0, 4])
+                .style(theme::flat(false, 4.0));
+            if !busy {
+                x = x.on_press(Msg::MemberRoles(MemberRolesMsg::Set(r.id.clone(), false)));
+            }
+            inside = inside.push(x);
+        }
+        line = line.push(
+            container(inside)
+                .height(26)
+                .align_y(Alignment::Center)
+                .padding(iced::Padding {
+                    left: 8.0,
+                    right: if removable { 3.0 } else { 8.0 },
+                    ..iced::Padding::ZERO
+                })
+                .style(theme::chip),
         );
     }
-    actions = actions.push(
-        button(text("Close"))
-            .padding([8, 14])
-            .on_press(Msg::CloseDialog)
-            .style(theme::flat(false, 8.0)),
-    );
-    popout(page.at, col.push(actions).into())
+    let fold = |words: String, msg: Msg| {
+        button(text(words).size(12).center())
+            .height(26)
+            .padding([4, 8])
+            .on_press(msg)
+            .style(theme::secondary)
+    };
+    if folded > 0 {
+        let words = if page.card.all_roles {
+            "Less".to_owned()
+        } else {
+            format!("{folded} more")
+        };
+        line = line.push(fold(words, Msg::ProfileCard(CardMsg::Roles)));
+    }
+    if !addable.is_empty() {
+        line = line.push(fold("+".to_owned(), Msg::ProfileCard(CardMsg::Adding)));
+    }
+    let mut part = column![line.wrap()].spacing(6);
+    if page.card.adding && !addable.is_empty() {
+        let mut list = Column::new().spacing(2);
+        for r in addable {
+            let mut item = button(
+                row![role_dot(r.color), text(short(&r.name)).size(13)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(theme::flat(false, 6.0));
+            if !busy {
+                item = item.on_press(Msg::MemberRoles(MemberRolesMsg::Set(r.id.clone(), true)));
+            }
+            list = list.push(item);
+        }
+        part = part.push(
+            container(scrollable(list))
+                .max_height(150)
+                .padding(4)
+                .width(Length::Fill)
+                .style(theme::chip),
+        );
+    }
+    if let Some(n) = note {
+        part = part.push(muted(n));
+    }
+    Some(part.into())
+}
+
+/// The room a full card takes: nearer the window's edge than this, it is moved in.
+const CARD_NEEDS: f32 = 480.0;
+
+/// [`crate::pointer::place`]'s `top` or `bottom`, moved so that the card keeps its room in a
+/// window of `height`. Returns `(top, bottom, max_height)`.
+fn with_room(top: f32, bottom: f32, height: f32) -> (f32, f32, f32) {
+    const EDGE: f32 = 8.0;
+    let most = (height - EDGE - CARD_NEEDS).max(EDGE);
+    // One of the two is 0: the card hangs from the other.
+    let (top, bottom) = (top.min(most), bottom.min(most));
+    (top, bottom, height - top.max(bottom) - EDGE)
 }
 
 /// The profile as a card beside where it was opened, or in the middle when it wasn't opened by a
-/// click. A click outside closes it, as with a dialog, but nothing behind it is dimmed.
+/// click. A click outside closes it, as with a dialog; only the middle one dims what is behind.
 fn popout<'a>(at: Option<iced::Point>, content: El<'a>) -> El<'a> {
-    const WIDTH: f32 = 380.0;
-    let Some(at) = at else {
-        return modal(content);
-    };
-    let (left, top, bottom, max_height) =
-        crate::pointer::place(at, WIDTH, crate::pointer::window());
-    let card = container(scrollable(container(content).padding(20)))
-        .width(WIDTH)
-        .max_height(max_height)
+    let window = crate::pointer::window();
+    let place = at.map(|at| {
+        let (left, top, bottom, _) = crate::pointer::place(at, CARD_WIDTH, window);
+        let (top, bottom, max_height) = with_room(top, bottom, window.height);
+        (left, top, bottom, max_height)
+    });
+    let thin = scrollable::Scrollbar::new().width(4).scroller_width(4);
+    let card = container(scrollable(content).direction(scrollable::Direction::Vertical(thin)))
+        .width(CARD_WIDTH)
+        .padding(1)
         .style(theme::card);
-    iced::widget::opaque(
-        iced::widget::mouse_area(
-            container(iced::widget::opaque(card))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(iced::Padding {
-                    left,
-                    top,
-                    bottom,
-                    right: 0.0,
-                })
-                .align_y(if top > 0.0 {
-                    iced::alignment::Vertical::Top
-                } else {
-                    iced::alignment::Vertical::Bottom
-                }),
-        )
-        .on_press(Msg::CloseDialog),
-    )
+    let layer = match place {
+        Some((left, top, bottom, max_height)) => container(opaque(card.max_height(max_height)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                left,
+                top,
+                bottom,
+                right: 0.0,
+            })
+            .align_y(if top > 0.0 {
+                iced::alignment::Vertical::Top
+            } else {
+                iced::alignment::Vertical::Bottom
+            }),
+        None => container(center(opaque(card)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(20)
+            .style(theme::scrim),
+    };
+    opaque(mouse_area(layer).on_press(Msg::CloseDialog))
 }
 
 /// "Which identity?": the root and each persona, as a list to choose from.
@@ -502,5 +858,130 @@ mod tests {
         assert!(!persona_note(&mark, "ada@x.org", false).contains("Lovelace"));
         assert!(persona_note(&mark, "ada@x.org", false).contains("ada@x.org"));
         assert!(persona_note(&mark, "ada@x.org", true).contains("Ada Lovelace"));
+    }
+
+    #[test]
+    fn the_button_and_the_menu_by_whose_card_it_is() {
+        let (main, menu) = card_actions(true, false, false);
+        assert_eq!(main, MainAction::EditProfile);
+        assert_eq!(menu, [(MenuKind::Status, "Set status")]);
+        assert_eq!(card_actions(true, false, true).1[0].1, "Change status");
+        assert_eq!(
+            card_actions(false, false, true),
+            (MainAction::Message, vec![(MenuKind::Block, "Block")])
+        );
+        assert_eq!(
+            card_actions(false, true, false),
+            (MainAction::Unblock, vec![])
+        );
+    }
+
+    fn view_of() -> ProfileView {
+        ProfileView {
+            user: User {
+                id: crate::backend::UserId::new("u"),
+                handle: "a@x".into(),
+                name: "A".into(),
+                presence: crate::backend::Presence::Online,
+                avatar: None,
+                status: crate::status::UserStatus::default(),
+                persona: None,
+                bot: false,
+            },
+            root: "a@x".into(),
+            server: "x".into(),
+            banner: None,
+            bio: Some("bio".into()),
+            custom_status: None,
+            mutual: vec![Community {
+                id: crate::backend::CommunityId::new("c"),
+                name: "Shared".into(),
+                icon: None,
+                banner: None,
+                description: String::new(),
+                host: String::new(),
+            }],
+            roles: vec![],
+            joined: Some(1),
+            created: Some(2),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn a_personas_card_tells_nothing_of_the_account() {
+        let v = view_of();
+        let open = card_facts(&v, false);
+        assert_eq!(
+            (open.joined, open.created, open.mutual.len()),
+            (Some(1), Some(2), 1)
+        );
+        let masked = card_facts(&v, true);
+        assert_eq!(
+            (masked.joined, masked.created, masked.mutual.len()),
+            (Some(1), None, 0)
+        );
+    }
+
+    #[test]
+    fn roles_are_taken_and_given_only_below_the_users_own() {
+        let info = |id: &str, position: i32| RoleInfo {
+            id: crate::backend::RoleId::new(id),
+            name: id.into(),
+            color: None,
+            position,
+            permissions: 0,
+            hoist: false,
+            mentionable: false,
+        };
+        let set = RoleSet {
+            community: crate::backend::CommunityId::new("c"),
+            owner: false,
+            position: 5,
+            permissions: 0,
+            roles: vec![
+                info("admin", 9),
+                info("mod", 3),
+                info("dev", 2),
+                info("c", 0),
+            ],
+        };
+        let role = |id: &str| Role {
+            id: crate::backend::RoleId::new(id),
+            name: id.into(),
+            color: None,
+            rank: 0,
+            hoisted: false,
+            mentionable: false,
+        };
+        let held = [role("admin"), role("mod")];
+        let marks = |set, locked| {
+            let (held, addable) = role_chips(&held, set, locked);
+            (
+                held.iter().map(|(_, x)| *x).collect::<Vec<_>>(),
+                addable.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(marks(None, false), (vec![false, false], vec![]));
+        assert_eq!(
+            marks(Some(&set), false),
+            (vec![false, true], vec!["dev".into()])
+        );
+        assert_eq!(marks(Some(&set), true), (vec![false, false], vec![]));
+    }
+
+    #[test]
+    fn a_card_near_the_middle_of_a_low_window_is_moved_to_fit() {
+        assert_eq!(with_room(10.0, 0.0, 700.0), (10.0, 0.0, 682.0));
+        assert_eq!(with_room(330.0, 0.0, 700.0), (212.0, 0.0, 480.0));
+        assert_eq!(with_room(0.0, 330.0, 700.0), (0.0, 212.0, 480.0));
+        assert_eq!(with_room(200.0, 0.0, 300.0), (8.0, 0.0, 284.0));
+    }
+
+    #[test]
+    fn a_long_bio_is_folded() {
+        assert!(!bio_is_long("one\ntwo\nthree"));
+        assert!(bio_is_long("one\ntwo\nthree\nfour"));
+        assert!(bio_is_long(&"word ".repeat(40)));
     }
 }

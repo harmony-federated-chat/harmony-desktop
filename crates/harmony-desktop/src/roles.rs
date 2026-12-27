@@ -11,7 +11,7 @@ use iced::Task;
 
 use crate::app::{App, Dialog, Msg};
 use crate::backend::{
-    BackendError, CommunityId, Event, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
+    BackendError, CommunityId, Event, ProfileView, RoleId, RoleInfo, RolePatch, RoleSet, UserId,
 };
 use crate::moderation::{ModMsg, ModState};
 
@@ -387,7 +387,37 @@ pub enum MemberRolesMsg {
     Toggle(RoleId, bool),
     Save,
     Saved(UserId, Res<()>),
-    Cancel,
+    /// A chip's × or a line of the list behind +: toggle and save at once.
+    Set(RoleId, bool),
+}
+
+impl MemberRoles {
+    /// What the checklist says of `set` and the roles the member is shown with.
+    fn load(&mut self, set: RoleSet, view: &ProfileView, community: &CommunityId) {
+        self.current = view
+            .roles
+            .iter()
+            .filter(|r| r.id.0 != community.0)
+            .map(|r| r.id.clone())
+            .collect();
+        self.chosen = set
+            .roles
+            .iter()
+            .filter(|r| set.can_assign(r) && self.current.contains(&r.id))
+            .map(|r| r.id.clone())
+            .collect();
+        let highest = view.roles.iter().map(|r| r.rank).max().unwrap_or(0);
+        self.locked = !set.owner && i64::from(highest) >= i64::from(set.position);
+        self.note = if self.locked {
+            Some("Their highest role is at or above yours, so you can't change their roles.".into())
+        } else if !set.roles.iter().any(|r| set.can_assign(r)) {
+            Some("There are no roles you can give.".into())
+        } else {
+            None
+        };
+        self.busy = false;
+        self.set = Some(set);
+    }
 }
 
 /// Turns a draft edit on the selected role into the draft, or into nothing when it matches the
@@ -633,6 +663,33 @@ impl App {
         Task::none()
     }
 
+    /// Once the profile is there: loads what can be given and taken, for who may manage roles
+    /// there, or reads the roles shown again into what was loaded.
+    pub(crate) fn load_member_roles(&mut self) -> Task<Msg> {
+        let Some(Dialog::Profile(page)) = &mut self.dialog else {
+            return Task::none();
+        };
+        let (Some(view), Some(community)) = (&page.view, &page.scope.community) else {
+            return Task::none();
+        };
+        if let Some(state) = &mut page.roles {
+            if let Some(set) = state.set.clone() {
+                state.load(set, view, community);
+            }
+            return Task::none();
+        }
+        let may = self
+            .chat
+            .as_ref()
+            .and_then(|c| c.detail(community))
+            .is_some_and(|d| d.perms.manage_roles);
+        if may {
+            self.update_member_roles(MemberRolesMsg::Open)
+        } else {
+            Task::none()
+        }
+    }
+
     pub(crate) fn update_member_roles(&mut self, msg: MemberRolesMsg) -> Task<Msg> {
         use MemberRolesMsg as R;
         let Some(Dialog::Profile(page)) = &mut self.dialog else {
@@ -663,33 +720,7 @@ impl App {
                 }
                 match r {
                     Err(e) => state.note = Some(e.0),
-                    Ok(set) => {
-                        state.current = view
-                            .roles
-                            .iter()
-                            .filter(|r| r.id.0 != community.0)
-                            .map(|r| r.id.clone())
-                            .collect();
-                        state.chosen = set
-                            .roles
-                            .iter()
-                            .filter(|r| set.can_assign(r) && state.current.contains(&r.id))
-                            .map(|r| r.id.clone())
-                            .collect();
-                        let highest = view.roles.iter().map(|r| r.rank).max().unwrap_or(0);
-                        state.locked = !set.owner && i64::from(highest) >= i64::from(set.position);
-                        state.note = if state.locked {
-                            Some(
-                                "Their highest role is at or above yours, so you can't change their roles."
-                                    .into(),
-                            )
-                        } else if !set.roles.iter().any(|r| set.can_assign(r)) {
-                            Some("There are no roles you can give.".into())
-                        } else {
-                            None
-                        };
-                        state.set = Some(set);
-                    }
+                    Ok(set) => state.load(set, view, &community),
                 }
             }
             R::Toggle(id, on) => {
@@ -737,12 +768,16 @@ impl App {
                 let Some(state) = &mut page.roles else {
                     return Task::none();
                 };
-                state.busy = false;
                 {
                     if let Err(e) = r {
+                        // Back to what the member has, and why it stays so.
+                        if let (Some(set), Some(view)) = (state.set.clone(), &page.view) {
+                            state.load(set, view, &community);
+                        }
+                        state.busy = false;
                         state.note = Some(e.0);
                     } else {
-                        page.roles = None;
+                        // Busy until the profile is here again: the next change starts from it.
                         let scope = page.scope.clone();
                         let reload = self.call(
                             {
@@ -756,7 +791,19 @@ impl App {
                     }
                 }
             }
-            R::Cancel => page.roles = None,
+            R::Set(id, on) => {
+                if page
+                    .roles
+                    .as_ref()
+                    .is_none_or(|s| s.busy || s.set.is_none())
+                {
+                    return Task::none();
+                }
+                page.card.adding = false;
+                let toggled = self.update_member_roles(R::Toggle(id, on));
+                let saved = self.update_member_roles(R::Save);
+                return Task::batch([toggled, saved]);
+            }
         }
         Task::none()
     }
@@ -1164,6 +1211,7 @@ mod tests {
                 view: None,
                 error: None,
                 roles: None,
+                card: crate::view_profile::CardUi::default(),
             },
         )));
     }
@@ -1237,8 +1285,40 @@ mod tests {
             UserId::new("ada"),
             Ok(()),
         )));
-        assert!(profile(&app).roles.is_none(), "saved: the checklist closes");
-        let _ = (MemberRolesMsg::Cancel,);
+        assert!(
+            profile(&app).roles.as_ref().unwrap().set.is_some(),
+            "saved: the chips stay while the profile is read again"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_loaded_profile_brings_the_roles_that_can_be_changed() {
+        let mut app = signed_in().await;
+        open_profile(&mut app, "ada");
+        let s = set();
+        let view = profile_view(&app, "ada", &[s.roles[2].clone()]);
+        let _ = app.update(Msg::ProfileLoaded(UserId::new("ada"), Ok(view)));
+        assert!(profile(&app).roles.is_some(), "no button to press first");
+        let _ = app.update(Msg::MemberRoles(MemberRolesMsg::Loaded(
+            UserId::new("ada"),
+            Ok(s),
+        )));
+        let _ = app.update(Msg::MemberRoles(MemberRolesMsg::Set(rid("fans"), false)));
+        let r = profile(&app).roles.as_ref().unwrap();
+        assert!(r.chosen.is_empty() && r.busy, "a chip's x saves at once");
+    }
+
+    #[tokio::test]
+    async fn escape_closes_the_cards_menu_before_the_card() {
+        use crate::view_profile::CardMsg;
+        let mut app = signed_in().await;
+        open_profile(&mut app, "ada");
+        let _ = app.update(Msg::ProfileCard(CardMsg::Menu));
+        assert!(profile(&app).card.menu);
+        let _ = app.update(Msg::Escape);
+        assert!(!profile(&app).card.menu);
+        let _ = app.update(Msg::Escape);
+        assert!(app.dialog.is_none());
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ use iced::widget::{operation, text_editor};
 
 use crate::backend::{CommunityId, UserId};
 use crate::state::Nav;
+use crate::view_profile::CardMsg;
 
 use super::*;
 
@@ -18,6 +19,15 @@ fn could_not_start(BackendError(e): BackendError) -> BackendError {
 }
 
 impl App {
+    /// Closes the menu or the list open on the profile card; `false` when neither was.
+    pub(super) fn close_card_menu(&mut self) -> bool {
+        let Some(Dialog::Profile(page)) = &mut self.dialog else {
+            return false;
+        };
+        let menu = std::mem::take(&mut page.card.menu);
+        std::mem::take(&mut page.card.adding) || menu
+    }
+
     /// The form of the open dialog that chooses a picture.
     pub(super) fn picture_form(&mut self) -> Option<&mut Form> {
         match &mut self.dialog {
@@ -120,6 +130,7 @@ impl App {
             view: None,
             error: None,
             roles: None,
+            card: crate::view_profile::CardUi::default(),
         })));
         let who = user.clone();
         self.call(
@@ -181,8 +192,27 @@ impl App {
                     && page.user == user
                 {
                     match result {
-                        Ok(v) => page.view = Some(v),
-                        Err(e) => page.error = Some(e.0),
+                        Ok(v) => {
+                            page.view = Some(v);
+                            return self.load_member_roles();
+                        }
+                        Err(e) => {
+                            page.error = Some(e.0);
+                            if let Some(roles) = &mut page.roles {
+                                roles.busy = false;
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::ProfileCard(msg) => {
+                if let Some(Dialog::Profile(page)) = &mut self.dialog {
+                    let card = &mut page.card;
+                    match msg {
+                        CardMsg::Menu => card.menu = !card.menu,
+                        CardMsg::Adding => card.adding = !card.adding,
+                        CardMsg::Bio => card.all_bio = !card.all_bio,
+                        CardMsg::Roles => card.all_roles = !card.all_roles,
                     }
                 }
             }
