@@ -5,6 +5,7 @@
 
 use iced::Task;
 
+use crate::autostart::AutostartMsg;
 use crate::backend::Event;
 
 use super::*;
@@ -17,6 +18,45 @@ impl App {
         });
     }
 
+    fn read_autostart(&mut self) {
+        let Some(system) = &self.autostart.system else {
+            return;
+        };
+        match system.enabled() {
+            Ok(on) => self.autostart.on = on,
+            Err(e) => {
+                eprintln!("harmony-desktop: warning: starting at sign-in: {e}");
+                self.autostart.on = false;
+                self.autostart.problem = Some("Could not read this setting.");
+            }
+        }
+    }
+
+    pub(super) fn update_autostart(&mut self, msg: AutostartMsg) -> Task<Msg> {
+        let Some(system) = self.autostart.system.clone() else {
+            return Task::none();
+        };
+        match msg {
+            AutostartMsg::Set(on) if !self.autostart.busy => {
+                self.autostart.busy = true;
+                self.autostart.problem = None;
+                let done = system.set(on);
+                return Task::perform(done, move |r| AutostartMsg::Done(on, r).into());
+            }
+            AutostartMsg::Set(_) => {}
+            AutostartMsg::Done(wanted, result) => {
+                self.autostart.busy = false;
+                self.read_autostart();
+                if let Err(e) = &result {
+                    eprintln!("harmony-desktop: warning: starting at sign-in: {e}");
+                }
+                self.autostart.problem = (result.is_err() || self.autostart.on != wanted)
+                    .then_some("The system did not change this setting.");
+            }
+        }
+        Task::none()
+    }
+
     pub(super) fn update_settings(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::OpenSettings => {
@@ -26,6 +66,8 @@ impl App {
                     security: None,
                 });
                 self.dialog = None;
+                self.autostart.problem = None;
+                self.read_autostart();
                 return self.load_account();
             }
             Msg::Account(m) => return self.update_account(m),
@@ -124,9 +166,50 @@ impl App {
 mod tests {
     use std::sync::Arc;
 
+    use std::sync::atomic::Ordering;
+
     use super::*;
-    use crate::backend::Presence;
+    use crate::autostart::{AutostartMsg, Fake};
+    use crate::backend::{LoginStatus, Presence};
     use crate::mock::MockBackend;
+
+    fn booted() -> App {
+        App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        )
+        .0
+    }
+
+    #[test]
+    fn the_start_at_sign_in_switch_shows_what_the_system_says() {
+        let fake = Arc::new(Fake::default());
+        let mut app = booted();
+        app.autostart.system = Some(fake.clone());
+        let _ = app.update(Msg::OpenSettings);
+        assert!(!app.autostart.on);
+        let _ = app.update(AutostartMsg::Set(true).into());
+        assert!(fake.0.load(Ordering::SeqCst));
+        let _ = app.update(AutostartMsg::Done(true, Ok(())).into());
+        assert!(app.autostart.on && app.autostart.problem.is_none());
+        // Turned off elsewhere: seen when the settings open again.
+        fake.0.store(false, Ordering::SeqCst);
+        let _ = app.update(Msg::OpenSettings);
+        assert!(!app.autostart.on);
+        // The system said no.
+        let _ = app.update(AutostartMsg::Done(true, Ok(())).into());
+        assert!(!app.autostart.on && app.autostart.problem.is_some());
+        let _ = app.update(AutostartMsg::Done(false, Err("x".into())).into());
+        assert!(app.autostart.problem.is_some());
+    }
+
+    #[test]
+    fn a_second_app_started_at_sign_in_ends_quietly() {
+        let mut app = booted();
+        app.autostart.minimized = true;
+        let task = app.update(Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)));
+        assert!(task.units() > 0);
+    }
 
     #[test]
     fn the_status_menu_keeps_what_was_chosen_here() {

@@ -4,6 +4,7 @@
 //! The settings screen.
 
 use crate::account::AccountMsg;
+use crate::autostart::AutostartMsg;
 use crate::icons::{self, Look, Size, icon_button};
 use iced::widget::{
     Row, button, center, column, container, row, scrollable, space, text, text_input, toggler,
@@ -358,7 +359,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .style(theme::flat(app.theme_mode == m, 8.0)),
                 );
             }
-            column![
+            let col = column![
                 text("Appearance").size(26).font(SERIF),
                 text("Theme").font(BOLD),
                 modes,
@@ -368,8 +369,8 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     .label("Show the member list in communities")
                     .on_toggle(|_| Msg::ToggleMembers),
             ]
-            .spacing(14)
-            .into()
+            .spacing(14);
+            col.extend(start_at_sign_in(app)).into()
         }
     };
     let close = icon_button(
@@ -392,6 +393,17 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     ])
     .style(theme::bg(theme::t().bg_main))
     .into()
+}
+
+/// The switch of this computer's autostart, where it has one.
+fn start_at_sign_in(app: &App) -> Option<El<'_>> {
+    let ui = &app.autostart;
+    ui.system.as_ref()?;
+    let switch = toggler(ui.on)
+        .label("Start Harmony when I sign in to this computer")
+        .on_toggle_maybe((!ui.busy).then_some(|on| AutostartMsg::Set(on).into()));
+    let col = column![switch].spacing(6);
+    Some(col.extend(ui.problem.map(|p| muted(p).into())).into())
 }
 
 /// The Personas page. `info`: what the server has of them, `None` while loading.

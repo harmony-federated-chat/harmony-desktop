@@ -34,6 +34,7 @@ mod add_device;
 mod app;
 mod approval;
 mod automation;
+mod autostart;
 mod backend;
 mod callnotify;
 mod calls;
@@ -135,6 +136,8 @@ struct Args {
     enrol: bool,
     /// Started by the old program to take over after an update.
     after_update: bool,
+    /// Started at sign-in to the computer.
+    minimized: bool,
     profile: String,
     server: Option<String>,
 }
@@ -148,6 +151,7 @@ const HELP: &str = "harmony-desktop [--profile NAME] [--server URL] [--mock]
                    one at localhost:8080, which is also what --enrol uses)
   --enrol          no window: turn the access token in HARMONY_HSAT into a session of this
                    profile (key, ID-Cert) and exit. For scripts that did the browser step
+  --minimized      start with the window minimised (how a start at sign-in runs)
   --mock           use built-in demo data (or set HARMONY_DESKTOP_MOCK=1)
 
 Sessions are kept in <data folder>/harmony-desktop/<profile>/ ($XDG_DATA_HOME on Linux), encrypted
@@ -165,6 +169,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         mock: env_nonempty("HARMONY_DESKTOP_MOCK").is_some_and(|v| v != "0"),
         enrol: false,
         after_update: false,
+        minimized: false,
         profile: env_nonempty("HARMONY_PROFILE").unwrap_or_else(|| "default".to_owned()),
         server: env_nonempty("HARMONY_SERVER"),
     };
@@ -182,6 +187,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         };
         match flag.as_str() {
             "--mock" => out.mock = true,
+            autostart::MINIMIZED => out.minimized = true,
             "--enrol" => out.enrol = true,
             update::install::AFTER_UPDATE => out.after_update = true,
             "--profile" => out.profile = value("--profile")?,
@@ -212,6 +218,23 @@ fn say(text: &str, error: bool) {
             shell::message_box("Harmony", text);
         }
     }
+}
+
+/// The switch for starting at sign-in, for the default profile only. An entry that names the
+/// program somewhere else is corrected on the way.
+fn autostart_of(args: &Args) -> Option<Arc<dyn autostart::Autostart>> {
+    if args.mock {
+        return Some(Arc::new(autostart::Fake::default()));
+    }
+    if args.profile != "default" {
+        return None;
+    }
+    let data = real::data_home().join("harmony-desktop").join("default");
+    let system = autostart::system(update::install::here()?, &data)?;
+    if let Err(e) = system.correct() {
+        eprintln!("harmony-desktop: warning: starting at sign-in: {e}");
+    }
+    Some(system)
 }
 
 /// `--enrol`: the browser step of a sign-in is done, this finishes it.
@@ -269,6 +292,7 @@ fn main() -> iced::Result {
     let updater = (!args.mock)
         .then(|| app::Updater::this(&real::data_home().join("harmony-desktop")))
         .flatten();
+    let autostart = autostart_of(&args);
     // Started by the old program: it holds the profile until it ends, which it does once this
     // one's window is open. A start that fails before that leaves the old one running.
     let handoff = args
@@ -301,13 +325,21 @@ fn main() -> iced::Result {
             let (mut app, task) = App::boot(Arc::clone(&backend), Arc::clone(&picker));
             app.notifier = Arc::clone(&notifier);
             app.updates.updater.clone_from(&updater);
+            app.autostart.system.clone_from(&autostart);
+            app.autostart.minimized = args.minimized;
             app.handoff.clone_from(&handoff);
             let task = if app.handoff.is_some() {
                 Task::none()
             } else {
                 task
             };
-            (app, Task::batch([task, app::screenshot_task()]))
+            // The boot task runs once the window is open.
+            let minimize = if args.minimized {
+                window::latest().and_then(|id| window::minimize(id, true))
+            } else {
+                Task::none()
+            };
+            (app, Task::batch([task, minimize, app::screenshot_task()]))
         },
         App::update,
         view::view,
@@ -419,6 +451,13 @@ mod tests {
         assert_eq!(a.profile, "alice");
         assert_eq!(a.server.as_deref(), Some("http://x:1"));
         assert!(a.mock);
+    }
+
+    #[test]
+    fn a_start_at_sign_in_is_minimized() {
+        assert!(!parse(&[]).unwrap().minimized);
+        assert!(parse(&["--minimized"]).unwrap().minimized);
+        assert!(HELP.contains("--minimized"));
     }
 
     #[test]

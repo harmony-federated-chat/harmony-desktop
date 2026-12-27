@@ -116,6 +116,8 @@ pub enum DialogOk {
 pub enum Msg {
     /// The invite cards under messages.
     Invite(crate::invite_card::InviteMsg),
+    /// The switch for starting at sign-in to the computer.
+    Autostart(crate::autostart::AutostartMsg),
     // startup, sign-in and sign-out
     LoginChecked(Res<LoginStatus>),
     /// Closes the app.
@@ -833,6 +835,7 @@ pub struct App {
     pub uploading: usize,
     /// The app's own update.
     pub updates: Updates,
+    pub autostart: crate::autostart::Ui,
     /// Started after an update: the program's file, until the window is open. The profile is
     /// not used before the old program has ended.
     pub handoff: Option<PathBuf>,
@@ -1023,6 +1026,7 @@ impl App {
             attachments: vec![],
             uploading: 0,
             updates: Updates::default(),
+            autostart: crate::autostart::Ui::default(),
             handoff: None,
             files: Files::default(),
             mention: None,
@@ -1619,6 +1623,7 @@ impl App {
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Update(m) => self.update_update(m),
+            Msg::Autostart(m) => self.update_autostart(m),
             Msg::Devices(m) => self.update_devices(m),
             Msg::Passkey(m) => self.update_passkey(m),
             Msg::AddDevice(m) => self.update_add_device(m),

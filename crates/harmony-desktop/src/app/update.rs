@@ -427,7 +427,11 @@ impl App {
         }
         let staged = Arc::clone(staged);
         self.updates.stage = Stage::Restarting(Arc::clone(&staged));
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        // Somebody asked for this restart: its window is not to start minimised.
+        let args: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| a != crate::autostart::MINIMIZED)
+            .collect();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || apply(&staged, &args))

@@ -136,6 +136,10 @@ impl App {
                 self.demo_enter_code();
                 self.devices.signed_out = Some(by);
             }
+            // Nobody asked for a second window at sign-in.
+            Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)) if self.autostart.minimized => {
+                return self.quit();
+            }
             Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)) => {
                 self.screen = Screen::AlreadyRunning;
             }
