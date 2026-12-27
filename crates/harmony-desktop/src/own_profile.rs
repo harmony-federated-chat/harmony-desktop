@@ -43,6 +43,8 @@ pub struct OwnUi {
     pub rename: Option<String>,
     /// Raised by each save: an answer to what was asked before it is late.
     pub run: u64,
+    /// How many times the profile came as news, not as an answer.
+    pub news: u64,
     /// The first run of this account.
     pub since: u64,
     /// "Yes" is off for a moment: what is asked about changed while it was shown.
@@ -64,6 +66,8 @@ impl OwnUi {
 /// The `u64` of an answer is the run it was asked in ([`OwnUi::run`]).
 #[derive(Debug, Clone)]
 pub enum OwnMsg {
+    /// The profile as it was asked for when so much news (the second number) had come.
+    Fetched(u64, u64, Res<OwnProfile>),
     /// The profile as it was loaded, or as a report of what was seen answered.
     Loaded(u64, Res<OwnProfile>),
     Retry(u64),
@@ -148,10 +152,10 @@ pub fn some(value: Option<&String>) -> Option<&str> {
 impl App {
     /// Asks for the own profile.
     pub(crate) fn load_own(&self) -> Task<Msg> {
-        let run = self.own.run;
+        let (run, news) = (self.own.run, self.own.news);
         self.call(
             |b| Box::pin(async move { b.own_profile().await }),
-            move |r| OwnMsg::Loaded(run, r).into(),
+            move |r| OwnMsg::Fetched(run, news, r).into(),
         )
     }
 
@@ -290,6 +294,11 @@ impl App {
             };
         }
         match &self.own.profile {
+            // All of it, also what is not asked about: without knowing that, the client could not
+            // sign the profile after the answer, and would ask again.
+            Some(own) if matches!(self.dialog, Some(Dialog::ConfirmProfile)) => {
+                card_seen(&own.fields, false, ready)
+            }
             Some(own) if self.settings_account() => {
                 // The name is on screen in its field, which the account brings.
                 let field = self.account.info.is_some() && self.own.name_draft.is_none();
@@ -405,6 +414,12 @@ impl App {
     }
 
     pub(crate) fn update_own(&mut self, msg: OwnMsg) -> Task<Msg> {
+        let msg = match msg {
+            // News that came meanwhile is newer than this answer can be.
+            OwnMsg::Fetched(_, news, _) if news != self.own.news => return Task::none(),
+            OwnMsg::Fetched(run, _, r) => OwnMsg::Loaded(run, r),
+            other => other,
+        };
         let asked = match &msg {
             OwnMsg::Loaded(run, _)
             | OwnMsg::Retry(run)
@@ -422,6 +437,8 @@ impl App {
         // Asked before the last save: what it says of the profile is old.
         let late = asked.is_some_and(|run| run != self.own.run);
         match msg {
+            // `Loaded` by now, see above.
+            OwnMsg::Fetched(..) => {}
             OwnMsg::Loaded(..) | OwnMsg::Retry(_) if late => {}
             OwnMsg::Loaded(_, Ok(own)) | OwnMsg::Renamed(_, Ok(own)) => {
                 if self.own.rename.is_none() && self.own.name_draft == own.fields.name {
@@ -762,6 +779,38 @@ mod tests {
             user: UserId::new("ada@x.org"),
             name: "Ada".into(),
         }));
+    }
+
+    #[test]
+    fn the_question_counts_all_that_it_shows_as_seen() {
+        let mut app = app();
+        let mut now = asked();
+        now.fields = values("Other", "Not asked about", "asked-pic", "");
+        loaded(&mut app, now);
+        assert_eq!(app.own_seen().bio, None);
+        app.dialog = Some(Dialog::ConfirmProfile);
+        let seen = app.own_seen();
+        assert_eq!(seen.name.as_deref(), Some("Other"));
+        assert_eq!(seen.bio.as_deref(), Some("Not asked about"));
+        assert_eq!(seen.banner.as_deref(), Some(""));
+        assert_eq!(seen.avatar, None);
+        picture_arrives(&mut app, "asked-pic");
+        assert_eq!(app.own_seen().avatar.as_deref(), Some("asked-pic"));
+    }
+
+    #[test]
+    fn a_slow_first_answer_does_not_put_back_what_was_before_news() {
+        let mut app = app();
+        let (run, news) = (app.own.run, app.own.news);
+        let _ = app.update(Msg::Event(Event::OwnProfile(Box::new(asked()))));
+        app.dialog = Some(Dialog::ConfirmProfile);
+        let old = own(values("", "", "", ""));
+        let _ = app.update(OwnMsg::Fetched(run, news, Ok(old.clone())).into());
+        assert_eq!(app.own.profile, Some(asked()));
+        assert!(matches!(app.dialog, Some(Dialog::ConfirmProfile)));
+        // Asked for after the news: it counts.
+        let _ = app.update(OwnMsg::Fetched(run, app.own.news, Ok(old.clone())).into());
+        assert_eq!(app.own.profile, Some(old));
     }
 
     #[test]

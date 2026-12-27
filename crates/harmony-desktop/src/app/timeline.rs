@@ -296,7 +296,10 @@ impl App {
             Msg::Event(ev) if crate::devices::is_devices_event(&ev) => self.devices_event(ev),
             // Nothing else matters on the sign-in screen.
             Msg::Event(_) if self.chat.is_none() => {}
-            Msg::Event(Event::OwnProfile(own)) => return self.apply_own(*own),
+            Msg::Event(Event::OwnProfile(own)) => {
+                self.own.news += 1;
+                return self.apply_own(*own);
+            }
             Msg::Event(ev) => {
                 if let Event::MessageEcho { client_id, .. } = &ev {
                     self.thread_echo(client_id);
