@@ -12,7 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Length};
 
 use crate::app::{App, LaneMsg, Msg};
-use crate::extras::{ExtraChat, ExtraMsg, composer_id};
+use crate::extras::{ExtraChat, ExtraMsg, composer_id, lane_id};
 use crate::fonts::EMOJI;
 use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::Lane;
@@ -197,7 +197,7 @@ pub fn lane<'a>(app: &'a App, chat: &'a Chat, id: u32) -> Option<El<'a>> {
     .width(Length::Fill)
     .height(Length::Fill);
     Some(
-        iced::widget::mouse_area(layers)
+        iced::widget::mouse_area(container(layers).id(lane_id(id)))
             .on_enter(msg(ExtraMsg::Hover(id, true)))
             .on_exit(msg(ExtraMsg::Hover(id, false)))
             .into(),
@@ -400,6 +400,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
         editor.into(),
         crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Extra(id)),
         send,
+        app.drops.target == Some(crate::app::DropTarget::Lane(id)),
     ));
     col.into()
 }

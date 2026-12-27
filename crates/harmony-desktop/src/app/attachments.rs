@@ -553,24 +553,9 @@ impl App {
                 }
             }
             Msg::FileDropped(path) => {
-                if let Some(f) = self.picture_form() {
-                    // A picture dropped on the avatar or icon dialog is the choice.
-                    f.error = None;
-                    return Task::perform(
-                        async move { picker::load_image(path).await.map(Some) },
-                        Msg::ImagePicked,
-                    );
-                }
-                if self.chat.is_some() && matches!(self.screen, Screen::Main) {
-                    if let Some(id) = self.extras.hover {
-                        return self.attach_extra_paths(id, vec![path]);
-                    }
-                    let in_thread = self.thread_ui.hover
-                        && self.chat.as_ref().is_some_and(|c| c.threads.open.is_some());
-                    if in_thread {
-                        return self.attach_thread_paths(vec![path]);
-                    }
-                    return self.attach_paths(vec![path]);
+                self.drag_ended();
+                if let Some(target) = self.drop_target() {
+                    return self.drop_files(target, vec![path]);
                 }
             }
             Msg::AttachPick => {

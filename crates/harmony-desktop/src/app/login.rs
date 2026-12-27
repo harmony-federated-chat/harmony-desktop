@@ -136,7 +136,7 @@ impl App {
             Msg::LoginChecked(Ok(LoginStatus::AlreadyRunning)) => {
                 self.screen = Screen::AlreadyRunning;
             }
-            Msg::Quit => return iced::exit(),
+            Msg::Quit => return self.quit(),
             Msg::LoginChecked(Err(e)) => {
                 self.screen = Screen::Login(self.new_login(Some(e.0)));
             }

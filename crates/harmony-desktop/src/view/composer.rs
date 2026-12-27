@@ -249,6 +249,7 @@ pub(super) fn composer<'a>(
         editor.into(),
         crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Composer),
         send,
+        app.drops.target == Some(crate::app::DropTarget::Main),
     ));
     let slow = chat.channel(channel).map_or(0, |c| c.slowmode);
     let hint = if wait > 0 {
@@ -291,11 +292,13 @@ pub(crate) fn composer_pad(vertical: f32) -> Padding {
 /// The box of every composer: the editor (with its own border and focus ring) fills the width, and
 /// the attach button at the left and the emoji and send buttons at the right are laid over it, on
 /// the last line. The editor's padding (see [`composer_pad`]) keeps the text clear of them.
+/// While files are held over the window that would land here (`drop`), a hint covers it.
 pub(crate) fn composer_box<'a>(
     attach: El<'a>,
     editor: El<'a>,
     emoji: El<'a>,
     send: El<'a>,
+    drop: bool,
 ) -> El<'a> {
     let buttons = container(
         row![attach, space::horizontal(), emoji, send]
@@ -306,7 +309,14 @@ pub(crate) fn composer_box<'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .align_y(Alignment::End);
+    let hint = drop.then(|| {
+        container(text("Drop to attach").size(14))
+            .center(Length::Fill)
+            .style(theme::drop_hint)
+            .into()
+    });
     iced::widget::stack![editor, buttons]
+        .extend(hint)
         .width(Length::Fill)
         .into()
 }

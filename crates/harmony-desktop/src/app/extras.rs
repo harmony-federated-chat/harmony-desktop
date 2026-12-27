@@ -631,7 +631,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::backend::{DmChannel, DmStatus};
     use crate::mock::MockBackend;
@@ -652,7 +652,7 @@ mod tests {
         }
     }
 
-    fn app() -> App {
+    pub(in crate::app) fn app() -> App {
         let (mut app, _) = App::boot(
             Arc::new(MockBackend::new()),
             Arc::new(crate::picker::FixedPicker::default()),
@@ -666,7 +666,7 @@ mod tests {
         app
     }
 
-    fn nav(c: &str) -> Nav {
+    pub(in crate::app) fn nav(c: &str) -> Nav {
         Nav::Dm(ChannelId::new(c))
     }
 

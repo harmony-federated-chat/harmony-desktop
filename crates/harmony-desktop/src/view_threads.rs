@@ -437,6 +437,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             ),
             crate::view_expressions::composer_button(app, crate::expressions::PickTarget::Thread),
             crate::view_lanes::send_button(accent, "Send", Some(msg(T::Send)), 16.0),
+            app.drops.target == Some(crate::app::DropTarget::Thread),
         );
         let ui = &app.thread_ui;
         if ui.attachments.is_empty() && ui.uploading == 0 {
@@ -495,7 +496,7 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         .into(),
         None => space::vertical().height(0).into(),
     };
-    mouse_area(stack![
+    let panel = stack![
         crate::view_lanes::frame(Lane::Threads, crumbs, None, {
             let mut col = Column::new().spacing(10);
             if let Some(b) = back {
@@ -519,10 +520,11 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 .into()
         },),
         suggestions
-    ])
-    .on_enter(msg(T::Hover(true)))
-    .on_exit(msg(T::Hover(false)))
-    .into()
+    ];
+    mouse_area(container(panel).id(crate::threads::PANEL))
+        .on_enter(msg(T::Hover(true)))
+        .on_exit(msg(T::Hover(false)))
+        .into()
 }
 
 /// "Load more" at the end of a list, while the host has older threads.

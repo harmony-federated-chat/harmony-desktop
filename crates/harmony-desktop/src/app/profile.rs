@@ -158,7 +158,7 @@ impl App {
                 {
                     let _ = img.save(path);
                 }
-                return iced::exit();
+                return self.quit();
             }
             Msg::ProfileCommunity(g) => {
                 self.dialog = None;

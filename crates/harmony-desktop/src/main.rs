@@ -306,6 +306,8 @@ fn main() -> iced::Result {
         )
         .ok(),
         platform_specific: platform_window_settings(),
+        // Where files are dropped through `harmony_drop`, the app closes itself (app/drops.rs).
+        exit_on_close_request: cfg!(not(all(unix, not(target_os = "macos")))),
         ..window::Settings::default()
     })
     .antialiasing(true)

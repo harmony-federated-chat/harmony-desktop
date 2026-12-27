@@ -141,7 +141,9 @@ pub(crate) fn picture_chooser<'a>(f: &'a Form, placeholder: &'a str, accent: Col
             .into(),
         );
     }
-    let label = if f.preview.is_some() {
+    let label = if f.drop {
+        "Drop to use this picture"
+    } else if f.preview.is_some() {
         "Choose another picture"
     } else {
         "Choose a picture..."

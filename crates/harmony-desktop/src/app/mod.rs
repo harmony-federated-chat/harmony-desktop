@@ -37,6 +37,8 @@ mod composer;
 mod dialogs;
 pub(crate) use dialogs::details_unchanged;
 mod dms;
+mod drops;
+pub(crate) use drops::{DropMsg, DropTarget, DropUi};
 mod extras;
 mod lanes;
 pub(crate) use lanes::LaneMsg;
@@ -302,6 +304,8 @@ pub enum Msg {
     Saved(String, Res<std::path::PathBuf>),
     OpenFile(std::path::PathBuf),
     FileDropped(PathBuf),
+    /// Files dragged over the window, and their drop under Wayland.
+    Drop(DropMsg),
     /// The paperclip: ask for files to attach.
     AttachPick,
     AttachPicked(crate::state::Nav, Result<Picked, PickError>),
@@ -498,6 +502,8 @@ pub struct Form {
     pub c: String,
     /// The picture chosen in the avatar and icon dialogs, shown before it is uploaded.
     pub preview: Option<iced::widget::image::Handle>,
+    /// A file is held over the window: let go, it becomes the picture.
+    pub drop: bool,
     /// No file dialog could be shown, so the dialog asks for a typed path.
     pub typed_path: bool,
     pub busy: bool,
@@ -877,6 +883,10 @@ pub struct App {
     pub invites: crate::invite_card::Invites,
     /// The rail item held by the mouse.
     pub rail_drag: Option<RailDrag>,
+    /// Files held over the window.
+    pub drops: DropUi,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub drop_listener: Option<Arc<harmony_drop::Listener>>,
     pub rail_menu: Option<RailMenuState>,
     /// The open menu under the community's name.
     pub community_menu: Option<crate::communitymenu::Open>,
@@ -1025,6 +1035,9 @@ impl App {
             images: ImageCache::default(),
             invites: crate::invite_card::Invites::default(),
             rail_drag: None,
+            drops: DropUi::default(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            drop_listener: None,
             rail_menu: None,
             community_menu: None,
             copied: None,
@@ -1140,6 +1153,7 @@ impl App {
             }),
             // Every release, so that a rail item let go anywhere is seen.
             event::listen_with(|event, _, _| rail::drag_end(&event)),
+            event::listen_with(|event, _, id| drops::window_event(&event, id)),
         ];
         if let Some(drag) = &self.rail_drag {
             subs.push(event::listen_with(|event, _, _| match event {
@@ -1499,6 +1513,7 @@ impl App {
                 self.images.set_scale(scale);
                 Task::none()
             }
+            Msg::Drop(msg) => self.update_drops(msg),
             Msg::Screenshot(..) | Msg::Escape | Msg::DismissToast | Msg::Ignored(..) => {
                 self.update_misc(msg)
             }
@@ -1520,7 +1535,7 @@ impl App {
                         let _ = img.save(path);
                     }
                 }
-                return iced::exit();
+                return self.quit();
             }
             Msg::Escape => {
                 if matches!(self.screen, Screen::AlreadyRunning) {

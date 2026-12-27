@@ -319,6 +319,20 @@ pub fn inline_card(_: &Theme) -> container::Style {
     }
 }
 
+/// The hint over a composer that dragged files would land in, outlined like a focused one.
+pub fn drop_hint(_: &Theme) -> container::Style {
+    let t = t();
+    container::Style {
+        background: Some(Background::Color(t.bg_raised)),
+        border: Border {
+            color: t.focus_ring,
+            width: 1.5,
+            radius: 10.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 pub fn scrim(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(t().scrim)),

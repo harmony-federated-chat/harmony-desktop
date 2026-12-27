@@ -103,6 +103,11 @@ pub fn timeline_id(id: u32) -> iced::widget::Id {
     iced::widget::Id::from(format!("extra-timeline-{id}"))
 }
 
+/// The id of an extra lane as a whole, to find the one under dragged files.
+pub fn lane_id(id: u32) -> iced::widget::Id {
+    iced::widget::Id::from(format!("extra-lane-{id}"))
+}
+
 /// The id of an extra lane's editor.
 pub fn composer_id(id: u32) -> iced::widget::Id {
     iced::widget::Id::from(format!("extra-composer-{id}"))

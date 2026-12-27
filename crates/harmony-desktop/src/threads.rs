@@ -61,6 +61,9 @@ impl OpenThread {
     }
 }
 
+/// The id of the open thread's panel, to find it under dragged files.
+pub const PANEL: &str = "thread-panel";
+
 /// The threads known per channel, and the open one.
 #[derive(Debug, Default)]
 pub struct Threads {
