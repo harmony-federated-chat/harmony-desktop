@@ -207,12 +207,16 @@ impl App {
         let ui = &mut self.approval;
         match msg {
             M::Loaded(Ok(state)) => {
+                self.passkey.approval_known = true;
                 ui.state = state;
                 // A screenshot hook: the waiting screen with its question asked.
                 ui.fresh_armed =
                     std::env::var("HARMONY_MOCK_OPEN").as_deref() == Ok("waiting-armed");
             }
-            M::Loaded(Err(e)) => self.toast(format!("Could not check this device: {e}")),
+            M::Loaded(Err(e)) => {
+                self.passkey.approval_known = true;
+                self.toast(format!("Could not check this device: {e}"));
+            }
             M::WaitingLoaded(Ok(list)) => {
                 for n in list.into_iter().rev() {
                     self.add_notice(n);

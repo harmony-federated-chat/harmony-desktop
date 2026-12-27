@@ -833,6 +833,11 @@ fn a_missing_backup_is_reminded_of_until_put_off_or_made() {
         "not before \"Later\" was looked up"
     );
     send(&mut app, DevicesMsg::LaterLoaded(Ok(false)));
+    assert!(
+        !app.remind_no_backup(),
+        "not before the passkey was looked up: its dialog would cover the bar"
+    );
+    app.passkey.looked = true;
     assert!(app.remind_no_backup());
     // Not beside the passkey dialog, nor on a device that waits for approval.
     app.passkey.missing = true;

@@ -1306,6 +1306,12 @@ impl App {
         if self.under_passkey_gate(&msg) {
             return Task::none();
         }
+        let msg = match msg {
+            Msg::AddDevice(crate::add_device::AddMsg::Enter) if self.passkey_gate_open() => {
+                Msg::Passkey(crate::passkey_gate::PasskeyMsg::Add)
+            }
+            msg => msg,
+        };
         // Who is in a call is named by what these bring: the members and the conversations.
         let names = matches!(
             msg,
@@ -1357,7 +1363,9 @@ impl App {
         } else {
             Task::none()
         };
+        let passkey = self.passkey_step();
         Task::batch([
+            passkey,
             usable,
             due,
             task,

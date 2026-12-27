@@ -2237,12 +2237,16 @@ pub trait Backend: Send + Sync + 'static {
     fn finish_account_move(&self, _old_account: String) -> Fut<'_, String> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     /// Whether the server requires a passkey and the account has none; `false` with an older
     /// server.
     fn needs_passkey(&self) -> Fut<'_, bool> {
         Box::pin(async { Ok(false) })
     }
+    /// The address `manage_passkeys` opens, when there is a session.
+    fn passkeys_link(&self) -> Option<String> {
+        None
+    }
+    /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

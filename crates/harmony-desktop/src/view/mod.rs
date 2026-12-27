@@ -143,12 +143,12 @@ pub fn view(app: &App) -> El<'_> {
     if let Some(incoming) = crate::view_voice::incoming_overlay(app) {
         layers.push(incoming);
     }
-    // Over everything but what it asks before signing out.
-    if app.passkey_gate_open() {
-        layers.push(crate::passkey_gate::view(app));
-    }
     if let (Some(d), Some(chat)) = (&app.dialog, &app.chat) {
         layers.push(near::opened_at(app.dialog_at, || dialog(app, chat, d)));
+    }
+    // Over everything, also a dialog that was open: that one stays underneath.
+    if app.passkey_gate_open() {
+        layers.push(crate::passkey_gate::view(app));
     }
     if let Some((msg, _, kind)) = &app.toast {
         let (bg, fg) = theme::toast_colors(*kind, theme::t(), theme::accent(app.accent));

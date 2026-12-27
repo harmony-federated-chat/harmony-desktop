@@ -273,6 +273,28 @@ fn notice<'a>(line: &'a str, buttons: Vec<El<'a>>, warning: bool) -> El<'a> {
         .into()
 }
 
+/// The window from which a bar's buttons stand beside its line.
+const WIDE_BAR: f32 = 760.0;
+
+/// A [`notice`] above the main view: one line where the window is wide enough.
+fn wide_notice<'a>(line: &'a str, buttons: Vec<El<'a>>, warning: bool) -> El<'a> {
+    if crate::pointer::window().width < WIDE_BAR {
+        return notice(line, buttons, warning);
+    }
+    let actions = buttons
+        .into_iter()
+        .fold(row![].spacing(8), iced::widget::Row::push);
+    container(
+        row![text(line).size(13).width(Length::Fill), actions]
+            .spacing(12)
+            .align_y(Alignment::Center),
+    )
+    .padding([8, 14])
+    .width(Length::Fill)
+    .style(theme::round(theme::t().bg_raised, 8.0))
+    .into()
+}
+
 fn small<'a>(
     label: &'a str,
     on: Option<Msg>,
@@ -294,7 +316,7 @@ const NEEDS_NEW_WAY: &str =
 pub fn reminder(app: &App) -> Option<El<'_>> {
     let accent = theme::accent(app.accent);
     if app.remind_no_backup() {
-        let bar = container(notice(
+        let bar = container(wide_notice(
             NO_BACKUP,
             vec![
                 small("Set up", Some(msg(M::SetUpBackup)), theme::primary(accent)),
@@ -305,7 +327,7 @@ pub fn reminder(app: &App) -> Option<El<'_>> {
         return Some(bar.padding([8, 12]).into());
     }
     app.devices.remind().then(|| {
-        container(notice(
+        container(wide_notice(
             NEEDS_NEW_WAY,
             vec![
                 small(
@@ -557,8 +579,6 @@ pub fn sign_out_risk<'a>(app: &'a App, risk: crate::wayout::LogoutRisk) -> El<'a
             ]
             .push(match risk {
                 LogoutRisk::Unsaved => None,
-                // The settings are not reachable under the passkey dialog.
-                LogoutRisk::Unopened if app.passkey_gate_open() => None,
                 LogoutRisk::Unopened => Some(
                     choice("Open the backup")
                         .on_press(Msg::Devices(M::OpenBackup))

@@ -664,8 +664,8 @@ mod code_tests {
         assert_eq!(login(&app).code_step, CodeStep::Entering);
     }
 
-    #[test]
-    fn an_account_without_a_passkey_is_asked_for_one_it_cannot_close() {
+    /// Signed in on an approved device whose account has no passkey.
+    fn without_passkey() -> App {
         use crate::passkey_gate::PasskeyMsg;
         let (mut app, _) = App::boot(
             Arc::new(MockBackend::new()),
@@ -673,14 +673,45 @@ mod code_tests {
         );
         let _ = app.update(Msg::LoggedIn(Ok(me())));
         let n = app.sign_ins;
-        // The answer for an account that has left.
-        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n - 1, Ok(true))));
-        assert!(!app.passkey_gate_open());
-        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n, Ok(true))));
+        let task = app.update(Msg::Passkey(PasskeyMsg::Answered(n, Ok(true))));
+        assert!(task.units() > 0, "the focus is taken away");
         assert!(app.passkey_gate_open());
+        app
+    }
+
+    #[test]
+    fn the_passkey_is_asked_about_once_the_device_is_known_to_be_approved() {
+        use crate::approval::ApprovalMsg;
+        use crate::backend::Approval;
+        for (state, asked) in [(Approval::Waiting, false), (Approval::Approved, true)] {
+            let (mut app, _) = App::boot(
+                Arc::new(MockBackend::new()),
+                Arc::new(crate::picker::FixedPicker::default()),
+            );
+            let _ = app.update(Msg::LoggedIn(Ok(me())));
+            assert!(!app.passkey.asked);
+            let _ = app.update(Msg::Approval(ApprovalMsg::Loaded(Ok(state))));
+            assert_eq!(app.passkey.asked, asked);
+        }
+    }
+
+    #[test]
+    fn an_account_without_a_passkey_is_asked_for_one_it_cannot_close() {
+        use crate::passkey_gate::PasskeyMsg;
+        let mut app = without_passkey();
+        let n = app.sign_ins;
+        // The answer for an account that has left.
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n - 1, Ok(false))));
+        assert!(app.passkey_gate_open());
+        // A recovery code, shown once, stays underneath.
+        app.dialog = Some(Dialog::Recovery(
+            Some("CODE".into()),
+            crate::app::Form::default(),
+        ));
         for msg in [
             Msg::Escape,
             Msg::CloseDialog,
+            Msg::DialogPressedOutside,
             Msg::OpenDialog(Dialog::Switcher {
                 query: String::new(),
                 selected: 0,
@@ -688,13 +719,30 @@ mod code_tests {
         ] {
             let _ = app.update(msg);
             assert!(app.passkey_gate_open());
-            assert!(app.dialog.is_none());
+            assert!(matches!(app.dialog, Some(Dialog::Recovery(..))));
+        }
+        let _ = app.update(Msg::Composer(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('a'),
+        )));
+        assert!(app.composer.text().trim().is_empty());
+        for msg in [
+            Msg::FileDropped("/nonexistent/file".into()),
+            Msg::Paste(crate::app::PasteMsg::Ask(crate::app::DropTarget::Main)),
+            Msg::Submit,
+        ] {
+            assert!(app.under_passkey_gate(&msg), "{msg:?}");
         }
         app.approval.state = crate::backend::Approval::Waiting;
         assert!(!app.passkey_gate_open(), "a device that waits is not asked");
         app.approval.state = crate::backend::Approval::Approved;
-        let _ = app.update(Msg::Passkey(PasskeyMsg::Add));
+        // Enter presses the button.
+        let _ = app.update(Msg::AddDevice(crate::add_device::AddMsg::Enter));
         assert!(app.passkey.waiting);
+        let _ = app.update(Msg::Passkey(PasskeyMsg::Opened(
+            n,
+            Err(crate::backend::BackendError("no browser".into())),
+        )));
+        assert!(app.passkey.no_browser);
         let _ = app.update(Msg::Passkey(PasskeyMsg::Answered(n, Ok(false))));
         assert!(!app.passkey_gate_open());
     }

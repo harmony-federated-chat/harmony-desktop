@@ -371,6 +371,7 @@ impl App {
     /// Whether to say that there is no key backup.
     pub(crate) fn no_backup(&self) -> bool {
         self.devices.no_backup()
+            && self.passkey.looked
             && self.approval.state == crate::backend::Approval::Approved
             && !self.passkey.missing
     }

@@ -376,10 +376,17 @@ fn login_text(error: &LoginError) -> String {
 }
 
 fn open_in_browser(url: &str) {
+    try_open_in_browser(url);
+}
+
+/// The same, saying whether it could.
+fn try_open_in_browser(url: &str) -> bool {
     eprintln!("harmony-desktop: open {url} in the browser");
-    if let Err(err) = open::that_detached(url) {
+    let opened = open::that_detached(url);
+    if let Err(err) = &opened {
         eprintln!("harmony-desktop: cannot open the browser ({err}); open the address by hand");
     }
+    opened.is_ok()
 }
 
 /// The preview of an invite, asked of `server_url` without any session.
@@ -1816,11 +1823,20 @@ impl Backend for RealBackend {
         Box::pin(async move { self.account()?.needs_passkey().await.map_err(account::bad) })
     }
 
+    fn passkeys_link(&self) -> Option<String> {
+        // Not a login link: that takes a passkey, which a user without any cannot give. All
+        // that opens or shows the address gets it here.
+        Some(passkeys_page(&self.live().ok()?.saved.server))
+    }
+
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async move {
-            // Not a login link: that takes a passkey, which a user without any cannot give.
-            let server = self.live()?.saved.server.clone();
-            open_in_browser(&passkeys_page(&server));
+            let Some(link) = self.passkeys_link() else {
+                return fail("Not signed in.");
+            };
+            if !try_open_in_browser(&link) {
+                return fail(format!("Your browser did not open. Open {link} yourself."));
+            }
             Ok(())
         })
     }
