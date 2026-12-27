@@ -832,6 +832,15 @@ impl App {
                     chat.toggle_channel_menu(target);
                     chat.channel_menu_at = crate::pointer::position();
                 }
+                // Nothing to offer: no menu (and it does not count as an open one).
+                let empty = self
+                    .chat
+                    .as_ref()
+                    .and_then(|c| c.channel_menu.as_ref())
+                    .is_some_and(|t| self.channel_menu_entries(t).is_empty());
+                if let (true, Some(chat)) = (empty, &mut self.chat) {
+                    chat.channel_menu = None;
+                }
             }
             Msg::ChannelMenuClose => {
                 if let Some(chat) = &mut self.chat {
@@ -1186,8 +1195,13 @@ impl App {
         let Some(chat) = &self.chat else {
             return Vec::new();
         };
+        // Offered only for what is not on the screen already, as the main chat or a lane.
+        let beside = |nav: Nav| {
+            let shown = chat.nav == nav || self.extras.find(&nav).is_some();
+            (!shown).then(|| entry("Open beside", Msg::OpenBeside(nav)))
+        };
         if let MenuTarget::Dm(d) = target {
-            return vec![entry("Open beside", Msg::OpenBeside(Nav::Dm(d.clone())))];
+            return beside(Nav::Dm(d.clone())).into_iter().collect();
         }
         let Some((g, detail)) = chat
             .current_community()
@@ -1208,7 +1222,11 @@ impl App {
                 .find_map(|c| Some((c, c.channels.iter().find(|ch| &ch.id == id)?)))
                 .map(|(cat, ch)| {
                     let is_pinned = chat.pinned_channels(g).iter().any(|c| c.id == ch.id);
-                    channel_entries(g, detail, cat, ch, target, is_pinned)
+                    let mut items = channel_entries(g, detail, cat, ch, target, is_pinned);
+                    if let Some(open) = beside(Nav::Channel(g.clone(), ch.id.clone())) {
+                        items.insert(0, open);
+                    }
+                    items
                 })
                 .unwrap_or_default(),
             MenuTarget::Dm(_) => Vec::new(),
@@ -1229,16 +1247,10 @@ fn channel_entries(
     is_pinned: bool,
 ) -> Vec<(String, Msg)> {
     let unpin = || entry("Unpin", Msg::UnpinChannel(g.clone(), ch.id.clone()));
-    let mut items = vec![
-        entry(
-            "Open beside",
-            Msg::OpenBeside(Nav::Channel(g.clone(), ch.id.clone())),
-        ),
-        entry(
-            "Notifications...",
-            Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
-        ),
-    ];
+    let mut items = vec![entry(
+        "Notifications...",
+        Msg::OpenNotifications(crate::notif::Scope::Channel, ch.id.0.clone()),
+    )];
     if matches!(menu, MenuTarget::Pinned(_)) {
         items.push(entry(
             "Move up",
@@ -1458,5 +1470,37 @@ mod menu_tests {
             app.channel_menu_entries(&MenuTarget::Channel(ChannelId::new("gone")))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn open_beside_is_left_out_for_what_is_on_the_screen() {
+        let (mut app, g, ids) = setup();
+        let _ = app.update(Msg::SelectChannel(g.clone(), ids[0].clone()));
+        let offers = |app: &App, target: &MenuTarget| {
+            app.channel_menu_entries(target)
+                .iter()
+                .any(|(l, _)| l == "Open beside")
+        };
+        let main = MenuTarget::Channel(ids[0].clone());
+        let other = MenuTarget::Channel(ids[1].clone());
+        assert!(!offers(&app, &main));
+        assert!(offers(&app, &other));
+        let _ = app.update(Msg::OpenBeside(Nav::Channel(g, ids[1].clone())));
+        assert!(!offers(&app, &other));
+    }
+
+    #[test]
+    fn a_conversation_on_the_screen_has_no_menu() {
+        let (mut app, _, _) = setup();
+        let mut dms = app.chat.as_ref().unwrap().listed_dms();
+        let dm = dms.next().unwrap().id.clone();
+        drop(dms);
+        let target = MenuTarget::Dm(dm.clone());
+        let _ = app.update(Msg::ChannelMenu(target.clone()));
+        assert_eq!(menu(&app), Some(target.clone()));
+        let _ = app.update(Msg::ChannelMenuClose);
+        let _ = app.update(Msg::SelectDm(dm));
+        let _ = app.update(Msg::ChannelMenu(target));
+        assert_eq!(menu(&app), None);
     }
 }
