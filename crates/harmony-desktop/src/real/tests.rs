@@ -4345,3 +4345,47 @@ async fn a_profile_changed_by_a_signed_out_device_is_asked_about_once() {
     let again = phone.backend.own_profile_shown(again.fields).await.unwrap();
     assert_eq!(again.to_confirm, None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_order_is_saved_and_leaves_categories_and_text_alone() {
+    use crate::backend::ChannelKind;
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, _) = world.desktop("alice").await;
+    alice.sign_in().await;
+    let b = &alice.backend;
+    let club = b.create_community("Club".into()).await.unwrap().id;
+    let rooms = b.create_category(club.clone(), "Rooms".into()).await;
+    let rooms = rooms.unwrap().id;
+    let make = |name: &str, kind| {
+        b.create_channel_kind(
+            club.clone(),
+            Some(rooms.clone()),
+            name.into(),
+            String::new(),
+            kind,
+        )
+    };
+    make("talk", ChannelKind::Text).await.unwrap();
+    let one = make("one", ChannelKind::Voice).await.unwrap().id;
+    let two = make("two", ChannelKind::Voice).await.unwrap().id;
+    let parents = async || -> Vec<(String, Option<String>)> {
+        sqlx::query_as("SELECT id, parent_id FROM chat_channels ORDER BY id")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap()
+    };
+    let before = b.community_detail(club.clone()).await.unwrap();
+    let parents_before = parents().await;
+
+    b.set_voice_order(club.clone(), vec![two.clone(), one.clone()])
+        .await
+        .unwrap();
+
+    let after = b.community_detail(club).await.unwrap();
+    let voice: Vec<_> = after.voice.into_iter().map(|c| c.id).collect();
+    assert_eq!(voice, [two, one]);
+    assert_eq!(after.categories, before.categories);
+    assert_eq!(parents().await, parents_before);
+}
