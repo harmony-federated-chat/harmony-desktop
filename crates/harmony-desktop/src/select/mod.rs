@@ -297,7 +297,8 @@ struct Inner {
     /// Lives as long as the list the marking is in is on the screen.
     owner: Weak<()>,
     marked: Option<Marked>,
-    ask: Option<(MessageId, MessageId)>,
+    /// See [`Marking::ask`].
+    ask: bool,
 }
 
 #[derive(Clone)]
@@ -316,9 +317,9 @@ impl Marking {
         inner.marked.as_ref().map(|m| m.text.clone())
     }
 
-    /// For screenshots of the mock: marks from the first word of one message to the end of another.
-    pub fn ask(&self, from: MessageId, to: MessageId) {
-        self.0.borrow_mut().ask = Some((from, to));
+    /// For screenshots of the mock: marks over the last messages of the first list that has some.
+    pub fn ask(&self) {
+        self.0.borrow_mut().ask = true;
     }
 
     fn of(&self, owner: &Rc<()>) -> Option<Marked> {

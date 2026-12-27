@@ -816,12 +816,7 @@ impl App {
                 PickTarget::React(id)
             }
             "select" => {
-                // Text marked over the last three messages, once they are there.
-                let ch = self.chat.as_ref()?.current_channel()?.clone();
-                let sent = &self.chat.as_ref()?.timeline(&ch)?.messages;
-                let to = sent.last()?.id.clone();
-                let from = sent[sent.len().saturating_sub(3)].id.clone();
-                self.marking.ask(from, to);
+                self.marking.ask();
                 return None;
             }
             "jump" => {

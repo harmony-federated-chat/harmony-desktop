@@ -554,15 +554,6 @@ impl Widget<Msg, Theme, Renderer> for Picture {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if !tree
-            .state
-            .downcast_ref::<PictureState>()
-            .0
-            .marked
-            .is_empty()
-        {
-            fill(renderer, layout.bounds(), self.mark);
-        }
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -572,6 +563,11 @@ impl Widget<Msg, Theme, Renderer> for Picture {
             cursor,
             viewport,
         );
+        // Over the picture, which would hide it.
+        if !(tree.state.downcast_ref::<PictureState>().0.marked).is_empty() {
+            let bounds = layout.bounds();
+            renderer.with_layer(bounds, |renderer| fill(renderer, bounds, self.mark));
+        }
     }
 
     fn update(

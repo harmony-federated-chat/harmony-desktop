@@ -1062,7 +1062,7 @@ pub(crate) fn action_msg(chat: &Chat, m: &Message, extra: Option<u32>, a: Action
 pub(crate) fn message_menu<'a>(
     chat: &'a Chat,
     open: &msgactions::Open,
-    marked: Option<String>,
+    marked: Option<&str>,
 ) -> Option<El<'a>> {
     let m = chat
         .threads
@@ -1079,8 +1079,8 @@ pub(crate) fn message_menu<'a>(
             }))
             .width(Length::Fill)
             .padding([6, 12])
-            .on_press(Msg::MessagePick(Box::new(match (a, &marked) {
-                (Action::CopySelection, Some(t)) => Msg::CopyText(t.clone()),
+            .on_press(Msg::MessagePick(Box::new(match (a, marked) {
+                (Action::CopySelection, Some(t)) => Msg::CopyText(t.to_owned()),
                 _ => action_msg(chat, m, open.extra, *a),
             })))
             .style(theme::flat(false, 6.0)),

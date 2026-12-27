@@ -131,7 +131,7 @@ impl Collect {
         let mut p = p;
         if let Some((view, translation)) = self.view {
             p.y = p.y.clamp(view.y, (view.y + view.height - 1.0).max(view.y));
-            p = p + translation;
+            p += translation;
         }
         let off = |a: f32, from: f32, len: f32| (from - a).max(a - (from + len)).max(0.0);
         let far = |b: &Rectangle| (off(p.y, b.y, b.height), off(p.x, b.x, b.width));
@@ -337,23 +337,22 @@ impl Area<'_> {
                 return;
             }
         }
-        if let Some((from, to)) = {
-            let mut inner = self.marking.0.borrow_mut();
-            inner.ask.take()
-        } {
+        if self.marking.0.borrow().ask {
             let c = self.collect(tree, layout, renderer);
-            let from_ = c.pieces.iter().position(|p| p.message == from);
-            let to_ = c.pieces.iter().rposition(|p| p.message == to);
-            if let Some((a, b)) = from_.zip(to_) {
-                let a = Place { piece: a, at: 0 };
-                let a = super::unit(&c.pieces, a, Unit::Word).1;
+            let mut ids: Vec<&MessageId> = c.pieces.iter().map(|p| &p.message).collect();
+            ids.dedup();
+            if let [.., from, _, _, to, _] = ids[..] {
+                self.marking.0.borrow_mut().ask = false;
+                let first = c.pieces.iter().position(|p| p.message == *from);
+                let last = c.pieces.iter().rposition(|p| p.message == *to);
+                let (a, b) = first.zip(last).expect("they are there");
+                let a = super::unit(&c.pieces, Place { piece: a, at: 0 }, Unit::Word).1;
                 let b = Place {
                     piece: b,
                     at: c.pieces[b].text.len(),
                 };
                 return self.mark(tree, layout, renderer, &c, (a, b));
             }
-            self.marking.ask(from, to);
         }
         let state = tree.state.downcast_ref::<State>();
         let Some(m) = self.marking.of(&state.owner) else {

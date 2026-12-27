@@ -335,7 +335,7 @@ fn a_press_elsewhere_takes_the_marking_away() {
     s.go(200.0, 150.0);
     s.down();
     assert_eq!(s.marked(), None);
-    assert_eq!(s.drawn(), [0..0]);
+    assert!(s.drawn().iter().all(Range::is_empty));
 }
 
 #[test]
@@ -492,4 +492,179 @@ fn boxes_cover_the_marked_part_of_each_line() {
         2
     );
     assert_eq!(text::hit(&p, content, Point::new(0.0, 500.0)), 6);
+}
+
+// ---- in the whole window ----
+
+/// Notes what a text field copies.
+#[derive(Default)]
+struct Board(Vec<String>);
+
+impl clipboard::Clipboard for Board {
+    fn read(&self, _: clipboard::Kind) -> Option<String> {
+        None
+    }
+    fn write(&mut self, _: clipboard::Kind, contents: String) {
+        self.0.push(contents);
+    }
+}
+
+#[test]
+fn in_the_app_the_newest_selection_is_copied_and_the_menu_offers_it() {
+    use iced::widget::text_editor::{Action, Content};
+    const WINDOW: Size = Size::new(1200.0, 800.0);
+
+    /// Where the pieces of text are, unscrolled.
+    struct Find(Vec<(String, Rectangle)>);
+    impl iced::advanced::widget::Operation for Find {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+            f(self);
+        }
+        fn custom(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: Rectangle,
+            state: &mut dyn std::any::Any,
+        ) {
+            if let Some(s) = state.downcast_ref::<text::State>() {
+                self.0.push((s.piece().text, bounds));
+            }
+        }
+    }
+
+    let (mut app, community) = crate::wayout::app_tests::app();
+    let chat = app.chat.as_mut().unwrap();
+    let _ = chat.select_community(&community);
+    let channel = chat.current_channel().expect("a channel").clone();
+    let emoji = chat.current_expressions().expect("the community's").emoji[0].clone();
+    let pictures = format!("look {} there <@u-ada>", emoji.token());
+    let message = |id: &str, content: &str| crate::backend::Message {
+        id: MessageId::new(id),
+        channel: channel.clone(),
+        author: crate::backend::UserId::new("u-ada"),
+        content: content.into(),
+        timestamp: 1,
+        edited: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+        delivery: crate::backend::Delivery::Sent,
+        device: None,
+        sticker: None,
+        thread: None,
+        webhook: None,
+        command: None,
+    };
+    let page = crate::backend::MessagePage {
+        messages: vec![
+            message("1", "first words"),
+            message("2", &pictures),
+            message("3", "second words"),
+        ],
+        has_more: false,
+    };
+    chat.on_page(&channel, page, false);
+    app.composer = Content::with_text("a draft");
+    app.composer.perform(Action::SelectAll);
+
+    let mut renderer = futures_block(<Renderer as Headless>::new(
+        crate::fonts::SANS,
+        Pixels(15.0),
+        Some("tiny-skia"),
+    ))
+    .unwrap();
+    let mut cache = Some(Cache::default());
+    let mut board = Board::default();
+    let mut pointer = Point::ORIGIN;
+    let mut send = |app: &mut crate::app::App, board: &mut Board, at: Option<Point>, event| {
+        if let Some(p) = at {
+            pointer = p;
+        }
+        let mut out = vec![];
+        let mut find = Find(vec![]);
+        let mut ui = UserInterface::build(
+            crate::view::view(app),
+            WINDOW,
+            cache.take().unwrap(),
+            &mut renderer,
+        );
+        let now = iced::window::Event::RedrawRequested(std::time::Instant::now());
+        let _ = ui.update(
+            &[event, Event::Window(now)],
+            mouse::Cursor::Available(pointer),
+            &mut renderer,
+            board,
+            &mut out,
+        );
+        ui.operate(&renderer, &mut find);
+        cache = Some(ui.into_cache());
+        for m in &out {
+            let _ = app.update(m.clone());
+        }
+        (out, find.0)
+    };
+    let press = |b| Event::Mouse(mouse::Event::ButtonPressed(b));
+    let lift = |b| Event::Mouse(mouse::Event::ButtonReleased(b));
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    let copy = || {
+        let key = Key::Character("c".into());
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        })
+    };
+    let main = mouse::Button::Left;
+
+    let (_, found) = send(&mut app, &mut board, None, moved(Point::ORIGIN));
+    let spot = |t: &str| found.iter().find(|(x, _)| x == t).expect("the text").1;
+    let (a, b) = (spot("first words"), spot("second words"));
+    let from = Point::new(a.x + 1.0, a.center_y());
+    let to = Point::new(b.x + b.width + 30.0, b.center_y());
+
+    // The press in the message box gives it the keyboard; its own text is marked after that.
+    let field = Point::new(600.0, 768.0);
+    send(&mut app, &mut board, Some(field), press(main));
+    send(&mut app, &mut board, None, lift(main));
+    app.composer.perform(Action::SelectAll);
+    let (out, _) = send(&mut app, &mut board, None, copy());
+    assert_eq!(board.0, ["a draft"]);
+    assert!(!out.iter().any(|m| matches!(m, Msg::CopyText(_))));
+    board.0.clear();
+
+    send(&mut app, &mut board, Some(from), moved(from));
+    send(&mut app, &mut board, None, press(main));
+    send(&mut app, &mut board, Some(to), moved(to));
+    send(&mut app, &mut board, None, lift(main));
+    let marked = app.marking.text().expect("marked");
+    let seen = format!(
+        "first words\nlook :{}: there @Ada\nsecond words",
+        emoji.name
+    );
+    assert!(marked.ends_with(&seen), "{marked}");
+    let (out, _) = send(&mut app, &mut board, None, copy());
+    assert!(matches!(&out[..], [Msg::CopyText(t)] if *t == marked));
+    assert!(board.0.is_empty(), "the field lost its place");
+    assert_eq!(app.copied.as_ref(), Some(&marked));
+
+    // A right click on it opens the menu, with the marking still there.
+    send(
+        &mut app,
+        &mut board,
+        Some(from),
+        press(mouse::Button::Right),
+    );
+    assert!(app.message_menu.is_some());
+    send(&mut app, &mut board, None, lift(mouse::Button::Right));
+    assert_eq!(app.marking.text(), Some(marked));
+
+    // Another channel has nothing marked.
+    app.message_menu = None;
+    app.chat.as_mut().unwrap().nav = crate::state::Nav::Home;
+    send(&mut app, &mut board, None, moved(from));
+    assert_eq!(app.marking.text(), None);
 }

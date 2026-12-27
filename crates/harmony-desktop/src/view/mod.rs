@@ -87,7 +87,7 @@ pub fn view(app: &App) -> El<'_> {
     if let (Some(open), Some(chat)) = (&app.message_menu, &app.chat)
         && app.settings.is_none()
         && app.moderation.is_none()
-        && let Some(menu) = timeline::message_menu(chat, open, app.marking.text())
+        && let Some(menu) = timeline::message_menu(chat, open, app.marking.text().as_deref())
     {
         layers.push(menu);
     }
