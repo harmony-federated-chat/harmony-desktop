@@ -607,7 +607,8 @@ fn made_at(id: &str) -> Option<Millis> {
         let digit = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
             .iter()
             .position(|c| *c == b.to_ascii_uppercase())?;
-        ms.checked_mul(32)?.checked_add(Millis::try_from(digit).ok()?)
+        ms.checked_mul(32)?
+            .checked_add(Millis::try_from(digit).ok()?)
     })
 }
 
