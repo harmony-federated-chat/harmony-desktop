@@ -5,7 +5,7 @@
 //! picture that is still loading or failed to load shows as letters, so the cache only ever
 //! answers "have it" or "not yet".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::widget::image::Handle;
 use image::imageops::FilterType;
@@ -206,6 +206,12 @@ enum Entry {
 
 pub struct ImageCache {
     entries: HashMap<String, Entry>,
+    /// The entries that are emoji or stickers, and when each was last wanted: these are many,
+    /// and only so many are kept.
+    emoji: HashMap<String, u64>,
+    clock: u64,
+    /// The files already tried for a picture that several files may hold.
+    tried: HashMap<String, HashSet<u64>>,
     /// The window's physical pixels per logical one.
     scale: f32,
 }
@@ -214,6 +220,9 @@ impl Default for ImageCache {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            emoji: HashMap::new(),
+            clock: 0,
+            tried: HashMap::new(),
             scale: 1.0,
         }
     }
@@ -255,6 +264,62 @@ impl ImageCache {
         true
     }
 
+    /// [`ImageCache::request`] for a picture that several files may hold: also yes when it
+    /// failed and `attempt` was not tried.
+    pub fn request_from(&mut self, id: &str, attempt: u64) -> bool {
+        let untried = !self.tried.get(id).is_some_and(|t| t.contains(&attempt));
+        let ask = match self.entries.get(id) {
+            None => true,
+            Some(Entry::Failed) => untried,
+            Some(_) => false,
+        };
+        if ask {
+            self.tried.entry(id.to_owned()).or_default().insert(attempt);
+            self.entries.insert(id.to_owned(), Entry::Loading);
+        }
+        ask
+    }
+
+    /// Says which emoji and stickers are wanted now.
+    pub fn want_emoji<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
+        self.clock += 1;
+        for id in ids {
+            self.emoji.insert(id.to_owned(), self.clock);
+        }
+    }
+
+    /// How many emoji and stickers are on the way.
+    pub fn emoji_loading(&self) -> usize {
+        (self.emoji.keys())
+            .filter(|id| matches!(self.entries.get(*id), Some(Entry::Loading)))
+            .count()
+    }
+
+    /// Keeps at most `cap` emoji and stickers, dropping those wanted longest ago; what is wanted
+    /// now or on the way stays.
+    pub fn evict_emoji(&mut self, cap: usize) {
+        let mut over = self.emoji.len().saturating_sub(cap);
+        if over == 0 {
+            return;
+        }
+        let mut old: Vec<(u64, String)> = (self.emoji.iter())
+            .filter(|(id, at)| {
+                **at < self.clock && !matches!(self.entries.get(*id), Some(Entry::Loading))
+            })
+            .map(|(id, at)| (*at, id.clone()))
+            .collect();
+        old.sort_unstable();
+        for (_, id) in old {
+            if over == 0 {
+                break;
+            }
+            self.emoji.remove(&id);
+            self.entries.remove(&id);
+            self.tried.remove(&id);
+            over -= 1;
+        }
+    }
+
     /// The result of a fetch.
     pub fn loaded(&mut self, id: &str, result: Result<Vec<Decoded>, String>) {
         let entry = match result {
@@ -275,6 +340,7 @@ impl ImageCache {
     /// Lets pictures that failed be fetched again (after a reconnect, say).
     pub fn retry_failed(&mut self) {
         self.entries.retain(|_, e| !matches!(e, Entry::Failed));
+        self.tried.retain(|id, _| self.entries.contains_key(id));
     }
 
     /// Whether the picture was asked for and there is none.
@@ -463,6 +529,40 @@ mod tests {
         assert_eq!(d.rgba.len(), 512 * 256 * 4);
         let d = decode(&png(20, 10)).unwrap();
         assert_eq!((d.width, d.height), (20, 10));
+    }
+
+    #[test]
+    fn emoji_drawn_longest_ago_are_dropped_beyond_the_cap() {
+        let mut c = ImageCache::default();
+        for id in ["a", "b", "c"] {
+            c.want_emoji([id]);
+            assert!(c.request(id));
+            c.loaded(id, ok());
+        }
+        assert!(c.request("avatar"));
+        c.loaded("avatar", ok());
+        c.want_emoji(["a"]);
+        c.evict_emoji(2);
+        assert!(c.request("b"), "the oldest went and is fetched again");
+        assert!(!c.request("a") && !c.request("c") && !c.request("avatar"));
+        // What is wanted now stays, however many there are.
+        c.want_emoji(["a", "c"]);
+        c.evict_emoji(0);
+        assert!(!c.request("a") && !c.request("c"));
+    }
+
+    #[test]
+    fn a_failed_file_does_not_block_another() {
+        let mut c = ImageCache::default();
+        assert!(c.request_from("k", 1));
+        assert!(!c.request_from("k", 2), "one is on the way");
+        c.loaded("k", Err("broken".into()));
+        assert!(!c.request_from("k", 1));
+        assert!(c.request_from("k", 2));
+        c.loaded("k", Err("broken".into()));
+        assert!(!c.request_from("k", 1) && !c.request_from("k", 2));
+        c.retry_failed();
+        assert!(c.request_from("k", 1));
     }
 }
 

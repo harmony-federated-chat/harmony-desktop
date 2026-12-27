@@ -350,7 +350,9 @@ impl Threads {
         self.open
             .as_mut()
             .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
-            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, tag, pictures, user, added, me))
+            .is_some_and(|m| {
+                crate::state::apply_reaction_to(m, emoji, tag, pictures, user, added, me)
+            })
     }
 
     /// Toggles `user`'s reaction on a message of the open thread. `None` if it is not there.

@@ -12,7 +12,7 @@ use iced::{Alignment, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{ChannelId, Expressions, Pin};
-use crate::backend::{EmojiGroup, Picture};
+use crate::backend::{EmojiGroup, Message, Picture};
 use crate::expressions::{
     DESCRIPTION_MAX, EMOJI_BYTES, ExprMsg as E, Kind, MAX_ANIMATED_EMOJI, MAX_STATIC_EMOJI,
     MAX_STICKERS, Pick, PickTab, STICKER_BYTES, parse_token, search_emoji, search_stickers,
@@ -84,6 +84,21 @@ pub fn reaction_face<'a>(
         Some(key) if !app.images.failed(&key) => picture(app, &key, &format!(":{name}:"), size),
         _ => text(format!(":{name}:")).size(size * 0.7).into(),
     }
+}
+
+/// `row` of the message `m`, saying when it is in or near view if it shows custom emoji, so
+/// that their pictures are fetched.
+pub fn watched<'a>(m: &Message, thread: bool, row: El<'a>) -> El<'a> {
+    if !crate::expressions::has_custom_emoji(m) {
+        return row;
+    }
+    let id = m.id.clone();
+    iced::widget::sensor(row)
+        .key((thread, m.id.clone()))
+        .on_show(move |_| msg(E::Seen(thread, id.clone(), true)))
+        .on_hide(msg(E::Seen(thread, m.id.clone(), false)))
+        .anticipate(600)
+        .into()
 }
 
 // ---- the picker ----
@@ -232,11 +247,18 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, nav: &Nav, query: &str) -> El<'a
         }
     }
     for (group, found) in &custom {
-        col = col.push(section(&group.name));
+        let mut part = Column::new().spacing(2).push(section(&group.name));
         if !group.sendable {
-            col = col.push(container(muted(CANT_SEND).size(11)).padding([0, 4]));
+            part = part.push(container(muted(CANT_SEND).size(11)).padding([0, 4]));
         }
-        col = push_rows(app, col, &found.iter().collect::<Vec<_>>(), group.sendable);
+        part = push_rows(app, part, &found.iter().collect::<Vec<_>>(), group.sendable);
+        let community = group.community.clone();
+        col = col.push(
+            iced::widget::sensor(part)
+                .key(community.clone())
+                .on_show(move |_| msg(E::SeenGroup(community.clone())))
+                .anticipate(100),
+        );
     }
     if !unicode.is_empty() {
         col = col.push(section("Emoji"));

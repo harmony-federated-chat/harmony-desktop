@@ -482,10 +482,7 @@ fn my_choice_of_an_emoji_does_not_join_anothers_picture() {
     let id = MessageId::new("m");
     let done = chat.toggle_reaction(&c1(), &id, "<:ferris:fer>").unwrap();
     assert_eq!((done.tag, done.added), (None, true));
-    assert_eq!(
-        reactions(chat),
-        [(Some("tm".into()), 1, 0), (None, 1, 0)]
-    );
+    assert_eq!(reactions(chat), [(Some("tm".into()), 1, 0), (None, 1, 0)]);
     // The server says it is the same one after all: counted once, in that one.
     react(chat, "tm", "me", vec![], true);
     assert_eq!(reactions(chat), [(Some("tm".into()), 2, 0)]);
@@ -504,4 +501,126 @@ fn an_unconfirmed_own_reaction_is_not_anothers() {
         reactions(chat),
         [(Some("t1".into()), 1, 0), (Some("t2".into()), 1, 0)]
     );
+}
+
+fn refused(app: &mut App, done: crate::state::Toggled) {
+    let err = Err(BackendError("there is no such reaction to join".into()));
+    let _ = app.update(Msg::ReactionDone(c1(), MessageId::new("m"), done, err));
+}
+
+#[test]
+fn a_refused_press_is_taken_back() {
+    let pictures = vec![mock_picture("a")];
+    let mut adas = reaction("t1", "<:ferris:fer>", &["ada"]);
+    adas.pictures = pictures.clone();
+    let mut app = app_with(vec![adas]);
+    let done = crate::state::Toggled {
+        emoji: "<:ferris:fer>".into(),
+        tag: Some("t1".into()),
+        added: true,
+        pictures: pictures.clone(),
+    };
+    let _ = app.update(Msg::React(MessageId::new("m"), "t1".into()));
+    // Ada takes hers back before mine arrives.
+    react(app.chat.as_mut().unwrap(), "t1", "ada", vec![], false);
+    refused(&mut app, done.clone());
+    assert_eq!(reactions(app.chat.as_ref().unwrap()), []);
+
+    // A refused removal comes back, pictures and all.
+    let removal = crate::state::Toggled {
+        added: false,
+        ..done
+    };
+    refused(&mut app, removal);
+    assert_eq!(
+        reactions(app.chat.as_ref().unwrap()),
+        [(Some("t1".into()), 1, 1)]
+    );
+}
+
+#[test]
+fn hostile_text_is_read_quickly() {
+    let text = "<".repeat(400_000) + "> <:ferris:fer>";
+    let start = std::time::Instant::now();
+    let found: Vec<_> = crate::expressions::tokens(&text).collect();
+    assert_eq!(found, [("ferris", "fer")]);
+    let took = start.elapsed();
+    assert!(took.as_millis() < 1000, "{took:?}");
+}
+
+#[test]
+fn a_time_of_day_is_no_name() {
+    assert!(!crate::expressions::has_shortcode("at 12:30:45"));
+    assert!(!crate::expressions::has_shortcode("a:bc:d"));
+    assert!(crate::expressions::has_shortcode("12 :party:"));
+}
+
+#[tokio::test]
+async fn a_list_that_takes_too_long_is_given_up() {
+    let never = std::future::pending::<std::result::Result<(), BackendError>>();
+    let limit = std::time::Duration::from_millis(10);
+    assert!(crate::expressions::within(limit, never).await.is_err());
+    assert!(crate::expressions::USABLE_WAIT.as_secs() <= 5);
+}
+
+/// An app with `n` messages, each with an emoji and a picture of its own.
+fn app_with_pictures(n: usize) -> App {
+    let mut app = app();
+    let messages = (0..n)
+        .map(|i| {
+            let mut m = message(&format!("m{i}"), "<:x:x>");
+            m.emoji_pictures = vec![Expression::emoji("x", "x", mock_picture(&format!("p{i}")))];
+            m
+        })
+        .collect();
+    let _ = app.chat.as_mut().unwrap().on_page(
+        &c1(),
+        MessagePage {
+            messages,
+            has_more: false,
+        },
+        false,
+    );
+    app
+}
+
+fn see(app: &mut App, i: usize, seen: bool) {
+    let id = MessageId::new(format!("m{i}"));
+    let _ = app.update(Msg::Expr(ExprMsg::Seen(false, id, seen)));
+}
+
+#[test]
+fn pictures_are_fetched_for_messages_in_view_a_few_at_a_time() {
+    let mut app = app_with_pictures(20);
+    let before = app.images.emoji_loading();
+    assert_eq!(app.emoji_refs(), []);
+    for i in 0..9 {
+        see(&mut app, i, true);
+    }
+    assert_eq!(app.emoji_refs().len(), 9);
+    assert_eq!(app.images.emoji_loading(), 6, "had {before}");
+    let first = app.emoji_refs()[0].key();
+    let _ = app.update(Msg::ImageLoaded(first, Err("no".into())));
+    assert_eq!(app.images.emoji_loading(), 6, "the next one began");
+    see(&mut app, 0, false);
+    assert_eq!(app.emoji_refs().len(), 8);
+}
+
+#[test]
+fn the_picker_loads_the_groups_that_are_scrolled_to() {
+    let mut app = app();
+    app.chat.as_mut().unwrap().set_usable(c1(), usable());
+    app.emoji_picker = Some(crate::expressions::Picker {
+        target: crate::expressions::PickTarget::Composer,
+        tab: crate::expressions::PickTab::Emoji,
+        query: String::new(),
+    });
+    let asked = |app: &App, id: &str| {
+        (app.emoji_refs().iter()).any(|r| matches!(r, EmojiRef::Community(_, e) if e == id))
+    };
+    assert!(!asked(&app, "fer"));
+    let g2 = CommunityId::new("g2");
+    let _ = app.update(Msg::Expr(ExprMsg::SeenGroup(g2)));
+    assert!(asked(&app, "fer"));
+    assert!(!asked(&app, "dice"));
 }

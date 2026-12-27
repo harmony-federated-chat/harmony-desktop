@@ -569,6 +569,8 @@ pub struct Toggled {
     pub emoji: String,
     pub tag: Option<String>,
     pub added: bool,
+    /// The reaction's pictures, to put it back with if the server refuses.
+    pub pictures: Vec<Picture>,
 }
 
 /// What pressing `key` does: a reaction's tag or emoji (this account's own first), else an emoji
@@ -579,13 +581,12 @@ pub(crate) fn toggled(m: &Message, key: &str, user: &UserId) -> Toggled {
     let custom = crate::expressions::parse_token(key).is_some();
     let found = (m.reactions.iter().find(|r| r.tag.as_deref() == Some(key)))
         .or_else(|| m.reactions.iter().filter(|r| r.emoji == key).find(mine))
-        .or_else(|| {
-            (m.reactions.iter()).find(|r| r.emoji == key && (!custom || r.tag.is_none()))
-        });
+        .or_else(|| (m.reactions.iter()).find(|r| r.emoji == key && (!custom || r.tag.is_none())));
     Toggled {
         emoji: found.map_or_else(|| key.to_owned(), |r| r.emoji.clone()),
         tag: found.and_then(|r| r.tag.clone()),
         added: !found.is_some_and(|r| mine(&r)),
+        pictures: found.map_or_else(Vec::new, |r| r.pictures.clone()),
     }
 }
 
@@ -2731,6 +2732,16 @@ impl Chat {
         self.timelines
             .get_mut(channel)?
             .toggle_reaction(id, emoji, &me)
+    }
+
+    /// Takes back what [`Chat::toggle_reaction`] did.
+    pub fn undo_reaction(&mut self, channel: &ChannelId, id: &MessageId, done: &Toggled) {
+        let me = self.me.id.clone();
+        let (emoji, tag, added) = (&done.emoji, done.tag.as_deref(), !done.added);
+        if let Some(t) = self.timelines.get_mut(channel) {
+            t.apply_tagged(id, emoji, tag, &done.pictures, &me, added, &me);
+        }
+        (self.threads).apply_tagged(id, emoji, tag, &done.pictures, &me, added, &me);
     }
 
     // -- read receipts --

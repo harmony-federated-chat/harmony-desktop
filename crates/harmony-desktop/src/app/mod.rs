@@ -29,7 +29,7 @@ use crate::images::{Decoded, ImageCache};
 use crate::picker::{ChosenImage, FilePicker, PickError, Picked};
 use crate::rail::{RailItem, Target};
 use crate::richtext::Mentionable;
-use crate::state::{Chat, Field, Nav};
+use crate::state::{Chat, Field, Nav, Toggled};
 
 mod attachments;
 mod chanperms;
@@ -447,7 +447,9 @@ pub enum Msg {
     DismissToast,
     Ignored(Res<()>),
     /// A reaction was set; the emoji that went without their picture.
-    ReactionDone(Res<Vec<String>>),
+    /// The server's answer to a press on a reaction of the message, which is taken back when it
+    /// was refused.
+    ReactionDone(ChannelId, MessageId, Toggled, Res<Vec<String>>),
     /// Jump to a message (pins, reply quotes) and back to the present.
     Locate(timeline::JumpMsg),
     // pinned channels (per user, synced)
@@ -842,6 +844,10 @@ pub struct App {
     pub emoji_usage: crate::emoji_usage::EmojiUsage,
     /// The composers a `:name` is being typed in, as last seen.
     pub(crate) emoji_asking: Vec<(crate::expressions::SendFrom, ChannelId)>,
+    /// The messages with custom emoji in or near view (`true`: in the open thread), and the
+    /// picker's groups that were scrolled to: only their pictures are fetched.
+    pub(crate) emoji_seen: std::collections::HashSet<(bool, MessageId)>,
+    pub(crate) picker_seen: std::collections::HashSet<CommunityId>,
     /// The lanes beside the chat (thread, pins, members), for the channel in `lanes_at`.
     pub lanes: crate::lanes::Lanes,
     pub lanes_at: Option<ChannelId>,
@@ -1006,6 +1012,8 @@ impl App {
             emoji_picker: None,
             emoji_usage: crate::prefs::load_emoji_usage(),
             emoji_asking: Vec::new(),
+            emoji_seen: std::collections::HashSet::new(),
+            picker_seen: std::collections::HashSet::new(),
             lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
             lane_drag: None,
             lane_menu: false,
@@ -1634,9 +1642,14 @@ impl App {
                 }
             }
             Msg::DismissToast => self.toast = None,
-            Msg::ReactionDone(r) => match r {
+            Msg::ReactionDone(channel, id, done, r) => match r {
                 Ok(dropped) => self.note_dropped(&dropped),
-                Err(e) => self.toast(e.0),
+                Err(e) => {
+                    if let Some(chat) = &mut self.chat {
+                        chat.undo_reaction(&channel, &id, &done);
+                    }
+                    self.toast(e.0);
+                }
             },
             Msg::Ignored(r) => {
                 if let Err(e) = r {

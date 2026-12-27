@@ -20,6 +20,10 @@ use super::*;
 use crate::expressions::EmojiRef;
 use crate::refresh::Part;
 
+/// The most emoji and sticker pictures kept (about 630 KB for a large one), and fetched at once.
+const EMOJI_KEPT: usize = 200;
+const EMOJI_FETCHES: usize = 6;
+
 fn decode_preview(id: String, bytes: Vec<u8>, opened: bool) -> Task<Msg> {
     Task::perform(
         async move {
@@ -418,19 +422,6 @@ impl App {
         };
         let mut wanted = chat.wanted_images();
         wanted.extend(self.profile_images());
-        wanted.extend(self.expression_images());
-        // Others' emoji are read from what was sent along; own ones come from their community.
-        let mut sent = vec![];
-        for r in self.emoji_refs() {
-            match r {
-                EmojiRef::Community(g, id) => wanted.push((Some(g), id)),
-                EmojiRef::Sent {
-                    channel,
-                    id,
-                    pictures,
-                } => sent.push((channel, id, pictures)),
-            }
-        }
         wanted.extend(self.account.admin.images());
         if let Some(Dialog::Profile(page)) = &self.dialog
             && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
@@ -456,21 +447,53 @@ impl App {
                 move |r| Msg::ImageLoaded(key.clone(), r),
             ));
         }
-        for (channel, id, pictures) in sent {
-            let r = EmojiRef::Sent {
-                channel: channel.clone(),
-                id: id.clone(),
-                pictures: pictures.clone(),
-            };
+        tasks.extend(self.fetch_expressions());
+        Task::batch(tasks)
+    }
+
+    /// The same for emoji and stickers, which are many: a few at a time, and only so many are
+    /// kept.
+    fn fetch_expressions(&mut self) -> Vec<Task<Msg>> {
+        // Others' emoji are read from what was sent along; own ones come from their community.
+        let own = self.expression_images().into_iter();
+        let mut wanted: Vec<_> = own.map(|(g, id)| (id.clone(), Err((g, id)))).collect();
+        for r in self.emoji_refs() {
             let key = r.key();
-            if !self.images.request(&key) {
+            match r {
+                EmojiRef::Community(g, id) => wanted.push((key, Err((Some(g), id)))),
+                sent @ EmojiRef::Sent { .. } => wanted.push((key, Ok(sent))),
+            }
+        }
+        self.images
+            .want_emoji(wanted.iter().map(|(k, _)| k.as_str()));
+        self.images.evict_emoji(EMOJI_KEPT);
+        let mut loading = self.images.emoji_loading();
+        let mut tasks = vec![];
+        for (key, from) in wanted {
+            if loading >= EMOJI_FETCHES {
+                break;
+            }
+            let ask = match &from {
+                Ok(r) => self.images.request_from(&key, r.attempt()),
+                Err(_) => self.images.request(&key),
+            };
+            if !ask {
                 continue;
             }
+            loading += 1;
             let backend = Arc::clone(&self.backend);
             tasks.push(Task::perform(
                 async move {
-                    let bytes =
-                        (backend.emoji_image(channel, id, pictures).await).map_err(|e| e.0)?;
+                    let bytes = match from {
+                        Ok(EmojiRef::Sent {
+                            channel,
+                            id,
+                            pictures,
+                        }) => backend.emoji_image(channel, id, pictures).await,
+                        Ok(EmojiRef::Community(g, id)) => backend.load_image(Some(g), id).await,
+                        Err((scope, id)) => backend.load_image(scope, id).await,
+                    }
+                    .map_err(|e| e.0)?;
                     tokio::task::spawn_blocking(move || images::decode_picture(&bytes))
                         .await
                         .map_err(|e| e.to_string())?
@@ -478,7 +501,7 @@ impl App {
                 move |r| Msg::ImageLoaded(key.clone(), r),
             ));
         }
-        Task::batch(tasks)
+        tasks
     }
 
     // The arms are as they were before the split; with the `_ => {}` fallthrough clippy would

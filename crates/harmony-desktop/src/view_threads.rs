@@ -407,11 +407,10 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     .align_x(Alignment::End),
             );
         }
-        msgs = msgs.push(
-            mouse_area(layered)
-                .on_enter(Msg::Hover(Some(m.id.clone())))
-                .on_exit(Msg::Unhover(m.id.clone())),
-        );
+        let row = mouse_area(layered)
+            .on_enter(Msg::Hover(Some(m.id.clone())))
+            .on_exit(Msg::Unhover(m.id.clone()));
+        msgs = msgs.push(crate::view_expressions::watched(m, true, row.into()));
     }
     let composer: El<'a> = if locked && !manage {
         muted("This thread is locked.").into()

@@ -403,16 +403,21 @@ impl App {
                 let Some(ch) = chat.channel_of_message(&id) else {
                     return Task::none();
                 };
-                if let Some(Toggled { emoji, tag, added }) = chat.toggle_reaction(&ch, &id, &emoji)
-                {
-                    if added {
-                        self.note_emoji(&emoji);
+                if let Some(done) = chat.toggle_reaction(&ch, &id, &emoji) {
+                    if done.added {
+                        self.note_emoji(&done.emoji);
                     }
+                    let (channel, message, press) = (ch.clone(), id.clone(), done.clone());
                     return self.call(
                         move |b| {
+                            let Toggled {
+                                emoji, tag, added, ..
+                            } = press;
                             Box::pin(async move { b.set_reaction(ch, id, emoji, tag, added).await })
                         },
-                        Msg::ReactionDone,
+                        move |r| {
+                            Msg::ReactionDone(channel.clone(), message.clone(), done.clone(), r)
+                        },
                     );
                 }
             }

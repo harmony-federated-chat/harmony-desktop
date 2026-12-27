@@ -93,7 +93,14 @@ impl EmojiRef {
         if let Self::Sent { pictures, .. } = self {
             for p in pictures {
                 let file = &p.file;
-                (&p.id, p.size, &file.key.0, &file.nonce_prefix.0, &file.sha256.0).hash(&mut h);
+                (
+                    &p.id,
+                    p.size,
+                    &file.key.0,
+                    &file.nonce_prefix.0,
+                    &file.sha256.0,
+                )
+                    .hash(&mut h);
             }
         }
         h.finish()
@@ -201,7 +208,8 @@ fn is_name_char(c: char) -> bool {
 pub fn has_shortcode(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     (0..chars.len()).any(|i| {
-        if chars[i] != ':' || (i > 0 && chars[i - 1] == '<') {
+        // The same start as `expand_shortcodes` accepts, so a time like 12:30:45 is none.
+        if chars[i] != ':' || (i > 0 && (chars[i - 1] == '<' || chars[i - 1].is_alphanumeric())) {
             return false;
         }
         let name = chars[i + 1..]
@@ -407,6 +415,10 @@ pub enum ExprMsg {
     Done(Res<String>),
     /// The usable emoji of a channel, and the send that waited for them.
     Usable(ChannelId, Res<Vec<EmojiGroup>>, Option<Resume>),
+    /// A message with custom emoji is in or near view, or no longer (`true`: in a thread).
+    Seen(bool, MessageId, bool),
+    /// The picker was scrolled to the emoji of a community.
+    SeenGroup(CommunityId),
 }
 
 impl From<ExprMsg> for Msg {
@@ -415,12 +427,34 @@ impl From<ExprMsg> for Msg {
     }
 }
 
-/// The `<:name:id>` tokens of a text.
-fn tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
+/// No token is longer than this: a name, an id and the punctuation.
+const TOKEN_MAX: usize = 128;
+
+/// The `<:name:id>` tokens of a text. Each `<` looks only [`TOKEN_MAX`] bytes ahead, so hostile
+/// text takes no longer than any other.
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.match_indices('<').filter_map(|(i, _)| {
-        let end = text[i..].find('>')?;
+        let end = (text[i..].bytes().take(TOKEN_MAX)).position(|b| b == b'>')?;
         parse_token(&text[i..=i + end])
     })
+}
+
+/// Whether `m` shows a custom emoji.
+pub fn has_custom_emoji(m: &Message) -> bool {
+    tokens(&m.content).next().is_some()
+        || m.reactions.iter().any(|r| parse_token(&r.emoji).is_some())
+}
+
+/// How long a send waits for the list of usable emoji before it goes as typed.
+pub(crate) const USABLE_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// `work`, given up after `limit`.
+pub(crate) async fn within<T>(
+    limit: std::time::Duration,
+    work: impl std::future::Future<Output = Res<T>>,
+) -> Res<T> {
+    (tokio::time::timeout(limit, work).await)
+        .unwrap_or_else(|_| Err(BackendError("It took too long.".into())))
 }
 
 /// The pictures that came with `m` for the emoji `id`.
@@ -516,8 +550,17 @@ impl App {
             chat.note_asked(channel.clone());
         }
         let asked = channel.clone();
+        let waits = resume.is_some();
         self.call(
-            move |b| Box::pin(async move { b.usable_emoji(asked).await }),
+            move |b| {
+                Box::pin(async move {
+                    if waits {
+                        within(USABLE_WAIT, b.usable_emoji(asked)).await
+                    } else {
+                        b.usable_emoji(asked).await
+                    }
+                })
+            },
             move |r| ExprMsg::Usable(channel.clone(), r, resume.clone()).into(),
         )
     }
@@ -662,13 +705,17 @@ impl App {
         for c in channels {
             let nav = chat.nav_of(c);
             for m in chat.timeline(c).into_iter().flat_map(|t| &t.messages) {
-                message(&mut out, &nav, m);
+                if self.emoji_seen.contains(&(false, m.id.clone())) {
+                    message(&mut out, &nav, m);
+                }
             }
         }
         if let Some(o) = &chat.threads.open {
             let nav = chat.nav_of(&o.channel);
             for m in &o.messages {
-                message(&mut out, &nav, m);
+                if self.emoji_seen.contains(&(true, m.id.clone())) {
+                    message(&mut out, &nav, m);
+                }
             }
         }
         if self.lanes.is_open(crate::lanes::Lane::Pins)
@@ -681,8 +728,18 @@ impl App {
         // The choices: the picker's, the suggestions' and the quick reactions.
         if let Some(p) = &self.emoji_picker {
             for g in chat.emoji_groups(&self.picker_nav(chat, &p.target)) {
+                if !self.picker_seen.contains(&g.community) {
+                    continue;
+                }
                 let own = |e: CustomEmoji| EmojiRef::Community(g.community.clone(), e.id);
                 out.extend(g.emoji.into_iter().map(own));
+            }
+            // The favourites at the top may be of a group further down.
+            for e in self.emoji_usage.top(18, self.now, |_| true) {
+                if let Some((_, id)) = parse_token(&e) {
+                    let nav = self.picker_nav(chat, &p.target);
+                    out.extend(chat.emoji_ref(&nav, id, &[], true));
+                }
             }
         }
         let popups = [self.mention.as_ref(), self.thread_ui.mention.as_ref()];
@@ -708,6 +765,15 @@ impl App {
     pub(crate) fn update_expr(&mut self, msg: ExprMsg) -> Task<Msg> {
         use ExprMsg as E;
         match msg {
+            E::Seen(thread, id, true) => {
+                self.emoji_seen.insert((thread, id));
+            }
+            E::Seen(thread, id, false) => {
+                self.emoji_seen.remove(&(thread, id));
+            }
+            E::SeenGroup(community) => {
+                self.picker_seen.insert(community);
+            }
             E::Usable(channel, result, resume) => {
                 return self.usable_arrived(&channel, result, resume);
             }

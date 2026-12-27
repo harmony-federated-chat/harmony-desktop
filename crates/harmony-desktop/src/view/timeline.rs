@@ -856,15 +856,15 @@ pub(super) fn message<'a>(
                 }),
         );
     }
-    mouse_area(layered)
+    let row = mouse_area(layered)
         .on_enter(Msg::Hover(Some(m.id.clone())))
         .on_exit(Msg::Unhover(m.id.clone()))
         .on_right_press(Msg::MessageMenu(Some((
             m.channel.clone(),
             m.id.clone(),
             extra,
-        ))))
-        .into()
+        ))));
+    crate::view_expressions::watched(m, false, row.into())
 }
 
 /// The reaction chips under a message (also used in the thread panel).
