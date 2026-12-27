@@ -4004,10 +4004,11 @@ fn showcase(s: &mut State, now: Millis) {
     thanks.timestamp = notes[4].timestamp + MIN;
     // Emoji of another community: drawn from the picture that came along.
     let mut d = mk(
-        3,
+        10,
         "u-ada",
         "Borrowed from the Rustaceans: <:ferris:emojiferris>",
     );
+    d.timestamp = thanks.timestamp + 30_000;
     d.emoji_pictures = vec![Expression::emoji(
         "emojiferris",
         "ferris",
@@ -4019,12 +4020,10 @@ fn showcase(s: &mut State, now: Millis) {
         tag: Some("mock-ferris".to_owned()),
         pictures: vec![mock_picture("emojiferris")],
     }];
-    s.messages
-        .entry(ch.clone())
-        .or_default()
-        .extend([a, b, c, d]);
+    s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
     s.messages.entry(ch.clone()).or_default().extend(notes);
     s.messages.entry(ch.clone()).or_default().push(thanks);
+    s.messages.entry(ch.clone()).or_default().push(d);
     seed_expressions(s, &ch, now);
     seed_integrations(s, &ch, now);
     // `HARMONY_MOCK_OPEN=invite-cards`: messages that link to invites, for screenshots.

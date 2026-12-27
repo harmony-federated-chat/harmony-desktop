@@ -1111,7 +1111,18 @@ impl App {
                         self.emoji_usage.record(e, self.now);
                     }
                 }
-                PickTarget::Composer
+                let channel = self.chat.as_ref()?.current_channel()?.clone();
+                self.emoji_picker = Some(Picker {
+                    target: PickTarget::Composer,
+                    tab: if name == "stickers" {
+                        PickTab::Stickers
+                    } else {
+                        PickTab::Emoji
+                    },
+                    query: String::new(),
+                });
+                // As the button does.
+                return Some(self.ask_usable(channel, None));
             }
             "react" => {
                 let ch = self.chat.as_ref()?.current_channel()?.clone();
@@ -1157,11 +1168,7 @@ impl App {
         };
         self.emoji_picker = Some(Picker {
             target,
-            tab: if name == "stickers" {
-                PickTab::Stickers
-            } else {
-                PickTab::Emoji
-            },
+            tab: PickTab::Emoji,
             query: String::new(),
         });
         Some(Task::none())
