@@ -1263,6 +1263,10 @@ impl App {
 impl App {
     /// A press on a `#channel` link: what a press in the channel list does.
     fn open_channel_link(&mut self, channel: ChannelId) -> Task<Msg> {
+        // A link in a profile: the channel must not open behind it.
+        if matches!(self.dialog, Some(Dialog::Profile(_))) {
+            self.dialog = None;
+        }
         let Some(chat) = &self.chat else {
             return Task::none();
         };
@@ -1560,6 +1564,16 @@ mod menu_tests {
         let room = chat.detail(&g).unwrap().voice[0].id.clone();
         let _ = app.update(Msg::OpenChannelLink(room.clone()));
         assert_eq!(app.voice.joining, Some(room));
+    }
+
+    #[test]
+    fn a_channel_link_in_a_profile_closes_the_profile() {
+        let (mut app, _, ids) = setup();
+        let me = app.chat.as_ref().unwrap().me.id.clone();
+        let _ = app.update(Msg::OpenProfile(me));
+        assert!(matches!(app.dialog, Some(Dialog::Profile(_))));
+        let _ = app.update(Msg::OpenChannelLink(ids[1].clone()));
+        assert!(app.dialog.is_none());
     }
 
     #[test]
