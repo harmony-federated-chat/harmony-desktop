@@ -180,13 +180,15 @@ impl App {
         voice: Vec<crate::backend::Channel>,
     ) -> Task<Msg> {
         let ids = voice.iter().map(|c| c.id.clone()).collect();
+        let mut old = Vec::new();
         if let Some(chat) = &mut self.chat {
+            old = chat.detail(&g).map_or_else(Vec::new, |d| d.voice.clone());
             chat.set_voice(&g, voice);
         }
         let g2 = g.clone();
         self.call(
             move |b| Box::pin(async move { b.set_voice_order(g, ids).await }),
-            move |r| Msg::ChannelOpDone(g2.clone(), r),
+            move |r| Msg::VoiceOrderDone(g2.clone(), old.clone(), r),
         )
     }
 
@@ -1042,6 +1044,14 @@ impl App {
                         }
                     }
                 }
+            }
+            Msg::VoiceOrderDone(g, old, r) => {
+                if r.is_err()
+                    && let Some(chat) = &mut self.chat
+                {
+                    chat.set_voice(&g, old);
+                }
+                return self.update_msg(Msg::ChannelOpDone(g, r));
             }
             Msg::ChannelOpDone(g, r) => {
                 if let Err(e) = r {

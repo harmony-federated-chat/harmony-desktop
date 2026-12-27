@@ -2605,11 +2605,11 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// The overwrites of a channel or category and its sync with the category (spec §2.5.3).
     /// Sets the order of the voice channels, which keep their categories.
     fn set_voice_order(&self, _community: CommunityId, _ids: Vec<ChannelId>) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
+    /// The overwrites of a channel or category and its sync with the category (spec §2.5.3).
     fn channel_perms(
         &self,
         _community: CommunityId,

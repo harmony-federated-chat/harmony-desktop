@@ -729,6 +729,12 @@ mod tests {
         let _ = app.update(Msg::ChanDragRelease(item));
         assert_eq!(names(&app), [before[1].clone(), before[0].clone()]);
         assert_eq!(app.voice.joining, None, "a drag joins nothing");
+
+        // Refused: the old order is back at once, without waiting for a reload.
+        let old = ids.clone();
+        let refused = Err(crate::backend::BackendError("no".into()));
+        let _ = app.update(Msg::VoiceOrderDone(g.clone(), old, refused));
+        assert_eq!(names(&app), before);
     }
 
     #[tokio::test]

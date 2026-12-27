@@ -195,6 +195,8 @@ pub enum Msg {
     ChanDragRelease(crate::chanlayout::DragItem),
     /// A move, rename or delete finished (or failed); the community is listed again.
     ChannelOpDone(CommunityId, Res<()>),
+    /// As `ChannelOpDone`, with the voice list as it was, for a refusal.
+    VoiceOrderDone(CommunityId, Vec<crate::backend::Channel>, Res<()>),
     /// Opens the Permissions dialog of a channel or category (its ID, name, whether a category).
     OpenChanPerms(CommunityId, String, String, bool),
     ChanPerms(crate::chanperms::ChanPermsMsg),
@@ -1462,6 +1464,7 @@ impl App {
             | Msg::ChanDragHover(..)
             | Msg::ChanDragRelease(..)
             | Msg::ChannelOpDone(..)
+            | Msg::VoiceOrderDone(..)
             | Msg::PinChannel(..)
             | Msg::UnpinChannel(..)
             | Msg::MovePinned(..)
