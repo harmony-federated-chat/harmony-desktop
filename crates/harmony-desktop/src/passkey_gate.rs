@@ -25,7 +25,7 @@ const AGAIN_SLOWLY: Duration = Duration::from_secs(30);
 pub enum PasskeyMsg {
     /// Whether one is needed, for the sign-in with this number.
     Answered(u64, Res<bool>),
-    /// The button: opens the passkeys page in the browser.
+    /// The button: opens the identity provider in the browser, to add a passkey.
     Add,
     /// Whether the browser opened, for the sign-in with this number.
     Opened(u64, Res<()>),
@@ -84,6 +84,13 @@ impl PasskeyGate {
     }
 }
 
+/// The one-time link to open, out of the server's answer.
+pub(crate) fn one_time_page<E>(answer: Result<String, E>) -> Option<String> {
+    answer
+        .ok()
+        .filter(|link| link.starts_with("https://") || link.starts_with("http://"))
+}
+
 impl App {
     /// Whether the dialog is over the app. It steps aside for a call, which must stay
     /// answerable (and then usable).
@@ -136,7 +143,7 @@ impl App {
                 self.passkey.add();
                 let n = self.sign_ins;
                 return self.call(
-                    |b| Box::pin(async move { b.manage_passkeys().await }),
+                    |b| Box::pin(async move { b.add_passkey().await }),
                     move |r| Msg::Passkey(PasskeyMsg::Opened(n, r)),
                 );
             }
@@ -256,6 +263,16 @@ mod tests {
             approval_known: true,
             ..PasskeyGate::default()
         }
+    }
+
+    #[test]
+    fn only_a_web_address_from_the_server_is_opened() {
+        let link = "https://id.example/lc/once".to_owned();
+        assert_eq!(one_time_page::<()>(Ok(link.clone())), Some(link));
+        for other in ["file:///etc/passwd", "javascript:alert(1)", ""] {
+            assert_eq!(one_time_page::<()>(Ok(other.to_owned())), None, "{other}");
+        }
+        assert_eq!(one_time_page(Err(())), None);
     }
 
     #[test]

@@ -2246,6 +2246,12 @@ pub trait Backend: Send + Sync + 'static {
     fn passkeys_link(&self) -> Option<String> {
         None
     }
+    /// Opens the browser to add a first passkey: with a one-time link from the server, which
+    /// signs in also when the identity provider's own session has run out, else as
+    /// [`Backend::manage_passkeys`]. The link is not kept, logged or shown.
+    fn add_passkey(&self) -> Fut<'_, ()> {
+        self.manage_passkeys()
+    }
     /// Opens the identity provider's own page, signed in, to add or rename passkeys.
     fn manage_passkeys(&self) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
