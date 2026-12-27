@@ -231,22 +231,23 @@ async fn the_event_stream_carries_presence_live_messages_and_history() {
     // the prompt needs the browser step-up, so here the recovery code approves it.
     assert_eq!(alice2.approval().await.unwrap(), Approval::Waiting);
     let code = alice.create_recovery_code().await.unwrap();
+    let alone = group_epoch(&alice, &club.id, &channel).await;
     alice2
         .approve_with_recovery_code(code.clone())
         .await
         .unwrap();
     assert_eq!(alice2.approval().await.unwrap(), Approval::Approved);
     read_all(&alice2, &channel, 2).await;
-    let before = group_epoch(&alice, &club.id, &channel).await;
+    // It reads them from the key backup, maybe before it is in the group. One that signs out by
+    // then never was a leaf, and there is nothing to remove.
+    let before = epoch_after(alone, &alice, &club.id, &channel)
+        .await
+        .expect("the approved device was never added to the group");
     alice2.logout().await.unwrap();
     // Signing out makes the host have a member device remove the leaf within moments.
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while group_epoch(&alice, &club.id, &channel).await <= before {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    })
-    .await
-    .expect("no commit removed the signed-out device");
+    epoch_after(before, &alice, &club.id, &channel)
+        .await
+        .expect("no commit removed the signed-out device");
     let (alice3, _) = desktop(&root, "alice3", &server).await;
     let mut new_device_events = alice3.events();
     alice3.approve_with_recovery_code(code).await.unwrap();
@@ -390,6 +391,27 @@ async fn read_all(backend: &RealBackend, channel: &ChannelId, count: usize) {
     })
     .await
     .expect("the second device never read the messages");
+}
+
+/// Waits until the epoch of the channel's MLS group is past `epoch`; the new one, or `None`
+/// after 15 seconds.
+async fn epoch_after(
+    epoch: u64,
+    backend: &RealBackend,
+    community: &CommunityId,
+    channel: &ChannelId,
+) -> Option<u64> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let now = group_epoch(backend, community, channel).await;
+            if now > epoch {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .ok()
 }
 
 /// The epoch of the channel's MLS group, as the server has it.
