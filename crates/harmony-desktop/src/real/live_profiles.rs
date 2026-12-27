@@ -17,7 +17,7 @@ use crate::backend::{
     BackendError, Community, Event, OwnProfile, ProfileScope, ProfileValues, ProfileView, Result,
     User, UserId,
 };
-use crate::own_profile::{CHANGED_NOTE, DOUBT_NOTE, some};
+use crate::own_profile::{DOUBT_NOTE, some};
 use crate::real::map::{self, PersonaShown, Personas};
 
 fn secs() -> u64 {
@@ -497,12 +497,7 @@ impl Live {
             avatar: value(values.avatar),
             banner: value(values.banner),
         };
-        let p = match self.client.edit_profile(edit).await {
-            Err(e) if e.code() == Some(&sdk::ChatErrorCode::StaleProfile) => {
-                return fail(CHANGED_NOTE);
-            }
-            answer => call(answer)?,
-        };
+        let p = call(self.client.edit_profile(edit).await)?;
         Ok(self.keep_own(&p))
     }
 
@@ -510,12 +505,7 @@ impl Live {
         &self,
         values: ProfileValues,
     ) -> Result<OwnProfile> {
-        let p = match self.client.confirm_profile(&shown_of(values)).await {
-            Err(e) if e.code() == Some(&sdk::ChatErrorCode::StaleProfile) => {
-                return fail(CHANGED_NOTE);
-            }
-            answer => call(answer)?,
-        };
+        let p = call(self.client.confirm_profile(&shown_of(values)).await)?;
         Ok(self.keep_own(&p))
     }
 }

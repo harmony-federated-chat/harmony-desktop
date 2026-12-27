@@ -2087,8 +2087,7 @@ pub trait Backend: Send + Sync + 'static {
     fn own_profile_shown(&self, _shown: ProfileValues) -> Fut<'_, OwnProfile> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Changes the named values of the own profile. When another device was first, the error is
-    /// [`crate::own_profile::CHANGED_NOTE`].
+    /// Changes the named values of the own profile, those the user changed and no others.
     fn save_profile(&self, _values: ProfileValues) -> Fut<'_, OwnProfile> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

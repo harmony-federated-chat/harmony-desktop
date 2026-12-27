@@ -11,7 +11,7 @@ use harmony_e2ee::attachment::FileKey;
 
 use crate::backend::{EmojiGroup, Expression, Picture};
 use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
-use crate::own_profile::{CHANGED_NOTE, DOUBT_NOTE, some};
+use crate::own_profile::{DOUBT_NOTE, some};
 use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -76,8 +76,6 @@ enum Scheduled {
 struct State {
     /// The own profile, once it was asked for or changed.
     own: Option<OwnProfile>,
-    /// The next change of it is refused as too late.
-    overtaken: bool,
     /// Somebody whose profile could not be checked just now (`HARMONY_MOCK_OPEN=card-doubt`).
     doubtful: Option<UserId>,
     /// Somebody whose profile is invalid (`card-invalid`): only the address shows.
@@ -577,12 +575,6 @@ impl MockBackend {
         own.fields = asked.clone();
         own.to_confirm = Some(asked);
         s.own = Some(own);
-    }
-
-    /// Another device of the account was first: the next change of the profile is refused.
-    #[cfg(test)]
-    pub fn profile_changed_elsewhere(&self) {
-        self.lock().overtaken = true;
     }
 
     pub fn new() -> Self {
@@ -1143,9 +1135,6 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
-            if std::mem::take(&mut s.overtaken) {
-                return err(CHANGED_NOTE);
-            }
             let mut own = s.own_profile();
             let mut asked = own.to_confirm.take().unwrap_or_default();
             for (field, open, value) in [
@@ -3696,7 +3685,6 @@ fn seed(now: Millis) -> State {
 
     let mut s = State {
         own: None,
-        overtaken: false,
         doubtful: None,
         invalid: None,
         uploads: std::collections::HashMap::new(),

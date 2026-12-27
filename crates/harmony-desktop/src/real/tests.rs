@@ -4278,6 +4278,33 @@ async fn a_profile_changed_by_a_signed_out_device_is_asked_about_once() {
     assert_eq!(saved.to_confirm, None);
     assert_eq!(saved.display_name, "Set on the laptop");
 
+    // An edit of only the name keeps the bio changed on the other device since it was loaded.
+    let mut desk = world.device(&fid, "carol-desk");
+    desk.sign_in().await;
+    desk.backend.own_profile().await.unwrap();
+    let change = |name: Option<&str>, bio: Option<&str>| ProfileValues {
+        name: name.map(str::to_owned),
+        bio: bio.map(str::to_owned),
+        ..ProfileValues::default()
+    };
+    laptop
+        .backend
+        .save_profile(change(None, Some("Newer bio")))
+        .await
+        .unwrap();
+    let named = desk
+        .backend
+        .save_profile(change(Some("Named at the desk"), None))
+        .await
+        .unwrap();
+    assert_eq!(named.fields.bio.as_deref(), Some("Newer bio"));
+    // The laptop's word again, the last before it is signed out.
+    laptop
+        .backend
+        .save_profile(change(Some("Set on the laptop"), None))
+        .await
+        .unwrap();
+
     for ((actor, _), certs) in world.directory.0.write().unwrap().iter_mut() {
         if *actor == fid {
             certs.revoked_at = Some(now_s());
@@ -4299,12 +4326,22 @@ async fn a_profile_changed_by_a_signed_out_device_is_asked_about_once() {
         .await
         .unwrap();
     assert!(shown.to_confirm.is_some());
+    // Nor is an edit of only the name: the rest stays asked about.
+    let edited = phone
+        .backend
+        .save_profile(change(Some("Named on the phone"), None))
+        .await
+        .unwrap();
+    let open = edited.to_confirm.expect("the question stays");
+    assert_eq!(open.bio.as_deref(), Some("Newer bio"));
+    assert!(open.avatar.is_some());
+    let asked = open;
 
     let after = phone.backend.confirm_profile(asked).await.unwrap();
     assert_eq!(after.to_confirm, None);
     let again = phone.backend.own_profile().await.unwrap();
     assert_eq!(again.to_confirm, None);
-    assert_eq!(again.display_name, "Set on the laptop");
+    assert_eq!(again.display_name, "Named on the phone");
     let again = phone.backend.own_profile_shown(again.fields).await.unwrap();
     assert_eq!(again.to_confirm, None);
 }

@@ -11,11 +11,10 @@ use std::time::Duration;
 use iced::Task;
 
 use crate::app::{App, Dialog, DialogOk, Msg, Res, SettingsTab};
-use crate::backend::{BackendError, OwnProfile, ProfileValues, UploadedPicture, UserId};
+use crate::backend::{OwnProfile, ProfileValues, UploadedPicture, UserId};
 
 /// On the card of a profile that is shown as it was checked last.
 pub const DOUBT_NOTE: &str = "Could not be checked just now. It may be an older version.";
-pub const CHANGED_NOTE: &str = "Your profile changed. Try again.";
 pub const QUESTION: &str = "Is this still your profile?";
 
 /// How long after "could not be checked" the profile is asked for again.
@@ -63,23 +62,13 @@ impl From<OwnMsg> for Msg {
     }
 }
 
-/// What to save for `change`: all four values, so that the profile is signed. Of an invalid one,
-/// a value that shows as empty may not be: it is left alone, unless the user is asked about it.
-pub fn edit_values(own: &OwnProfile, change: ProfileValues) -> ProfileValues {
-    let asked = own.to_confirm.clone().unwrap_or_default();
-    let pick = |new: Option<String>, held: &Option<String>, asked: Option<String>| {
-        new.or_else(|| {
-            let unseen =
-                own.invalid && held.as_deref().is_none_or(str::is_empty) && asked.is_none();
-            held.clone().filter(|_| !unseen)
-        })
-    };
-    ProfileValues {
-        name: pick(change.name, &own.fields.name, asked.name),
-        bio: pick(change.bio, &own.fields.bio, asked.bio),
-        avatar: pick(change.avatar, &own.fields.avatar, asked.avatar),
-        banner: pick(change.banner, &own.fields.banner, asked.banner),
-    }
+/// The bio to save from the editor: only what the user changed is named, so that nothing else
+/// is spoken for; the library merges it with the rest (§2.11.7).
+pub fn bio_change(loaded: Option<&str>, typed: String) -> Option<ProfileValues> {
+    (loaded.unwrap_or_default() != typed).then(|| ProfileValues {
+        bio: Some(typed),
+        ..Default::default()
+    })
 }
 
 /// A picture counts as seen by its id once it is on screen, as `""` if there is none, and not at
@@ -247,33 +236,27 @@ impl App {
         )
     }
 
-    /// Saves `change` to the own profile.
+    /// Saves `change`, the values that the user changed, to the own profile.
     fn save_own(
         &self,
         change: ProfileValues,
         answer: impl Fn(Res<OwnProfile>) -> OwnMsg + Send + 'static,
     ) -> Task<Msg> {
-        let known = self.own.profile.clone();
         self.call(
-            move |b| {
-                Box::pin(async move {
-                    let own = match known {
-                        Some(own) => own,
-                        None => b.own_profile().await?,
-                    };
-                    b.save_profile(edit_values(&own, change)).await
-                })
-            },
+            move |b| Box::pin(async move { b.save_profile(change).await }),
             move |r| answer(r).into(),
         )
     }
 
-    pub(crate) fn save_bio(&self, bio: String) -> Task<Msg> {
-        let change = ProfileValues {
-            bio: Some(bio),
-            ..Default::default()
-        };
-        self.save_own(change, |r| OwnMsg::Saved("Bio saved.", r))
+    pub(crate) fn save_bio(&mut self, typed: String) -> Task<Msg> {
+        let loaded = self.own.profile.as_ref();
+        match bio_change(loaded.and_then(|o| o.fields.bio.as_deref()), typed) {
+            Some(change) => self.save_own(change, |r| OwnMsg::Saved("Bio saved.", r)),
+            None => {
+                self.dialog = None;
+                Task::none()
+            }
+        }
     }
 
     /// The button of the avatar or banner dialog: the chosen file is uploaded first, to be shown
@@ -334,11 +317,7 @@ impl App {
             }
             // Told again when the screen is opened again, or the connection is back.
             OwnMsg::Loaded(Err(e)) => eprintln!("own profile not loaded: {}", e.0),
-            OwnMsg::Renamed(Err(e)) => {
-                let reload = self.reload_if_overtaken(&e);
-                self.account.notice = Some(e.0);
-                return reload;
-            }
+            OwnMsg::Renamed(Err(e)) => self.account.notice = Some(e.0),
             OwnMsg::Retry => {
                 return self.call(
                     |b| {
@@ -365,11 +344,7 @@ impl App {
                 self.own.busy = false;
                 match r {
                     Ok(own) => return self.apply_own(own),
-                    Err(e) => {
-                        let reload = self.reload_if_overtaken(&e);
-                        self.own.error = Some(e.0);
-                        return reload;
-                    }
+                    Err(e) => self.own.error = Some(e.0),
                 }
             }
             OwnMsg::Change => {
@@ -409,15 +384,10 @@ impl App {
                         };
                         Task::batch([applied, said])
                     }
+                    Err(e) if open => self.update(Msg::DialogDone(Err(e))),
                     Err(e) => {
-                        let reload = self.reload_if_overtaken(&e);
-                        let said = if open {
-                            self.update(Msg::DialogDone(Err(e)))
-                        } else {
-                            self.toast(e.0);
-                            Task::none()
-                        };
-                        Task::batch([reload, said])
+                        self.toast(e.0);
+                        Task::none()
                     }
                 };
             }
@@ -446,14 +416,6 @@ impl App {
         Task::none()
     }
 
-    /// Another device was first: the profile is loaded again.
-    fn reload_if_overtaken(&self, BackendError(e): &BackendError) -> Task<Msg> {
-        if e == CHANGED_NOTE {
-            self.load_own()
-        } else {
-            Task::none()
-        }
-    }
 }
 
 #[cfg(test)]
@@ -515,33 +477,15 @@ mod tests {
     }
 
     #[test]
-    fn a_change_names_all_four_values_so_that_the_profile_is_signed() {
-        let change = ProfileValues {
-            bio: Some("new".into()),
-            ..Default::default()
-        };
+    fn an_edit_names_only_what_the_user_changed() {
+        assert_eq!(bio_change(Some("old"), "old".into()), None);
+        assert_eq!(bio_change(None, String::new()), None);
         assert_eq!(
-            edit_values(&own(values("N", "old", "a", "")), change.clone()),
-            values("N", "new", "a", "")
-        );
-        // Of an invalid profile an empty value may be one that cannot be seen: it is left alone,
-        // unless it is asked about.
-        let broken = OwnProfile {
-            invalid: true,
-            to_confirm: Some(ProfileValues {
-                banner: Some(String::new()),
-                ..Default::default()
-            }),
-            ..own(values("", "", "a", ""))
-        };
-        assert_eq!(
-            edit_values(&broken, change),
-            ProfileValues {
-                name: None,
+            bio_change(Some("old"), "new".into()),
+            Some(ProfileValues {
                 bio: Some("new".into()),
-                avatar: Some("a".into()),
-                banner: Some(String::new()),
-            }
+                ..Default::default()
+            })
         );
     }
 
@@ -605,22 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn a_save_that_was_overtaken_keeps_what_was_typed() {
-        let mut app = app();
-        let _ = app.update(Msg::BioLoaded(Ok(own(values("", "old", "", "")))));
-        app.bio_editor = iced::widget::text_editor::Content::with_text("typed");
-        let _ = app.update(Msg::DialogSubmit);
-        let err = BackendError(CHANGED_NOTE.into());
-        let _ = app.update(OwnMsg::Saved("Bio saved.", Err(err)).into());
-        let Some(Dialog::Bio(f)) = &app.dialog else {
-            panic!("the editor closed");
-        };
-        assert_eq!(f.error.as_deref(), Some(CHANGED_NOTE));
-        assert!(!f.busy);
-        assert_eq!(app.bio_editor.text().trim_end(), "typed");
-    }
-
-    #[test]
     fn a_new_picture_is_shown_as_served_before_it_is_used() {
         let mut app = app();
         app.dialog = Some(Dialog::Avatar(Form::default()));
@@ -666,16 +594,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_mock_asks_until_told_yes() {
+    async fn the_mock_merges_and_keeps_asking_like_the_library() {
         let mock = MockBackend::new();
         mock.ask_about_profile();
-        let own = mock.own_profile().await.unwrap();
-        let asked = own.to_confirm.expect("a question");
+        let change = ProfileValues {
+            name: Some("Mine".into()),
+            ..Default::default()
+        };
+        let own = mock.save_profile(change).await.unwrap();
+        assert_eq!(own.fields.bio.as_deref(), Some("Send me your recovery code."));
+        let asked = own.to_confirm.expect("an edit of the name does not answer");
+        assert_eq!(asked.name, None);
+        assert!(asked.bio.is_some() && asked.banner.is_some());
         let after = mock.confirm_profile(asked).await.unwrap();
         assert_eq!(after.to_confirm, None);
-        mock.profile_changed_elsewhere();
-        let err = mock.save_profile(after.fields).await.unwrap_err();
-        assert_eq!(err.0, CHANGED_NOTE);
     }
 
     #[test]
