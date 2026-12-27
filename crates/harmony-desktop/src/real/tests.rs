@@ -2286,6 +2286,169 @@ async fn emoji_stickers_and_pins_work_through_the_backend() {
     );
 }
 
+/// The one message `id` of a conversation as the server lists it.
+async fn listed(d: &Desktop, channel: &ChannelId, id: &MessageId) -> Message {
+    let page = d
+        .backend
+        .load_messages(channel.clone(), None, 50)
+        .await
+        .unwrap();
+    let found = page.messages.into_iter().find(|m| &m.id == id);
+    found.expect("the message is listed")
+}
+
+/// The next reaction change of `who` on `id`: its tag and pictures.
+async fn reacted(
+    d: &mut Desktop,
+    id: &MessageId,
+    who: &str,
+    on: bool,
+) -> (String, Vec<crate::backend::Picture>) {
+    let (id, who) = (id.clone(), UserId::new(who));
+    d.expect("a reaction change", move |e| match e {
+        Event::Reaction {
+            id: at,
+            tag,
+            pictures,
+            user,
+            added,
+            ..
+        } if *at == id && *user == who && *added == on => {
+            Some((tag.clone().expect("a tag"), pictures.clone()))
+        }
+        _ => None,
+    })
+    .await
+}
+
+/// Alice uses the emoji of a community Bob is not in, in a channel and a DM they share: Bob sees
+/// the pictures from what was sent along, joins the reaction and takes it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_emoji_of_another_community_is_seen_by_who_is_not_in_it() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    let a_me = alice.sign_in().await;
+    let b_me = bob.sign_in().await;
+    let den = alice.backend.create_community("Den".into()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ferris.png");
+    image::RgbaImage::from_pixel(32, 24, image::Rgba([200, 90, 20, 255]))
+        .save(&path)
+        .unwrap();
+    let emoji = alice
+        .backend
+        .create_emoji(den.id.clone(), "ferris".into(), path)
+        .await
+        .unwrap();
+
+    // A channel and a DM both are in.
+    let club = alice.backend.create_community("Club".into()).await.unwrap();
+    let detail = alice.backend.community_detail(club.id.clone()).await;
+    let channel = general(&detail.unwrap());
+    let link = alice.backend.create_invite(club.id).await.unwrap().code;
+    bob.backend.accept_invite(link).await.unwrap();
+    let dm = alice
+        .backend
+        .send_first_message(UserId::new(&bob_fid), "psst".into(), None)
+        .await
+        .unwrap();
+    let request = loop {
+        if let Some(r) = bob.backend.list_dm_requests().await.unwrap().pop() {
+            break r;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    bob.backend.accept_dm_request(request.id).await.unwrap();
+
+    for (n, at) in [(1, channel), (2, dm.id)] {
+        let groups = alice.backend.usable_emoji(at.clone()).await.unwrap();
+        let group = groups.iter().find(|g| g.community == den.id).unwrap();
+        assert!(!group.own && group.sendable, "{group:?}");
+        assert_eq!(group.emoji, std::slice::from_ref(&emoji));
+        // Bob has none to offer.
+        assert!(
+            bob.backend
+                .usable_emoji(at.clone())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // The message brings its picture, to the writer as well.
+        let text = format!("look {n} {}", emoji.token());
+        let sent = alice.backend.send_message(outgoing(&at, &text, n)).await;
+        let sent = sent.unwrap();
+        assert!(sent.dropped_pictures.is_empty());
+        let got = bob.expect_message(&text).await;
+        for m in [&sent, &got] {
+            assert_eq!(m.emoji_pictures.len(), 1);
+            assert_eq!(m.emoji_pictures[0].id, emoji.id);
+        }
+        let pictures = crate::expressions::pictures_of(&got, &emoji.id);
+        let bytes = bob
+            .backend
+            .emoji_image(at.clone(), emoji.id.clone(), pictures)
+            .await
+            .unwrap();
+        let drawn = crate::images::decode_picture(&bytes).unwrap();
+        assert_eq!((drawn[0].width, drawn[0].height), (32, 24));
+        assert_eq!(drawn[0].rgba[..4], [200, 90, 20, 255]);
+
+        // So does the reaction.
+        let (id, token) = (sent.id.clone(), emoji.token());
+        let dropped = alice
+            .backend
+            .set_reaction(at.clone(), id.clone(), token.clone(), None, true)
+            .await
+            .unwrap();
+        assert!(dropped.is_empty());
+        let (tag, pictures) = reacted(&mut bob, &id, &alice_fid, true).await;
+        assert_eq!(pictures.len(), 1);
+        let bytes = bob
+            .backend
+            .emoji_image(at.clone(), emoji.id.clone(), pictures)
+            .await
+            .unwrap();
+        assert!(crate::images::decode_picture(&bytes).is_ok());
+
+        // Bob presses what he sees, then takes it back.
+        for (on, count) in [(true, 2), (false, 1)] {
+            bob.backend
+                .set_reaction(at.clone(), id.clone(), token.clone(), Some(tag.clone()), on)
+                .await
+                .unwrap();
+            assert_eq!(reacted(&mut alice, &id, &bob_fid, on).await.0, tag);
+            for (d, me, in_it) in [(&alice, &a_me, true), (&bob, &b_me, on)] {
+                let m = listed(d, &at, &id).await;
+                let [r] = &m.reactions[..] else {
+                    panic!("one reaction, not {:?}", m.reactions);
+                };
+                assert_eq!(r.tag.as_deref(), Some(tag.as_str()));
+                assert_eq!(r.users.len(), count);
+                assert_eq!(r.users.contains(&me.id), in_it);
+                assert!(!r.pictures.is_empty());
+            }
+            let who = bob
+                .backend
+                .reaction_users(at.clone(), id.clone(), tag.clone())
+                .await
+                .unwrap();
+            assert_eq!(who.len(), count);
+        }
+        // Alice takes hers back without its tag: none is left.
+        alice
+            .backend
+            .set_reaction(at.clone(), id.clone(), token, None, false)
+            .await
+            .unwrap();
+        assert_eq!(reacted(&mut bob, &id, &alice_fid, false).await.0, tag);
+        assert!(listed(&bob, &at, &id).await.reactions.is_empty());
+    }
+}
+
 /// A community is renamed (another member sees it) and deleted (it goes for both).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_community_is_renamed_and_deleted_through_the_backend() {
