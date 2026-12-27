@@ -8,7 +8,7 @@ use iced::widget::{Column, button, center, column, container, row, text, text_in
 use iced::{Alignment, Length};
 
 use crate::app::{App, Msg};
-use crate::approval::{ApprovalMsg as M, Confirming, FRESH_WARNING};
+use crate::approval::{ApprovalMsg as M, CONTINUE_POINTS, Confirming};
 use crate::backend::SignInNotice;
 use crate::state::format_ago;
 use crate::theme;
@@ -202,14 +202,17 @@ pub fn waiting(app: &App) -> El<'_> {
     }
     col = col.push(muted("No device and no recovery code?"));
     if ui.fresh_armed {
-        col = col.push(text(FRESH_WARNING).size(13).color(theme::t().warning));
+        col = col.push(text(CONTINUE_POINTS).size(13).color(theme::t().warning));
+        if let Some(line) = app.at_risk_line() {
+            col = col.push(text(line).size(13).color(theme::t().warning));
+        }
     }
     col = col.push(
         button(
             text(if ui.fresh_armed {
-                "Yes, start fresh"
+                "Yes, continue without them"
             } else {
-                "Start fresh"
+                "Continue without old messages"
             })
             .size(13),
         )

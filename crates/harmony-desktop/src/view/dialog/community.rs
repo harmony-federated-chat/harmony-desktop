@@ -394,9 +394,9 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
                     "Delete thread",
                 ),
                 crate::app::Confirm::StartFresh => (
-                    "Start fresh?",
-                    crate::approval::FRESH_WARNING,
-                    "Start fresh",
+                    "Trust only this device?",
+                    crate::approval::TRUST_POINTS,
+                    "Trust only this device",
                 ),
                 crate::app::Confirm::RemakeBackup => (
                     "Make a new backup?",
@@ -412,8 +412,15 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
             // The replaced backups go with it.
             let old = matches!(what, crate::app::Confirm::DeleteBackup)
                 && (app.devices.backup.as_ref()).is_some_and(|b| !b.old.is_empty());
+            let fresh = matches!(what, crate::app::Confirm::StartFresh);
             modal(
                 column![text(title).size(20).font(SERIF), muted(body)]
+                    .extend(
+                        (app.at_risk_line().filter(|_| fresh)).map(|line| muted(line).into()),
+                    )
+                    .extend(
+                        fresh.then(|| muted("Your browser may ask you to sign in again.").into()),
+                    )
                     .extend(old.then(|| {
                         muted("Your older backups are deleted too, with any messages that are only in them.").into()
                     }))

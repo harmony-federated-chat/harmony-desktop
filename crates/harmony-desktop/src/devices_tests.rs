@@ -465,7 +465,7 @@ fn the_texts_are_those_of_the_web() {
     assert!(
         key_text(KeyRemoval::Unsupported, true)
             .unwrap()
-            .contains("Start fresh")
+            .contains("Trust only this device")
     );
     let open = "Your backup may still be open to the lost device.";
     let after = |key, backup| backup_after_loss(&report(key, backup));
@@ -485,7 +485,7 @@ fn the_texts_are_those_of_the_web() {
     };
     assert_eq!(
         signed_out_text(&by, 0),
-        "This device was signed out by Laptop on 24 December. If that wasn't you, start fresh."
+        "This device was signed out by Laptop on 24 December. If that wasn't you, sign in again and choose \"Continue without old messages\"."
     );
     let old = OldBackup {
         frozen_at: 0,
@@ -625,7 +625,10 @@ fn starting_fresh_asks_first_and_that_is_all_without_a_risk() {
     let mut app = starting_fresh(false);
     send(&mut app, DevicesMsg::FreshDone(Ok(())));
     assert!(app.dialog.is_none());
-    assert_eq!(app.toast.as_ref().unwrap().0, "You started fresh.");
+    assert_eq!(
+        app.toast.as_ref().unwrap().0,
+        "This device is now the only one you trust."
+    );
 }
 
 #[test]

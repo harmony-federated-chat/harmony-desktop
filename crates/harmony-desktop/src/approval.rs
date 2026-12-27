@@ -22,10 +22,17 @@ pub const NOT_READY: &str = "The new device is not ready yet. Try again in a mom
 const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const RETRIES: u32 = 10;
 
-/// What the user is told before starting fresh.
-pub const FRESH_WARNING: &str = "Starting fresh makes this device the only one you trust. \
-    Your other devices are signed out of your messages, and your contacts see that you started \
-    fresh. Old messages stay unreadable unless your key backup or other people have them.";
+/// What "Trust only this device" does, told before it is done on an approved device
+/// (web `TRUST_POINTS`).
+pub const TRUST_POINTS: &str = "\u{2022} Your other devices can't read your messages until you approve them again.\n\
+     \u{2022} Your contacts can see that you did this.\n\
+     \u{2022} This device can still read what it can read now.";
+
+/// The same for "Continue without old messages", on a device nobody approved.
+pub const CONTINUE_POINTS: &str = "\u{2022} This device becomes the only one you trust.\n\
+     \u{2022} Your other devices can't read your messages until you approve them again.\n\
+     \u{2022} Your contacts can see that you did this.\n\
+     \u{2022} Old messages may stay unreadable here.";
 
 /// What waits for the user's confirmation in the browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +206,12 @@ impl App {
         use ApprovalMsg as M;
         let ui = &mut self.approval;
         match msg {
-            M::Loaded(Ok(state)) => ui.state = state,
+            M::Loaded(Ok(state)) => {
+                ui.state = state;
+                // A screenshot hook: the waiting screen with its question asked.
+                ui.fresh_armed =
+                    std::env::var("HARMONY_MOCK_OPEN").as_deref() == Ok("waiting-armed");
+            }
             M::Loaded(Err(e)) => self.toast(format!("Could not check this device: {e}")),
             M::WaitingLoaded(Ok(list)) => {
                 for n in list.into_iter().rev() {

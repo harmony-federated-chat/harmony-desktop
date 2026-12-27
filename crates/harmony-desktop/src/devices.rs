@@ -237,9 +237,9 @@ impl DevicesUi {
 pub fn key_text(key: KeyRemoval, lost: bool) -> Option<&'static str> {
     match key {
         KeyRemoval::Pending => Some(PENDING_TEXT),
-        KeyRemoval::Unsupported if lost => {
-            Some("Your server cannot take away this device's key yet. Start fresh to be safe.")
-        }
+        KeyRemoval::Unsupported if lost => Some(
+            "Your server cannot take away this device's key yet. Use \"Trust only this device\" to be safe.",
+        ),
         KeyRemoval::Unsupported => Some("Your server cannot take away this device's key yet."),
         KeyRemoval::NotApproved => Some(
             "This device isn't approved yet, so the other device's key still counts. It is taken away once this device is approved.",
@@ -302,7 +302,7 @@ pub fn date(at: Millis, offset_min: i32, year: bool) -> String {
 pub fn signed_out_text(by: &SignedOutBy, offset_min: i32) -> String {
     let who = by.name.as_deref().unwrap_or("another of your devices");
     format!(
-        "This device was signed out by {who} on {}. If that wasn't you, start fresh.",
+        "This device was signed out by {who} on {}. If that wasn't you, sign in again and choose \"Continue without old messages\".",
         date(by.at, offset_min, false)
     )
 }
@@ -358,6 +358,17 @@ impl App {
     /// waits for approval has it on its own screen.
     pub(crate) fn may_start_fresh(&self) -> bool {
         self.approval.state == Approval::Approved
+    }
+
+    /// One line, while a lost device may still know the key of the backup.
+    pub(crate) fn at_risk_line(&self) -> Option<&'static str> {
+        self.devices.at_risk.then(|| {
+            if self.devices.offers_new_key() {
+                "The lost device may still open your key backup. Afterwards you can make a new one."
+            } else {
+                "The lost device may still open your key backup."
+            }
+        })
     }
 
     /// What the reminder goes by, asked at sign-in.
@@ -845,7 +856,10 @@ impl App {
             M::FreshDone(Ok(())) => {
                 self.devices.cancelled = false;
                 self.dialog = None;
-                self.toast_as(ToastKind::Success, "You started fresh.");
+                self.toast_as(
+                    ToastKind::Success,
+                    "This device is now the only one you trust.",
+                );
                 // What the lost device may know of the backup is still good for it.
                 if self.devices.at_risk && self.devices.offers_new_key() {
                     self.dialog = Some(Dialog::Confirm(Confirm::RemakeBackup, Form::default()));

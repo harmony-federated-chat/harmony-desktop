@@ -153,7 +153,6 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                     )))
                     .style(theme::danger),
             );
-            col = col.extend(crate::view_devices::start_fresh(app));
             match &s.sessions {
                 None => col = col.push(muted("Loading...")),
                 Some(list) => {
@@ -194,6 +193,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                 }
             }
             col = col.extend(crate::view_devices::pending(app));
+            col = col.extend(crate::view_devices::start_fresh(app));
             col = col.push(crate::view_approval::admin_links(app));
             col.into()
         }

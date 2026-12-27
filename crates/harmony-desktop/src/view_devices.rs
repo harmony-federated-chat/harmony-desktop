@@ -165,7 +165,7 @@ fn result<'a>(app: &App, col: Column<'a, Msg>, flow: &'a SignOutUi) -> Column<'a
     let offer = offer && app.devices.offers_new_key();
     if report.key == crate::backend::KeyRemoval::Unsupported && app.may_start_fresh() {
         col = col.push(choice(
-            "Start fresh to be safe",
+            "Trust only this device",
             idle.then_some(M::StartFresh),
             theme::danger,
         ));
@@ -442,14 +442,19 @@ pub fn old_backups(app: &App) -> Option<El<'_>> {
     Some(col.into())
 }
 
-/// Settings, Sessions: for after a loss, from a device that may read.
+/// Settings, Sessions, below the list: for after a loss, from a device that may read.
 pub fn start_fresh(app: &App) -> Option<El<'_>> {
     app.may_start_fresh().then(|| {
-        small(
-            "Start fresh to be safe",
-            Some(msg(M::StartFresh)),
-            theme::secondary,
-        )
+        column![
+            muted("Use this if you think somebody else got into your account."),
+            small(
+                "Trust only this device",
+                Some(msg(M::StartFresh)),
+                theme::secondary,
+            ),
+        ]
+        .spacing(8)
+        .into()
     })
 }
 
@@ -476,7 +481,6 @@ pub fn signed_out<'a>(app: &'a App, l: &'a Login) -> Option<El<'a>> {
     let mut col = column![
         text("You are signed out").size(26).font(SERIF),
         text(signed_out_text(by, app.tz_offset_min)),
-        muted("To start fresh, sign in again and choose Start fresh."),
         muted(
             "Signing in again sets this computer up as a new device. To keep reading older messages, then approve it from another of your signed-in devices or enter your recovery code. Without either they cannot be read here any more.",
         ),

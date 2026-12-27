@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Somebody who chose Invisible is no longer seen online while the app connects or is restarted. The status chosen (Online, Idle, Do not disturb, Invisible) is remembered on the computer until signing out. The status menu shows what was chosen here; when another device makes others see something else, a line says so.
 
 ### Changed
+- "Start fresh to be safe" is now "Trust only this device", below the list of sessions, and says what it does in short points; on a device that waits for approval it is "Continue without old messages".
 - "Add another device" in the settings is one button, "Add a device", and then one step at a time: phone or computer, the QR code or the code, and it moves on by itself when the new device signs in. "Enter a code from my other device" on the sign-in page goes one step at a time too.
 - A server address with `http://` is refused unless it is `localhost` or a name under `.localhost`, and an address without a scheme means `https` (`127.0.0.1` too); a saved sign-in on such a server is kept, and the app says why it cannot connect.
 - A refusal by the server is said without codes, statuses or permission names, and a refused pin or unpin says that only moderators can do it.
