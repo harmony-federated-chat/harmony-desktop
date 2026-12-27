@@ -29,7 +29,8 @@ make desktop            # release build into dist/
 The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in the container and mounts
 `containers/cargo-local.toml` as the container's cargo config; it patches the git dependencies to that checkout.
 `Cargo.lock` therefore records path sources for the harmony crates when built this way; outside the container
-(for example in CI) cargo fetches the pinned commit over ssh. Use `CARGO_TARGET_VOL=` for a separate target cache.
+(for example in CI) cargo fetches the pinned commit over ssh. The cargo target cache is one volume for all checkouts, which the core's
+`scripts/cargo-cache.sh` keeps under `CACHE_MAX_GB` (30).
 
 `make test-db-only T="-p harmony-desktop real::tests::roles"` runs the backend tests against a throwaway PostgreSQL.
 

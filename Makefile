@@ -5,11 +5,17 @@
 PODMAN ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo distrobox-host-exec podman)
 IMAGE  := localhost/harmony-desktop-dev
 # One cargo cache volume for every checkout and worktree, shared with the core. Its
-# scripts/cargo-cache.sh (run before each build) removes it at CACHE_MAX_GB and rebuilds what another
-# checkout built. A queue that runs builds side by side gives each place its own with HARMONY_CACHE.
+# scripts/cargo-cache.sh (around each cargo step, $(CACHE)) lets one step at a time use it, removes
+# it at CACHE_MAX_GB and rebuilds what another checkout built. A queue that runs builds side by side gives each place its own with HARMONY_CACHE.
 # CARGO_TARGET_VOL is not taken from outside: every new name would be another cache that nothing removes.
 override CARGO_TARGET_VOL := $(or $(HARMONY_CACHE),harmony-cargo-target)
 CACHE_MAX_GB ?= 30
+CACHE = $(if $(wildcard $(CORE_DIR)/scripts/cargo-cache.sh),PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CACHE_MAX_GB="$(CACHE_MAX_GB)" \
+	"$(CORE_DIR)/scripts/cargo-cache.sh" $(CARGO_TARGET_VOL) desktop="$(CURDIR)" desktop-core="$(CORE_DIR)" --,\
+	$(warning $(CORE_DIR) has no scripts/cargo-cache.sh: the cargo cache is not checked))
+# The test databases are thrown away. They live in memory, with a limit; the image declares a volume
+# there, which would otherwise stay behind.
+PG_TMPFS = --tmpfs /var/lib/postgresql/data:size=2g
 # No debug info and no incremental builds, as in CI: faster, and a much smaller cache.
 CARGO_ENV ?= -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0
 # The harmony repository (libraries and server), mounted read-only at /harmony. The container's
@@ -23,11 +29,11 @@ GIT_MOUNT  := $(if $(filter-out $(CURDIR)/.git,$(GIT_COMMON)),--security-opt lab
 
 CORE_MOUNT = --security-opt label=disable -v "$(CORE_DIR)":/harmony:ro \
 	-v "$(CURDIR)/containers/cargo-local.toml":/usr/local/cargo/config.toml:ro
-RUN_NET = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(CORE_MOUNT) \
+RUN_NET = $(CACHE) $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(CORE_MOUNT) \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target $(CARGO_ENV) -w /src --network $$net
-RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
+RUN = $(CACHE) $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 	-v harmony-cargo-registry:/usr/local/cargo/registry \
 	-v $(CARGO_TARGET_VOL):/cache/target \
 	-e CARGO_TARGET_DIR=/cache/target $(CARGO_ENV) -w /src $(IMAGE)
@@ -44,10 +50,12 @@ endif
 KEY ?= $(HOME)/.config/harmony/update-key
 # The signer is built first, then run alone: no network, and of the key's folder nothing but
 # what it needs, so that no dependency's build script ever sees the key.
-BUILD_SIGNER = $(RUN) cargo build -p harmony-desktop --example sign_update
-SIGNER = /cache/target/debug/examples/sign_update
+# It is copied out of the cargo cache in the same step: another checkout may build there next.
+BUILD_SIGNER = $(RUN) sh -ec 'cargo build -p harmony-desktop --example sign_update && \
+	mkdir -p dist/signer && cp /cache/target/debug/examples/sign_update dist/signer/'
+SIGNER = /signer/sign_update
 RUN_ALONE = $(PODMAN) run --rm --network none --security-opt label=disable \
-	-v $(CARGO_TARGET_VOL):/cache/target:ro
+	-v "$(CURDIR)/dist/signer":/signer:ro
 # Printed after a release build: without a built-in key it never looks for updates.
 WARN_NO_KEY = @if grep -qF 'PUBLIC_KEYS: &[&str] = &[];' crates/harmony-desktop/src/update/manifest.rs; then \
 	printf '\n*** WARNING: PUBLIC_KEYS is empty: this build never updates itself. ***\n\n' >&2; fi
@@ -92,16 +100,6 @@ windows:
 		python3 scripts/check-windows-exe.py dist/harmony-desktop.exe \
 			"$$(cargo pkgid -p harmony-desktop | sed "s/.*[#@]//")"'
 	$(WARN_NO_KEY)
-
-.PHONY: cargo-cache
-cargo-cache:
-	@if [ -x "$(CORE_DIR)/scripts/cargo-cache.sh" ]; then \
-		PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" CACHE_MAX_GB="$(CACHE_MAX_GB)" "$(CORE_DIR)/scripts/cargo-cache.sh" \
-			$(CARGO_TARGET_VOL) desktop="$(CURDIR)" desktop-core="$(CORE_DIR)"; \
-	else echo "warning: $(CORE_DIR) has no scripts/cargo-cache.sh: the cargo cache is not checked" >&2; fi
-
-update-key sign-update test-windows windows screenshot lint test test-db-only test-turn desktop-smoke \
-	desktop-fed-smoke desktop media-check check-windows: cargo-cache
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers
@@ -153,8 +151,8 @@ test-db-only:
 	trap '$(PODMAN) rm -f -v $$pg >/dev/null 2>&1; $(PODMAN) network rm $$net >/dev/null 2>&1' EXIT; \
 	$(PODMAN) network create $$net >/dev/null; \
 	$(PODMAN) run -d --name $$pg --network $$net -e POSTGRES_PASSWORD=test \
-		--tmpfs /var/lib/postgresql/data \
-		docker.io/library/postgres:17 -c max_connections=1000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null; \
+		$(PG_TMPFS) \
+		docker.io/library/postgres:17 -c max_connections=1000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_wal_size=128MB >/dev/null; \
 	until $(PODMAN) exec $$pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; \
 	$(RUN_NET) -e HARMONY_TEST_DATABASE_URL=postgres://postgres:test@$$pg:5432/postgres \
 		$(IMAGE) cargo test $(T) -- --nocapture
@@ -163,15 +161,15 @@ test-db-only:
 # media engine's TURN, STUN and ICE-TCP tests, e.g.
 #   make test-turn T="-p harmony-media --test engine_net"
 test-turn:
-	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" T="$(T)" scripts/test-turn.sh
+	$(CACHE) env PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" T="$(T)" scripts/test-turn.sh
 
 # The desktop client against the compose stack, two users chatting through the real backend.
 desktop-smoke:
-	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-smoke.sh
+	$(CACHE) env PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-smoke.sh
 
 # The desktop client across the two federated stacks: a foreign invite link, chat both ways.
 desktop-fed-smoke:
-	PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-fed-smoke.sh
+	$(CACHE) env PODMAN="$(PODMAN)" IMAGE="$(IMAGE)" HARMONY_CACHE="$(CARGO_TARGET_VOL)" CORE_DIR="$(CORE_DIR)" scripts/desktop-fed-smoke.sh
 
 # Release build of the desktop client into dist/ (gitignored). It links dynamically against
 # the container's older glibc, so it runs on a current Fedora host.

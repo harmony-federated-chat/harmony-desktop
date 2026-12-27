@@ -48,4 +48,4 @@ Run in the dev container (see `RUN` in the Makefile), with a filter:
 - `cargo test -p harmony-desktop state::` — pure logic (`state.rs`, `state_tests.rs`);
 - `cargo test -p harmony-desktop app::composer` (or `app::login`, `app::profile`, `app::timeline`) — update tests sit in the area file they test;
 - `cargo test -p harmony-desktop mock::`, `mdview::`, `richtext::` — mock backend, Markdown, mentions;
-- real backend, against a throwaway PostgreSQL: `make test-db-only T="-p harmony-desktop real::tests::<filter>" CARGO_TARGET_VOL=harmony-target-<branch>` (tests in `real/tests.rs`).
+- real backend, against a throwaway PostgreSQL: `make test-db-only T="-p harmony-desktop real::tests::<filter>"` (tests in `real/tests.rs`).
