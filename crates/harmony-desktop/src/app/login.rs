@@ -114,7 +114,17 @@ impl App {
     }
 
     pub(super) fn update_login(&mut self, msg: Msg) -> Task<Msg> {
+        match &msg {
+            Msg::LoginInviteSignup | Msg::LoginCodeToggle | Msg::LoginCodeOpen => self.stop_retry(),
+            Msg::ServerInput(s) if matches!(&self.screen, Screen::Login(l) if l.server != *s) => {
+                self.stop_retry();
+            }
+            _ => {}
+        }
         match msg {
+            Msg::LoginChecked(Ok(LoginStatus::Unreachable)) => return self.start_retry(),
+            Msg::LoginChecked(Ok(LoginStatus::KeyStoreLocked)) => self.key_store_locked(),
+            Msg::SignIn if self.retrying_here() => return self.retry_now(true),
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
                 let mut offer = false;
                 if let Screen::Login(l) = &mut self.screen {

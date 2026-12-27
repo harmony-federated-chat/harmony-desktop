@@ -266,6 +266,7 @@ impl Uploads {
 /// The backend of a real session. One per process and profile.
 pub struct RealBackend {
     profile: Profile,
+    resuming: tokio::sync::Mutex<()>,
     /// `--server`: it wins over the server last signed in to.
     default_server: Option<String>,
     /// Replaces the HTTP certificate resolver (tests use an in-memory directory).
@@ -510,6 +511,7 @@ impl RealBackend {
     pub fn new(profile: Profile, default_server: Option<&str>) -> Self {
         Self {
             profile,
+            resuming: tokio::sync::Mutex::default(),
             default_server: default_server.map(normalize_server),
             resolver: None,
             live: Mutex::new(None),
@@ -901,9 +903,18 @@ impl RealBackend {
 
     /// The session did not resume with `error`: whether that is because it is over, which the
     /// server is asked. Its profile goes when the server says so for the second time.
-    async fn may_have_ended(&self, saved: &SavedSession, error: BackendError) -> BackendError {
+    async fn may_have_ended(
+        &self,
+        saved: &SavedSession,
+        error: BackendError,
+    ) -> Result<LoginStatus> {
         let over = "Your session on this device has ended. Sign in again to continue.";
-        match live::ask_end(&self.profile, saved).await {
+        let why = match live::ask_end(&self.profile, saved).await {
+            // Nothing came back: worth another try, unless the session itself is the trouble.
+            EndVerdict::Unknown if !error.0.contains("Sign in again") => {
+                eprintln!("harmony-desktop: warning: cannot resume the session: {error}");
+                return Ok(LoginStatus::Unreachable);
+            }
             EndVerdict::Unknown => resume_failed(error),
             EndVerdict::GoesOn => {
                 let lapsed = IdCert::from_pem(&saved.cert_pem).is_ok_and(|cert| {
@@ -911,8 +922,8 @@ impl RealBackend {
                     i64::try_from(cert.validity().not_after).is_ok_and(|end| end <= now)
                 });
                 if lapsed {
-                    return BackendError(
-                        "the clock of this computer is wrong; set it right and start again".into(),
+                    return fail(
+                        "the clock of this computer is wrong; set it right and start again",
                     );
                 }
                 resume_failed(error)
@@ -926,13 +937,14 @@ impl RealBackend {
                     since: crate::backend::now_ms(),
                 });
                 match self.profile.forget(Some(&saved.session_id), note) {
-                    Ok(Forgot::InUse) => return BackendError(ALREADY_RUNNING.into()),
+                    Ok(Forgot::InUse) => return fail(ALREADY_RUNNING),
                     Ok(Forgot::Deleted | Forgot::Newer) => {}
                     Err(e) => eprintln!("harmony-desktop: warning: {e}"),
                 }
                 BackendError(over.into())
             }
-        }
+        };
+        Err(why)
     }
 
     fn key_store(&self, saved: &SavedSession) -> Option<FileStore> {
@@ -1143,10 +1155,26 @@ impl Backend for RealBackend {
             .filter(|n| n != "default")
     }
 
+    fn unlock_key_store(&self) -> Fut<'_, ()> {
+        let profile = self.profile.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || profile.unlock())
+                .await
+                .map_err(|e| BackendError(e.to_string()))?
+                .map_err(BackendError)
+        })
+    }
+
     fn login_status(&self) -> Fut<'_, LoginStatus> {
         Box::pin(async move {
             if let Ok(live) = self.live() {
                 return Ok(LoginStatus::SignedIn(live.me()));
+            }
+            // One look at the saved session at a time, and none while a sign-in replaces it.
+            let _resuming = self.resuming.lock().await;
+            // Not read, and so not prompted for, until somebody asks (`unlock_key_store`).
+            if self.profile.locked() {
+                return Ok(LoginStatus::KeyStoreLocked);
             }
             let Some(saved) = self.profile.load().map_err(BackendError)? else {
                 return Ok(match self.who_ended().await {
@@ -1163,7 +1191,7 @@ impl Backend for RealBackend {
                 Err(e) if e.0 == ALREADY_RUNNING => Ok(LoginStatus::AlreadyRunning),
                 Err(e) => match Box::pin(self.who_signed_out(&saved)).await {
                     Some(by) => Ok(LoginStatus::EndedBy(by)),
-                    None => Err(self.may_have_ended(&saved, e).await),
+                    None => self.may_have_ended(&saved, e).await,
                 },
             }
         })
@@ -1172,6 +1200,14 @@ impl Backend for RealBackend {
     fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
         Box::pin(async move {
             let attempt = self.new_sign_in();
+            drop(self.resuming.lock().await);
+            // Asked for by hand: the key store may prompt, so that the session is taken up and
+            // not replaced.
+            if self.profile.locked()
+                && let Err(e) = self.unlock_key_store().await
+            {
+                eprintln!("harmony-desktop: warning: {e}");
+            }
             lock(&self.uploads).clear();
             self.end_previous();
             // Another app's session is not to be replaced: not after a browser step either.
@@ -4349,7 +4385,16 @@ mod link_secret_server_tests {
             .enable_all()
             .build()
             .unwrap();
-        assert!(runtime.block_on(backend.login_status()).is_err());
+        let status = runtime.block_on(backend.login_status());
+        assert_eq!(status, Ok(LoginStatus::Unreachable));
         assert_eq!(profile.last_server().as_deref(), Some("http://localhost:1"));
+        assert!(profile.load().unwrap().is_some());
+        // Encrypted, and the key store does not answer at the next start.
+        let vault = Arc::new(harmony_client::seal::MemoryVault::new());
+        let (sealed, _) = Profile::protected(root.path(), "d", vault);
+        assert!(sealed.load().unwrap().is_some());
+        let locked = RealBackend::new(Profile::new(root.path(), "d"), None);
+        let status = runtime.block_on(locked.login_status());
+        assert_eq!(status, Ok(LoginStatus::KeyStoreLocked));
     }
 }

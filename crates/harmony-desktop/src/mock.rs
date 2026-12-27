@@ -84,6 +84,8 @@ struct State {
     uploads: std::collections::HashMap<String, Vec<u8>>,
     me: User,
     signed_in: bool,
+    /// What the next looks at the saved session say, before the usual answer.
+    logins: std::collections::VecDeque<LoginStatus>,
     users: Vec<User>,
     communities: Vec<CommunityDetail>,
     /// The blocked people.
@@ -535,6 +537,11 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    #[cfg(test)]
+    pub fn answer_logins(&self, answers: impl IntoIterator<Item = LoginStatus>) {
+        self.lock().logins.extend(answers);
+    }
+
     /// How the sign-ins ended, as the app said.
     #[cfg(test)]
     pub fn sign_in_ends(&self) -> Vec<&'static str> {
@@ -940,7 +947,10 @@ impl Backend for MockBackend {
     fn login_status(&self) -> Fut<'_, LoginStatus> {
         Box::pin(async move {
             self.latency().await;
-            let s = self.lock();
+            let mut s = self.lock();
+            if let Some(next) = s.logins.pop_front() {
+                return Ok(next);
+            }
             Ok(if s.signed_in {
                 LoginStatus::SignedIn(s.me.clone())
             } else {
@@ -3751,6 +3761,7 @@ fn seed(now: Millis) -> State {
         rules: vec![],
         role_extra: HashMap::new(),
         signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
+        logins: std::collections::VecDeque::new(),
         users: users.clone(),
         communities: vec![],
         joinable: HashMap::new(),

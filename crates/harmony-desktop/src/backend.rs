@@ -1503,6 +1503,10 @@ pub enum LoginStatus {
     EndedBy(SignedOutBy),
     /// Another program has this device's encryption state open: this one only closes.
     AlreadyRunning,
+    /// The server of the saved session did not answer; the session stays.
+    Unreachable,
+    /// The saved session is encrypted and the key store does not give out its key.
+    KeyStoreLocked,
     SignedIn(User),
 }
 
@@ -1779,6 +1783,10 @@ pub trait Backend: Send + Sync + 'static {
 
     // Session
     fn login_status(&self) -> Fut<'_, LoginStatus>;
+    /// Asks the key store for the key of the saved session again; it may ask for a password.
+    fn unlock_key_store(&self) -> Fut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// Starts OIDC login in the system browser and resolves once it completes.
     fn start_login(&self, server: Option<String>) -> Fut<'_, User>;
     /// Signs this device out. What became of its key.

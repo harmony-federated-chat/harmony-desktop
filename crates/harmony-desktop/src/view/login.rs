@@ -3,6 +3,7 @@
 
 //! The sign-in screen: server, invite and code flows.
 
+use crate::app::resume::ResumeMsg;
 use iced::widget::{button, center, column, container, row, space, svg, text, text_input};
 use iced::{Alignment, Color, Length};
 
@@ -82,6 +83,13 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     }
     if let Some(e) = &l.error {
         form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
+    }
+    if l.resume.locked {
+        form = form.push(
+            button(text("Try again").size(13))
+                .on_press_maybe((!l.resume.unlocking).then_some(ResumeMsg::Unlock.into()))
+                .style(theme::secondary),
+        );
     }
     if let Some(note) = l.sign_in_again_note() {
         form = form.push(muted(note));

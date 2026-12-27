@@ -53,6 +53,7 @@ mod rail;
 pub use rail::{Edge, NAV_ROW, RailDrag, line_at};
 mod readers;
 pub use readers::ReadersMsg;
+pub(crate) mod resume;
 mod settings;
 mod status;
 mod timeline;
@@ -118,6 +119,8 @@ pub enum Msg {
     Invite(crate::invite_card::InviteMsg),
     /// The switch for starting at sign-in to the computer.
     Autostart(crate::autostart::AutostartMsg),
+    /// Taking up the saved session again.
+    Resume(resume::ResumeMsg),
     // startup, sign-in and sign-out
     LoginChecked(Res<LoginStatus>),
     /// Closes the app.
@@ -786,6 +789,8 @@ pub struct Login {
     pub code_input: String,
     /// The login in progress follows a code, so a passkey is offered afterwards.
     pub via_code: bool,
+    /// Taking up the saved session again, when that did not work at once.
+    pub resume: resume::Resume,
 }
 
 /// Where "Enter a code from my other device" is.
@@ -1624,6 +1629,7 @@ impl App {
             | Msg::SetThemeMode(..) => self.update_settings(msg),
             Msg::Update(m) => self.update_update(m),
             Msg::Autostart(m) => self.update_autostart(m),
+            Msg::Resume(m) => self.update_resume(m),
             Msg::Devices(m) => self.update_devices(m),
             Msg::Passkey(m) => self.update_passkey(m),
             Msg::AddDevice(m) => self.update_add_device(m),

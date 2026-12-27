@@ -313,6 +313,7 @@ impl App {
                             return Task::none();
                         }
                         l.error = None;
+                        l.resume.retry = None;
                         Some(l.server.trim().to_owned()).filter(|s| !s.is_empty())
                     }
                     _ => None,

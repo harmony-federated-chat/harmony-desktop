@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use harmony_client::chat::SignedOutTrace;
 use harmony_client::login::{EndCheck, Hsat};
@@ -137,15 +137,18 @@ struct Sealing {
 #[derive(Clone)]
 pub struct Profile {
     dir: PathBuf,
-    sealing: Option<Sealing>,
+    /// Set once the key was had; shared by the clones.
+    sealing: Arc<OnceLock<Sealing>>,
+    /// Where the key is to be had, if a keychain is wanted.
+    vault: Option<(Arc<dyn KeyVault>, String)>,
 }
 
 impl std::fmt::Debug for Profile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Profile")
             .field("dir", &self.dir)
-            .field("encrypted", &self.sealing.is_some())
-            .finish()
+            .field("encrypted", &self.sealing.get().is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -239,7 +242,8 @@ impl Profile {
     pub fn new(root: &Path, name: &str) -> Self {
         Self {
             dir: root.join(sanitize(name)),
-            sealing: None,
+            sealing: Arc::default(),
+            vault: None,
         }
     }
 
@@ -250,9 +254,10 @@ impl Profile {
     pub fn protected(root: &Path, name: &str, vault: Arc<dyn KeyVault>) -> (Self, Protection) {
         let mut profile = Self::new(root, name);
         let account = profile.dir.display().to_string();
+        profile.vault = Some((Arc::clone(&vault), account.clone()));
         match seal::key_for(&*vault, &account) {
             Ok(key) => {
-                profile.sealing = Some(Sealing {
+                let _ = profile.sealing.set(Sealing {
                     key,
                     vault,
                     account,
@@ -265,7 +270,7 @@ impl Profile {
 
     /// The key that encrypts this profile's engine state, if it is encrypted.
     pub fn seal_key(&self) -> Option<&SealKey> {
-        self.sealing.as_ref().map(|s| &s.key)
+        self.sealing.get().map(|s| &s.key)
     }
 
     pub fn dir(&self) -> &Path {
@@ -282,7 +287,7 @@ impl Profile {
     /// encrypted from now on must open at the next start. A vault that does not answer changes
     /// nothing; it gave out the key when the app started.
     fn keep_key(&self) -> Result<(), String> {
-        let Some(sealing) = &self.sealing else {
+        let Some(sealing) = self.sealing.get() else {
             return Ok(());
         };
         let there = sealing.vault.get(&sealing.account);
@@ -294,6 +299,32 @@ impl Profile {
         if matches!(there, Ok(there) if there.as_ref() != Some(&sealing.key)) {
             (sealing.vault.set(&sealing.account, &sealing.key)).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    /// Whether the saved session is encrypted and its key was not to be had.
+    pub fn locked(&self) -> bool {
+        self.sealing.get().is_none()
+            && std::fs::read(self.dir.join(SESSION_FILE)).is_ok_and(|b| seal::is_sealed(&b))
+    }
+
+    /// Asks the vault for the key again. It never makes one: a new key would open nothing.
+    pub fn unlock(&self) -> Result<(), String> {
+        if self.sealing.get().is_some() {
+            return Ok(());
+        }
+        let Some((vault, account)) = &self.vault else {
+            return Err("The keychain is switched off.".into());
+        };
+        let key = vault
+            .get(account)
+            .map_err(|e| e.to_string())?
+            .ok_or("Its key is no longer in the key store.")?;
+        let _ = self.sealing.set(Sealing {
+            key,
+            vault: Arc::clone(vault),
+            account: account.clone(),
+        });
         Ok(())
     }
 
@@ -344,7 +375,7 @@ impl Profile {
         };
         let sealed = seal::is_sealed(&bytes);
         let plain = if sealed {
-            let Some(sealing) = &self.sealing else {
+            let Some(sealing) = self.sealing.get() else {
                 return Err(err(
                     &"the session is encrypted and the keychain is not available; unlock it and start again",
                 ));
@@ -360,7 +391,7 @@ impl Profile {
     /// The saved session, if there is one.
     pub fn load(&self) -> Result<Option<SavedSession>, String> {
         match self.read()? {
-            Some((_, false)) if self.sealing.is_some() => {
+            Some((_, false)) if self.sealing.get().is_some() => {
                 let _lock = self.exclusive()?;
                 self.load_locked()
             }
@@ -373,7 +404,7 @@ impl Profile {
         let Some((session, sealed)) = self.read()? else {
             return Ok(None);
         };
-        if !sealed && self.sealing.is_some() {
+        if !sealed && self.sealing.get().is_some() {
             // A session saved before encryption existed: encrypt it now.
             self.write(&session)?;
         }
@@ -440,7 +471,7 @@ impl Profile {
         create_private_dir(&self.dir).map_err(io)?;
         let tmp = self.dir.join(format!("{SESSION_FILE}.tmp"));
         let mut bytes = serde_json::to_vec_pretty(session).map_err(|e| e.to_string())?;
-        if let Some(sealing) = &self.sealing {
+        if let Some(sealing) = self.sealing.get() {
             bytes = seal::seal(&sealing.key, SESSION_FILE, &bytes);
         }
         let mut file = private_file_options().open(&tmp).map_err(io)?;
@@ -680,7 +711,7 @@ impl Profile {
         }
         self.drop_note();
         self.drop_end_check();
-        if let Some(sealing) = &self.sealing {
+        if let Some(sealing) = self.sealing.get() {
             sealing
                 .vault
                 .delete(&sealing.account)
@@ -914,15 +945,60 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(p.load().unwrap().is_some());
-        assert!(
-            p.sealing
-                .as_ref()
-                .unwrap()
-                .vault
-                .get(&p.sealing.as_ref().unwrap().account)
-                .unwrap()
-                .is_some()
-        );
+        let sealing = p.sealing.get().unwrap();
+        assert!(sealing.vault.get(&sealing.account).unwrap().is_some());
+    }
+
+    /// A key store that is locked until told otherwise.
+    #[derive(Debug, Default)]
+    struct Lockable {
+        inner: MemoryVault,
+        locked: std::sync::atomic::AtomicBool,
+    }
+
+    impl KeyVault for Lockable {
+        fn get(&self, account: &str) -> Result<Option<SealKey>, SealError> {
+            if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(SealError("locked".into()));
+            }
+            self.inner.get(account)
+        }
+        fn set(&self, account: &str, key: &SealKey) -> Result<(), SealError> {
+            self.inner.set(account, key)
+        }
+        fn delete(&self, account: &str) -> Result<(), SealError> {
+            self.inner.delete(account)
+        }
+    }
+
+    #[test]
+    fn a_locked_key_store_is_read_again_and_changes_nothing() {
+        use std::sync::atomic::Ordering;
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Lockable::default());
+        let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
+        assert!(!p.locked());
+        p.save(&sample()).unwrap();
+        let file = p.dir().join("session.json");
+        let raw = std::fs::read(&file).unwrap();
+        vault.locked.store(true, Ordering::SeqCst);
+        let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
+        let clone = p.clone();
+        assert!(p.locked());
+        assert!(p.unlock().is_err());
+        assert!(p.load().is_err());
+        vault.locked.store(false, Ordering::SeqCst);
+        p.unlock().unwrap();
+        assert!(!p.locked() && !clone.locked());
+        assert!(clone.load().unwrap().is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), raw);
+        // A key that is gone is not made anew.
+        vault.locked.store(true, Ordering::SeqCst);
+        let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
+        vault.locked.store(false, Ordering::SeqCst);
+        vault.delete(&p.dir().display().to_string()).unwrap();
+        assert!(p.unlock().unwrap_err().contains("no longer"));
+        assert!(p.locked());
     }
 
     #[test]
