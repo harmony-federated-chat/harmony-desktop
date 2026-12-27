@@ -23,8 +23,8 @@ pub type Done = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub trait Autostart: Send + Sync + std::fmt::Debug {
     fn enabled(&self) -> Result<bool, String>;
     fn set(&self, on: bool) -> Done;
-    /// At the start of the app: an entry that is on but names a program that is not this one
-    /// (moved, renamed) is pointed here.
+    /// At the start of the app: an entry that is on but names a program that is no longer there
+    /// (moved, renamed) is pointed here. One that still works is left, whoever starts.
     fn correct(&self) -> Result<(), String> {
         Ok(())
     }
@@ -187,7 +187,9 @@ impl Autostart for Desktop {
         let Some(exec) = value(&text, "Exec") else {
             return Ok(());
         };
-        if Path::new(&entry_program(exec)) == self.program {
+        let named = PathBuf::from(entry_program(exec));
+        // A bare name is looked up in the search path, which is not ours to judge.
+        if !named.is_absolute() || still_there(&named) {
             return Ok(());
         }
         let line = exec_line(&self.program)?;
@@ -237,6 +239,11 @@ fn entry_program(exec: &str) -> String {
         program.extend(plain.split_whitespace().next());
     }
     program.replace("%%", "%")
+}
+
+/// Whether the program is there, or cannot be told not to be.
+fn still_there(program: &Path) -> bool {
+    program.try_exists().unwrap_or(true)
 }
 
 // Built everywhere so that the tests run it, used on Windows.
@@ -315,8 +322,7 @@ impl<R: Registry> Autostart for Windows<R> {
             return Ok(());
         }
         let command = self.registry.run().map_err(|e| e.to_string())?;
-        let here = self.program.to_string_lossy();
-        if command.is_some_and(|c| !program_of(&c).eq_ignore_ascii_case(&here)) {
+        if command.is_some_and(|c| !still_there(Path::new(program_of(&c)))) {
             let new = command_line(&self.program);
             self.registry.set_run(&new).map_err(|e| e.to_string())?;
         }
@@ -563,6 +569,16 @@ mod tests {
         fs::write(&new.file, &off).unwrap();
         old.correct().unwrap();
         assert_eq!(fs::read_to_string(&new.file).unwrap(), off);
+        // A program that is still there keeps its entry: a development build takes nothing over.
+        let there = dir.path().join("installed");
+        fs::write(&there, b"").unwrap();
+        let installed = desktop(dir.path(), there.to_str().unwrap());
+        run(installed.set(true)).unwrap();
+        new.correct().unwrap();
+        assert_eq!(
+            entry_program(&exec_of(&new)["Exec=".len()..]),
+            installed.program.to_str().unwrap()
+        );
     }
 
     #[derive(Debug, Default)]
@@ -630,6 +646,13 @@ mod tests {
             windows.registry.run().unwrap(),
             Some(command_line(Path::new(r"C:\new\h.exe")))
         );
+        // A program that is still there keeps its value.
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("h.exe");
+        fs::write(&there, b"").unwrap();
+        *windows.registry.run.lock().unwrap() = Some(command_line(&there));
+        windows.correct().unwrap();
+        assert_eq!(windows.registry.run().unwrap(), Some(command_line(&there)));
         run(windows.set(false)).unwrap();
         assert_eq!(windows.enabled(), Ok(false));
     }
