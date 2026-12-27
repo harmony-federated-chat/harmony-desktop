@@ -264,6 +264,59 @@ pub fn grid_dims(n: usize, aspect: f32) -> (usize, usize) {
     best
 }
 
+/// Space between the round pictures of a call without video (px).
+pub const ROUND_GAP: f32 = 16.0;
+
+/// How the people of a call without video are drawn: round pictures of `size` px, `cols` in a
+/// row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundLayout {
+    pub size: f32,
+    pub cols: usize,
+    pub scroll: bool,
+}
+
+impl RoundLayout {
+    /// The room one person takes: the picture with its ring, and the name below.
+    pub fn cell(size: f32) -> (f32, f32) {
+        (size + 32.0, size + 48.0)
+    }
+}
+
+/// The layout for `n` people in an area: few are large and more are smaller; the area scrolls
+/// only when the smallest size does not fit.
+pub fn round_layout(n: usize, width: f32, height: f32) -> RoundLayout {
+    let most = match n {
+        0..=2 => 128.0,
+        3..=4 => 112.0,
+        5..=9 => 96.0,
+        10..=20 => 80.0,
+        _ => 64.0,
+    };
+    let mut last = RoundLayout {
+        size: 56.0,
+        cols: 1,
+        scroll: true,
+    };
+    for size in [128.0, 112.0, 96.0, 80.0, 64.0, 56.0] {
+        if size > most {
+            continue;
+        }
+        let (w, h) = RoundLayout::cell(size);
+        let fit = (((width + ROUND_GAP) / (w + ROUND_GAP)) as usize).max(1);
+        let rows = n.div_ceil(fit).max(1);
+        last = RoundLayout {
+            size,
+            cols: n.div_ceil(rows).max(1),
+            scroll: rows as f32 * (h + ROUND_GAP) - ROUND_GAP > height,
+        };
+        if !last.scroll {
+            break;
+        }
+    }
+    last
+}
+
 /// Someone in a voice room, and what the user may do to them (harmony-voice §2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceSubject {
@@ -1145,6 +1198,33 @@ mod tests {
         );
         let c = layer_choices(&tiles, &sizes, Some("c3/screen"));
         assert_eq!(c[1].1, Layer::F);
+    }
+
+    fn round(size: f32, cols: usize) -> RoundLayout {
+        RoundLayout {
+            size,
+            cols,
+            scroll: false,
+        }
+    }
+
+    #[test]
+    fn one_or_two_people_are_large_pictures() {
+        for (w, h) in [(1100.0, 600.0), (344.0, 560.0)] {
+            assert_eq!(round_layout(1, w, h), round(128.0, 1));
+            assert_eq!(round_layout(2, w, h), round(128.0, 2));
+        }
+    }
+
+    #[test]
+    fn pictures_get_smaller_as_more_come_in_even_rows() {
+        assert_eq!(round_layout(5, 1100.0, 600.0), round(96.0, 5));
+        assert_eq!(round_layout(5, 344.0, 560.0), round(96.0, 2));
+        assert_eq!(round_layout(12, 1100.0, 600.0), round(80.0, 6));
+        assert_eq!(round_layout(12, 344.0, 560.0), round(64.0, 3));
+        assert_eq!(round_layout(40, 1100.0, 600.0), round(56.0, 10));
+        let many = round_layout(40, 344.0, 560.0);
+        assert_eq!((many.size, many.cols, many.scroll), (56.0, 3, true));
     }
 
     #[test]

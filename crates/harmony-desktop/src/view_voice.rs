@@ -14,13 +14,14 @@ use iced::{Alignment, Color, ContentFit, Length, Padding};
 use crate::app::{App, Msg};
 use crate::backend::{Channel, ChannelId, CommunityDetail};
 use crate::icons::{self, Look, Size, icon_button};
+use crate::state::{Chat, Nav};
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, SERIF, muted};
-use crate::voice::Panel;
+use crate::view::{BOLD, El, SEMI, SERIF, avatar, face_in, muted};
 use crate::voice::{
     DeviceKind, MENU_WIDTH, RoomMember, TileKind, VideoTile, VoiceItem, VoiceMsg, VoiceSubject,
     menu_origin, panel, voice_item_label, voice_items,
 };
+use crate::voice::{Panel, ROUND_GAP, RoundLayout, round_layout};
 
 fn v(m: VoiceMsg) -> Msg {
     Msg::Voice(m)
@@ -466,7 +467,9 @@ fn call_body<'a>(app: &'a App, accent: Color) -> El<'a> {
         .spacing(6)
         .padding([10, 16])
         .wrap();
-    column![body, bar].height(Length::Fill).into()
+    column![body, container(bar).center_x(Length::Fill)]
+        .height(Length::Fill)
+        .into()
 }
 
 /// The call view alone, filling the window (full screen).
@@ -503,77 +506,140 @@ pub(super) fn call_view<'a>(app: &'a App, accent: Color) -> El<'a> {
         .into()
 }
 
-/// No video yet: the people in the room, large.
-fn voices_only<'a>(app: &'a App) -> El<'a> {
-    let ui = &app.voice;
+/// Where the room is, for how its people show there (a persona, a nick).
+fn room_nav(chat: &Chat, room: &ChannelId) -> Nav {
+    chat.communities
+        .iter()
+        .find(|c| {
+            chat.detail(&c.id)
+                .is_some_and(|d| d.voice.iter().any(|v| &v.id == room))
+        })
+        .map_or_else(
+            || Nav::Dm(room.clone()),
+            |c| Nav::Channel(c.id.clone(), room.clone()),
+        )
+}
+
+/// A participant as a round picture with the name below, both as the room's place shows them.
+/// The ring around the picture is lit while they speak; it takes its room either way, so nothing
+/// moves. Takes [`RoundLayout::cell`].
+fn round_person<'a>(app: &'a App, m: &'a RoomMember, size: f32) -> El<'a> {
     let t = theme::t();
-    let mut r = Row::new().spacing(12);
-    for m in ui
-        .snap
-        .channel
-        .as_ref()
-        .and_then(|c| ui.snap.rooms.get(c))
-        .into_iter()
-        .flatten()
-    {
-        let ring = if m.speaking { t.success } else { t.border };
-        r = r.push(
-            container(
-                column![
-                    text(crate::app::initials(&m.name)).size(28).font(BOLD),
-                    text(m.name.as_str()).size(12).color(t.text_muted),
-                ]
-                .align_x(Alignment::Center)
-                .spacing(4),
-            )
-            .padding(18)
-            .width(110)
+    let room = app.voice.snap.channel.as_ref();
+    let (name, face): (String, El<'a>) = match app.chat.as_ref().zip(room) {
+        Some((chat, room)) => {
+            let nav = room_nav(chat, room);
+            let name = chat
+                .user_in(&nav, &m.user)
+                .map_or_else(|| m.name.clone(), |u| u.name.clone());
+            let face = face_in(app, chat, &nav, &m.user, &name, size, None);
+            (name, face)
+        }
+        None => (m.name.clone(), avatar(None, &m.name, &m.user.0, size, None)),
+    };
+    let ring = if m.speaking {
+        t.success
+    } else {
+        Color::TRANSPARENT
+    };
+    let face =
+        container(face)
+            .padding(3)
             .style(move |_: &iced::Theme| iced::widget::container::Style {
                 border: iced::Border {
                     color: ring,
                     width: 3.0,
-                    radius: 12.0.into(),
+                    radius: (size / 2.0 + 3.0).into(),
                 },
                 ..Default::default()
-            }),
-        );
+            });
+    let (width, height) = RoundLayout::cell(size);
+    // Muted and deafened by the name; the camera and the screen show as their own tiles.
+    let flags: Vec<Flag> = member_flags(m)
+        .into_iter()
+        .filter(|f| f.icon.is_some() && !matches!(f.words, "camera" | "sharing"))
+        .collect();
+    let name_width = width - flags.len() as f32 * 17.0;
+    let mut line = Row::new()
+        .push(
+            container(
+                text(name)
+                    .size(13)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(if m.speaking { t.text } else { t.text_muted }),
+            )
+            .max_width(name_width)
+            .clip(true),
+        )
+        .spacing(4)
+        .align_y(Alignment::Center);
+    for f in flags {
+        let color = if f.danger { t.danger } else { t.text_faint };
+        line = line.push(f.icon.map(|bytes| {
+            icons::tip(
+                icons::icon(bytes, 13.0, color),
+                f.words,
+                iced::widget::tooltip::Position::Top,
+            )
+        }));
     }
-    container(
-        scrollable(r.wrap()).direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::default(),
-        )),
-    )
-    .padding(16)
-    .height(Length::Fill)
-    .width(Length::Fill)
+    Column::new()
+        .push(face)
+        .push(line)
+        .push(
+            m.unverified
+                .then(|| text("not verified").size(10).color(t.danger)),
+        )
+        .spacing(2)
+        .align_x(Alignment::Center)
+        .width(width)
+        .height(height)
+        .into()
+}
+
+/// No video: everybody in the room as round pictures, in the middle of the call's area.
+fn voices_only<'a>(app: &'a App) -> El<'a> {
+    let snap = &app.voice.snap;
+    let members: &'a [RoomMember] = snap
+        .channel
+        .as_ref()
+        .and_then(|c| snap.rooms.get(c))
+        .map_or(&[], Vec::as_slice);
+    iced::widget::responsive(move |area| {
+        let lay = round_layout(members.len(), area.width - 32.0, area.height - 32.0);
+        let mut rows = Column::new()
+            .spacing(ROUND_GAP as u32)
+            .align_x(Alignment::Center);
+        for chunk in members.chunks(lay.cols) {
+            let mut r = Row::new().spacing(ROUND_GAP as u32);
+            for m in chunk {
+                r = r.push(round_person(app, m, lay.size));
+            }
+            rows = rows.push(r);
+        }
+        container(scrollable(container(rows).center_x(Length::Fill)))
+            .padding(16)
+            .center(Length::Fill)
+            .into()
+    })
     .into()
 }
 
 /// A participant without a camera picture, as a tile among the pictures.
-fn avatar_tile<'a>(m: &'a RoomMember, big: bool) -> El<'a> {
+fn avatar_tile<'a>(app: &'a App, m: &'a RoomMember, size: f32) -> El<'a> {
     let t = theme::t();
-    let ring = if m.speaking { t.success } else { t.border };
-    let size = if big { 28 } else { 18 };
-    container(
-        column![
-            text(crate::app::initials(&m.name)).size(size).font(BOLD),
-            text(m.name.as_str()).size(12).color(t.text_muted),
-        ]
-        .align_x(Alignment::Center)
-        .spacing(4),
-    )
-    .center(Length::Fill)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_: &iced::Theme| iced::widget::container::Style {
-        border: iced::Border {
-            color: ring,
-            width: 2.0,
-            radius: 8.0.into(),
-        },
-        ..Default::default()
-    })
-    .into()
+    container(round_person(app, m, size))
+        .center(Length::Fill)
+        .clip(true)
+        .style(move |_: &iced::Theme| iced::widget::container::Style {
+            border: iced::Border {
+                color: t.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn tile_el<'a>(app: &'a App, t: &'a VideoTile, height: impl Into<Length>, big: bool) -> El<'a> {
@@ -681,7 +747,7 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
         }
         for m in &members {
             thumbs = thumbs.push(
-                container(avatar_tile(m, false))
+                container(avatar_tile(app, m, 56.0))
                     .width(crate::voice::THUMB_W)
                     .height(110.0),
             );
@@ -709,10 +775,13 @@ fn tiles<'a>(app: &'a App, _accent: Color) -> El<'a> {
             .iter()
             .map(|t| tile_el(app, t, cell_h, false))
             .collect();
+        let face = (cell_h - 64.0)
+            .min(w / cols as f32 - 48.0)
+            .clamp(48.0, 128.0);
         cells.extend(
             members
                 .iter()
-                .map(|m| container(avatar_tile(m, false)).height(cell_h).into()),
+                .map(|m| container(avatar_tile(app, m, face)).height(cell_h).into()),
         );
         let mut grid = Column::new()
             .spacing(crate::voice::GRID_GAP as u32)
