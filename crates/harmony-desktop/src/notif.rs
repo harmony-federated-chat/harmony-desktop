@@ -126,6 +126,35 @@ pub fn badge(unread: u32, mentions: u32, level: Level, muted: bool) -> (u32, u32
     }
 }
 
+/// What decides whether a new message notifies (the web client's `shouldNotify`; like there, the
+/// Do Not Disturb status changes nothing).
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Arrival {
+    /// The user's own message.
+    pub own: bool,
+    /// Its author is blocked.
+    pub hidden: bool,
+    pub level: Level,
+    pub muted: bool,
+    /// It mentions the user.
+    pub mention: bool,
+    /// The conversation is open and the window has the focus.
+    pub watching: bool,
+}
+
+/// Whether a new message raises a system notification.
+pub fn should_notify(a: Arrival) -> bool {
+    if a.own || a.hidden || a.watching || a.muted {
+        return false;
+    }
+    match a.level {
+        Level::All => true,
+        Level::Mentions => a.mention,
+        Level::None => false,
+    }
+}
+
 /// "Until I unmute": far in the future.
 pub const FOREVER: Millis = 253_402_300_799_000;
 
@@ -259,6 +288,77 @@ mod tests {
         assert_eq!(badge(3, 1, Level::None, false), (0, 1));
         assert_eq!(badge(3, 0, Level::All, true), (0, 0));
         assert_eq!(badge(3, 2, Level::All, true), (0, 2));
+    }
+
+    #[test]
+    fn what_notifies() {
+        let base = Arrival {
+            own: false,
+            hidden: false,
+            level: Level::All,
+            muted: false,
+            mention: false,
+            watching: false,
+        };
+        let cases = [
+            ("all, away", base, true),
+            ("own", Arrival { own: true, ..base }, false),
+            (
+                "blocked",
+                Arrival {
+                    hidden: true,
+                    ..base
+                },
+                false,
+            ),
+            (
+                "muted",
+                Arrival {
+                    muted: true,
+                    mention: true,
+                    ..base
+                },
+                false,
+            ),
+            (
+                "watched",
+                Arrival {
+                    watching: true,
+                    mention: true,
+                    ..base
+                },
+                false,
+            ),
+            (
+                "nothing",
+                Arrival {
+                    level: Level::None,
+                    mention: true,
+                    ..base
+                },
+                false,
+            ),
+            (
+                "mentions, without",
+                Arrival {
+                    level: Level::Mentions,
+                    ..base
+                },
+                false,
+            ),
+            (
+                "mentions, with",
+                Arrival {
+                    level: Level::Mentions,
+                    mention: true,
+                    ..base
+                },
+                true,
+            ),
+        ];
+        for (name, arrival, want) in cases {
+            assert_eq!(should_notify(arrival), want, "{name}");
+        }
     }
 
     #[test]

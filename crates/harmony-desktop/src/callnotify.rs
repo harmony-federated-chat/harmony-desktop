@@ -1,13 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! System notifications of incoming calls. The app talks to the [`Notifier`] trait; Linux
+//! System notifications of incoming calls and new messages. The app talks to the [`Notifier`] trait; Linux
 //! implements it with the freedesktop notification service over D-Bus ([`Freedesktop`]), and
 //! Windows (toast) and macOS can plug in behind the same trait. A notification is shown when a
-//! ring starts and withdrawn when it stops (`call.ring_stop`, `call.end`).
+//! ring starts and withdrawn when it stops (`call.ring_stop`, `call.end`); a message's is
+//! handled in `app/msgnotify.rs`.
 
 use std::sync::Arc;
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+
+use iced::futures::StreamExt as _;
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
+use iced::futures::stream::BoxStream;
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
 use std::sync::{Mutex, PoisonError};
 
 /// Shows and withdraws a notification per call.
@@ -18,6 +24,13 @@ pub trait Notifier: Send + Sync {
     fn withdraw(&self, id: &str);
     /// Withdraws every notification this process shows (the app quits).
     fn withdraw_all(&self) {}
+    /// Shows (or replaces) the notification of a conversation's new message; `silent`: no
+    /// sound. Withdrawn with [`Notifier::withdraw`].
+    fn message(&self, _id: &str, _title: &str, _body: &str, _silent: bool) {}
+    /// The ids of the message notifications the user clicked.
+    fn clicks(&self) -> BoxStream<'static, String> {
+        iced::futures::stream::pending().boxed()
+    }
 }
 
 /// Notifications nowhere (tests, and platforms without a notifier yet).
@@ -39,7 +52,7 @@ pub fn system() -> Arc<dyn Notifier> {
     {
         // Toasts of an unpackaged app are shown under the process's AppUserModelID.
         harmony_media::windows::set_app_id(APP_ID);
-        Arc::new(Toast)
+        Arc::new(Toast::default())
     }
     #[cfg(not(any(all(unix, not(target_os = "macos")), windows)))]
     {
@@ -47,22 +60,73 @@ pub fn system() -> Arc<dyn Notifier> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn xml_escape(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 /// The XML of a toast with a title line and a body line (text escaped).
 #[cfg(any(windows, test))]
 fn toast_xml(title: &str, body: &str) -> String {
-    let esc = |t: &str| {
-        t.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;")
-    };
     format!(
         "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\">\
          <text>{}</text><text>{}</text></binding></visual></toast>",
-        esc(title),
-        esc(body)
+        xml_escape(title),
+        xml_escape(body)
     )
+}
+
+/// The XML of a message's toast: the platform's default sound unless `silent`.
+#[cfg(any(windows, test))]
+fn message_toast_xml(title: &str, body: &str, silent: bool) -> String {
+    let audio = if silent {
+        "<audio silent=\"true\"/>"
+    } else {
+        ""
+    };
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\">\
+         <text>{}</text><text>{}</text></binding></visual>{audio}</toast>",
+        xml_escape(title),
+        xml_escape(body)
+    )
+}
+
+/// The body for the freedesktop service: a server with `body-markup` reads `<` and `&` as
+/// markup, so there they are escaped.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn linux_body(body: &str, markup: bool) -> String {
+    if markup {
+        body.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    } else {
+        body.to_owned()
+    }
+}
+
+/// The hints of a message notification.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn message_hints(
+    silent: bool,
+    desktop_entry: &str,
+) -> std::collections::HashMap<&'static str, zbus::zvariant::Value<'_>> {
+    use zbus::zvariant::Value;
+    let mut hints = std::collections::HashMap::from([
+        ("urgency", Value::from(1_u8)),
+        ("category", Value::from("im.received")),
+        ("desktop-entry", Value::from(desktop_entry)),
+    ]);
+    if silent {
+        hints.insert("suppress-sound", Value::from(true));
+    } else {
+        hints.insert("sound-name", Value::from("message-new-instant"));
+    }
+    hints
 }
 
 /// The toast tag of a call: at most 64 characters (the platform's limit).
@@ -77,8 +141,13 @@ fn toast_tag(id: &str) -> String {
 /// id as the tag so `withdraw` removes exactly that toast from the screen and Action Center.
 /// Toasts of an unpackaged app need an AppUserModelID; the app sets one at start (`APP_ID`).
 #[cfg(windows)]
-#[derive(Debug, Default)]
-pub struct Toast;
+#[derive(Default)]
+pub struct Toast {
+    /// Where clicks on message toasts go.
+    clicked: Arc<Mutex<Option<UnboundedSender<String>>>>,
+    /// The message toasts on screen, kept so that their click handlers stay.
+    kept: Mutex<std::collections::HashMap<String, windows::UI::Notifications::ToastNotification>>,
+}
 
 /// The AppUserModelID of the desktop app.
 #[cfg(windows)]
@@ -104,26 +173,74 @@ impl Notifier for Toast {
         }
     }
 
+    fn message(&self, id: &str, title: &str, body: &str, silent: bool) {
+        use windows::Data::Xml::Dom::XmlDocument;
+        use windows::Foundation::TypedEventHandler;
+        use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+        use windows::core::{HSTRING, IInspectable};
+        let result = (|| -> windows::core::Result<()> {
+            let doc = XmlDocument::new()?;
+            doc.LoadXml(&HSTRING::from(message_toast_xml(title, body, silent)))?;
+            let toast = ToastNotification::CreateToastNotification(&doc)?;
+            toast.SetTag(&HSTRING::from(toast_tag(id)))?;
+            toast.SetGroup(&HSTRING::from("messages"))?;
+            // In this process only: a click after the app has ended does nothing.
+            let (clicked, key) = (Arc::clone(&self.clicked), id.to_owned());
+            toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+                move |_, _| {
+                    let to = clicked.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(to) = to.as_ref() {
+                        let _ = to.unbounded_send(key.clone());
+                    }
+                    Ok(())
+                },
+            ))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?
+                .Show(&toast)?;
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.insert(id.to_owned(), toast);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            eprintln!("message notification: {e}");
+        }
+    }
+
+    fn clicks(&self) -> BoxStream<'static, String> {
+        let (tx, rx) = unbounded();
+        *self.clicked.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        rx.boxed()
+    }
+
     fn withdraw(&self, id: &str) {
         use windows::UI::Notifications::ToastNotificationManager;
         use windows::core::HSTRING;
-        let _ = (|| -> windows::core::Result<()> {
-            ToastNotificationManager::History()?.RemoveGroupedTagWithId(
-                &HSTRING::from(toast_tag(id)),
-                &HSTRING::from("calls"),
-                &HSTRING::from(APP_ID),
-            )
-        })();
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        // A tag is in one group only; the other removal finds nothing.
+        for group in ["calls", "messages"] {
+            let _ = (|| -> windows::core::Result<()> {
+                ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+                    &HSTRING::from(toast_tag(id)),
+                    &HSTRING::from(group),
+                    &HSTRING::from(APP_ID),
+                )
+            })();
+        }
     }
 
     fn withdraw_all(&self) {
         use windows::UI::Notifications::ToastNotificationManager;
         use windows::core::HSTRING;
-        // The whole "calls" group: a ringing call's toast does not outlive the app.
-        let _ = (|| -> windows::core::Result<()> {
-            ToastNotificationManager::History()?
-                .RemoveGroupWithId(&HSTRING::from("calls"), &HSTRING::from(APP_ID))
-        })();
+        // Both groups whole: no toast outlives the app.
+        for group in ["calls", "messages"] {
+            let _ = (|| -> windows::core::Result<()> {
+                ToastNotificationManager::History()?
+                    .RemoveGroupWithId(&HSTRING::from(group), &HSTRING::from(APP_ID))
+            })();
+        }
     }
 }
 
@@ -137,6 +254,12 @@ pub enum Seen {
         body: String,
     },
     Withdraw(String),
+    Message {
+        id: String,
+        title: String,
+        body: String,
+        silent: bool,
+    },
 }
 
 /// A notifier that records its calls (tests).
@@ -161,6 +284,17 @@ impl Notifier for Recording {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Seen::Withdraw(id.into()));
+    }
+    fn message(&self, id: &str, title: &str, body: &str, silent: bool) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Seen::Message {
+                id: id.into(),
+                title: title.into(),
+                body: body.into(),
+                silent,
+            });
     }
 }
 
@@ -202,6 +336,13 @@ impl Shown {
         }
     }
 
+    /// Whose notification `n` is.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn key_of(&self, n: u32) -> Option<String> {
+        let found = self.ids.iter().find(|(_, x)| **x == n);
+        found.map(|(id, _)| id.clone())
+    }
+
     /// `id` is withdrawn; returns the notification to close, if it is already there.
     fn withdraw(&mut self, id: &str) -> Option<u32> {
         self.wanted.remove(id);
@@ -224,6 +365,55 @@ impl Shown {
 pub struct Freedesktop {
     shown: Arc<Mutex<Shown>>,
     conn: Arc<Mutex<Option<zbus::blocking::Connection>>>,
+    /// Whether the server reads markup in bodies, once it was asked.
+    markup: Arc<std::sync::OnceLock<bool>>,
+}
+
+/// Sends the id of every message notification that is clicked, until the app stops listening.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn listen(
+    shown: &Mutex<Shown>,
+    conn: &Mutex<Option<zbus::blocking::Connection>>,
+    clicked: &UnboundedSender<String>,
+) -> Option<()> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.Notifications")
+        .ok()?
+        .member("ActionInvoked")
+        .ok()?
+        .build();
+    let c = connection(conn)?;
+    for signal in zbus::blocking::MessageIterator::for_match_rule(rule, &c, None).ok()? {
+        let Ok((n, action)) = signal.ok()?.body().deserialize::<(u32, String)>() else {
+            continue;
+        };
+        let id = shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .key_of(n);
+        if let Some(id) = id.filter(|_| action == "default") {
+            clicked.unbounded_send(id).ok()?;
+        }
+    }
+    Some(())
+}
+
+/// The name of the desktop entry and icon: the Flatpak sets `HARMONY_APP_ID`, as for the window.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn desktop_entry() -> String {
+    std::env::var("HARMONY_APP_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "harmony-desktop".to_owned())
+}
+
+/// Whether the server says it reads markup; if it does not answer, assume it does.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reads_markup(c: &zbus::blocking::Connection) -> Option<bool> {
+    let reply = call(c, "GetCapabilities", &()).ok()?;
+    let all = reply.body().deserialize::<Vec<String>>().ok()?;
+    Some(all.iter().any(|c| c == "body-markup"))
 }
 
 /// The session bus, connected on first use; `None` without one.
@@ -276,6 +466,50 @@ impl Notifier for Freedesktop {
                 let _ = call(&c, "CloseNotification", &(n,));
             }
         });
+    }
+
+    fn message(&self, id: &str, title: &str, body: &str, silent: bool) {
+        let (shown, conn) = (Arc::clone(&self.shown), Arc::clone(&self.conn));
+        let markup = Arc::clone(&self.markup);
+        let (id, title, body) = (id.to_owned(), title.to_owned(), body.to_owned());
+        let (show, replaces) = shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .begin(&id);
+        std::thread::spawn(move || {
+            let n = connection(&conn).and_then(|c| {
+                let markup = *markup.get_or_init(|| reads_markup(&c).unwrap_or(true));
+                let entry = desktop_entry();
+                let body = linux_body(&body, markup);
+                // The server's own expiry (-1).
+                let args = (
+                    "Harmony",
+                    replaces,
+                    entry.as_str(),
+                    title.as_str(),
+                    body.as_str(),
+                    vec!["default", "Open"],
+                    message_hints(silent, &entry),
+                    -1_i32,
+                );
+                let reply = call(&c, "Notify", &args).ok()?;
+                reply.body().deserialize::<u32>().ok()
+            });
+            let close = shown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish(&id, show, n);
+            if let (Some(n), Some(c)) = (close, connection(&conn)) {
+                let _ = call(&c, "CloseNotification", &(n,));
+            }
+        });
+    }
+
+    fn clicks(&self) -> BoxStream<'static, String> {
+        let (tx, rx) = unbounded();
+        let (shown, conn) = (Arc::clone(&self.shown), Arc::clone(&self.conn));
+        std::thread::spawn(move || listen(&shown, &conn, &tx));
+        rx.boxed()
     }
 
     fn withdraw(&self, id: &str) {
@@ -443,5 +677,45 @@ mod shown_tests {
         );
         assert_eq!(s.finish("c1", c, Some(7)), None);
         assert_eq!(s.withdraw("c1"), Some(7));
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::{linux_body, message_toast_xml};
+
+    #[test]
+    fn a_body_shows_as_written_on_a_server_that_reads_markup() {
+        assert_eq!(
+            linux_body("<b>a</b> & b", true),
+            "&lt;b&gt;a&lt;/b&gt; &amp; b"
+        );
+        assert_eq!(linux_body("<b>a</b> & b", false), "<b>a</b> & b");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_hints_of_a_message() {
+        use super::message_hints;
+        use zbus::zvariant::Value;
+        let h = message_hints(false, "harmony-desktop");
+        assert_eq!(h["urgency"], Value::from(1_u8));
+        assert_eq!(h["category"], Value::from("im.received"));
+        assert_eq!(h["desktop-entry"], Value::from("harmony-desktop"));
+        assert_eq!(h["sound-name"], Value::from("message-new-instant"));
+        assert!(!h.contains_key("suppress-sound"));
+        let quiet = message_hints(true, "harmony-desktop");
+        assert_eq!(quiet["suppress-sound"], Value::from(true));
+        assert!(!quiet.contains_key("sound-name"));
+    }
+
+    #[test]
+    fn a_message_toast_is_an_ordinary_one() {
+        let x = message_toast_xml("#a <b>", "Ann: 'hi' & bye", false);
+        assert!(!x.contains("scenario"), "{x}");
+        assert!(x.contains("<text>#a &lt;b&gt;</text>"), "{x}");
+        assert!(x.contains("Ann: &apos;hi&apos; &amp; bye"), "{x}");
+        assert!(!x.contains("<audio"), "{x}");
+        assert!(message_toast_xml("a", "b", true).contains("<audio silent=\"true\"/>"));
     }
 }
