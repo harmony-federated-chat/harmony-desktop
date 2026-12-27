@@ -102,9 +102,11 @@ pub fn this() -> Option<Install> {
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows")
     ));
-    if !supported {
-        return None;
-    }
+    supported.then(here).flatten()
+}
+
+/// Where this process came from, on any system.
+pub fn here() -> Option<Install> {
     let path = |name| std::env::var_os(name).map(PathBuf::from);
     Some(detect(&Surroundings {
         windows: cfg!(windows),
