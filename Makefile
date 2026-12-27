@@ -28,6 +28,29 @@ RUN = $(PODMAN) run --rm -v "$(CURDIR)":/src:Z $(GIT_MOUNT) $(CORE_MOUNT) \
 
 .PHONY: windows-image test-windows windows test-turn media-check flatpak appimage desktop-install test-db-only dev-image screenshot fmt lint test check-windows desktop-smoke desktop-fed-smoke check desktop
 
+# When the release builds were made, UTC seconds: built into them, and signed with them, so that
+# an installed app knows a newer one. Build all systems of one release with one value:
+# `make appimage windows`, or the same BUILD_TIME= for both.
+ifndef BUILD_TIME
+BUILD_TIME := $(shell date -u +%s)
+endif
+# The private key that signs updates, outside every repository.
+KEY ?= $(HOME)/.config/harmony/update-key
+RUN_KEY = $(subst $(IMAGE),-v "$(abspath $(dir $(KEY)))":/key $(IMAGE),$(RUN))
+
+.PHONY: update-key sign-update
+
+# Writes a new private key and prints the public one (for src/update/manifest.rs).
+update-key:
+	mkdir -p -m 700 "$(dir $(KEY))"
+	$(RUN_KEY) cargo run -p harmony-desktop --example sign_update -- keygen "/key/$(notdir $(KEY))"
+
+# Signs built programs: writes update.json and update.json.sig beside the first one, e.g.
+#   make sign-update VERSION=1.2.0 FILES="dist/harmony-desktop.exe dist/harmony-desktop-x86_64.AppImage"
+sign-update:
+	$(RUN_KEY) sh -ec 'set -- $(FILES); cargo run -p harmony-desktop --example sign_update -- \
+		sign "/key/$(notdir $(KEY))" "$$(cat "$$1.build-time")" "$(VERSION)" "$$@"'
+
 # The Windows cross-build image (mingw-w64 + Wine) is built on top of the dev image.
 WIN_IMAGE := localhost/harmony-desktop-win
 RUN_WIN = $(subst $(IMAGE),$(WIN_IMAGE),$(RUN))
@@ -45,8 +68,9 @@ test-windows:
 # with the mingw runtime linked in statically so the .exe needs no DLLs next to it.
 windows:
 	$(RUN_WIN) sh -ec 'RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-static -C link-arg=-lssp" \
-		cargo build --release --target x86_64-pc-windows-gnu -p harmony-desktop; \
+		HARMONY_BUILD_TIME=$(BUILD_TIME) cargo build --release --target x86_64-pc-windows-gnu -p harmony-desktop; \
 		mkdir -p dist; cp /cache/target/x86_64-pc-windows-gnu/release/harmony-desktop.exe dist/; \
+		echo $(BUILD_TIME) > dist/harmony-desktop.exe.build-time; \
 		python3 scripts/check-windows-exe.py dist/harmony-desktop.exe \
 			"$$(cargo pkgid -p harmony-desktop | sed "s/.*[#@]//")"'
 
@@ -123,7 +147,9 @@ desktop-fed-smoke:
 # the container's older glibc, so it runs on a current Fedora host.
 desktop:
 	mkdir -p dist
-	$(RUN) sh -ec 'cargo build --release -p harmony-desktop && cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/'
+	$(RUN) sh -ec 'HARMONY_BUILD_TIME=$(BUILD_TIME) cargo build --release -p harmony-desktop && \
+		cp "$$CARGO_TARGET_DIR/release/harmony-desktop" dist/ && \
+		echo $(BUILD_TIME) > dist/harmony-desktop.build-time'
 
 # The manual check of the media engine's real devices (microphone and speakers, the Camera and
 # ScreenCast portals): builds the example into dist/; run it on the desktop, not in a container:
@@ -148,7 +174,9 @@ flatpak: desktop
 	$(PODMAN) run --rm --privileged -v "$(CURDIR)":/src:Z \
 		-v harmony-flatpak-data:/var/lib/flatpak -v harmony-flatpak-cache:/cache \
 		localhost/harmony-flatpak /src/scripts/build-flatpak.sh
+	cp dist/harmony-desktop.build-time dist/harmony-desktop.flatpak.build-time
 
 appimage: desktop
 	$(PODMAN) build -t localhost/harmony-appimage -f containers/appimage.Containerfile containers
 	$(PODMAN) run --rm -v "$(CURDIR)":/src:Z localhost/harmony-appimage /src/scripts/build-appimage.sh
+	cp dist/harmony-desktop.build-time dist/harmony-desktop-x86_64.AppImage.build-time
