@@ -100,7 +100,7 @@ pub enum AddMsg {
     ApproveDue(u64),
     /// "This wasn't me".
     NotMe,
-    /// The Enter key: the step's main button.
+    /// The Enter key: the step's main button, except the one that approves.
     Enter,
     /// Tab or an arrow: the other choice.
     Move,
@@ -184,7 +184,8 @@ impl App {
         Task::none()
     }
 
-    /// Enter does what the step's main button does.
+    /// Enter does what the step's main button does, but never approves: that takes a press, after
+    /// the numbers were compared.
     fn add_device_enter(&mut self) -> Task<Msg> {
         let a = &self.add_device;
         let msg: Msg = match a.step {
@@ -202,10 +203,9 @@ impl App {
                     return Task::none();
                 };
                 if self.approval.codes.contains_key(&session) {
-                    Msg::Approval(ApprovalMsg::Approve(session))
-                } else {
-                    Msg::Approval(ApprovalMsg::Compare(session))
+                    return Task::none();
                 }
+                Msg::Approval(ApprovalMsg::Compare(session))
             }
             Step::Done => Msg::CloseDialog,
         };
@@ -515,7 +515,9 @@ mod tests {
         let code = Msg::Approval(ApprovalMsg::Compared(run, "s1".into(), Ok("123456".into())));
         let _ = app.update(code);
         send(&mut app, AddMsg::Enter);
-        assert!(app.approval.busy, "approving");
+        send(&mut app, AddMsg::Enter);
+        assert!(!app.approval.busy, "only a press approves");
+        assert_eq!(app.add_device.step, Step::Approve);
         let _ = app.update(Msg::Event(Event::SignInApproved("s1".into())));
         assert_eq!(app.add_device.step, Step::Done);
     }

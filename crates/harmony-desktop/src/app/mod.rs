@@ -1084,7 +1084,12 @@ impl App {
         let mut subs = vec![
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
             event::listen_with(|event, status, id| match event {
-                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    repeat,
+                    ..
+                }) => {
                     // A shortcut is not where the last press was.
                     if modifiers.control() || modifiers.alt() || modifiers.logo() {
                         crate::pointer::forget_press();
@@ -1102,8 +1107,9 @@ impl App {
                         {
                             Some(Msg::NavForward)
                         }
-                        // The stepper has no text field: its keys go to it.
-                        Key::Named(Named::Enter) if status == event::Status::Ignored => {
+                        // The stepper has no text field: its keys go to it. A held Enter does not
+                        // run through its steps.
+                        Key::Named(Named::Enter) if status == event::Status::Ignored && !repeat => {
                             Some(Msg::AddDevice(crate::add_device::AddMsg::Enter))
                         }
                         Key::Named(Named::Tab | Named::ArrowLeft | Named::ArrowRight)
