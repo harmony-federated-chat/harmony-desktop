@@ -85,11 +85,7 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
         form = form.push(text(e.as_str()).size(13).color(theme::t().danger));
     }
     if l.resume.locked {
-        form = form.push(
-            button(text("Try again").size(13))
-                .on_press_maybe((!l.resume.unlocking).then_some(ResumeMsg::Unlock.into()))
-                .style(theme::secondary),
-        );
+        form = locked_store(form, l);
     }
     if let Some(note) = l.sign_in_again_note() {
         form = form.push(muted(note));
@@ -116,6 +112,37 @@ pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
             .style(theme::inline_card),
     )
     .into()
+}
+
+/// A key store that holds the saved session shut: ask again, or give the session up.
+fn locked_store<'a>(
+    mut form: iced::widget::Column<'a, Msg>,
+    l: &'a Login,
+) -> iced::widget::Column<'a, Msg> {
+    let small = |words, msg: Option<ResumeMsg>| {
+        button(text(words).size(13))
+            .on_press_maybe(msg.map(Msg::from))
+            .style(theme::secondary)
+    };
+    // While it is being tried by itself there is nothing to press for that.
+    if l.resume.retry.is_none() {
+        let again = (!l.resume.unlocking).then_some(ResumeMsg::Unlock);
+        form = form.push(small("Try again", again));
+    }
+    if l.resume.giving_up {
+        let buttons = row![
+            small("Continue", Some(ResumeMsg::GiveUpConfirmed)),
+            small("Cancel", Some(ResumeMsg::GiveUp(false))),
+        ]
+        .spacing(8);
+        form.push(muted(crate::app::resume::GIVE_UP_WARNING))
+            .push(buttons)
+    } else {
+        form.push(small(
+            "Sign in without the old session",
+            Some(ResumeMsg::GiveUp(true)),
+        ))
+    }
 }
 
 /// The server's address; Enter does `submit`. Without `submit` it cannot be changed now.

@@ -30,6 +30,17 @@ fn blocking<T: Send + 'static>(
     within(KEYCHAIN_WAIT, &GIVEN_UP, false, f)
 }
 
+/// How the error of a keychain that is not running begins.
+pub(super) const AWAY: &str = "the system keychain is not running";
+
+fn said(e: &keyring::Error) -> SealError {
+    // Locked, or a prompt closed, is `NoStorageAccess`; no service to talk to is this.
+    if matches!(e, keyring::Error::PlatformFailure(_)) {
+        return SealError(format!("{AWAY}: {e}"));
+    }
+    SealError(format!("the system keychain is not available: {e}"))
+}
+
 /// Said while a deletion that was given up may still happen.
 pub(super) const WAITING: &str = "The system keychain is waiting to be unlocked.";
 
@@ -78,7 +89,7 @@ pub(super) fn within<T: Send + 'static>(
                 SealError("the keychain library crashed".into())
             }
         })?
-        .map_err(|e| SealError(format!("the system keychain is not available: {e}")))
+        .map_err(|e| said(&e))
 }
 
 impl KeyVault for SecretServiceVault {
@@ -174,6 +185,21 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert!(got.unwrap_err().0.contains("did not answer"));
         drop(release);
+    }
+
+    #[test]
+    fn a_keychain_that_is_not_running_is_told_from_a_locked_one() {
+        let why = || Box::<dyn std::error::Error + Send + Sync>::from("x");
+        assert!(
+            said(&keyring::Error::PlatformFailure(why()))
+                .0
+                .starts_with(AWAY)
+        );
+        assert!(
+            !said(&keyring::Error::NoStorageAccess(why()))
+                .0
+                .starts_with(AWAY)
+        );
     }
 
     #[test]

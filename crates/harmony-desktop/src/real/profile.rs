@@ -10,11 +10,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use harmony_client::chat::SignedOutTrace;
 use harmony_client::login::{EndCheck, Hsat};
-use harmony_client::seal::{self, KeyVault, SealKey};
+use harmony_client::seal::{self, KeyVault, SealError, SealKey};
 use harmony_core::certs::IdCert;
 use harmony_core::keys::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,28 @@ pub struct Profile {
     sealing: Arc<OnceLock<Sealing>>,
     /// Where the key is to be had, if a keychain is wanted.
     vault: Option<(Arc<dyn KeyVault>, String)>,
+    /// The vault was not there when last asked, so nobody has been shown a prompt.
+    away: Arc<AtomicBool>,
+}
+
+/// Why the key was not had.
+#[derive(Debug)]
+pub enum Unlock {
+    /// The vault answers and has none.
+    Gone,
+    /// The vault is not there.
+    Away(String),
+    /// Locked, refused, silent or switched off.
+    Locked(String),
+}
+
+impl std::fmt::Display for Unlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone => f.write_str("Its key is no longer in the key store."),
+            Self::Away(why) | Self::Locked(why) => f.write_str(why),
+        }
+    }
 }
 
 impl std::fmt::Debug for Profile {
@@ -244,6 +267,7 @@ impl Profile {
             dir: root.join(sanitize(name)),
             sealing: Arc::default(),
             vault: None,
+            away: Arc::default(),
         }
     }
 
@@ -264,7 +288,10 @@ impl Profile {
                 });
                 (profile, Protection::Keychain)
             }
-            Err(e) => (profile, Protection::Unprotected(e.to_string())),
+            Err(e) => {
+                profile.note_away(&e);
+                (profile, Protection::Unprotected(e.to_string()))
+            }
         }
     }
 
@@ -308,20 +335,35 @@ impl Profile {
             && std::fs::read(self.dir.join(SESSION_FILE)).is_ok_and(|b| seal::is_sealed(&b))
     }
 
+    /// Whether the vault was not there when last asked for the key.
+    pub fn store_away(&self) -> bool {
+        self.away.load(Ordering::SeqCst)
+    }
+
+    fn note_away(&self, error: &SealError) {
+        let away = error.0.starts_with(super::keychain::AWAY);
+        self.away.store(away, Ordering::SeqCst);
+    }
+
     /// Asks the vault for the key again. It never makes one: a new key would open nothing.
-    pub fn unlock(&self) -> Result<(), String> {
+    pub fn unlock(&self) -> Result<(), Unlock> {
         if self.sealing.get().is_some() {
             return Ok(());
         }
         let Some((vault, account)) = &self.vault else {
-            return Err("The keychain is switched off.".into());
+            return Err(Unlock::Locked("The keychain is switched off.".into()));
         };
-        let key = vault
-            .get(account)
-            .map_err(|e| e.to_string())?
-            .ok_or("Its key is no longer in the key store.")?;
+        let key = vault.get(account).map_err(|e| {
+            self.note_away(&e);
+            if self.store_away() {
+                Unlock::Away(e.to_string())
+            } else {
+                Unlock::Locked(e.to_string())
+            }
+        })?;
+        self.away.store(false, Ordering::SeqCst);
         let _ = self.sealing.set(Sealing {
-            key,
+            key: key.ok_or(Unlock::Gone)?,
             vault: Arc::clone(vault),
             account: account.clone(),
         });
@@ -997,7 +1039,7 @@ mod tests {
         let (p, _) = Profile::protected(root.path(), "alice", vault.clone());
         vault.locked.store(false, Ordering::SeqCst);
         vault.delete(&p.dir().display().to_string()).unwrap();
-        assert!(p.unlock().unwrap_err().contains("no longer"));
+        assert!(matches!(p.unlock(), Err(Unlock::Gone)));
         assert!(p.locked());
     }
 

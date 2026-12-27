@@ -1507,6 +1507,10 @@ pub enum LoginStatus {
     Unreachable,
     /// The saved session is encrypted and the key store does not give out its key.
     KeyStoreLocked,
+    /// As `KeyStoreLocked`, but the key store is not there yet: worth asking again.
+    KeyStoreAway,
+    /// The server takes the session, and the certificate has run out by this computer's clock.
+    ClockWrong,
     SignedIn(User),
 }
 
@@ -1783,6 +1787,9 @@ pub trait Backend: Send + Sync + 'static {
 
     // Session
     fn login_status(&self) -> Fut<'_, LoginStatus>;
+    /// The user gives up the session that a locked key store holds shut: the next sign-in may
+    /// take its place.
+    fn abandon_old_session(&self) {}
     /// Asks the key store for the key of the saved session again; it may ask for a password.
     fn unlock_key_store(&self) -> Fut<'_, ()> {
         Box::pin(async { Ok(()) })

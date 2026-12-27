@@ -16,6 +16,9 @@ use super::*;
 
 pub const UNREACHABLE: &str = "Cannot reach your server. Trying again...";
 pub const LOCKED: &str = "The key store of this computer is locked.";
+pub const STORE_AWAY: &str = "The key store of this computer does not answer yet. Trying again...";
+pub const CLOCK: &str = "The clock of this computer is wrong; set it right. Trying again...";
+pub const GIVE_UP_WARNING: &str = "Messages on this device may become unreadable.";
 
 /// What the sign-in screen holds of it.
 #[derive(Debug, Default)]
@@ -23,6 +26,8 @@ pub struct Resume {
     pub retry: Option<Retry>,
     pub locked: bool,
     pub unlocking: bool,
+    /// "Sign in without the old session" was pressed and asks to be confirmed.
+    pub giving_up: bool,
 }
 
 #[derive(Debug)]
@@ -43,6 +48,9 @@ pub enum ResumeMsg {
     /// The button of the locked key store.
     Unlock,
     Unlocked(Res<()>),
+    /// "Sign in without the old session": asked (true), taken back (false).
+    GiveUp(bool),
+    GiveUpConfirmed,
 }
 
 impl From<ResumeMsg> for Msg {
@@ -54,6 +62,24 @@ impl From<ResumeMsg> for Msg {
 /// How long after the `failed`th failure the next try is: 2, 4, 8, 16, then 30 seconds.
 pub fn delay(failed: u32) -> Duration {
     Duration::from_secs((1 << failed.min(5)).min(30))
+}
+
+/// The line of the sign-in screen while a retry waits.
+fn words(why: &LoginStatus) -> &'static str {
+    match why {
+        LoginStatus::ClockWrong => CLOCK,
+        LoginStatus::KeyStoreAway => STORE_AWAY,
+        _ => UNREACHABLE,
+    }
+}
+
+/// No more tries; what was said of them goes.
+pub(super) fn stop(l: &mut Login) {
+    if l.resume.retry.take().is_some()
+        && matches!(l.error.as_deref(), Some(UNREACHABLE | CLOCK | STORE_AWAY))
+    {
+        l.error = None;
+    }
 }
 
 fn next_id() -> u64 {
@@ -76,12 +102,13 @@ impl App {
         }
     }
 
-    /// The server of the saved session did not answer: the sign-in screen says so and waits.
-    pub(super) fn start_retry(&mut self) -> Task<Msg> {
+    /// The saved session is not to be had yet: the sign-in screen says why and waits.
+    pub(super) fn start_retry(&mut self, why: &LoginStatus) -> Task<Msg> {
         // Only the first answer of a start at sign-in may end the app.
         self.autostart.minimized = false;
-        let mut login = self.new_login(Some(UNREACHABLE.to_owned()));
+        let mut login = self.new_login(Some(words(why).to_owned()));
         let id = next_id();
+        login.resume.locked = *why == LoginStatus::KeyStoreAway;
         login.resume.retry = Some(Retry {
             id,
             failed: 1,
@@ -101,11 +128,8 @@ impl App {
 
     /// The user signs in some other way, or somewhere else.
     pub(crate) fn stop_retry(&mut self) {
-        if let Screen::Login(l) = &mut self.screen
-            && l.resume.retry.take().is_some()
-            && l.error.as_deref() == Some(UNREACHABLE)
-        {
-            l.error = None;
+        if let Screen::Login(l) = &mut self.screen {
+            stop(l);
         }
     }
 
@@ -142,6 +166,22 @@ impl App {
                     && l.resume.retry.as_ref().is_some_and(|r| r.id == id));
                 if due {
                     return self.retry_now(false);
+                }
+            }
+            ResumeMsg::GiveUp(asked) => {
+                if let Some(r) = self.resume_ui()
+                    && r.locked
+                {
+                    r.giving_up = asked;
+                }
+            }
+            ResumeMsg::GiveUpConfirmed => {
+                if let Screen::Login(l) = &mut self.screen
+                    && l.resume.giving_up
+                {
+                    l.resume = Resume::default();
+                    l.error = None;
+                    self.backend.abandon_old_session();
                 }
             }
             ResumeMsg::Answered(id, result) => return self.answered(id, result),
@@ -190,10 +230,17 @@ impl App {
             };
         };
         match result {
-            Ok(LoginStatus::Unreachable) => {
+            Ok(
+                why @ (LoginStatus::Unreachable
+                | LoginStatus::ClockWrong
+                | LoginStatus::KeyStoreAway),
+            ) => {
                 retry.trying = false;
                 retry.failed += 1;
-                wait(id, retry.failed)
+                let failed = retry.failed;
+                l.error = Some(words(&why).to_owned());
+                l.resume.locked = why == LoginStatus::KeyStoreAway;
+                wait(id, failed)
             }
             Ok(status) => self.update_login(Msg::LoginChecked(Ok(status))),
             Err(e) => {
@@ -355,5 +402,107 @@ mod tests {
         mock.answer_logins([LoginStatus::SignedIn(me())]);
         let _ = app.update(Msg::LoginChecked(ask(&mock)));
         assert!(matches!(app.screen, Screen::Main));
+    }
+
+    #[test]
+    fn a_key_store_that_is_away_is_waited_for_and_can_be_given_up() {
+        let (mut app, _) = booted();
+        let task = app.update(Msg::LoginChecked(Ok(LoginStatus::KeyStoreAway)));
+        assert!(task.units() > 0);
+        assert!(login(&app).resume.locked && retry(&app).is_some());
+        assert_eq!(login(&app).error.as_deref(), Some(STORE_AWAY));
+        let id = retry(&app).unwrap().id;
+        let _ = app.update(ResumeMsg::Due(id).into());
+        let locked = Ok(LoginStatus::KeyStoreLocked);
+        let _ = app.update(ResumeMsg::Answered(id, locked).into());
+        assert!(retry(&app).is_none());
+        assert_eq!(login(&app).error.as_deref(), Some(LOCKED));
+    }
+
+    #[test]
+    fn a_wrong_clock_is_said_and_tried_again() {
+        let (mut app, _) = booted();
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::ClockWrong)));
+        assert_eq!(login(&app).error.as_deref(), Some(CLOCK));
+        let id = retry(&app).unwrap().id;
+        let _ = app.update(ResumeMsg::Due(id).into());
+        let _ = app.update(ResumeMsg::Answered(id, Ok(LoginStatus::Unreachable)).into());
+        assert_eq!(login(&app).error.as_deref(), Some(UNREACHABLE));
+        let _ = app.update(ResumeMsg::Due(id).into());
+        let _ = app.update(ResumeMsg::Answered(id, Ok(LoginStatus::ClockWrong)).into());
+        assert_eq!(login(&app).error.as_deref(), Some(CLOCK));
+        assert_eq!(retry(&app).unwrap().failed, 3);
+    }
+
+    #[test]
+    fn giving_up_the_old_session_is_asked_twice() {
+        let (mut app, mock) = booted();
+        let _ = app.update(Msg::LoginChecked(Ok(LoginStatus::KeyStoreLocked)));
+        let _ = app.update(ResumeMsg::GiveUp(true).into());
+        assert!(login(&app).resume.giving_up && !mock.abandoned());
+        let _ = app.update(ResumeMsg::GiveUp(false).into());
+        let _ = app.update(ResumeMsg::GiveUpConfirmed.into());
+        assert!(!mock.abandoned(), "not asked for");
+        let _ = app.update(ResumeMsg::GiveUp(true).into());
+        let _ = app.update(ResumeMsg::GiveUpConfirmed.into());
+        assert!(mock.abandoned());
+        let resume = &login(&app).resume;
+        assert!(!resume.locked && !resume.giving_up);
+        assert_eq!(login(&app).error, None);
+    }
+
+    fn invite(server: &str) -> crate::backend::InviteInfo {
+        crate::backend::InviteInfo {
+            description: String::new(),
+            members: 0,
+            community: None,
+            dm: true,
+            title: "Alice".into(),
+            detail: String::new(),
+            signup_available: true,
+            server: server.into(),
+            page_url: format!("{server}/invite/abc"),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn every_sign_in_that_starts_stops_the_retry() {
+        // An invite of another server.
+        let (mut app, _) = waiting();
+        let info = invite("https://other.example.org");
+        let _ = app.update(Msg::LoginInviteChecked(Ok(info)));
+        assert!(retry(&app).is_none());
+        assert_eq!(login(&app).error, None);
+        // "Sign in" to another server than the one waited for.
+        let (mut app, _) = waiting();
+        if let Screen::Login(l) = &mut app.screen {
+            l.server = "other.example.org".into();
+        }
+        let _ = app.update(Msg::SignIn);
+        assert!(login(&app).busy && retry(&app).is_none());
+        let _ = app.update(Msg::SignInCancel);
+        assert!(!login(&app).busy && retry(&app).is_none());
+        // "Continue" after a code.
+        let (mut app, _) = waiting();
+        if let Screen::Login(l) = &mut app.screen {
+            l.code_step = CodeStep::Opened;
+            l.code_server = Some("chat.example.org".into());
+        }
+        let _ = app.update(Msg::LoginCodeContinue);
+        assert!(login(&app).busy && retry(&app).is_none());
+    }
+
+    #[test]
+    fn sign_in_and_join_during_a_retry_keeps_the_invite() {
+        let (mut app, _) = waiting();
+        let link = "https://chat.example.org/invite/abc";
+        if let Screen::Login(l) = &mut app.screen {
+            l.invite_input = link.into();
+            l.invite = Some(invite("chat.example.org"));
+        }
+        let _ = app.update(Msg::SignIn);
+        assert!(retry(&app).unwrap().trying);
+        assert_eq!(login(&app).pending.as_deref(), Some(link));
     }
 }

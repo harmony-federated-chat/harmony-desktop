@@ -69,7 +69,7 @@ use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
-use profile::{Forgot, SignedOutNote};
+use profile::{Forgot, SignedOutNote, Unlock};
 pub use profile::{Profile, SavedSession, data_home};
 
 /// How long the browser has to complete a sign-in: long enough to add a passkey on the way.
@@ -167,6 +167,26 @@ const ALREADY_RUNNING: &str = "Harmony is already running.";
 
 /// Why a sign-out left the keys here. The next start finds the session ended and deletes them.
 const KEYS_IN_USE: &str = "another Harmony window uses them. Close it, then start Harmony again.";
+
+/// Whether what went wrong with the server may be gone at the next try.
+fn passing(err: &ChatError) -> bool {
+    matches!(
+        err,
+        ChatError::Transport(_) | ChatError::Timeout(_) | ChatError::Api { status: 500.., .. }
+    )
+}
+
+/// What a session that did not resume comes to, when the server says that it goes on.
+fn goes_on(error: BackendError, lapsed: bool, passing: bool) -> Result<LoginStatus> {
+    // Also right after a start, when the time is not synced yet.
+    if lapsed {
+        return Ok(LoginStatus::ClockWrong);
+    }
+    if passing && !error.0.contains("Sign in again") {
+        return Ok(LoginStatus::Unreachable);
+    }
+    Err(resume_failed(error))
+}
 
 /// Why the saved session could not be taken up again.
 fn resume_failed(e: BackendError) -> BackendError {
@@ -267,6 +287,8 @@ impl Uploads {
 pub struct RealBackend {
     profile: Profile,
     resuming: tokio::sync::Mutex<()>,
+    /// The user gave up the session that a locked key store holds shut.
+    abandoned: std::sync::atomic::AtomicBool,
     /// `--server`: it wins over the server last signed in to.
     default_server: Option<String>,
     /// Replaces the HTTP certificate resolver (tests use an in-memory directory).
@@ -512,6 +534,7 @@ impl RealBackend {
         Self {
             profile,
             resuming: tokio::sync::Mutex::default(),
+            abandoned: std::sync::atomic::AtomicBool::default(),
             default_server: default_server.map(normalize_server),
             resolver: None,
             live: Mutex::new(None),
@@ -582,7 +605,7 @@ impl RealBackend {
         attempt: &SignIn,
     ) -> Result<User> {
         let saved = self.enrol(server, hsat, fid, Some(attempt)).await?;
-        self.sign_in_as(saved, Some(attempt)).await
+        self.sign_in_as(saved, Some(attempt), &mut false).await
     }
 
     fn server_or_default(&self) -> String {
@@ -598,11 +621,17 @@ impl RealBackend {
     /// Starts the chat client with a session's credentials and waits until the server has sent
     /// the account's state.
     pub async fn sign_in_with(&self, saved: SavedSession) -> Result<User> {
-        self.sign_in_as(saved, None).await
+        self.sign_in_as(saved, None, &mut false).await
     }
 
     /// [`Self::sign_in_with`], as part of a sign-in that "Cancel" can take back.
-    async fn sign_in_as(&self, saved: SavedSession, attempt: Option<&SignIn>) -> Result<User> {
+    /// `passed` is set when it failed for something that may be gone at the next try.
+    async fn sign_in_as(
+        &self,
+        saved: SavedSession,
+        attempt: Option<&SignIn>,
+        passed: &mut bool,
+    ) -> Result<User> {
         let http = harmony_client::tls::http_client().map_err(BackendError)?;
         self.profile.ensure_keys_dir().map_err(BackendError)?;
         // First of all: a second app learns here that another one has the state.
@@ -656,7 +685,8 @@ impl RealBackend {
         let tokens: Arc<dyn TokenSource> = renewing.clone();
         // Before the start, which may renew the certificate by itself.
         let renewals = renewing.subscribe();
-        let (client, events) = sdk(ChatClient::start(config, tokens, store, resolver).await)?;
+        let started = ChatClient::start(config, tokens, store, resolver).await;
+        let (client, events) = sdk(started.inspect_err(|e| *passed = passing(e)))?;
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
         let live = Live::start(
@@ -685,10 +715,12 @@ impl RealBackend {
         match ready {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(why))) => {
+                *passed = why.starts_with("The connection closed");
                 live.shutdown();
                 return fail(why);
             }
             _ => {
+                *passed = true;
                 live.shutdown();
                 return fail("The server did not answer in time.");
             }
@@ -873,7 +905,10 @@ impl RealBackend {
             server: server.to_owned(),
             ..saved
         };
-        let me = self.sign_in_as(saved, Some(attempt)).await.ok()?;
+        let me = self
+            .sign_in_as(saved, Some(attempt), &mut false)
+            .await
+            .ok()?;
         if moved && let Err(e) = self.profile.move_server(&session_id, server) {
             eprintln!("harmony-desktop: warning: cannot store the new server address: {e}");
         }
@@ -907,6 +942,7 @@ impl RealBackend {
         &self,
         saved: &SavedSession,
         error: BackendError,
+        passed: bool,
     ) -> Result<LoginStatus> {
         let over = "Your session on this device has ended. Sign in again to continue.";
         let why = match live::ask_end(&self.profile, saved).await {
@@ -921,12 +957,7 @@ impl RealBackend {
                     let now = crate::backend::now_ms() / 1000;
                     i64::try_from(cert.validity().not_after).is_ok_and(|end| end <= now)
                 });
-                if lapsed {
-                    return fail(
-                        "the clock of this computer is wrong; set it right and start again",
-                    );
-                }
-                resume_failed(error)
+                return goes_on(error, lapsed, passed);
             }
             EndVerdict::Ended => BackendError(over.into()),
             EndVerdict::EndedForGood => {
@@ -949,6 +980,30 @@ impl RealBackend {
 
     fn key_store(&self, saved: &SavedSession) -> Option<FileStore> {
         self.open_keys(saved).ok()
+    }
+
+    async fn unlock_profile(&self) -> Result<std::result::Result<(), Unlock>> {
+        let profile = self.profile.clone();
+        tokio::task::spawn_blocking(move || profile.unlock())
+            .await
+            .map_err(|e| BackendError(e.to_string()))
+    }
+
+    /// Before anything that ends with a new session in the place of the saved one. A try of
+    /// the saved one goes first; a session that the key store holds shut is not replaced,
+    /// unless its key is gone or the user has given it up. Asked for by hand, so the key
+    /// store may prompt.
+    pub(super) async fn before_replacing(&self) -> Result<()> {
+        drop(self.resuming.lock().await);
+        if !self.profile.locked() || self.abandoned.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        match self.unlock_profile().await? {
+            Ok(()) | Err(Unlock::Gone) => Ok(()),
+            Err(why) => Err(BackendError(format!(
+                "The key store of this computer is locked. {why}"
+            ))),
+        }
     }
 
     /// The error is the storage's text.
@@ -1066,6 +1121,7 @@ impl RealBackend {
     /// window, so it can run in scripts (`harmony-desktop --enrol`).
     pub async fn enrol_with_hsat(&self, server: &str, hsat: &str) -> Result<User> {
         // Before anything is asked of a server.
+        self.before_replacing().await?;
         drop(self.claim_keys()?);
         let server = normalize_server(server);
         check_address(&server)?;
@@ -1155,13 +1211,15 @@ impl Backend for RealBackend {
             .filter(|n| n != "default")
     }
 
+    fn abandon_old_session(&self) {
+        self.abandoned
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn unlock_key_store(&self) -> Fut<'_, ()> {
-        let profile = self.profile.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || profile.unlock())
-                .await
-                .map_err(|e| BackendError(e.to_string()))?
-                .map_err(BackendError)
+            let unlocked = self.unlock_profile().await?;
+            unlocked.map_err(|e| BackendError(e.to_string()))
         })
     }
 
@@ -1173,8 +1231,16 @@ impl Backend for RealBackend {
             // One look at the saved session at a time, and none while a sign-in replaces it.
             let _resuming = self.resuming.lock().await;
             // Not read, and so not prompted for, until somebody asks (`unlock_key_store`).
+            // A store that was not there has shown nobody a prompt: that one is asked again.
             if self.profile.locked() {
-                return Ok(LoginStatus::KeyStoreLocked);
+                if !self.profile.store_away() {
+                    return Ok(LoginStatus::KeyStoreLocked);
+                }
+                match self.unlock_profile().await? {
+                    Ok(()) => {}
+                    Err(Unlock::Away(_)) => return Ok(LoginStatus::KeyStoreAway),
+                    Err(_) => return Ok(LoginStatus::KeyStoreLocked),
+                }
             }
             let Some(saved) = self.profile.load().map_err(BackendError)? else {
                 return Ok(match self.who_ended().await {
@@ -1186,12 +1252,13 @@ impl Backend for RealBackend {
             self.profile.remember_server(&saved.server);
             // Nothing is sent to it, and the session and its keys stay as they are.
             check_address(&saved.server)?;
-            match self.sign_in_with(saved.clone()).await {
+            let mut passed = false;
+            match self.sign_in_as(saved.clone(), None, &mut passed).await {
                 Ok(me) => Ok(LoginStatus::SignedIn(me)),
                 Err(e) if e.0 == ALREADY_RUNNING => Ok(LoginStatus::AlreadyRunning),
                 Err(e) => match Box::pin(self.who_signed_out(&saved)).await {
                     Some(by) => Ok(LoginStatus::EndedBy(by)),
-                    None => self.may_have_ended(&saved, e).await,
+                    None => self.may_have_ended(&saved, e, passed).await,
                 },
             }
         })
@@ -1200,14 +1267,7 @@ impl Backend for RealBackend {
     fn start_login(&self, server: Option<String>) -> Fut<'_, User> {
         Box::pin(async move {
             let attempt = self.new_sign_in();
-            drop(self.resuming.lock().await);
-            // Asked for by hand: the key store may prompt, so that the session is taken up and
-            // not replaced.
-            if self.profile.locked()
-                && let Err(e) = self.unlock_key_store().await
-            {
-                eprintln!("harmony-desktop: warning: {e}");
-            }
+            self.before_replacing().await?;
             lock(&self.uploads).clear();
             self.end_previous();
             // Another app's session is not to be replaced: not after a browser step either.
@@ -4353,6 +4413,10 @@ mod link_secret_tests {
 #[cfg(test)]
 mod link_secret_server_tests {
     use super::*;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use harmony_client::seal::{KeyVault, SealError, SealKey};
 
     #[test]
     fn the_pairing_secret_goes_only_to_the_server_its_code_was_opened_for() {
@@ -4396,5 +4460,182 @@ mod link_secret_server_tests {
         let locked = RealBackend::new(Profile::new(root.path(), "d"), None);
         let status = runtime.block_on(locked.login_status());
         assert_eq!(status, Ok(LoginStatus::KeyStoreLocked));
+    }
+
+    /// A key store that opens, is locked, is not running or has lost the key.
+    #[derive(Debug, Default)]
+    struct Store {
+        inner: harmony_client::seal::MemoryVault,
+        state: AtomicUsize,
+    }
+    const OPEN: usize = 0;
+    const SHUT: usize = 1;
+    const AWAY: usize = 2;
+    const GONE: usize = 3;
+
+    impl KeyVault for Store {
+        fn get(&self, account: &str) -> std::result::Result<Option<SealKey>, SealError> {
+            match self.state.load(Ordering::SeqCst) {
+                SHUT => Err(SealError("locked".into())),
+                AWAY => Err(SealError(format!("{}: no bus", keychain::AWAY))),
+                GONE => Ok(None),
+                _ => self.inner.get(account),
+            }
+        }
+        fn set(&self, account: &str, key: &SealKey) -> std::result::Result<(), SealError> {
+            self.inner.set(account, key)
+        }
+        fn delete(&self, account: &str) -> std::result::Result<(), SealError> {
+            self.inner.delete(account)
+        }
+    }
+
+    /// A sealed session, and a backend whose start found the key store as `state`.
+    fn sealed(root: &Path, store: &Arc<Store>, state: usize) -> (RealBackend, Vec<u8>) {
+        let (profile, _) = Profile::protected(root, "d", Arc::clone(store) as Arc<dyn KeyVault>);
+        profile
+            .save(&SavedSession {
+                server: "http://localhost:1".into(),
+                fid: "alice@a.test".into(),
+                session_id: "s1".into(),
+                hsat: "hsat_x".into(),
+                key_pem: "k".into(),
+                cert_pem: "c".into(),
+            })
+            .unwrap();
+        let bytes = std::fs::read(profile.dir().join("session.json")).unwrap();
+        store.state.store(state, Ordering::SeqCst);
+        let (profile, _) = Profile::protected(root, "d", Arc::clone(store) as Arc<dyn KeyVault>);
+        (RealBackend::new(profile, None), bytes)
+    }
+
+    fn on_runtime<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// The errors of the three ways of signing in.
+    async fn sign_ins(backend: &RealBackend) -> [String; 3] {
+        let server = Some("http://localhost:1".to_owned());
+        // Past the guard it waits for the browser.
+        let wait = std::time::Duration::from_secs(2);
+        let browser = match tokio::time::timeout(wait, backend.start_login(server.clone())).await {
+            Ok(done) => done.unwrap_err().0,
+            Err(_) => "waiting for the browser".to_owned(),
+        };
+        [
+            browser,
+            backend.start_device_sign_in(server).await.unwrap_err().0,
+            backend
+                .enrol_with_hsat("http://localhost:1", "hsat_y")
+                .await
+                .unwrap_err()
+                .0,
+        ]
+    }
+
+    #[test]
+    fn no_sign_in_replaces_a_session_that_a_locked_key_store_holds_shut() {
+        for state in [SHUT, AWAY] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::default());
+            let (backend, bytes) = sealed(root.path(), &store, state);
+            on_runtime(async {
+                for e in sign_ins(&backend).await {
+                    assert!(e.contains("key store"), "{state}: {e}");
+                }
+            });
+            let file = root.path().join("d/session.json");
+            assert_eq!(std::fs::read(file).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_lost_key_or_the_users_word_lets_a_sign_in_go_on() {
+        for (state, given_up) in [(GONE, false), (SHUT, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::default());
+            let (backend, _) = sealed(root.path(), &store, state);
+            if given_up {
+                backend.abandon_old_session();
+            }
+            on_runtime(async {
+                // They fail at the server, which is not there.
+                for e in sign_ins(&backend).await {
+                    assert!(!e.contains("key store"), "{state}: {e}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_key_store_that_is_not_running_yet_is_asked_again_by_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::default());
+        let (backend, _) = sealed(root.path(), &store, AWAY);
+        on_runtime(async {
+            let status = backend.login_status().await;
+            assert_eq!(status, Ok(LoginStatus::KeyStoreAway));
+            // It came up, locked: from here on only when asked.
+            store.state.store(SHUT, Ordering::SeqCst);
+            let status = backend.login_status().await;
+            assert_eq!(status, Ok(LoginStatus::KeyStoreLocked));
+            store.state.store(OPEN, Ordering::SeqCst);
+            let status = backend.login_status().await;
+            assert_eq!(status, Ok(LoginStatus::KeyStoreLocked));
+            backend.unlock_key_store().await.unwrap();
+            let status = backend.login_status().await;
+            assert_eq!(status, Ok(LoginStatus::Unreachable));
+        });
+    }
+
+    #[test]
+    fn a_device_sign_in_waits_for_a_try_under_way() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = RealBackend::new(Profile::new(root.path(), "d"), None);
+        on_runtime(async {
+            let trying = backend.resuming.lock().await;
+            let code = backend.start_device_sign_in(Some("http://localhost:1".into()));
+            tokio::pin!(code);
+            let wait = std::time::Duration::from_millis(200);
+            assert!(tokio::time::timeout(wait, &mut code).await.is_err());
+            drop(trying);
+            assert!(code.await.is_err());
+        });
+    }
+
+    #[test]
+    fn what_may_pass_is_tried_again() {
+        let api = |status| ChatError::Api {
+            status,
+            code: ChatErrorCode::Unsupported,
+            message: String::new(),
+            details: serde_json::Value::Null,
+            retry_after: None,
+        };
+        for passing_one in [
+            ChatError::Transport("x".into()),
+            ChatError::Timeout("x".into()),
+            api(500),
+            api(503),
+        ] {
+            assert!(passing(&passing_one), "{passing_one}");
+        }
+        assert!(!passing(&api(403)));
+        assert!(!passing(&ChatError::SessionExpired));
+
+        let why = || BackendError("The server did not answer in time.".into());
+        assert_eq!(goes_on(why(), false, true), Ok(LoginStatus::Unreachable));
+        assert!(goes_on(why(), false, false).is_err());
+        assert_eq!(goes_on(why(), true, false), Ok(LoginStatus::ClockWrong));
+        let over = describe(&ChatError::SessionExpired);
+        assert_eq!(
+            goes_on(over.clone(), true, false),
+            Ok(LoginStatus::ClockWrong)
+        );
+        assert!(goes_on(over, false, true).is_err());
     }
 }

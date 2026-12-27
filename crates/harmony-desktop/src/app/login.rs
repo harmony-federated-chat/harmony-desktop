@@ -10,11 +10,21 @@ use iced::Task;
 use crate::backend::LoginStatus;
 use crate::real::NO_SERVER;
 
+use super::resume;
 use super::*;
 
 /// The server as typed, if something was.
 fn typed_server(l: &Login) -> Option<String> {
     Some(l.server.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// The invite in the box, which "Sign in" is to join with.
+fn invite_to_join(l: &Login) -> Option<String> {
+    (l.invite.as_ref().map(|_| ()))
+        // Still being looked at: it is meant all the same.
+        .or(l.invite_busy.then_some(()))
+        .map(|()| l.invite_input.trim().to_owned())
+        .filter(|c| !c.is_empty())
 }
 
 /// Another server: the code's link has to be opened there again.
@@ -122,9 +132,19 @@ impl App {
             _ => {}
         }
         match msg {
-            Msg::LoginChecked(Ok(LoginStatus::Unreachable)) => return self.start_retry(),
+            Msg::LoginChecked(Ok(
+                why @ (LoginStatus::Unreachable
+                | LoginStatus::ClockWrong
+                | LoginStatus::KeyStoreAway),
+            )) => return self.start_retry(&why),
             Msg::LoginChecked(Ok(LoginStatus::KeyStoreLocked)) => self.key_store_locked(),
-            Msg::SignIn if self.retrying_here() => return self.retry_now(true),
+            Msg::SignIn if self.retrying_here() => {
+                // What "Sign in and join" means is kept for when the session is up.
+                if let Screen::Login(l) = &mut self.screen {
+                    l.pending = invite_to_join(l);
+                }
+                return self.retry_now(true);
+            }
             Msg::LoginChecked(Ok(LoginStatus::SignedIn(me))) | Msg::LoggedIn(Ok(me)) => {
                 let mut offer = false;
                 if let Screen::Login(l) = &mut self.screen {
@@ -204,6 +224,7 @@ impl App {
                             // The account is made on the invite's server: sign in there.
                             // A sign-in under way keeps its own.
                             if !l.busy && l.server != info.server {
+                                resume::stop(l);
                                 forget_opened_code(l);
                                 l.server.clone_from(&info.server);
                             }
@@ -298,6 +319,7 @@ impl App {
                     && !l.busy
                     && let Some(server) = l.code_server.clone()
                 {
+                    resume::stop(l);
                     l.signing_server = server;
                     self.devices.listening = false;
                     self.devices.signed_out = None;
@@ -326,6 +348,7 @@ impl App {
                     // Listening to the ended session stops before the next one begins.
                     self.devices.listening = false;
                     self.devices.signed_out = None;
+                    resume::stop(l);
                     l.signing_server.clone_from(&server);
                     l.waiting = None;
                     l.busy = true;
@@ -333,14 +356,7 @@ impl App {
                     l.via_code = false;
                     l.error = None;
                     l.attempt += 1;
-                    l.pending = l
-                        .invite
-                        .as_ref()
-                        .map(|_| ())
-                        // Still being looked at: it is meant all the same.
-                        .or(l.invite_busy.then_some(()))
-                        .map(|()| l.invite_input.trim().to_owned())
-                        .filter(|c| !c.is_empty());
+                    l.pending = invite_to_join(l);
                     let n = l.attempt;
                     return self.call(
                         move |b| Box::pin(async move { b.check_server(server).await }),

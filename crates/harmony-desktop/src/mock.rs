@@ -86,6 +86,7 @@ struct State {
     signed_in: bool,
     /// What the next looks at the saved session say, before the usual answer.
     logins: std::collections::VecDeque<LoginStatus>,
+    abandoned: bool,
     users: Vec<User>,
     communities: Vec<CommunityDetail>,
     /// The blocked people.
@@ -538,6 +539,11 @@ const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
     #[cfg(test)]
+    pub fn abandoned(&self) -> bool {
+        self.lock().abandoned
+    }
+
+    #[cfg(test)]
     pub fn answer_logins(&self, answers: impl IntoIterator<Item = LoginStatus>) {
         self.lock().logins.extend(answers);
     }
@@ -942,6 +948,10 @@ impl Backend for MockBackend {
                 used: true,
             }])
         })
+    }
+
+    fn abandon_old_session(&self) {
+        self.lock().abandoned = true;
     }
 
     fn login_status(&self) -> Fut<'_, LoginStatus> {
@@ -3762,6 +3772,7 @@ fn seed(now: Millis) -> State {
         role_extra: HashMap::new(),
         signed_in: std::env::var("HARMONY_MOCK_SIGNED_IN").is_ok_and(|v| v == "1"),
         logins: std::collections::VecDeque::new(),
+        abandoned: false,
         users: users.clone(),
         communities: vec![],
         joinable: HashMap::new(),

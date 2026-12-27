@@ -170,6 +170,7 @@ impl RealBackend {
                 .map_or_else(|| self.server_or_default(), |s| normalize_server(&s));
             check_address(&server)?;
             // Refused before a code is shown, not after the other device approved it.
+            self.before_replacing().await?;
             self.end_previous();
             drop(self.claim_keys()?);
             let http = harmony_client::tls::http_client().map_err(BackendError)?;
