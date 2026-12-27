@@ -49,7 +49,7 @@ openssl x509 -req -in "$certs/turn.csr" -CA "$certs/ca.pem" -CAkey "$certs/ca.ke
 chmod 755 "$certs"; chmod 644 "$certs"/*
 
 $PODMAN network create "$NET" >/dev/null
-$PODMAN run -d --tmpfs /var/lib/postgresql/data:size=2g --name "$NAME-pg" --network "$NET" -e POSTGRES_PASSWORD=test \
+$PODMAN run -d --tmpfs /var/lib/postgresql/data:size=1m -e PGDATA=/var/lib/pgdata --name "$NAME-pg" --network "$NET" -e POSTGRES_PASSWORD=test \
     docker.io/library/postgres:17 -c max_connections=1000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_wal_size=128MB >/dev/null
 $PODMAN run -d --name "$NAME" --network "$NET" -v "$certs":/certs:ro,Z --tmpfs /var/lib/coturn --entrypoint turnserver \
     "$COTURN" \
