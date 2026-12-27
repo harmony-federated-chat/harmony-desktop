@@ -7,12 +7,17 @@
 
 use std::collections::HashMap;
 
+use harmony_client::chat as sdk;
 use harmony_client::chat::PersonaRejected;
 use harmony_core::persona::{PersonaCert, PersonaId, PersonaProfile};
 use iced::futures::future::join_all;
 
 use super::{Live, lock};
-use crate::backend::{BackendError, Community, ProfileScope, ProfileView, Result, User};
+use crate::backend::{
+    BackendError, Community, Event, OwnProfile, ProfileScope, ProfileValues, ProfileView, Result,
+    User, UserId,
+};
+use crate::own_profile::{CHANGED_NOTE, DOUBT_NOTE, some};
 use crate::real::map::{self, PersonaShown, Personas};
 
 fn secs() -> u64 {
@@ -162,6 +167,13 @@ impl Live {
         if let Some(p) = &root {
             if let Some(n) = p.display_name.clone().filter(|n| !n.trim().is_empty()) {
                 shown_user.name = n;
+            } else if p.state == sdk::ProfileState::Invalid {
+                // Of an invalid profile only the address shows, also where a list had a name.
+                map::local_part(user).clone_into(&mut shown_user.name);
+                self.learn(p);
+            }
+            if doubtful(p) {
+                note = Some(DOUBT_NOTE.to_owned());
             }
             shown_user.avatar.clone_from(&p.avatar);
             shown_user.bot = p.bot;
@@ -209,6 +221,17 @@ impl Live {
             bio.clone_from(&v.bio);
             created = None;
         }
+        // The own page says what of it was seen; a nickname is not the profile's name.
+        let mine = root
+            .as_ref()
+            .filter(|_| user == self.saved.fid && persona.is_none())
+            .map(|p| {
+                let fields = own_of(p).fields;
+                ProfileValues {
+                    name: fields.name.filter(|_| nick.is_none()),
+                    ..fields
+                }
+            });
         // A nickname wins in the community where it was given (spec §2.6).
         if let Some(n) = nick {
             shown_user.name = n;
@@ -229,6 +252,7 @@ impl Live {
             joined,
             created,
             note,
+            mine,
         })
     }
 
@@ -410,13 +434,148 @@ impl Live {
         call(self.client.download_actor_image(fid, id).await)
     }
 
-    /// The user's own bio and banner.
-    pub(in crate::real) async fn my_profile(&self) -> Result<crate::backend::MyProfile> {
+    /// Keeps what `p` says of the person for the names and pictures shown from here on.
+    fn learn(&self, p: &sdk::Profile) {
+        let mut c = lock(&self.cache);
+        let name = p.display_name.clone().unwrap_or_default();
+        c.people.names.insert(p.fid.clone(), name);
+        match &p.avatar {
+            Some(a) => c.people.avatars.insert(p.fid.clone(), a.clone()),
+            None => c.people.avatars.remove(&p.fid),
+        };
+    }
+
+    fn keep_own(&self, p: &sdk::Profile) -> OwnProfile {
+        self.learn(p);
+        own_of(p)
+    }
+
+    /// What a changed profile changes on screen.
+    pub(in crate::real) fn profile_changed(&self, p: sdk::Profile) -> Vec<Event> {
+        self.learn(&p);
+        let user = UserId::new(p.fid.clone());
+        let mut events = vec![];
+        let (name, avatar) = if p.fid == self.saved.fid {
+            let own = own_of(&p);
+            let shown = (
+                own.display_name.clone(),
+                some(own.fields.avatar.as_ref()).map(str::to_owned),
+            );
+            events.push(Event::OwnProfile(Box::new(own)));
+            shown
+        } else {
+            let name = p.display_name.filter(|n| !n.trim().is_empty());
+            let name = name.unwrap_or_else(|| map::local_part(&p.fid).to_owned());
+            (name, p.avatar)
+        };
+        events.push(Event::NameChanged {
+            user: user.clone(),
+            name,
+        });
+        events.push(Event::AvatarChanged { user, avatar });
+        events
+    }
+
+    pub(in crate::real) async fn own_profile(&self) -> Result<OwnProfile> {
         let p = call(self.client.get_profile(&self.saved.fid).await)?;
-        Ok(crate::backend::MyProfile {
-            bio: p.bio,
-            banner: p.banner,
-        })
+        Ok(self.keep_own(&p))
+    }
+
+    pub(in crate::real) async fn own_profile_shown(
+        &self,
+        shown: ProfileValues,
+    ) -> Result<OwnProfile> {
+        let own = call(self.client.own_profile_shown(&shown_of(shown)).await)?;
+        Ok(self.keep_own(&own.profile))
+    }
+
+    pub(in crate::real) async fn save_profile(&self, values: ProfileValues) -> Result<OwnProfile> {
+        let value = |v: Option<String>| v.map(|v| Some(v).filter(|v| !v.is_empty()));
+        let edit = sdk::ProfileEdit {
+            display_name: value(values.name),
+            bio: value(values.bio),
+            avatar: value(values.avatar),
+            banner: value(values.banner),
+        };
+        let p = match self.client.edit_profile(edit).await {
+            Err(e) if e.code() == Some(&sdk::ChatErrorCode::StaleProfile) => {
+                return fail(CHANGED_NOTE);
+            }
+            answer => call(answer)?,
+        };
+        Ok(self.keep_own(&p))
+    }
+
+    pub(in crate::real) async fn confirm_profile(
+        &self,
+        values: ProfileValues,
+    ) -> Result<OwnProfile> {
+        let p = match self.client.confirm_profile(&shown_of(values)).await {
+            Err(e) if e.code() == Some(&sdk::ChatErrorCode::StaleProfile) => {
+                return fail(CHANGED_NOTE);
+            }
+            answer => call(answer)?,
+        };
+        Ok(self.keep_own(&p))
+    }
+}
+
+/// The own profile as the app has it (harmony-chat §2.11.7).
+pub(in crate::real) fn own_of(p: &sdk::Profile) -> OwnProfile {
+    let text = |v: &Option<String>| Some(v.clone().unwrap_or_default());
+    let name = p.display_name.clone().filter(|n| !n.trim().is_empty());
+    let mut fields = ProfileValues {
+        name: text(&name.clone().filter(|_| !p.name_from_account)),
+        bio: text(&p.bio),
+        avatar: text(&p.avatar),
+        banner: text(&p.banner),
+    };
+    let to_confirm = p.to_confirm.clone().map(values_of);
+    if let Some(asked) = &to_confirm {
+        for (field, value) in [
+            (&mut fields.name, &asked.name),
+            (&mut fields.bio, &asked.bio),
+            (&mut fields.avatar, &asked.avatar),
+            (&mut fields.banner, &asked.banner),
+        ] {
+            if value.is_some() {
+                field.clone_from(value);
+            }
+        }
+    }
+    let asked_name = to_confirm.as_ref().and_then(|c| some(c.name.as_ref()));
+    OwnProfile {
+        display_name: asked_name
+            .map(str::to_owned)
+            .or(name)
+            .unwrap_or_else(|| map::local_part(&p.fid).to_owned()),
+        fields,
+        to_confirm,
+        invalid: p.state == sdk::ProfileState::Invalid,
+        unsure: p.problem == Some(sdk::ProfileProblem::NoAnswer),
+    }
+}
+
+/// Verified, but perhaps not what the account says now.
+fn doubtful(p: &sdk::Profile) -> bool {
+    p.state == sdk::ProfileState::Verified && (p.outdated || p.problem.is_some())
+}
+
+fn values_of(p: sdk::ShownProfile) -> ProfileValues {
+    ProfileValues {
+        name: p.display_name,
+        bio: p.bio,
+        avatar: p.avatar,
+        banner: p.banner,
+    }
+}
+
+fn shown_of(v: ProfileValues) -> sdk::ShownProfile {
+    sdk::ShownProfile {
+        display_name: v.name,
+        bio: v.bio,
+        avatar: v.avatar,
+        banner: v.banner,
     }
 }
 

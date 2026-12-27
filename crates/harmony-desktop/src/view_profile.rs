@@ -907,6 +907,7 @@ mod tests {
             joined: Some(1),
             created: Some(2),
             note: None,
+            mine: None,
         }
     }
 

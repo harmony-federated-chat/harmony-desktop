@@ -74,9 +74,23 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         SettingsTab::Account => {
             let me = &chat.me;
             let presence = presence_picker(chat.choice);
-            column![
-                text("My account").size(22).font(SERIF),
-                container(
+            let held = app.own.profile.as_ref().map(|o| &o.fields);
+            let remove = |words, there: bool, banner| {
+                there.then(|| {
+                    button(text(words).size(13))
+                        .padding([6, 12])
+                        .on_press(crate::own_profile::OwnMsg::Remove { banner }.into())
+                        .style(theme::secondary)
+                })
+            };
+            let has = |value: Option<&Option<String>>| {
+                value
+                    .and_then(|v| crate::own_profile::some(v.as_ref()))
+                    .is_some()
+            };
+            column![text("My account").size(22).font(SERIF),]
+                .extend(crate::view_own::notice(app))
+                .extend([container(
                     row![
                         face(app, chat, &me.id, &me.name, 72.0, None),
                         column![
@@ -86,55 +100,72 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
                         .extend(crate::view_account::profile_fields(app))
                         .spacing(6)
                     ]
-                    .spacing(16)
+                    .spacing(16),
                 )
                 .padding(16)
                 .width(Length::Fill)
-                .style(theme::chip),
-                row![
-                    button(text("Change avatar").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
-                        .style(theme::secondary),
-                    button(text("Change banner").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::Banner(Form::default())))
-                        .style(theme::secondary),
-                    button(text("Edit bio").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::EditBio)
-                        .style(theme::secondary),
-                    button(text("Set status").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenStatus)
-                        .style(theme::secondary),
-                    button(text("My profile").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenProfile(chat.me.id.clone()))
-                        .style(theme::secondary),
-                ]
-                .spacing(8)
-                .wrap(),
-                text("Direct messages").font(BOLD),
-                row![
-                    button(text("Invite to DM").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
-                        .style(theme::secondary),
-                    button(text("Who can message me").size(13))
-                        .padding([6, 12])
-                        .on_press(Msg::OpenDialog(Dialog::DmPrivacy(None, None)))
-                        .style(theme::secondary),
-                ]
-                .spacing(8)
-                .wrap(),
-                text("Status").font(BOLD),
-                presence.wrap(),
-                crate::view_receipts::setting(chat),
-                crate::view_account::account_extras(app),
-            ]
-            .spacing(14)
-            .into()
+                .style(theme::chip)
+                .into()])
+                .extend(crate::view_own::settings_card(app))
+                .extend([
+                    row![
+                        button(text("Change avatar").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::Avatar(Form::default())))
+                            .style(theme::secondary),
+                        button(text("Change banner").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::Banner(Form::default())))
+                            .style(theme::secondary),
+                    ]
+                    .extend(
+                        remove("Remove avatar", has(held.map(|f| &f.avatar)), false)
+                            .map(Into::into),
+                    )
+                    .extend(
+                        remove("Remove banner", has(held.map(|f| &f.banner)), true).map(Into::into),
+                    )
+                    .extend([
+                        button(text("Edit bio").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::EditBio)
+                            .style(theme::secondary)
+                            .into(),
+                        button(text("Set status").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenStatus)
+                            .style(theme::secondary)
+                            .into(),
+                        button(text("My profile").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenProfile(chat.me.id.clone()))
+                            .style(theme::secondary)
+                            .into(),
+                    ])
+                    .spacing(8)
+                    .wrap()
+                    .into(),
+                    text("Direct messages").font(BOLD).into(),
+                    row![
+                        button(text("Invite to DM").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::DmInvites(None, None)))
+                            .style(theme::secondary),
+                        button(text("Who can message me").size(13))
+                            .padding([6, 12])
+                            .on_press(Msg::OpenDialog(Dialog::DmPrivacy(None, None)))
+                            .style(theme::secondary),
+                    ]
+                    .spacing(8)
+                    .wrap()
+                    .into(),
+                    text("Status").font(BOLD).into(),
+                    presence.wrap().into(),
+                    crate::view_receipts::setting(chat),
+                    crate::view_account::account_extras(app),
+                ])
+                .spacing(14)
+                .into()
         }
         SettingsTab::Sessions => {
             let mut col = column![

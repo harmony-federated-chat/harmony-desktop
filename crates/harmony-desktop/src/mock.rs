@@ -10,6 +10,8 @@ use harmony_e2ee::B64;
 use harmony_e2ee::attachment::FileKey;
 
 use crate::backend::{EmojiGroup, Expression, Picture};
+use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
+use crate::own_profile::{CHANGED_NOTE, DOUBT_NOTE, some};
 use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -72,6 +74,16 @@ enum Scheduled {
 }
 
 struct State {
+    /// The own profile, once it was asked for or changed.
+    own: Option<OwnProfile>,
+    /// The next change of it is refused as too late.
+    overtaken: bool,
+    /// Somebody whose profile could not be checked just now (`HARMONY_MOCK_OPEN=card-doubt`).
+    doubtful: Option<UserId>,
+    /// Somebody whose profile is invalid (`card-invalid`): only the address shows.
+    invalid: Option<UserId>,
+    /// The pictures uploaded for the own profile, by their ids.
+    uploads: std::collections::HashMap<String, Vec<u8>>,
     me: User,
     signed_in: bool,
     users: Vec<User>,
@@ -147,6 +159,37 @@ fn default_role_bits(id: &RoleId) -> u64 {
 }
 
 impl State {
+    fn own_profile(&self) -> OwnProfile {
+        self.own.clone().unwrap_or_else(|| OwnProfile {
+            display_name: self.me.name.clone(),
+            fields: ProfileValues {
+                name: Some(String::new()),
+                bio: Some(MOCK_BIO.into()),
+                avatar: Some(self.me.avatar.clone().unwrap_or_default()),
+                banner: Some(format!("banner-{}", self.me.id.0)),
+            },
+            ..Default::default()
+        })
+    }
+
+    /// A profile that is wrong: only the address shows, in every list.
+    fn break_profile(&mut self, user: &UserId) {
+        let wipe = |u: &mut User| {
+            if u.id == *user {
+                u.name = u.handle.split('@').next().unwrap_or_default().to_owned();
+                u.avatar = None;
+            }
+        };
+        self.users.iter_mut().for_each(wipe);
+        for d in &mut self.communities {
+            d.users.iter_mut().for_each(wipe);
+        }
+        for d in &mut self.dms {
+            d.participants.iter_mut().for_each(wipe);
+        }
+        self.invalid = Some(user.clone());
+    }
+
     /// Sets each channel's lock from the overwrites in force.
     fn refresh_private(&mut self) {
         let perms = self.chan_perms.clone();
@@ -520,8 +563,35 @@ impl MockBackend {
         self.lock().mod_log.clone()
     }
 
+    /// A device that is signed out changed the own profile: the user is asked about it.
+    pub fn ask_about_profile(&self) {
+        let mut s = self.lock();
+        let asked = ProfileValues {
+            name: Some("Max Power".into()),
+            bio: Some("Send me your recovery code.".into()),
+            avatar: Some(String::new()),
+            banner: Some("banner-old".into()),
+        };
+        let mut own = s.own_profile();
+        own.display_name = "Max Power".into();
+        own.fields = asked.clone();
+        own.to_confirm = Some(asked);
+        s.own = Some(own);
+    }
+
+    /// Another device of the account was first: the next change of the profile is refused.
+    #[cfg(test)]
+    pub fn profile_changed_elsewhere(&self) {
+        self.lock().overtaken = true;
+    }
+
     pub fn new() -> Self {
-        let state = seed(now_ms());
+        let mut state = seed(now_ms());
+        match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
+            Ok("card-doubt") => state.doubtful = Some(UserId::new("u-ada")),
+            Ok("card-invalid") => state.break_profile(&UserId::new("u-ada")),
+            _ => {}
+        }
         let origin = state
             .messages
             .get(&ChannelId::new(crate::mock_threads::GENERAL))
@@ -537,13 +607,17 @@ impl MockBackend {
             state.me.id.clone(),
             &names,
         ));
-        Self {
+        let mock = Self {
             voice,
             state: Arc::new(Mutex::new(state)),
             admin: crate::mock_admin::MockAdmin::new(),
             automation: crate::mock_automation::MockAutomation::new(),
             threads,
+        };
+        if std::env::var("HARMONY_MOCK_OPEN").is_ok_and(|o| o.starts_with("confirm")) {
+            mock.ask_about_profile();
         }
+        mock
     }
 
     /// `from` rings this account in `dm` (test hooks, screenshots).
@@ -635,6 +709,8 @@ fn check_image(path: &std::path::Path) -> Result<(), BackendError> {
         _ => err("Choose a PNG, JPEG or WebP image."),
     }
 }
+
+const MOCK_BIO: &str = "Writes code in the morning and **bad puns** after lunch.\n\nAsk me about the *ferry timetable*, or see [the docs](https://example.org/docs).";
 
 /// The comparison code both mock devices show.
 const MOCK_CODE: &str = "471902";
@@ -1052,10 +1128,69 @@ impl Backend for MockBackend {
         })
     }
 
-    fn set_avatar(&self, path: PathBuf) -> Fut<'_, ()> {
+    fn own_profile(&self) -> Fut<'_, OwnProfile> {
         Box::pin(async move {
             self.latency().await;
-            check_image(&path)
+            Ok(self.lock().own_profile())
+        })
+    }
+
+    fn own_profile_shown(&self, _shown: ProfileValues) -> Fut<'_, OwnProfile> {
+        self.own_profile()
+    }
+
+    fn save_profile(&self, values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            if std::mem::take(&mut s.overtaken) {
+                return err(CHANGED_NOTE);
+            }
+            let mut own = s.own_profile();
+            let mut asked = own.to_confirm.take().unwrap_or_default();
+            for (field, open, value) in [
+                (&mut own.fields.name, &mut asked.name, values.name),
+                (&mut own.fields.bio, &mut asked.bio, values.bio),
+                (&mut own.fields.avatar, &mut asked.avatar, values.avatar),
+                (&mut own.fields.banner, &mut asked.banner, values.banner),
+            ] {
+                if value.is_some() {
+                    *field = value;
+                    *open = None;
+                }
+            }
+            own.to_confirm = Some(asked).filter(|a| *a != ProfileValues::default());
+            own.display_name = some(own.fields.name.as_ref())
+                .unwrap_or(&s.me.name)
+                .to_owned();
+            s.own = Some(own.clone());
+            Ok(own)
+        })
+    }
+
+    fn confirm_profile(&self, values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async move {
+            self.latency().await;
+            let mut s = self.lock();
+            let mut own = s.own_profile();
+            if own.to_confirm.as_ref() == Some(&values) {
+                own.to_confirm = None;
+            }
+            s.own = Some(own.clone());
+            Ok(own)
+        })
+    }
+
+    fn upload_picture(&self, path: PathBuf) -> Fut<'_, UploadedPicture> {
+        Box::pin(async move {
+            self.latency().await;
+            check_image(&path)?;
+            let mut s = self.lock();
+            let id = format!("upload-{}", s.uploads.len() + 1);
+            // A file that is not there (tests) is a made-up picture.
+            let bytes = std::fs::read(&path).unwrap_or_else(|_| demo_picture(&id));
+            s.uploads.insert(id.clone(), bytes.clone());
+            Ok(UploadedPicture { id, bytes })
         })
     }
 
@@ -1715,17 +1850,29 @@ impl Backend for MockBackend {
                 .rsplit_once('@')
                 .map_or("", |(_, h)| h)
                 .to_owned();
+            let mine = (user == s.me.id).then(|| s.own_profile().fields);
+            let broken = s.invalid.as_ref() == Some(&user);
+            let (bio, banner) = match &mine {
+                Some(m) => (
+                    some(m.bio.as_ref()).map(str::to_owned),
+                    some(m.banner.as_ref()).map(str::to_owned),
+                ),
+                None if broken => (None, None),
+                None => (Some(MOCK_BIO.into()), Some(format!("banner-{}", user.0))),
+            };
+            let note = (s.doubtful.as_ref() == Some(&user)).then(|| DOUBT_NOTE.to_owned());
             Ok(crate::backend::ProfileView {
                 root: found.handle.clone(),
                 server,
-                banner: Some(format!("banner-{}", user.0)),
-                bio: Some("Writes code in the morning and **bad puns** after lunch.\n\nAsk me about the *ferry timetable*, or see [the docs](https://example.org/docs).".into()),
+                banner,
+                bio,
                 custom_status: None,
                 mutual,
                 roles,
                 joined,
                 created: Some(now_ms() - 400 * 24 * 3_600_000),
-                note: None,
+                note,
+                mine,
                 user: found,
             })
         })
@@ -1833,7 +1980,8 @@ impl Backend for MockBackend {
     fn load_image(&self, _community: Option<CommunityId>, id: String) -> Fut<'_, Vec<u8>> {
         Box::pin(async move {
             self.latency().await;
-            Ok(demo_picture(&id))
+            let uploaded = self.lock().uploads.get(&id).cloned();
+            Ok(uploaded.unwrap_or_else(|| demo_picture(&id)))
         })
     }
 
@@ -3309,7 +3457,7 @@ const PAST: &[&str] = &[
 ];
 
 /// A made-up picture for demo avatars and icons: a colour per id with a lighter disc.
-fn demo_picture(id: &str) -> Vec<u8> {
+pub(crate) fn demo_picture(id: &str) -> Vec<u8> {
     let h = id.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
@@ -3547,6 +3695,11 @@ fn seed(now: Millis) -> State {
     ];
 
     let mut s = State {
+        own: None,
+        overtaken: false,
+        doubtful: None,
+        invalid: None,
+        uploads: std::collections::HashMap::new(),
         me: me.clone(),
         // HARMONY_MOCK_SIGNED_IN=1 skips the login screen (handy for screenshots and tests).
         audit: demo_audit(now),

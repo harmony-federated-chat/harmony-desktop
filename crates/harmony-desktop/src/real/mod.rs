@@ -66,6 +66,7 @@ use crate::backend::{
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
 };
+use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
 use invite::{InviteTarget, parse_invite};
 pub use keychain::open_profile;
 use live::Live;
@@ -1432,16 +1433,6 @@ impl Backend for RealBackend {
         })
     }
 
-    fn set_avatar(&self, path: PathBuf) -> Fut<'_, ()> {
-        Box::pin(async move {
-            let live = self.live()?;
-            let (bytes, mime) = Self::read_image(&path).await?;
-            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
-            sdk(live.client.set_avatar(Some(&id)).await)?;
-            Ok(())
-        })
-    }
-
     fn set_community_icon(&self, community: CommunityId, path: PathBuf) -> Fut<'_, ()> {
         Box::pin(async move {
             let live = self.live()?;
@@ -2234,28 +2225,31 @@ impl Backend for RealBackend {
         Box::pin(async move { self.live()?.profile_view(&user.0, &scope).await })
     }
 
-    fn my_profile(&self) -> Fut<'_, crate::backend::MyProfile> {
-        Box::pin(async move { self.live()?.my_profile().await })
+    fn own_profile(&self) -> Fut<'_, OwnProfile> {
+        Box::pin(async move { self.live()?.own_profile().await })
     }
 
-    fn set_bio(&self, bio: String) -> Fut<'_, ()> {
-        Box::pin(async move {
-            let live = self.live()?;
-            sdk(live
-                .client
-                .set_bio(Some(bio.trim()).filter(|b| !b.is_empty()))
-                .await)?;
-            Ok(())
-        })
+    fn own_profile_shown(&self, shown: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async move { self.live()?.own_profile_shown(shown).await })
     }
 
-    fn set_banner(&self, path: PathBuf) -> Fut<'_, ()> {
+    fn save_profile(&self, values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async move { self.live()?.save_profile(values).await })
+    }
+
+    fn confirm_profile(&self, values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async move { self.live()?.confirm_profile(values).await })
+    }
+
+    fn upload_picture(&self, path: PathBuf) -> Fut<'_, UploadedPicture> {
         Box::pin(async move {
             let live = self.live()?;
             let (bytes, mime) = Self::read_image(&path).await?;
-            let id = sdk(live.client.upload_image(&bytes, mime).await)?;
-            sdk(live.client.set_banner(Some(&id)).await)?;
-            Ok(())
+            let made = sdk(live.client.upload_picture(&bytes, mime).await)?;
+            Ok(UploadedPicture {
+                id: made.id,
+                bytes: made.data,
+            })
         })
     }
 

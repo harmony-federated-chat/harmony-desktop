@@ -1283,13 +1283,43 @@ pub struct ProfileView {
     pub created: Option<Millis>,
     /// Said when the actor's own server could not be asked, so part of the page is missing.
     pub note: Option<String>,
+    /// The own page: its values, to say which of them were seen (no name where a nickname
+    /// stands).
+    pub mine: Option<ProfileValues>,
 }
 
-/// The signed-in user's own profile fields beyond the name and avatar.
+/// Values of the own profile (harmony-chat §2.11.7). `None`: not named here (not on the
+/// screen, not to be changed, or nothing to ask about). An empty text: no value. The pictures are
+/// image ids, the name the chosen one (empty: the account's shows).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MyProfile {
+pub struct ProfileValues {
+    pub name: Option<String>,
     pub bio: Option<String>,
+    pub avatar: Option<String>,
     pub banner: Option<String>,
+}
+
+/// The signed-in user's own profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnProfile {
+    /// The name others see.
+    pub display_name: String,
+    /// All four values, with those of [`OwnProfile::to_confirm`] in place.
+    pub fields: ProfileValues,
+    /// Values that a device put there that is signed out or cannot be checked: the user is
+    /// asked about them.
+    pub to_confirm: Option<ProfileValues>,
+    /// What is not in `fields` cannot be seen, which does not mean that it is empty.
+    pub invalid: bool,
+    /// It could not be checked just now.
+    pub unsure: bool,
+}
+
+/// An uploaded picture as the server serves it: what the user is shown before it is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedPicture {
+    pub id: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One entry of the account's service table (core §7.2).
@@ -1605,6 +1635,13 @@ pub enum Event {
         user: UserId,
         avatar: Option<String>,
     },
+    /// The name a user's profile gives them changed.
+    NameChanged {
+        user: UserId,
+        name: String,
+    },
+    /// The own profile changed, or there is something to ask about it.
+    OwnProfile(Box<OwnProfile>),
     /// The list of direct conversations changed (someone started one, or one was removed).
     DmsChanged,
     /// A message request arrived or was answered elsewhere.
@@ -1788,10 +1825,6 @@ pub trait Backend: Send + Sync + 'static {
     // Account (defaults: not available, for backends without a server)
     /// Signs out every other device. A sensitive action: the user confirms in the browser.
     fn revoke_other_sessions(&self) -> Fut<'_, usize> {
-        Box::pin(async { Err(BackendError("Not available here.".into())) })
-    }
-    /// Uses the image at `path` as the account's avatar.
-    fn set_avatar(&self, _path: PathBuf) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Uses the image at `path` as the community's icon.
@@ -2045,16 +2078,26 @@ pub trait Backend: Send + Sync + 'static {
     fn profile_of(&self, _user: UserId, _scope: ProfileScope) -> Fut<'_, ProfileView> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// The signed-in user's bio and banner.
-    fn my_profile(&self) -> Fut<'_, MyProfile> {
-        Box::pin(async { Ok(MyProfile::default()) })
-    }
-    /// Sets the bio (empty clears it).
-    fn set_bio(&self, _bio: String) -> Fut<'_, ()> {
+    /// The signed-in user's own profile.
+    fn own_profile(&self) -> Fut<'_, OwnProfile> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Uses the image at `path` as the account's banner.
-    fn set_banner(&self, _path: PathBuf) -> Fut<'_, ()> {
+    /// The values of the own profile that the user has on the screen: an existing profile is
+    /// signed once all of it was seen.
+    fn own_profile_shown(&self, _shown: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Changes the named values of the own profile. When another device was first, the error is
+    /// [`crate::own_profile::CHANGED_NOTE`].
+    fn save_profile(&self, _values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The user says that `values`, those of [`OwnProfile::to_confirm`] as shown, are right.
+    fn confirm_profile(&self, _values: ProfileValues) -> Fut<'_, OwnProfile> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Uploads the image at `path` for the own profile; it is not used yet.
+    fn upload_picture(&self, _path: PathBuf) -> Fut<'_, UploadedPicture> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Uses the image at `path` as the community's banner.

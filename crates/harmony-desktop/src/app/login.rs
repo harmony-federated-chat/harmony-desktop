@@ -106,6 +106,7 @@ impl App {
         self.voice.records_asked.clear();
         self.files = crate::files::Files::default();
         self.invites.clear();
+        self.own = crate::own_profile::OwnUi::default();
         self.settings = None;
         self.dialog = None;
     }

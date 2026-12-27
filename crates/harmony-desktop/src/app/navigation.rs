@@ -70,6 +70,7 @@ impl App {
         // Also what is still pending: signing out warns of it.
         let backup = Task::batch([self.load_backup_info(), self.load_pending_sign_outs()]);
         let approval = self.load_approval();
+        let own = self.load_own();
         let lists = self.call(
             |b| {
                 Box::pin(async move {
@@ -115,6 +116,7 @@ impl App {
         Task::batch([
             lists,
             approval,
+            own,
             backup,
             requests,
             status,
@@ -349,12 +351,22 @@ impl App {
                             .chain(Task::done(Msg::SettingsTab(SettingsTab::Security)));
                     }
                     Ok("bio") => {
-                        hook = Task::done(Msg::BioLoaded(Ok(crate::backend::MyProfile {
-                            bio: Some("Line one\n\n**bold** and *italic*".into()),
+                        hook = Task::done(Msg::BioLoaded(Ok(crate::backend::OwnProfile {
+                            fields: crate::backend::ProfileValues {
+                                bio: Some("Line one\n\n**bold** and *italic*".into()),
+                                ..Default::default()
+                            },
                             ..Default::default()
                         })));
                     }
-                    Ok("profile") => hook = self.update(Msg::OpenProfile(UserId::new("u-ada"))),
+                    Ok("profile" | "card-doubt" | "card-invalid") => {
+                        hook = self.update(Msg::OpenProfile(UserId::new("u-ada")));
+                    }
+                    // The mock asks about the own profile (`HARMONY_MOCK_OPEN=confirm`).
+                    Ok("confirm") => {
+                        hook = self.update(Msg::OpenDialog(Dialog::ConfirmProfile));
+                    }
+                    Ok("own-settings") => hook = self.update(Msg::OpenSettings),
                     Ok("me") => {
                         let me = self.chat.as_ref().map(|c| c.me.id.clone());
                         if let Some(me) = me {

@@ -68,6 +68,7 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         Dialog::Status(f) => crate::view_status::dialog(app, chat, f),
         Dialog::Notifications(scope, id) => crate::view_notif::dialog(app, chat, *scope, id),
         Dialog::Profile(page) => crate::view_profile::profile(app, chat, page),
+        Dialog::ConfirmProfile => crate::view_own::dialog(app, chat),
     }
 }
 

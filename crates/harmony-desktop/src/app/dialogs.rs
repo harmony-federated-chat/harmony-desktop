@@ -68,10 +68,7 @@ impl App {
             Some(Dialog::Bio(f)) if !f.busy => {
                 f.busy = true;
                 let bio = bio_text(&self.bio_editor.text());
-                self.call(
-                    move |b| Box::pin(async move { b.set_bio(bio).await }),
-                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Bio saved.".into()))),
-                )
+                self.save_bio(bio)
             }
             Some(Dialog::EditPersona(pid, f)) if !f.busy => {
                 f.busy = true;
@@ -265,14 +262,7 @@ impl App {
                 f.error = Some("Choose a picture first.".into());
                 Task::none()
             }
-            Some(Dialog::Avatar(f)) if !f.busy => {
-                f.busy = true;
-                let path = PathBuf::from(f.a.trim());
-                self.call(
-                    move |b| Box::pin(async move { b.set_avatar(path).await }),
-                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Avatar changed.".into()))),
-                )
-            }
+            Some(Dialog::Avatar(f) | Dialog::Banner(f)) if !f.busy => self.submit_own_picture(),
             Some(Dialog::PersonaPicture(pid, banner, f)) if !f.busy => {
                 f.busy = true;
                 let (pid, banner, path) = (pid.clone(), *banner, PathBuf::from(f.a.trim()));
@@ -285,14 +275,6 @@ impl App {
                             r.map(|()| DialogOk::Note("Persona picture changed.".into())),
                         )
                     },
-                )
-            }
-            Some(Dialog::Banner(f)) if !f.busy => {
-                f.busy = true;
-                let path = PathBuf::from(f.a.trim());
-                self.call(
-                    move |b| Box::pin(async move { b.set_banner(path).await }),
-                    |r| Msg::DialogDone(r.map(|()| DialogOk::Note("Banner changed.".into()))),
                 )
             }
             Some(Dialog::CommunityBanner(g, f)) if !f.busy => {
@@ -597,6 +579,7 @@ impl App {
                 }
             }
             Msg::ImagePicked(result) => {
+                let chosen = matches!(result, Ok(Some(_)));
                 if let Some(f) = self.picture_form() {
                     match result {
                         Ok(Some(img)) => {
@@ -615,6 +598,13 @@ impl App {
                         }
                         Err(e) => f.error = Some(e.to_string()),
                     }
+                }
+                // The own picture is uploaded right away, to be shown as it is served.
+                if let Some(Dialog::Avatar(f) | Dialog::Banner(f)) = &mut self.dialog
+                    && chosen
+                {
+                    f.b.clear();
+                    return self.submit_own_picture();
                 }
             }
             // A working dialog or a shown code is left as it is.
@@ -716,6 +706,11 @@ impl App {
                 }
             }
             Msg::DialogInput(field, value) => match &mut self.dialog {
+                // Another picture: it is to be uploaded and shown first.
+                Some(Dialog::Avatar(f) | Dialog::Banner(f)) if field == 0 => {
+                    f.a = value;
+                    f.b.clear();
+                }
                 Some(
                     Dialog::Create(f)
                     | Dialog::Join(f)

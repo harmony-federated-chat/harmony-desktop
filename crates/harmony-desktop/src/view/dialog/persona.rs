@@ -34,7 +34,7 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
             ]
             .extend(picture_chooser(f, "/path/to/banner.png", accent))
             .extend(err(f).map(Element::from))
-            .push(buttons("Use this banner", f.busy))
+            .push(buttons(if f.b.is_empty() { "Show it" } else { "Use it" }, f.busy))
             .spacing(14)
             .into(),
         ),
@@ -62,7 +62,7 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
             ]
             .extend(picture_chooser(f, "/path/to/picture.png", accent))
             .extend(err(f).map(Element::from))
-            .push(buttons("Use this picture", f.busy))
+            .push(buttons(if f.b.is_empty() { "Show it" } else { "Use it" }, f.busy))
             .spacing(14)
             .into(),
         ),

@@ -275,17 +275,21 @@ impl App {
             }
             Msg::EditBio => {
                 return self.call(
-                    |b| Box::pin(async move { b.my_profile().await }),
+                    |b| Box::pin(async move { b.own_profile().await }),
                     Msg::BioLoaded,
                 );
             }
             Msg::BioLoaded(result) => {
+                let applied = match &result {
+                    Ok(own) => self.apply_own(own.clone()),
+                    Err(_) => Task::none(),
+                };
                 let bio = result
-                    .map(|p| p.bio.unwrap_or_default())
+                    .map(|p| p.fields.bio.unwrap_or_default())
                     .unwrap_or_default();
                 self.bio_editor = text_editor::Content::with_text(&bio);
                 self.dialog = Some(Dialog::Bio(Form::default()));
-                return operation::focus("dialog-input");
+                return Task::batch([applied, operation::focus("dialog-input")]);
             }
             _ => {}
         }

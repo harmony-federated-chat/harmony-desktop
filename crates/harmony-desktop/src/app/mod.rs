@@ -435,7 +435,9 @@ pub enum Msg {
     PickPersona(Option<String>),
     /// Opens the bio editor with the current bio.
     EditBio,
-    BioLoaded(Res<crate::backend::MyProfile>),
+    BioLoaded(Res<crate::backend::OwnProfile>),
+    /// The own signed profile.
+    Own(crate::own_profile::OwnMsg),
     /// An edit in the bio dialog.
     BioEdit(text_editor::Action),
     // misc
@@ -606,6 +608,8 @@ pub enum Dialog {
     MoveAccount(bool),
     /// A profile page (harmony-chat §2.11.2).
     Profile(Box<ProfilePage>),
+    /// "Is this still your profile?", with its values.
+    ConfirmProfile,
     /// Which identity to use: the root or one of the personas.
     ChoosePersona {
         purpose: PersonaFor,
@@ -807,6 +811,8 @@ pub struct App {
     pub composer: text_editor::Content,
     /// The text of the bio dialog (several lines).
     pub bio_editor: text_editor::Content,
+    /// The own signed profile.
+    pub own: crate::own_profile::OwnUi,
     pub reply_to: Option<MessageId>,
     pub editing: Option<MessageId>,
     pub attachments: Vec<Attachment>,
@@ -987,6 +993,7 @@ impl App {
             tz_offset_min: local_offset_minutes(),
             composer: text_editor::Content::new(),
             bio_editor: text_editor::Content::new(),
+            own: crate::own_profile::OwnUi::default(),
             reply_to: None,
             editing: None,
             attachments: vec![],
@@ -1312,6 +1319,7 @@ impl App {
         let extras = self.sync_extras();
         let records = self.records_task();
         let usable = self.sync_usable();
+        let seen = self.tell_seen();
         Task::batch([
             usable,
             task,
@@ -1322,6 +1330,7 @@ impl App {
             screen,
             held,
             records,
+            seen,
             self.fetch_images(),
         ])
     }
@@ -1565,6 +1574,7 @@ impl App {
             | Msg::EditBio
             | Msg::BioLoaded(..)
             | Msg::BioEdit(..) => self.update_profile(msg),
+            Msg::Own(m) => self.update_own(m),
             Msg::WindowOpened(id) => iced::window::scale_factor(id).map(Msg::Rescaled),
             Msg::Rescaled(scale) => {
                 self.images.set_scale(scale);

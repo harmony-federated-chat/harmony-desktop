@@ -143,7 +143,11 @@ pub fn profile_fields(app: &App) -> Option<El<'_>> {
         column![
             field(
                 "Display name",
-                &a.profile.0,
+                crate::own_profile::name_shown(
+                    app.own.name_draft.as_deref(),
+                    app.own.profile.as_ref(),
+                    &a.profile.0
+                ),
                 |s| AccountMsg::Profile(0, s),
                 accent
             ),

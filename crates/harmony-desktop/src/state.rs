@@ -1053,6 +1053,26 @@ impl Chat {
         self.edit_pins(g, |p| crate::pins::move_pin(p, id, step))
     }
 
+    /// The name a user's profile gives them now. Where a place shows a nickname or a persona,
+    /// that stays.
+    pub fn set_name(&mut self, user: &UserId, name: &str) {
+        let held = self.users.get(user).map(|u| u.name.clone());
+        let old = held.unwrap_or_else(|| self.me.name.clone());
+        let rename = |u: &mut User| {
+            if u.id == *user && u.persona.is_none() && u.name == old {
+                name.clone_into(&mut u.name);
+            }
+        };
+        self.users.get_mut(user).into_iter().for_each(rename);
+        rename(&mut self.me);
+        for face in self.seen.values_mut().filter_map(|m| m.get_mut(user)) {
+            face.iter_mut().for_each(rename);
+        }
+        for dm in &mut self.dms {
+            dm.participants.iter_mut().for_each(rename);
+        }
+    }
+
     /// Sets or removes a user's profile picture.
     pub fn set_avatar(&mut self, user: &UserId, avatar: Option<String>) {
         if let Some(u) = self.users.get_mut(user) {
@@ -2967,6 +2987,10 @@ impl Chat {
                 self.notif.apply(&change);
                 vec![]
             }
+            Event::NameChanged { user, name } => {
+                self.set_name(&user, &name);
+                vec![]
+            }
             Event::AvatarChanged { user, avatar } => {
                 self.set_avatar(&user, avatar);
                 vec![]
@@ -3032,7 +3056,9 @@ impl Chat {
             Event::CommunitiesChanged => vec![Effect::ListCommunities],
             Event::DmsChanged | Event::DmRequestsChanged => vec![Effect::LoadDms],
             // Handled by the shell: they are not chat state.
-            Event::Notice(_)
+            // `OwnProfile`: the app's own part keeps it (`own_profile`).
+            Event::OwnProfile(_)
+            | Event::Notice(_)
             | Event::Refused { .. }
             | Event::ReadersChanged
             | Event::SessionEnded(_)

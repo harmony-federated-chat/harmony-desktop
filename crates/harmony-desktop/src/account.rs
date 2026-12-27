@@ -505,13 +505,27 @@ impl App {
             }
             M::Profile(field, value) => {
                 if field == 0 {
-                    self.account.profile.0 = value;
+                    self.own.name_draft = Some(value);
                 } else {
                     self.account.profile.1 = value;
                 }
             }
             M::SaveProfile => {
                 self.account.busy = true;
+                self.own.rename = None;
+                let typed = self.own.name_draft.as_deref().map(str::trim);
+                if let Some(typed) = typed.filter(|n| !n.is_empty()) {
+                    let account = self.account.info.as_ref().map(|i| i.name.as_str());
+                    let shown = crate::own_profile::name_shown(
+                        None,
+                        self.own.profile.as_ref(),
+                        account.unwrap_or_default(),
+                    );
+                    if typed != shown {
+                        self.own.rename = Some(typed.to_owned());
+                    }
+                    self.account.profile.0 = typed.to_owned();
+                }
                 let (name, email) = self.account.profile.clone();
                 // Only a new address is confirmed.
                 let new_address = self
@@ -528,10 +542,14 @@ impl App {
             }
             M::ProfileSaved(r) => {
                 self.account.busy = false;
+                let saved = r.is_ok();
                 self.account.notice = Some(match r {
                     Ok(()) => "Saved.".to_owned(),
                     Err(e) => format!("Not saved: {e}"),
                 });
+                if saved {
+                    return Task::batch([self.rename_own(), self.load_account()]);
+                }
                 return self.load_account();
             }
             M::HideLink => self.account.admin.link = None,

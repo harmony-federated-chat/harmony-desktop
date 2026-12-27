@@ -1246,6 +1246,7 @@ mod tests {
             joined: None,
             created: None,
             note: None,
+            mine: None,
         }
     }
 

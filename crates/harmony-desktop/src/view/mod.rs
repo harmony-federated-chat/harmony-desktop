@@ -426,6 +426,7 @@ fn main_view<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
     let banners: Vec<El<'a>> = [
         crate::view_approval::banner(app),
         crate::view_devices::reminder(app),
+        crate::view_own::notice(app),
     ]
     .into_iter()
     .flatten()

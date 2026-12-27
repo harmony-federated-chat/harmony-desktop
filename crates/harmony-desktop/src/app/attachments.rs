@@ -422,6 +422,7 @@ impl App {
         };
         let mut wanted = chat.wanted_images();
         wanted.extend(self.profile_images());
+        wanted.extend(self.own_images().into_iter().map(|id| (None, id)));
         wanted.extend(self.account.admin.images());
         if let Some(Dialog::Profile(page)) = &self.dialog
             && let (Some(g), Some(v)) = (&page.scope.community, &page.view)

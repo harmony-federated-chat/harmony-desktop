@@ -1252,22 +1252,7 @@ impl Live {
                 });
                 vec![]
             }
-            E::ProfileUpdated(p) => {
-                {
-                    let mut c = lock(&self.cache);
-                    c.people
-                        .names
-                        .insert(p.fid.clone(), p.display_name.clone().unwrap_or_default());
-                    match &p.avatar {
-                        Some(a) => c.people.avatars.insert(p.fid.clone(), a.clone()),
-                        None => c.people.avatars.remove(&p.fid),
-                    };
-                }
-                vec![Event::AvatarChanged {
-                    user: UserId::new(p.fid),
-                    avatar: p.avatar,
-                }]
-            }
+            E::ProfileUpdated(p) => self.profile_changed(p),
             E::CommunityCreated(view) => {
                 let id = view.community.id.clone();
                 self.remember_view(view);

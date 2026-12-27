@@ -25,6 +25,7 @@ use iced::futures::stream::BoxStream;
 
 use super::follow::follow;
 use super::*;
+use crate::backend::ProfileValues;
 use crate::backend::{Delivery, Event};
 use crate::state::{Chat, Nav};
 
@@ -1379,9 +1380,17 @@ async fn folders_icons_and_avatars_reach_the_other_devices_and_clients() {
     assert_ne!(again.community.icon, Some(icon));
 
     // An avatar set on one device reaches the account's other device at once.
+    let made = phone
+        .backend
+        .upload_picture(picture(dir.path(), "me.png", [20, 200, 20]))
+        .await
+        .unwrap();
     phone
         .backend
-        .set_avatar(picture(dir.path(), "me.png", [20, 200, 20]))
+        .save_profile(crate::backend::ProfileValues {
+            avatar: Some(made.id),
+            ..Default::default()
+        })
         .await
         .unwrap();
     let avatar = desk
@@ -4238,4 +4247,64 @@ async fn a_redirect_to_plain_http_says_to_use_https() {
     assert_eq!(said(code.await), INSECURE_WORDS);
     let script = backend.enrol_with_hsat(&moved, "hsat_x").await;
     assert_eq!(script.unwrap_err().0, INSECURE_WORDS);
+}
+
+/// Signed profiles (harmony-chat §2.11.7): what a device put into the profile is asked about
+/// once that device is signed out, and not again after the yes.
+#[tokio::test]
+async fn a_profile_changed_by_a_signed_out_device_is_asked_about_once() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let (mut laptop, fid) = world.desktop("carol").await;
+    laptop.sign_in().await;
+    let dir = tempfile::tempdir().unwrap();
+    let made = laptop
+        .backend
+        .upload_picture(picture(dir.path(), "me.png", [20, 200, 20]))
+        .await
+        .unwrap();
+    assert!(crate::images::decode(&made.bytes).is_ok());
+    let saved = laptop
+        .backend
+        .save_profile(ProfileValues {
+            name: Some("Set on the laptop".into()),
+            bio: Some(String::new()),
+            avatar: Some(made.id),
+            banner: Some(String::new()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.to_confirm, None);
+    assert_eq!(saved.display_name, "Set on the laptop");
+
+    for ((actor, _), certs) in world.directory.0.write().unwrap().iter_mut() {
+        if *actor == fid {
+            certs.revoked_at = Some(now_s());
+        }
+    }
+    let mut phone = world.device(&fid, "carol-phone");
+    phone.sign_in().await;
+    let own = phone.backend.own_profile().await.unwrap();
+    let asked = own.to_confirm.clone().expect("the question");
+    assert_eq!(asked.name.as_deref(), Some("Set on the laptop"));
+    assert_eq!(own.display_name, "Set on the laptop");
+    // Having seen it is not a yes.
+    let avatar = asked.avatar.clone().expect("the picture is asked about");
+    let bytes = phone.backend.load_image(None, avatar).await.unwrap();
+    assert!(crate::images::decode(&bytes).is_ok());
+    let shown = phone
+        .backend
+        .own_profile_shown(own.fields.clone())
+        .await
+        .unwrap();
+    assert!(shown.to_confirm.is_some());
+
+    let after = phone.backend.confirm_profile(asked).await.unwrap();
+    assert_eq!(after.to_confirm, None);
+    let again = phone.backend.own_profile().await.unwrap();
+    assert_eq!(again.to_confirm, None);
+    assert_eq!(again.display_name, "Set on the laptop");
+    let again = phone.backend.own_profile_shown(again.fields).await.unwrap();
+    assert_eq!(again.to_confirm, None);
 }

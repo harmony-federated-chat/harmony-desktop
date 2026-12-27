@@ -296,6 +296,7 @@ impl App {
             Msg::Event(ev) if crate::devices::is_devices_event(&ev) => self.devices_event(ev),
             // Nothing else matters on the sign-in screen.
             Msg::Event(_) if self.chat.is_none() => {}
+            Msg::Event(Event::OwnProfile(own)) => return self.apply_own(*own),
             Msg::Event(ev) => {
                 if let Event::MessageEcho { client_id, .. } = &ev {
                     self.thread_echo(client_id);
@@ -304,7 +305,11 @@ impl App {
                 let mut extra = Task::none();
                 // A connection is up: what failed is tried again right away.
                 if matches!(ev, Event::Resync(_)) {
-                    extra = self.retry_loads(crate::backend::Millis::MAX);
+                    self.own.told = crate::backend::ProfileValues::default();
+                    extra = Task::batch([
+                        self.load_own(),
+                        self.retry_loads(crate::backend::Millis::MAX),
+                    ]);
                 }
                 if matches!(ev, Event::ReadersChanged | Event::Resync(_)) {
                     extra = Task::batch([extra, self.refresh_readers()]);
