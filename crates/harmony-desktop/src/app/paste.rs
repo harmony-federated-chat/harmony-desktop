@@ -152,7 +152,7 @@ impl App {
                 let Some(target) = self.target_of(&place) else {
                     return Task::none();
                 };
-                let files = match found {
+                let files: Vec<Attachable> = match found {
                     Pasted::Files(files) => {
                         if files.folder {
                             self.toast(super::drops::NO_FOLDERS);
@@ -166,11 +166,23 @@ impl App {
                     }
                     Pasted::Other => vec![],
                 };
-                match target {
-                    DropTarget::Lane(id) => self.attach_extra_paths(id, files),
-                    DropTarget::Thread => self.attach_thread_paths(files),
-                    DropTarget::Main | DropTarget::Picture => self.attach_paths(files),
+                if files.is_empty() {
+                    return Task::none();
                 }
+                let (upload, editor) = match target {
+                    DropTarget::Lane(id) => (
+                        self.attach_extra_paths(id, files),
+                        crate::extras::composer_id(id),
+                    ),
+                    DropTarget::Thread => {
+                        (self.attach_thread_paths(files), "thread-composer".into())
+                    }
+                    DropTarget::Main | DropTarget::Picture => {
+                        (self.attach_paths(files), "composer".into())
+                    }
+                };
+                // The row of files that appears above the box makes it lose the focus.
+                Task::batch([upload, iced::widget::operation::focus(editor)])
             }
             PasteMsg::Text(place, text) => {
                 let (Some(target), Some(text)) =
@@ -240,6 +252,16 @@ mod tests {
         let _ = app.update(PasteMsg::Got(Place::Chat(nav("c")), picture()).into());
         let _ = app.update(PasteMsg::Got(Place::Thread(ThreadId::new("t")), picture()).into());
         assert_eq!(uploading(&app, id), (1, 1));
+    }
+
+    #[test]
+    fn the_box_keeps_the_focus_when_the_row_of_files_appears() {
+        let (mut app, _) = app();
+        let got = |found| PasteMsg::Got(Place::Chat(nav("a")), found).into();
+        // The upload, and the focus, which the new row above the box takes away.
+        assert_eq!(app.update(got(picture())).units(), 2);
+        let none = Pasted::Files(Files::default());
+        assert_eq!(app.update(got(none)).units(), 0);
     }
 
     #[test]
