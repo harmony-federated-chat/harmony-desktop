@@ -195,6 +195,7 @@ pub(super) fn composer<'a>(
         Nav::Home => String::new(),
     };
     let popup_open = app.mention.as_ref().map(|p| p.selected);
+    let blocked = (app.mention.as_ref()).is_some_and(|p| p.picks_selected().is_none());
     let selected = app.composer.selection().is_some_and(|s| !s.is_empty());
     let empty = crate::compose_keys::is_empty(&app.composer);
     let editor = text_editor(&app.composer)
@@ -222,6 +223,7 @@ pub(super) fn composer<'a>(
                     edit_last: Msg::EditLast,
                     empty,
                     selected,
+                    blocked,
                 },
             )
         })
@@ -352,9 +354,14 @@ pub(crate) fn mention_list<'a>(
     }
     for (i, p) in pop.emoji.iter().enumerate() {
         let name = format!(":{}:", p.label());
+        let blocked = p.blocked();
         let face: El<'a> = match p {
-            crate::expressions::Pick::Custom(e) => {
-                crate::view_expressions::picture(app, &e.id, &name, 22.0)
+            crate::expressions::Pick::Custom(e) | crate::expressions::Pick::Foreign(e, _) => {
+                if blocked {
+                    crate::view_expressions::dimmed(app, &e.id, &name, 22.0)
+                } else {
+                    crate::view_expressions::picture(app, &e.id, &name, 22.0)
+                }
             }
             crate::expressions::Pick::Unicode(g, _) => {
                 container(text((*g).to_owned()).font(EMOJI).size(18))
@@ -362,16 +369,24 @@ pub(crate) fn mention_list<'a>(
                     .into()
             }
         };
+        let mut line = row![face, text(name).size(13)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        // Where another community's is from, or why it cannot be picked.
+        if let crate::expressions::Pick::Foreign(_, from) = p {
+            let hint = if blocked {
+                crate::view_expressions::CANT_SEND.to_owned()
+            } else {
+                from.name.clone()
+            };
+            line = line.push(text(hint).size(11).color(theme::t().text_faint));
+        }
         list = list.push(
-            button(
-                row![face, text(name).size(13)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([4, 8])
-            .on_press(pick(i))
-            .style(theme::flat(i == pop.selected, 6.0)),
+            button(line)
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press_maybe((!blocked).then(|| pick(i)))
+                .style(theme::flat(i == pop.selected, 6.0)),
         );
     }
     for (i, c) in pop.candidates.iter().enumerate() {
@@ -466,6 +481,7 @@ pub(super) fn mention_layer<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
 pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Color) -> El<'a> {
     use crate::threads::ThreadMsg as T;
     let popup_open = app.thread_ui.mention.as_ref().map(|p| p.selected);
+    let blocked = (app.thread_ui.mention.as_ref()).is_some_and(|p| p.picks_selected().is_none());
     let empty = crate::compose_keys::is_empty(&app.thread_ui.draft);
     let selected = app
         .thread_ui
@@ -498,6 +514,7 @@ pub(crate) fn thread_editor<'a>(app: &'a App, placeholder: &'a str, accent: Colo
                     edit_last: T::EditLast.into(),
                     empty,
                     selected,
+                    blocked,
                 },
             )
         })

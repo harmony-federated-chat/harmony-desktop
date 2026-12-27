@@ -277,8 +277,8 @@ impl ImageCache {
         self.entries.retain(|_, e| !matches!(e, Entry::Failed));
     }
 
-    #[cfg(test)]
-    fn failed(&self, id: &str) -> bool {
+    /// Whether the picture was asked for and there is none.
+    pub fn failed(&self, id: &str) -> bool {
         matches!(self.entries.get(id), Some(Entry::Failed))
     }
 }

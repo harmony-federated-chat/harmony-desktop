@@ -299,6 +299,8 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             nav: nav.clone(),
             images: &app.images,
             message: &m.id,
+            pictures: &m.emoji_pictures,
+            mine: matches!(m.delivery, crate::backend::Delivery::Sending),
             revealed: &app.revealed,
             size: 14.0,
             color: theme::t().text,

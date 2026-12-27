@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Emoji of all your communities can be used in every conversation, in messages and reactions, and readers who are not in their community see them. What cannot be sent somewhere is shown dimmed. Stickers stay in their community. Needs servers that are up to date.
+
 ### Changed
 
 - A call without video shows everybody as a round profile picture with the name below, in the middle of the view; the tiles beside video show the picture too.

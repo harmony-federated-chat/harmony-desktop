@@ -138,12 +138,12 @@ fn chooser<'a>(app: &'a App, chat: &'a Chat, f: &'a StatusForm) -> El<'a> {
     let mut n = 0;
     for p in picks.iter().take(SHOWN) {
         let (label, token) = match p {
-            Pick::Custom(c) => (format!(":{}:", c.name), c.token()),
+            Pick::Custom(c) | Pick::Foreign(c, _) => (format!(":{}:", c.name), c.token()),
             Pick::Unicode(g, _) => ((*g).to_owned(), (*g).to_owned()),
         };
         line = line.push(
             button(match p {
-                Pick::Custom(_) => text(label).size(10),
+                Pick::Custom(_) | Pick::Foreign(..) => text(label).size(10),
                 Pick::Unicode(..) => text(label).size(18).font(crate::fonts::EMOJI),
             })
             .width(44)

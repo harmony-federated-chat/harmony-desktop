@@ -478,6 +478,14 @@ impl App {
         if x.ui.uploading > 0 {
             return Task::none();
         }
+        let text = x.ui.draft.text();
+        if chat.needs_usable(&channel, &text) {
+            let resume = crate::expressions::Resume {
+                from: crate::expressions::SendFrom::Lane(id),
+                text,
+            };
+            return self.ask_usable(channel, Some(resume));
+        }
         if let Some(mid) = x.ui.editing.take() {
             let content = chat
                 .resolve_edit(&channel, Field::Draft, x.ui.draft.text().trim())
@@ -1360,7 +1368,9 @@ pub(super) mod tests {
         let id = app.lanes.extras()[0].0;
         let b = ChannelId::new("b");
         let incoming = |app: &mut App, mid: &str| {
-            let m = crate::backend::Message { dropped_pictures: vec![], emoji_pictures: vec![],
+            let m = crate::backend::Message {
+                dropped_pictures: vec![],
+                emoji_pictures: vec![],
                 id: mid.into(),
                 channel: ChannelId::new("b"),
                 author: crate::backend::UserId::new("someone"),

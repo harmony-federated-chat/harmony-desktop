@@ -337,7 +337,7 @@ pub enum Msg {
         /// The text before the edit.
         before: Option<String>,
         content: String,
-        result: Res<()>,
+        result: Res<Vec<String>>,
     },
     Retry(MessageId),
     /// A formatting shortcut of the composer.
@@ -446,6 +446,8 @@ pub enum Msg {
     Escape,
     DismissToast,
     Ignored(Res<()>),
+    /// A reaction was set; the emoji that went without their picture.
+    ReactionDone(Res<Vec<String>>),
     /// Jump to a message (pins, reply quotes) and back to the present.
     Locate(timeline::JumpMsg),
     // pinned channels (per user, synced)
@@ -838,6 +840,8 @@ pub struct App {
     pub emoji_picker: Option<crate::expressions::Picker>,
     /// The emoji this user picks most, for the quick reactions and the picker.
     pub emoji_usage: crate::emoji_usage::EmojiUsage,
+    /// The composers a `:name` is being typed in, as last seen.
+    pub(crate) emoji_asking: Vec<(crate::expressions::SendFrom, ChannelId)>,
     /// The lanes beside the chat (thread, pins, members), for the channel in `lanes_at`.
     pub lanes: crate::lanes::Lanes,
     pub lanes_at: Option<ChannelId>,
@@ -1001,6 +1005,7 @@ impl App {
             moderation: None,
             emoji_picker: None,
             emoji_usage: crate::prefs::load_emoji_usage(),
+            emoji_asking: Vec::new(),
             lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
             lane_drag: None,
             lane_menu: false,
@@ -1298,7 +1303,9 @@ impl App {
         let screen = self.sync_moderation();
         let extras = self.sync_extras();
         let records = self.records_task();
+        let usable = self.sync_usable();
         Task::batch([
+            usable,
             task,
             voice,
             add,
@@ -1557,9 +1564,11 @@ impl App {
             }
             Msg::Drop(msg) => self.update_drops(msg),
             Msg::Paste(msg) => self.update_paste(msg),
-            Msg::Screenshot(..) | Msg::Escape | Msg::DismissToast | Msg::Ignored(..) => {
-                self.update_misc(msg)
-            }
+            Msg::Screenshot(..)
+            | Msg::Escape
+            | Msg::DismissToast
+            | Msg::Ignored(..)
+            | Msg::ReactionDone(..) => self.update_misc(msg),
         }
     }
 
@@ -1625,6 +1634,10 @@ impl App {
                 }
             }
             Msg::DismissToast => self.toast = None,
+            Msg::ReactionDone(r) => match r {
+                Ok(dropped) => self.note_dropped(&dropped),
+                Err(e) => self.toast(e.0),
+            },
             Msg::Ignored(r) => {
                 if let Err(e) = r {
                     self.toast(e.0);

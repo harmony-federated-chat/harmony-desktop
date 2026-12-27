@@ -10,6 +10,7 @@ use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Motion
 
 use crate::app::{MentionPopup, Msg};
 use crate::backend::{Delivery, Message, UserId};
+use crate::expressions::Pick;
 use crate::state::Chat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub struct Keys {
     pub edit_last: Msg,
     /// The composer holds no text.
     pub empty: bool,
+    /// The selected suggestion cannot be used: Enter sends what is typed.
+    pub blocked: bool,
     /// Text is selected in the composer: Ctrl+Backspace / Ctrl+Delete delete just that.
     pub selected: bool,
 }
@@ -89,7 +92,7 @@ pub fn binding(kp: KeyPress, popup: Option<usize>, keys: &Keys) -> Option<Bindin
         return None;
     }
     match kp.key.as_ref() {
-        Key::Named(Named::Enter | Named::Tab) if popup.is_some() => {
+        Key::Named(Named::Enter | Named::Tab) if popup.is_some() && !keys.blocked => {
             Some(Binding::Custom((keys.pick)(popup.unwrap_or(0))))
         }
         Key::Named(Named::ArrowUp) if popup.is_some() => Some(Binding::Custom((keys.step)(-1))),
@@ -136,6 +139,13 @@ pub fn last_own_to_edit<'a>(messages: &'a [Message], me: &UserId) -> Option<&'a 
     let last = messages.iter().rfind(|m| &m.author == me)?;
     let sent = matches!(last.delivery, Delivery::Sent | Delivery::Unverified);
     (sent && last.webhook.is_none() && last.sticker.is_none()).then_some(last)
+}
+
+impl MentionPopup {
+    /// The row Enter and Tab pick.
+    pub fn picks_selected(&self) -> Option<usize> {
+        (!(self.emoji.get(self.selected)).is_some_and(Pick::blocked)).then_some(self.selected)
+    }
 }
 
 /// The suggestions for the `@name` or `/command` before the cursor of a composer.
@@ -305,6 +315,7 @@ mod tests {
             edit_last: Msg::EditLast,
             empty: false,
             selected: false,
+            blocked: false,
         }
     }
 

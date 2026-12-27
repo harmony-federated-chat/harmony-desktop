@@ -745,7 +745,9 @@ mod tests {
     use crate::state::Chat;
 
     fn msg(channel: &str, id: &str) -> Message {
-        Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: MessageId::new(id),
             channel: ChannelId::new(channel),
             author: crate::mock::seed_user().id,

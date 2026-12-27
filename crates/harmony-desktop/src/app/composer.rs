@@ -7,9 +7,10 @@ use iced::Task;
 use iced::widget::{operation, scrollable, text_editor};
 
 use crate::backend::now_ms;
-use crate::state::Nav;
+use crate::state::{Nav, Toggled};
 
 use super::*;
+use crate::expressions::{Resume, SendFrom};
 
 fn is_opened<T>(result: &Res<T>) -> bool {
     matches!(result, Err(e) if e.0 == crate::backend::CHANNEL_OPENED)
@@ -17,11 +18,21 @@ fn is_opened<T>(result: &Res<T>) -> bool {
 
 impl App {
     /// Recomputes the mention suggestions from the text before the cursor.
-    pub(super) fn refresh_mention(&mut self) {
+    pub(crate) fn refresh_mention(&mut self) {
         self.mention = self
             .chat
             .as_ref()
             .and_then(|chat| crate::compose_keys::mention_popup(chat, &self.composer));
+    }
+
+    /// Says that an emoji of another community went as its name only.
+    pub(crate) fn note_dropped(&mut self, dropped: &[String]) {
+        if !dropped.is_empty() {
+            self.toast_as(
+                crate::theme::ToastKind::Warning,
+                crate::expressions::SENT_AS_TEXT,
+            );
+        }
     }
 
     pub(super) fn dispatch_send(&self, out: crate::backend::OutgoingMessage) -> Task<Msg> {
@@ -54,7 +65,7 @@ impl App {
         chat.edit_local(&channel, &id, content.clone());
         let (ch, mid, text) = (channel.clone(), id.clone(), content.clone());
         self.call(
-            move |b| Box::pin(async move { b.edit_message(ch, mid, text).await.map(|_| ()) }),
+            move |b| Box::pin(async move { b.edit_message(ch, mid, text).await }),
             move |result| Msg::EditDone {
                 channel: channel.clone(),
                 id: id.clone(),
@@ -93,6 +104,17 @@ impl App {
         let Some(chat) = &mut self.chat else {
             return Task::none();
         };
+        // An emoji of another community typed by name: what can be used is asked first.
+        if let Some(ch) = chat.current_channel().cloned()
+            && !(chat.dm(&ch)).is_some_and(|d| d.status != crate::backend::DmStatus::Open)
+            && chat.needs_usable(&ch, &text)
+        {
+            let resume = Resume {
+                from: SendFrom::Composer,
+                text,
+            };
+            return self.ask_usable(ch, Some(resume));
+        }
         if let Some(id) = self.editing.take() {
             let Some(ch) = chat.current_channel().cloned() else {
                 return Task::none();
@@ -245,7 +267,9 @@ impl App {
                             },
                         );
                     }
+                    let dropped = result.as_ref().ok().map(|m| m.dropped_pictures.clone());
                     let fx = chat.send_result(&channel, &client_id, result);
+                    self.note_dropped(&dropped.unwrap_or_default());
                     return self.run_effects(fx);
                 }
             }
@@ -277,8 +301,9 @@ impl App {
                 result,
             } => {
                 let opened = is_opened(&result);
-                if let Err(e) = result {
-                    self.toast(e.0);
+                match result {
+                    Ok(dropped) => self.note_dropped(&dropped),
+                    Err(e) => self.toast(e.0),
                 }
                 if let (true, Some(chat), Some(before)) = (opened, &mut self.chat, before) {
                     // The others still see the old text.
@@ -378,19 +403,16 @@ impl App {
                 let Some(ch) = chat.channel_of_message(&id) else {
                     return Task::none();
                 };
-                if let Some(added) = chat.toggle_reaction(&ch, &id, &emoji) {
+                if let Some(Toggled { emoji, tag, added }) = chat.toggle_reaction(&ch, &id, &emoji)
+                {
                     if added {
                         self.note_emoji(&emoji);
                     }
                     return self.call(
                         move |b| {
-                            Box::pin(async move {
-                                b.set_reaction(ch, id, emoji, None, added)
-                                    .await
-                                    .map(|_| ())
-                            })
+                            Box::pin(async move { b.set_reaction(ch, id, emoji, tag, added).await })
                         },
-                        Msg::Ignored,
+                        Msg::ReactionDone,
                     );
                 }
             }

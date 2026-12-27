@@ -372,6 +372,8 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             nav: chat.scope_nav(&page.scope),
             images: &app.images,
             message: &key,
+            pictures: &[],
+            mine: false,
             revealed: &app.revealed,
             size: 14.0,
             color: theme::t().text,

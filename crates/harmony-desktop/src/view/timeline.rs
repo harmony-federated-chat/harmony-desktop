@@ -715,6 +715,8 @@ pub(super) fn message<'a>(
                 nav: nav.clone(),
                 images: &app.images,
                 message: &m.id,
+                pictures: &m.emoji_pictures,
+                mine: matches!(m.delivery, Delivery::Sending),
                 revealed: &app.revealed,
                 size: 15.0,
                 color,
@@ -868,17 +870,26 @@ pub(super) fn message<'a>(
 /// The reaction chips under a message (also used in the thread panel).
 pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Color) -> El<'a> {
     let mut rs = Row::new().spacing(6);
+    let nav = chat.nav_of(&m.channel);
     for r in &m.reactions {
         let mine = r.users.contains(&chat.me.id);
         let chip = button(
             row![
-                crate::view_expressions::reaction_face(app, chat, &r.emoji, 18.0),
+                crate::view_expressions::reaction_face(
+                    app,
+                    chat,
+                    &nav,
+                    &r.emoji,
+                    &r.pictures,
+                    r.tag.is_none(),
+                    18.0
+                ),
                 text(format!(" {}", r.users.len())).size(13),
             ]
             .align_y(Alignment::Center),
         )
         .padding([2, 8])
-        .on_press(Msg::React(m.id.clone(), r.emoji.clone()))
+        .on_press(Msg::React(m.id.clone(), r.key().to_owned()))
         .style(move |_, status| {
             let hot = matches!(status, button::Status::Hovered);
             iced::widget::button::Style {
@@ -920,7 +931,7 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
         .style(theme::card);
         rs = rs.push(
             tooltip(
-                mouse_area(chip).on_enter(Msg::ReactionHover(m.id.clone(), r.emoji.clone())),
+                mouse_area(chip).on_enter(Msg::ReactionHover(m.id.clone(), r.key().to_owned())),
                 tip,
                 tooltip::Position::Top,
             )
@@ -945,16 +956,26 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
     };
     let mut r = Row::new().spacing(2).align_y(Alignment::Center);
     // The user's three favourites (custom emoji only where they can be used).
+    let nav = chat.nav_of(&m.channel);
+    let usable = chat.sendable_emoji(&nav);
     let quick = app.emoji_usage.quick(app.now, |e| {
-        crate::expressions::parse_token(e).is_none_or(|(_, id)| chat.custom_emoji(id).is_some())
+        crate::expressions::parse_token(e).is_none_or(|(_, id)| usable.iter().any(|c| c.id == id))
     });
     for e in quick {
         let side = Size::Small.sides().0;
         r = r.push(crate::icons::tip(
             button(
-                container(crate::view_expressions::reaction_face(app, chat, &e, 16.0))
-                    .center_x(side)
-                    .center_y(side),
+                container(crate::view_expressions::reaction_face(
+                    app,
+                    chat,
+                    &nav,
+                    &e,
+                    &[],
+                    true,
+                    16.0,
+                ))
+                .center_x(side)
+                .center_y(side),
             )
             .padding(0)
             .on_press(Msg::React(m.id.clone(), e.clone()))

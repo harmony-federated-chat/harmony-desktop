@@ -1492,13 +1492,15 @@ mod tests {
     #[test]
     fn reactions_keep_their_count_and_mark_mine() {
         let list = vec![
-            sdk::Reaction { pictures: vec![],
+            sdk::Reaction {
+                pictures: vec![],
                 tag: "a".into(),
                 emoji: Some("+1".into()),
                 count: 3,
                 me: true,
             },
-            sdk::Reaction { pictures: vec![],
+            sdk::Reaction {
+                pictures: vec![],
                 tag: "b".into(),
                 emoji: None,
                 count: 1,

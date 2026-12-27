@@ -12,6 +12,7 @@ use iced::{Alignment, ContentFit, Length, Padding};
 
 use crate::app::{App, Msg};
 use crate::backend::{ChannelId, Expressions, Pin};
+use crate::backend::{EmojiGroup, Picture};
 use crate::expressions::{
     DESCRIPTION_MAX, EMOJI_BYTES, ExprMsg as E, Kind, MAX_ANIMATED_EMOJI, MAX_STATIC_EMOJI,
     MAX_STICKERS, Pick, PickTab, STICKER_BYTES, parse_token, search_emoji, search_stickers,
@@ -20,6 +21,7 @@ use crate::fonts::EMOJI;
 use crate::icons::{self, Look, Size, icon_button};
 use crate::moderation::ModState;
 use crate::state::Chat;
+use crate::state::Nav;
 use crate::theme;
 use crate::view::{BOLD, El, muted};
 
@@ -48,14 +50,39 @@ pub fn picture<'a>(app: &App, id: &str, label: &str, size: f32) -> El<'a> {
     }
 }
 
+/// Said of emoji that cannot be used in the conversation.
+pub const CANT_SEND: &str = "Can't send here";
+
+/// [`picture`] of what cannot be used here, faded.
+pub fn dimmed<'a>(app: &App, id: &str, label: &str, size: f32) -> El<'a> {
+    match app.images.at(id, size, size) {
+        Some(h) => image(h.clone())
+            .width(size)
+            .height(size)
+            .content_fit(ContentFit::Contain)
+            .opacity(0.4_f32)
+            .into(),
+        None => picture(app, id, label, size),
+    }
+}
+
 /// A reaction's emoji at `size`: a Unicode emoji in the emoji font, a custom one as its picture.
-pub fn reaction_face<'a>(app: &App, chat: &Chat, emoji: &str, size: f32) -> El<'a> {
-    match parse_token(emoji) {
-        Some((name, id)) if chat.custom_emoji(id).is_some() => {
-            picture(app, id, &format!(":{name}:"), size)
-        }
-        Some((name, _)) => text(format!(":{name}:")).size(size * 0.7).into(),
-        None => text(emoji.to_owned()).font(EMOJI).size(size * 0.8).into(),
+/// `pictures` came with the reaction; `mine`: not confirmed yet, or one of this account's choices.
+pub fn reaction_face<'a>(
+    app: &App,
+    chat: &Chat,
+    nav: &Nav,
+    emoji: &str,
+    pictures: &[Picture],
+    mine: bool,
+    size: f32,
+) -> El<'a> {
+    let Some((name, id)) = parse_token(emoji) else {
+        return text(emoji.to_owned()).font(EMOJI).size(size * 0.8).into();
+    };
+    match chat.emoji_ref(nav, id, pictures, mine).map(|r| r.key()) {
+        Some(key) if !app.images.failed(&key) => picture(app, &key, &format!(":{name}:"), size),
+        _ => text(format!(":{name}:")).size(size * 0.7).into(),
     }
 }
 
@@ -126,7 +153,7 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat, lane: Option<u32>) -> El<'
     .size(13)
     .style(theme::input(theme::accent(app.accent)));
     let body: El<'a> = match p.tab {
-        PickTab::Emoji => emoji_grid(app, chat, &p.query),
+        PickTab::Emoji => emoji_grid(app, chat, &app.picker_nav(chat, &p.target), &p.query),
         PickTab::Stickers => sticker_grid(app, chat, &p.query),
     };
     let card = container(column![tabs, search, body].spacing(8))
@@ -161,9 +188,19 @@ pub fn picker_layer<'a>(app: &'a App, chat: &'a Chat, lane: Option<u32>) -> El<'
     iced::widget::stack![outside, placed].into()
 }
 
-fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
-    let picks = search_emoji(query, chat.picker_emoji());
-    if picks.is_empty() {
+fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, nav: &Nav, query: &str) -> El<'a> {
+    let groups = chat.emoji_groups(nav);
+    let custom: Vec<(&EmojiGroup, Vec<Pick>)> = (groups.iter())
+        .filter_map(|g| {
+            let found: Vec<Pick> = search_emoji(query, &g.emoji)
+                .into_iter()
+                .filter(|p| matches!(p, Pick::Custom(_)))
+                .collect();
+            (!found.is_empty()).then_some((g, found))
+        })
+        .collect();
+    let unicode = search_emoji(query, &[]);
+    if custom.is_empty() && unicode.is_empty() {
         return container(muted("No emoji match that."))
             .height(280)
             .padding(8)
@@ -172,13 +209,13 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
     let mut col = Column::new().spacing(2);
     // With nothing typed, the user's own favourites come first (two rows).
     if query.trim().is_empty() {
-        let custom = chat.picker_emoji();
+        let usable = chat.sendable_emoji(nav);
         let frequent: Vec<Pick> = app
             .emoji_usage
             .top(COLUMNS * 2, app.now, |_| true)
             .into_iter()
             .filter_map(|e| match parse_token(&e) {
-                Some((_, id)) => custom
+                Some((_, id)) => usable
                     .iter()
                     .find(|c| c.id == id)
                     .cloned()
@@ -191,26 +228,19 @@ fn emoji_grid<'a>(app: &'a App, chat: &'a Chat, query: &str) -> El<'a> {
             .collect();
         if !frequent.is_empty() {
             col = col.push(section("Frequently used"));
-            col = push_rows(app, col, &frequent.iter().collect::<Vec<_>>());
+            col = push_rows(app, col, &frequent.iter().collect::<Vec<_>>(), true);
         }
     }
-    let (custom, unicode): (Vec<&Pick>, Vec<&Pick>) =
-        picks.iter().partition(|p| matches!(p, Pick::Custom(_)));
-    if !custom.is_empty() {
-        col = col.push(section(chat.current_community().map_or(
-            "This community",
-            |g| {
-                chat.communities
-                    .iter()
-                    .find(|c| &c.id == g)
-                    .map_or("This community", |c| c.name.as_str())
-            },
-        )));
-        col = push_rows(app, col, &custom);
+    for (group, found) in &custom {
+        col = col.push(section(&group.name));
+        if !group.sendable {
+            col = col.push(container(muted(CANT_SEND).size(11)).padding([0, 4]));
+        }
+        col = push_rows(app, col, &found.iter().collect::<Vec<_>>(), group.sendable);
     }
     if !unicode.is_empty() {
         col = col.push(section("Emoji"));
-        col = push_rows(app, col, &unicode);
+        col = push_rows(app, col, &unicode.iter().collect::<Vec<_>>(), true);
     }
     scrollable(col.padding(Padding {
         right: 10.0,
@@ -231,13 +261,22 @@ fn section<'a>(title: &str) -> El<'a> {
     .into()
 }
 
-fn push_rows<'a>(app: &'a App, mut col: Column<'a, Msg>, picks: &[&Pick]) -> Column<'a, Msg> {
+fn push_rows<'a>(
+    app: &'a App,
+    mut col: Column<'a, Msg>,
+    picks: &[&Pick],
+    sendable: bool,
+) -> Column<'a, Msg> {
     for chunk in picks.chunks(COLUMNS) {
         let mut r = Row::new().spacing(2);
         for p in chunk {
             let (face, tip): (El<'a>, String) = match p {
-                Pick::Custom(e) => (
-                    picture(app, &e.id, &format!(":{}:", e.name), 26.0),
+                Pick::Custom(e) | Pick::Foreign(e, _) => (
+                    if sendable {
+                        picture(app, &e.id, &format!(":{}:", e.name), 26.0)
+                    } else {
+                        dimmed(app, &e.id, &format!(":{}:", e.name), 26.0)
+                    },
                     format!(":{}:", e.name),
                 ),
                 Pick::Unicode(g, words) => (
@@ -249,7 +288,7 @@ fn push_rows<'a>(app: &'a App, mut col: Column<'a, Msg>, picks: &[&Pick]) -> Col
                 .width(CELL)
                 .height(CELL)
                 .padding(2)
-                .on_press(msg(E::PickEmoji(p.text())))
+                .on_press_maybe(sendable.then(|| msg(E::PickEmoji(p.text()))))
                 .style(theme::flat(false, 6.0));
             r = r.push(
                 tooltip(
@@ -390,6 +429,8 @@ fn pin_entry<'a>(app: &'a App, chat: &'a Chat, p: &'a Pin, can: bool) -> El<'a> 
             nav: chat.nav_of(&m.channel),
             images: &app.images,
             message: &m.id,
+            pictures: &m.emoji_pictures,
+            mine: false,
             revealed: &app.revealed,
             size: 13.0,
             color: theme::t().text,

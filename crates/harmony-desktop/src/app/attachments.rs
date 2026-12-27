@@ -17,6 +17,7 @@ use crate::state::Effect;
 use crate::zoom::{Full, Look, ViewerMsg};
 
 use super::*;
+use crate::expressions::EmojiRef;
 use crate::refresh::Part;
 
 fn decode_preview(id: String, bytes: Vec<u8>, opened: bool) -> Task<Msg> {
@@ -418,6 +419,18 @@ impl App {
         let mut wanted = chat.wanted_images();
         wanted.extend(self.profile_images());
         wanted.extend(self.expression_images());
+        // Others' emoji are read from what was sent along; own ones come from their community.
+        let mut sent = vec![];
+        for r in self.emoji_refs() {
+            match r {
+                EmojiRef::Community(g, id) => wanted.push((Some(g), id)),
+                EmojiRef::Sent {
+                    channel,
+                    id,
+                    pictures,
+                } => sent.push((channel, id, pictures)),
+            }
+        }
         wanted.extend(self.account.admin.images());
         if let Some(Dialog::Profile(page)) = &self.dialog
             && let (Some(g), Some(v)) = (&page.scope.community, &page.view)
@@ -436,6 +449,28 @@ impl App {
             tasks.push(Task::perform(
                 async move {
                     let bytes = backend.load_image(scope, id).await.map_err(|e| e.0)?;
+                    tokio::task::spawn_blocking(move || images::decode_picture(&bytes))
+                        .await
+                        .map_err(|e| e.to_string())?
+                },
+                move |r| Msg::ImageLoaded(key.clone(), r),
+            ));
+        }
+        for (channel, id, pictures) in sent {
+            let r = EmojiRef::Sent {
+                channel: channel.clone(),
+                id: id.clone(),
+                pictures: pictures.clone(),
+            };
+            let key = r.key();
+            if !self.images.request(&key) {
+                continue;
+            }
+            let backend = Arc::clone(&self.backend);
+            tasks.push(Task::perform(
+                async move {
+                    let bytes =
+                        (backend.emoji_image(channel, id, pictures).await).map_err(|e| e.0)?;
                     tokio::task::spawn_blocking(move || images::decode_picture(&bytes))
                         .await
                         .map_err(|e| e.to_string())?

@@ -13,14 +13,18 @@ use iced::{Task, widget::scrollable};
 
 use crate::app::{App, Msg, TIMELINE};
 use crate::backend::{
-    BackendError, ChannelId, CommunityId, CustomEmoji, Delivery, MAX_PINS, MessageId, Pin, Sticker,
+    BackendError, ChannelId, CommunityId, CustomEmoji, Delivery, EmojiGroup, MAX_PINS, Message,
+    MessageId, Picture, Pin, Sticker,
 };
 use crate::emoji_data::UNICODE;
 use crate::moderation::{ModMsg, ModTab};
 use crate::picker::{ChosenImage, PickError};
-use crate::state::Effect;
+use crate::state::{Chat, Effect, Nav};
 
 type Res<T> = Result<T, BackendError>;
+
+/// Said when an emoji of another community went as its name only.
+pub const SENT_AS_TEXT: &str = "An emoji was sent as text.";
 
 /// Longest and shortest name of an emoji or sticker (spec §2.16.1).
 pub const NAME_MIN: usize = 2;
@@ -40,8 +44,60 @@ pub const MAX_STICKERS: usize = 30;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
     Custom(CustomEmoji),
+    /// An emoji of another community than the channel's.
+    Foreign(CustomEmoji, Origin),
     /// A Unicode emoji and the words that find it.
     Unicode(&'static str, &'static str),
+}
+
+/// Where an emoji of another community is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub community: CommunityId,
+    pub name: String,
+    pub sendable: bool,
+}
+
+/// Where the picture of a custom emoji comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmojiRef {
+    /// The community's own copy, by the emoji's id.
+    Community(CommunityId, String),
+    /// What came with a message or reaction of the channel.
+    Sent {
+        channel: ChannelId,
+        id: String,
+        pictures: Vec<Picture>,
+    },
+}
+
+impl EmojiRef {
+    /// The key of the picture in the image cache.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Community(_, id) => id.clone(),
+            // By what the pictures are, never the emoji's id: that is the community's copy.
+            Self::Sent { pictures, .. } => {
+                let digests: Vec<_> = pictures.iter().map(|p| p.digest.to_b64u()).collect();
+                format!("sent:{}", digests.join(","))
+            }
+        }
+    }
+}
+
+/// The composer a message waits in until the usable emoji are known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFrom {
+    Composer,
+    Thread,
+    Lane(u32),
+}
+
+/// A send that waits, and the draft it was begun with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resume {
+    pub from: SendFrom,
+    pub text: String,
 }
 
 /// The name an emoji is listed under: its first keywords, as few as make it differ from every
@@ -75,15 +131,20 @@ impl Pick {
     /// What the suggestion list shows: `name` of a custom emoji, a unique name of a Unicode one.
     pub fn label(&self) -> String {
         match self {
-            Self::Custom(e) => e.name.clone(),
+            Self::Custom(e) | Self::Foreign(e, _) => e.name.clone(),
             Self::Unicode(g, w) => unicode_label(g, w),
         }
+    }
+
+    /// Listed, but cannot be used here.
+    pub fn blocked(&self) -> bool {
+        matches!(self, Self::Foreign(_, from) if !from.sendable)
     }
 
     /// What goes into the message or the reaction.
     pub fn text(&self) -> String {
         match self {
-            Self::Custom(e) => e.token(),
+            Self::Custom(e) | Self::Foreign(e, _) => e.token(),
             Self::Unicode(g, _) => (*g).to_owned(),
         }
     }
@@ -119,6 +180,21 @@ pub fn search_stickers<'a>(query: &str, stickers: &'a [Sticker]) -> Vec<&'a Stic
 
 fn is_name_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+}
+
+/// Whether `text` holds a `:name:` that is no token.
+pub fn has_shortcode(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|i| {
+        if chars[i] != ':' || (i > 0 && chars[i - 1] == '<') {
+            return false;
+        }
+        let name = chars[i + 1..]
+            .iter()
+            .take_while(|c| is_name_char(**c))
+            .count();
+        (NAME_MIN..=NAME_MAX).contains(&name) && chars.get(i + 1 + name) == Some(&':')
+    })
 }
 
 /// Turns `:name:` of known emoji into `<:name:id>`. Text inside an existing `<...>` token and
@@ -314,12 +390,30 @@ pub enum ExprMsg {
     CancelEdit,
     Delete(String),
     Done(Res<String>),
+    /// The usable emoji of a channel, and the send that waited for them.
+    Usable(ChannelId, Res<Vec<EmojiGroup>>, Option<Resume>),
 }
 
 impl From<ExprMsg> for Msg {
     fn from(m: ExprMsg) -> Self {
         Self::Expr(m)
     }
+}
+
+/// The `<:name:id>` tokens of a text.
+fn tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.match_indices('<').filter_map(|(i, _)| {
+        let end = text[i..].find('>')?;
+        parse_token(&text[i..=i + end])
+    })
+}
+
+/// The pictures that came with `m` for the emoji `id`.
+pub fn pictures_of(m: &Message, id: &str) -> Vec<Picture> {
+    (m.emoji_pictures.iter())
+        .filter(|e| e.id == id)
+        .map(|e| e.picture.clone())
+        .collect()
 }
 
 /// The emoji and stickers of the community the moderation screen shows.
@@ -388,9 +482,220 @@ impl App {
         out
     }
 
+    /// The conversation the picker chooses for.
+    pub(crate) fn picker_nav(&self, chat: &Chat, target: &PickTarget) -> Nav {
+        let of = |c: Option<ChannelId>| c.map_or_else(|| chat.nav.clone(), |c| chat.nav_of(&c));
+        match target {
+            PickTarget::Composer => chat.nav.clone(),
+            PickTarget::Thread => of(chat.threads.open.as_ref().map(|o| o.channel.clone())),
+            PickTarget::Extra(lane) => (self.extras.list.iter())
+                .find(|x| x.id == *lane)
+                .map_or_else(|| chat.nav.clone(), |x| x.nav.clone()),
+            PickTarget::React(id) => of(chat.channel_of_message(id)),
+        }
+    }
+
+    /// Asks what can be used in `channel`.
+    pub(crate) fn ask_usable(&mut self, channel: ChannelId, resume: Option<Resume>) -> Task<Msg> {
+        if let Some(chat) = &mut self.chat {
+            chat.note_asked(channel.clone());
+        }
+        let asked = channel.clone();
+        self.call(
+            move |b| Box::pin(async move { b.usable_emoji(asked).await }),
+            move |r| ExprMsg::Usable(channel.clone(), r, resume.clone()).into(),
+        )
+    }
+
+    /// The composers in which a `:name` is being typed, and their conversations.
+    fn typing_emoji(&self) -> Vec<(SendFrom, ChannelId)> {
+        let Some(chat) = &self.chat else {
+            return vec![];
+        };
+        let typing = |content: &text_editor::Content| {
+            let pos = content.cursor().position;
+            content.line(pos.line).is_some_and(|line| {
+                (line.text.get(..pos.column.min(line.text.len())))
+                    .and_then(crate::richtext::emoji_query)
+                    .is_some()
+            })
+        };
+        let mut out = vec![];
+        if typing(&self.composer)
+            && let Some(c) = chat.current_channel()
+        {
+            out.push((SendFrom::Composer, c.clone()));
+        }
+        if typing(&self.thread_ui.draft)
+            && let Some(o) = &chat.threads.open
+        {
+            out.push((SendFrom::Thread, o.channel.clone()));
+        }
+        for x in &self.extras.list {
+            if typing(&x.ui.draft)
+                && let Some(c) = x.channel()
+            {
+                out.push((SendFrom::Lane(x.id), c.clone()));
+            }
+        }
+        out
+    }
+
+    /// Asks what can be used when a `:name` is begun, and once for a conversation in which a
+    /// favourite may be an emoji of another community.
+    pub(crate) fn sync_usable(&mut self) -> Task<Msg> {
+        let typing = self.typing_emoji();
+        let mut ask: Vec<ChannelId> = (typing.iter())
+            .filter(|t| !self.emoji_asking.contains(t))
+            .map(|(_, c)| c.clone())
+            .collect();
+        self.emoji_asking = typing;
+        if let Some(chat) = &self.chat
+            && let Some(c) = chat.current_channel()
+            && !chat.was_asked(c)
+            && !ask.contains(c)
+            && (self.emoji_usage.quick(self.now, |_| true).iter())
+                .any(|e| parse_token(e).is_some_and(|(_, id)| chat.custom_emoji(id).is_none()))
+        {
+            ask.push(c.clone());
+        }
+        Task::batch(ask.into_iter().map(|c| self.ask_usable(c, None)))
+    }
+
+    fn usable_arrived(
+        &mut self,
+        channel: &ChannelId,
+        result: Res<Vec<EmojiGroup>>,
+        resume: Option<Resume>,
+    ) -> Task<Msg> {
+        let Some(chat) = &mut self.chat else {
+            return Task::none();
+        };
+        match result {
+            Ok(groups) => chat.set_usable(channel.clone(), groups),
+            // A send that waits goes out with what is known.
+            Err(_) if !chat.has_usable(channel) => chat.set_usable(channel.clone(), vec![]),
+            Err(_) => {}
+        }
+        // Open suggestions gain the new ones.
+        for (from, c) in self.typing_emoji() {
+            if &c != channel {
+                continue;
+            }
+            let Some(chat) = &self.chat else { break };
+            match from {
+                SendFrom::Composer => self.refresh_mention(),
+                SendFrom::Thread => {
+                    self.thread_ui.mention =
+                        crate::compose_keys::mention_popup(chat, &self.thread_ui.draft);
+                }
+                SendFrom::Lane(id) => {
+                    if let Some(x) = self.extras.get_mut(id) {
+                        x.ui.mention =
+                            crate::compose_keys::mention_popup_in(chat, &x.nav, &x.ui.draft);
+                    }
+                }
+            }
+        }
+        let Some(Resume { from, text }) = resume else {
+            return Task::none();
+        };
+        // Only the draft the send was begun with, still where it was.
+        let chat = self.chat.as_ref();
+        let same = match from {
+            SendFrom::Composer => {
+                chat.and_then(|c| c.current_channel()) == Some(channel)
+                    && self.composer.text() == text
+            }
+            SendFrom::Thread => {
+                let open = chat.and_then(|c| c.threads.open.as_ref());
+                open.is_some_and(|o| &o.channel == channel) && self.thread_ui.draft.text() == text
+            }
+            SendFrom::Lane(id) => (self.extras.list.iter())
+                .find(|x| x.id == id)
+                .is_some_and(|x| x.channel() == Some(channel) && x.ui.draft.text() == text),
+        };
+        if !same {
+            return Task::none();
+        }
+        match from {
+            SendFrom::Composer => self.update(Msg::Submit),
+            SendFrom::Thread => self.update(Msg::Thread(crate::threads::ThreadMsg::Send)),
+            SendFrom::Lane(id) => self.update(Msg::Extra(crate::extras::ExtraMsg::Send(id))),
+        }
+    }
+
+    /// Where the pictures of the custom emoji in view come from.
+    pub(crate) fn emoji_refs(&self) -> Vec<EmojiRef> {
+        let Some(chat) = &self.chat else {
+            return vec![];
+        };
+        let mut out: Vec<EmojiRef> = vec![];
+        let message = |out: &mut Vec<EmojiRef>, nav: &Nav, m: &Message| {
+            let mine = matches!(m.delivery, Delivery::Sending);
+            for (_, id) in tokens(&m.content) {
+                out.extend(chat.emoji_ref(nav, id, &pictures_of(m, id), mine));
+            }
+            for r in &m.reactions {
+                if let Some((_, id)) = parse_token(&r.emoji) {
+                    out.extend(chat.emoji_ref(nav, id, &r.pictures, r.tag.is_none()));
+                }
+            }
+        };
+        let mut channels: Vec<&ChannelId> = chat.current_channel().into_iter().collect();
+        channels.extend(self.extras.list.iter().filter_map(|x| x.channel()));
+        for c in channels {
+            let nav = chat.nav_of(c);
+            for m in chat.timeline(c).into_iter().flat_map(|t| &t.messages) {
+                message(&mut out, &nav, m);
+            }
+        }
+        if let Some(o) = &chat.threads.open {
+            let nav = chat.nav_of(&o.channel);
+            for m in &o.messages {
+                message(&mut out, &nav, m);
+            }
+        }
+        if self.lanes.is_open(crate::lanes::Lane::Pins)
+            && let Some(c) = chat.current_channel()
+        {
+            for p in chat.pins(c) {
+                message(&mut out, &chat.nav_of(c), &p.message);
+            }
+        }
+        // The choices: the picker's, the suggestions' and the quick reactions.
+        if let Some(p) = &self.emoji_picker {
+            for g in chat.emoji_groups(&self.picker_nav(chat, &p.target)) {
+                let own = |e: CustomEmoji| EmojiRef::Community(g.community.clone(), e.id);
+                out.extend(g.emoji.into_iter().map(own));
+            }
+        }
+        let popups = [self.mention.as_ref(), self.thread_ui.mention.as_ref()];
+        let lanes = self.extras.list.iter().map(|x| x.ui.mention.as_ref());
+        for pick in popups
+            .into_iter()
+            .chain(lanes)
+            .flatten()
+            .flat_map(|p| &p.emoji)
+        {
+            if let Pick::Foreign(e, from) = pick {
+                out.push(EmojiRef::Community(from.community.clone(), e.id.clone()));
+            }
+        }
+        for e in self.emoji_usage.quick(self.now, |_| true) {
+            if let Some((_, id)) = parse_token(&e) {
+                out.extend(chat.emoji_ref(&chat.nav, id, &[], true));
+            }
+        }
+        out
+    }
+
     pub(crate) fn update_expr(&mut self, msg: ExprMsg) -> Task<Msg> {
         use ExprMsg as E;
         match msg {
+            E::Usable(channel, result, resume) => {
+                return self.usable_arrived(&channel, result, resume);
+            }
             E::OpenPicker(target) => {
                 // The same button again closes it.
                 if self
@@ -401,12 +706,19 @@ impl App {
                     self.emoji_picker = None;
                     return Task::none();
                 }
+                let channel =
+                    (self.chat.as_ref()).and_then(|chat| match self.picker_nav(chat, &target) {
+                        Nav::Channel(_, c) | Nav::Dm(c) => Some(c),
+                        Nav::Home => None,
+                    });
                 self.emoji_picker = Some(Picker {
                     target,
                     tab: PickTab::Emoji,
                     query: String::new(),
                 });
-                return operation::focus("emoji-search");
+                // Asked every time: nothing says when this changes.
+                let asked = channel.map_or_else(Task::none, |c| self.ask_usable(c, None));
+                return Task::batch([operation::focus("emoji-search"), asked]);
             }
             E::ClosePicker => self.emoji_picker = None,
             E::Tab(t) => {

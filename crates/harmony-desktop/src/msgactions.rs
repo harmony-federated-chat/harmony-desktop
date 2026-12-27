@@ -267,7 +267,9 @@ mod tests {
         let chat = app.chat.as_mut().unwrap();
         let channel = ChannelId::new("c");
         let me = chat.me.id.clone();
-        let message = |id: &str, author| Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let message = |id: &str, author| Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: MessageId::new(id),
             channel: channel.clone(),
             author,

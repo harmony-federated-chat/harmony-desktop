@@ -32,6 +32,7 @@ pub(crate) fn composer_keys(id: u32) -> crate::compose_keys::Keys {
         edit_last: msg(ExtraMsg::EditLast(id)),
         empty: false,
         selected: false,
+        blocked: false,
     }
 }
 
@@ -349,6 +350,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
     }
     let placeholder = format!("Message {}", name_of(chat, x));
     let popup_open = x.ui.mention.as_ref().map(|p| p.selected);
+    let blocked = (x.ui.mention.as_ref()).is_some_and(|p| p.picks_selected().is_none());
     let selected = x.ui.draft.selection().is_some_and(|s| !s.is_empty());
     let empty = crate::compose_keys::is_empty(&x.ui.draft);
     let editor = text_editor(&x.ui.draft)
@@ -371,6 +373,7 @@ fn composer<'a>(app: &'a App, chat: &'a Chat, x: &'a ExtraChat, accent: iced::Co
                 popup_open,
                 &crate::compose_keys::Keys {
                     empty,
+                    blocked,
                     selected,
                     ..composer_keys(id)
                 },

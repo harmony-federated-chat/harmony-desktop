@@ -44,6 +44,8 @@ mod communitymenu;
 mod compose_keys;
 mod devices;
 mod emoji_data;
+#[cfg(test)]
+mod emoji_tests;
 mod emoji_usage;
 mod expressions;
 mod extras;

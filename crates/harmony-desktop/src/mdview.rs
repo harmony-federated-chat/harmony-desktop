@@ -30,8 +30,9 @@ pub enum MdLink {
     Url(String),
     /// The spoiler with this number in the message (in reading order).
     Spoiler(usize),
-    /// A marker where a custom emoji (by id) is drawn as a picture; not clickable.
-    Emoji(String),
+    /// A marker where a custom emoji is drawn as a picture (its key among the loaded pictures,
+    /// and its name); not clickable.
+    Emoji(String, String),
     /// A link to a channel.
     Channel(String),
 }
@@ -44,6 +45,10 @@ pub struct Ctx<'c> {
     /// The loaded pictures, for custom emoji.
     pub images: &'c crate::images::ImageCache,
     pub message: &'c MessageId,
+    /// The pictures of other communities' emoji that came with the message.
+    pub pictures: &'c [crate::backend::Expression],
+    /// The message is this account's and not confirmed yet.
+    pub mine: bool,
     pub revealed: &'c HashSet<(MessageId, usize)>,
     pub size: f32,
     pub color: Color,
@@ -109,7 +114,7 @@ fn click(message: &MessageId, link: MdLink) -> Msg {
     match link {
         MdLink::Url(u) => Msg::OpenLink(u),
         MdLink::Spoiler(i) => Msg::RevealSpoiler(message.clone(), i),
-        MdLink::Emoji(_) => Msg::Hover(None),
+        MdLink::Emoji(..) => Msg::Hover(None),
         MdLink::Channel(c) => Msg::OpenChannelLink(ChannelId::new(c)),
     }
 }
@@ -238,7 +243,7 @@ fn paragraph(
     inlines(ctx, content, style, spoilers, &mut spans);
     if spans
         .iter()
-        .any(|s| matches!(s.link, Some(MdLink::Emoji(_))))
+        .any(|s| matches!(s.link, Some(MdLink::Emoji(..))))
     {
         return flow(ctx, spans, size, lead);
     }
@@ -286,14 +291,11 @@ fn flow(ctx: &Ctx<'_>, spans: Vec<Sp>, size: f32, lead: &str) -> El<'static> {
         }
     };
     for sp in spans {
-        if let Some(MdLink::Emoji(id)) = &sp.link {
+        if let Some(MdLink::Emoji(key, name)) = &sp.link {
             let line = lines.last_mut().expect("a line");
             flush(&mut word, line, &mut first);
-            let words = ctx
-                .chat
-                .custom_emoji(id)
-                .map_or_else(String::new, |e| format!(":{}:", e.name));
-            let picture = emoji_picture(ctx, id, size);
+            let words = format!(":{name}:");
+            let picture = emoji_picture(ctx, key, size);
             line.push(Picture::new(place(&mut first), words, picture, marked(ctx)).into());
             continue;
         }
@@ -542,9 +544,18 @@ fn inline(ctx: &Ctx<'_>, n: &Inline, style: Style, spoilers: &mut usize, out: &m
             out.push(s);
         }
         Inline::Emoji { name, id } => {
-            // Only the emoji of this community have a picture; others stay `:name:`.
-            if style.hidden.is_none() && ctx.chat.custom_emoji(id).is_some() {
-                out.push(span("\u{FFFC}").link(MdLink::Emoji(id.clone())));
+            // The community's own picture, or the one that came with the message; else `:name:`.
+            let pictures: Vec<_> = (ctx.pictures.iter())
+                .filter(|e| &e.id == id)
+                .map(|e| e.picture.clone())
+                .collect();
+            let source = (ctx.chat.emoji_ref(&ctx.nav, id, &pictures, ctx.mine))
+                .map(|r| r.key())
+                .filter(|key| !ctx.images.failed(key));
+            if style.hidden.is_none()
+                && let Some(key) = source
+            {
+                out.push(span("\u{FFFC}").link(MdLink::Emoji(key, name.clone())));
             } else {
                 out.push(styled(format!(":{name}:"), style));
             }
@@ -708,6 +719,8 @@ mod tests {
             nav: crate::state::Nav::Home,
             images: &crate::images::ImageCache::default(),
             message: &message,
+            pictures: &[],
+            mine: false,
             revealed,
             size: 14.0,
             color: theme::t().text,

@@ -6,6 +6,10 @@
 //! Tricks for demos: a message containing `/fail` fails to send, and messages in a DM get an
 //! answer a few seconds later. The invite code `cafe-2026` joins a community you are not in yet.
 
+use harmony_e2ee::B64;
+use harmony_e2ee::attachment::FileKey;
+
+use crate::backend::{EmojiGroup, Expression, Picture};
 use harmony_client::chat::Limits;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -223,6 +227,20 @@ impl State {
 }
 
 impl State {
+    /// The community `channel` is in.
+    fn community_of(&self, channel: &ChannelId) -> Option<CommunityId> {
+        self.communities
+            .iter()
+            .find(|d| {
+                (d.categories
+                    .iter()
+                    .flat_map(|c| &c.channels)
+                    .chain(&d.voice))
+                .any(|c| &c.id == channel)
+            })
+            .map(|d| d.community.id.clone())
+    }
+
     fn id(&mut self, prefix: &str) -> String {
         self.next_id += 1;
         format!("{prefix}{}", self.next_id)
@@ -282,7 +300,9 @@ impl State {
         now: Millis,
     ) -> Message {
         let id = MessageId::new(self.id("m"));
-        let msg = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let msg = Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id,
             channel: channel.clone(),
             author: user.clone(),
@@ -393,12 +413,16 @@ impl State {
                     {
                         match m.reactions.iter_mut().find(|r| r.emoji == emoji) {
                             Some(r) => r.users.push(user.clone()),
-                            None => m.reactions.push(Reaction { pictures: vec![], tag: None,
+                            None => m.reactions.push(Reaction {
+                                pictures: vec![],
+                                tag: None,
                                 emoji: emoji.clone(),
                                 users: vec![user.clone()],
                             }),
                         }
-                        events.push(Event::Reaction { pictures: vec![], tag: None,
+                        events.push(Event::Reaction {
+                            pictures: vec![],
+                            tag: None,
                             channel,
                             id: m.id.clone(),
                             emoji,
@@ -1989,7 +2013,9 @@ impl Backend for MockBackend {
             let me = s.me.id.clone();
             let id = s.id("m");
             let at = now_ms();
-            s.messages.entry(dm.id.clone()).or_default().push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
+            s.messages.entry(dm.id.clone()).or_default().push(Message {
+                dropped_pictures: vec![],
+                emoji_pictures: vec![],
                 id: MessageId::new(id),
                 channel: dm.id.clone(),
                 author: me,
@@ -2079,7 +2105,10 @@ impl Backend for MockBackend {
                 })
             });
             let id = MessageId::new(s.id("m"));
-            let sent = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+            let (emoji_pictures, dropped) = borrowed_in(&s, &msg.channel, &msg.content);
+            let mut sent = Message {
+                dropped_pictures: vec![],
+                emoji_pictures,
                 id,
                 channel: msg.channel.clone(),
                 author: me,
@@ -2129,6 +2158,8 @@ impl Backend for MockBackend {
                     },
                 ));
             }
+            // As the SDK: only the answer says what went without its picture.
+            sent.dropped_pictures = dropped;
             Ok(sent)
         })
     }
@@ -2375,7 +2406,9 @@ impl Backend for MockBackend {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
-            let m = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+            let m = Message {
+                dropped_pictures: vec![],
+                emoji_pictures: vec![],
                 id: MessageId::new(s.id("m")),
                 channel: channel.clone(),
                 author: s.me.id.clone(),
@@ -2426,32 +2459,77 @@ impl Backend for MockBackend {
         })
     }
 
+    fn usable_emoji(&self, channel: ChannelId) -> Fut<'_, Vec<EmojiGroup>> {
+        Box::pin(async move {
+            self.latency().await;
+            let s = self.lock();
+            let own = s.community_of(&channel);
+            let mut groups: Vec<EmojiGroup> = (s.communities.iter())
+                .filter(|d| !d.expressions.emoji.is_empty())
+                .map(|d| {
+                    let here = own.as_ref() == Some(&d.community.id);
+                    EmojiGroup {
+                        community: d.community.id.clone(),
+                        name: d.community.name.clone(),
+                        own: here,
+                        sendable: here || d.community.id.0 != MOCK_STRICT,
+                        emoji: d.expressions.emoji.clone(),
+                    }
+                })
+                .collect();
+            groups.sort_by_key(|g| !g.own);
+            Ok(groups)
+        })
+    }
+
+    fn emoji_image(
+        &self,
+        _channel: ChannelId,
+        id: String,
+        _pictures: Vec<Picture>,
+    ) -> Fut<'_, Vec<u8>> {
+        // The mock's pictures are made from the id, so what was sent looks as it did.
+        self.load_image(None, id)
+    }
+
     fn set_reaction(
         &self,
         channel: ChannelId,
         id: MessageId,
         emoji: String,
-        _tag: Option<String>,
+        tag: Option<String>,
         added: bool,
     ) -> Fut<'_, Vec<String>> {
         Box::pin(async move {
             self.latency().await;
             let mut s = self.lock();
             let me = s.me.id.clone();
+            let borrowed = crate::expressions::parse_token(&emoji)
+                .and_then(|(_, id)| borrowed(&s, &channel, id));
+            let dropped = match &borrowed {
+                Some((picture, false)) if tag.is_none() && added => vec![picture.id.clone()],
+                _ => vec![],
+            };
+            let pictures: Vec<_> = (borrowed.into_iter())
+                .filter(|(_, sendable)| *sendable)
+                .map(|(e, _)| e.picture)
+                .collect();
+            let new_tag = s.id("mock-tag");
             let found = s
                 .messages
                 .get_mut(&channel)
                 .and_then(|v| v.iter_mut().find(|m| m.id == id));
             let react = |m: &mut Message| match (
-                m.reactions.iter().position(|r| r.emoji == emoji),
+                (m.reactions.iter())
+                    .position(|r| tag.as_deref().map_or(r.emoji == emoji, |t| r.key() == t)),
                 added,
             ) {
                 (Some(i), true) => m.reactions[i].users.push(me),
                 (None, true) => m.reactions.push(Reaction {
                     emoji,
                     users: vec![me],
-                    tag: None,
-                    pictures: vec![],
+                    tag: Some(new_tag),
+                    pictures,
                 }),
                 (Some(i), false) => {
                     m.reactions[i].users.retain(|u| u != &me);
@@ -2467,7 +2545,7 @@ impl Backend for MockBackend {
                 drop(s);
                 self.threads.change_message(&id, react);
             }
-            Ok(vec![])
+            Ok(dropped)
         })
     }
 
@@ -3710,7 +3788,9 @@ fn seed(now: Millis) -> State {
             } else {
                 me.id.clone()
             };
-            v.push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
+            v.push(Message {
+                dropped_pictures: vec![],
+                emoji_pictures: vec![],
                 id: MessageId::new(format!("{id}-{i}")),
                 channel: ch.clone(),
                 author,
@@ -3736,7 +3816,9 @@ fn seed(now: Millis) -> State {
             .iter()
             .enumerate()
             {
-                v.push(Message { dropped_pictures: vec![], emoji_pictures: vec![],
+                v.push(Message {
+                    dropped_pictures: vec![],
+                    emoji_pictures: vec![],
                     id: MessageId::new(format!("{id}-x{i}")),
                     channel: ch.clone(),
                     author: who.clone(),
@@ -3844,7 +3926,9 @@ fn showcase(s: &mut State, now: Millis) {
         return;
     };
     let me = s.me.id.clone();
-    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
+    let mk = |i: usize, author: &str, content: &str| Message {
+        dropped_pictures: vec![],
+        emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-show{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -3867,11 +3951,15 @@ fn showcase(s: &mut State, now: Millis) {
         "Release is out 🎉🚀 thanks everyone, ❤️ you all 👍🏽",
     );
     a.reactions = vec![
-        Reaction { pictures: vec![], tag: None,
+        Reaction {
+            pictures: vec![],
+            tag: None,
             emoji: "🎉".to_owned(),
             users: vec![UserId::new("u-bob"), me.clone(), UserId::new("u-grace")],
         },
-        Reaction { pictures: vec![], tag: None,
+        Reaction {
+            pictures: vec![],
+            tag: None,
             emoji: "👍".to_owned(),
             users: vec![UserId::new("u-bob")],
         },
@@ -3914,7 +4002,27 @@ fn showcase(s: &mut State, now: Millis) {
     }
     let mut thanks = mk(9, "u-ada", "Nice, thanks for the notes!");
     thanks.timestamp = notes[4].timestamp + MIN;
-    s.messages.entry(ch.clone()).or_default().extend([a, b, c]);
+    // Emoji of another community: drawn from the picture that came along.
+    let mut d = mk(
+        3,
+        "u-ada",
+        "Borrowed from the Rustaceans: <:ferris:emojiferris>",
+    );
+    d.emoji_pictures = vec![Expression::emoji(
+        "emojiferris",
+        "ferris",
+        mock_picture("emojiferris"),
+    )];
+    d.reactions = vec![Reaction {
+        emoji: "<:ferris:emojiferris>".to_owned(),
+        users: vec![UserId::new("u-bob")],
+        tag: Some("mock-ferris".to_owned()),
+        pictures: vec![mock_picture("emojiferris")],
+    }];
+    s.messages
+        .entry(ch.clone())
+        .or_default()
+        .extend([a, b, c, d]);
     s.messages.entry(ch.clone()).or_default().extend(notes);
     s.messages.entry(ch.clone()).or_default().push(thanks);
     seed_expressions(s, &ch, now);
@@ -3973,7 +4081,9 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
             avatar_url: None,
         }];
     }
-    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
+    let mk = |i: usize, author: &str, content: &str| Message {
+        dropped_pictures: vec![],
+        emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-int{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -4013,9 +4123,72 @@ fn seed_integrations(s: &mut State, ch: &ChannelId, now: Millis) {
         .extend([hook, roll]);
 }
 
+/// A stand-in for the picture that came with a message, for the emoji `id`.
+pub fn mock_picture(id: &str) -> Picture {
+    let bytes = |n: usize| B64(vec![0; n]);
+    Picture {
+        id: format!("att-{id}"),
+        size: 100,
+        animated: false,
+        digest: B64(id.as_bytes().to_vec()),
+        file: FileKey {
+            key: bytes(32),
+            nonce_prefix: bytes(15),
+            chunk_size: 65536,
+            sha256: bytes(32),
+        },
+    }
+}
+
+/// Another community's emoji as what came with a message or reaction; `None` if `emoji` is one
+/// of the community of `channel`, or no custom emoji.
+fn borrowed(s: &State, channel: &ChannelId, id: &str) -> Option<(Expression, bool)> {
+    let own = s.community_of(channel);
+    s.communities.iter().find_map(|d| {
+        let e = d.expressions.emoji.iter().find(|e| e.id == id)?;
+        (own.as_ref() != Some(&d.community.id)).then(|| {
+            let sendable = d.community.id.0 != MOCK_STRICT;
+            (Expression::emoji(id, &e.name, mock_picture(id)), sendable)
+        })
+    })
+}
+
+/// The pictures for the other communities' emoji in `content`, and the ids of those that go
+/// without one.
+fn borrowed_in(s: &State, channel: &ChannelId, content: &str) -> (Vec<Expression>, Vec<String>) {
+    let (mut sent, mut dropped) = (Vec::new(), Vec::new());
+    for part in content.split('<').skip(1) {
+        let token = part.split('>').next().unwrap_or_default();
+        let Some((_, id)) = token.trim_start_matches(':').split_once(':') else {
+            continue;
+        };
+        match borrowed(s, channel, id) {
+            Some((picture, true)) => sent.push(picture),
+            Some((_, false)) => dropped.push(id.to_owned()),
+            None => {}
+        }
+    }
+    (sent, dropped)
+}
+
+/// The community whose emoji the mock's host keeps out of other communities.
+const MOCK_STRICT: &str = "g-games";
+
 /// Custom emoji, a sticker, emoji-only messages and two pins for the first community.
 fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
     use crate::backend::{CustomEmoji, Pin, Sticker};
+    for (g, id, name) in [
+        ("g-rust", "emojiferris", "ferris"),
+        (MOCK_STRICT, "emojidice", "party_dice"),
+    ] {
+        if let Some(d) = s.communities.iter_mut().find(|d| d.community.id.0 == g) {
+            d.expressions.emoji = vec![CustomEmoji {
+                id: id.into(),
+                name: name.into(),
+                animated: false,
+            }];
+        }
+    }
     if let Some(d) = s.communities.first_mut() {
         d.expressions.emoji = vec![
             CustomEmoji {
@@ -4049,7 +4222,9 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
             },
         ];
     }
-    let mk = |i: usize, author: &str, content: &str| Message { dropped_pictures: vec![], emoji_pictures: vec![],
+    let mk = |i: usize, author: &str, content: &str| Message {
+        dropped_pictures: vec![],
+        emoji_pictures: vec![],
         id: MessageId::new(format!("{ch}-expr{i}")),
         channel: ch.clone(),
         author: UserId::new(author),
@@ -4071,7 +4246,9 @@ fn seed_expressions(s: &mut State, ch: &ChannelId, now: Millis) {
         "u-ada",
         "Shipped it <:ship_it:emojiship> and the cat approves <:blob_cat:emojicat>, see the notes above",
     );
-    a.reactions = vec![Reaction { pictures: vec![], tag: None,
+    a.reactions = vec![Reaction {
+        pictures: vec![],
+        tag: Some("mock-party".to_owned()),
         emoji: "<:party_parrot:emojiparty>".to_owned(),
         users: vec![UserId::new("u-bob"), UserId::new("u-grace")],
     }];
@@ -4118,7 +4295,9 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         if rng.below(12) == 0 {
             content.push_str("\nSecond line with a bit more detail so the layout wraps nicely when the window is narrow.");
         }
-        let mut m = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let mut m = Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: MessageId::new(format!("{channel}-h{i}")),
             channel: channel.clone(),
             author,
@@ -4137,7 +4316,9 @@ fn history(rng: &mut Rng, channel: &ChannelId, members: &[UserId], now: Millis) 
         };
         if rng.below(8) == 0 {
             let n = 1 + rng.below(3);
-            m.reactions.push(Reaction { pictures: vec![], tag: None,
+            m.reactions.push(Reaction {
+                pictures: vec![],
+                tag: None,
                 emoji: (*rng.pick(&["👍", "❤️", "😂", "🎉"])).to_owned(),
                 users: (0..n)
                     .map(|_| rng.pick(members).clone())

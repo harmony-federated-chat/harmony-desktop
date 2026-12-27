@@ -16,6 +16,7 @@ use crate::backend::{
 use crate::refresh::{Part, Refresh};
 use crate::state::Effect;
 use crate::state::Field;
+use crate::state::Toggled;
 
 type Res<T> = Result<T, crate::backend::BackendError>;
 
@@ -317,10 +318,24 @@ impl Threads {
     }
 
     /// Applies a reaction change to a message of the open thread; idempotent.
+    #[cfg(test)]
     pub fn apply_reaction(
         &mut self,
         id: &MessageId,
         emoji: &str,
+        user: &UserId,
+        added: bool,
+    ) -> bool {
+        self.apply_tagged(id, emoji, None, &[], user, added)
+    }
+
+    /// The same for the reaction `tag`, with the pictures that came with the change.
+    pub fn apply_tagged(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        tag: Option<&str>,
+        pictures: &[crate::backend::Picture],
         user: &UserId,
         added: bool,
     ) -> bool {
@@ -333,27 +348,40 @@ impl Threads {
         self.open
             .as_mut()
             .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
-            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, user, added))
+            .is_some_and(|m| crate::state::apply_reaction_to(m, emoji, tag, pictures, user, added))
     }
 
     /// Toggles `user`'s reaction on a message of the open thread. `None` if it is not there.
-    pub fn toggle_reaction(&mut self, id: &MessageId, emoji: &str, user: &UserId) -> Option<bool> {
-        let has = self
-            .message(id)?
-            .reactions
-            .iter()
-            .any(|r| r.emoji == emoji && r.users.contains(user));
-        self.apply_reaction(id, emoji, user, !has);
-        Some(!has)
+    pub fn toggle_reaction(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        user: &UserId,
+    ) -> Option<Toggled> {
+        let done = crate::state::toggled(self.message(id)?, emoji, user);
+        self.apply_tagged(id, &done.emoji, done.tag.as_deref(), &[], user, done.added);
+        Some(done)
+    }
+
+    /// The pictures of an edited message.
+    pub fn set_pictures(&mut self, id: &MessageId, pictures: &[crate::backend::Expression]) {
+        let shown = self.open.as_mut();
+        if let Some(m) = shown.and_then(|o| o.messages.iter_mut().find(|m| &m.id == id)) {
+            m.emoji_pictures = pictures.to_vec();
+        }
     }
 
     /// Replaces a reaction's users with the full list fetched from the host.
-    pub fn set_reactors(&mut self, id: &MessageId, emoji: &str, users: Vec<UserId>) {
+    pub fn set_reactors(&mut self, id: &MessageId, key: &str, users: Vec<UserId>) {
         if let Some(r) = self
             .open
             .as_mut()
             .and_then(|o| o.messages.iter_mut().find(|m| &m.id == id))
-            .and_then(|m| m.reactions.iter_mut().find(|r| r.emoji == emoji))
+            .and_then(|m| {
+                m.reactions
+                    .iter_mut()
+                    .find(|r| r.key() == key || r.emoji == key)
+            })
             .filter(|_| !users.is_empty())
         {
             r.users = users;
@@ -681,6 +709,18 @@ impl App {
                 if self.thread_ui.uploading > 0 {
                     return Task::none();
                 }
+                let text = self.thread_ui.draft.text();
+                if let Some(chat) = &self.chat
+                    && let Some(open) = &chat.threads.open
+                    && chat.needs_usable(&open.channel, &text)
+                {
+                    let channel = open.channel.clone();
+                    let resume = crate::expressions::Resume {
+                        from: crate::expressions::SendFrom::Thread,
+                        text,
+                    };
+                    return self.ask_usable(channel, Some(resume));
+                }
                 let Some((id, out)) = self.thread_outgoing() else {
                     return Task::none();
                 };
@@ -763,6 +803,7 @@ impl App {
             T::Sent(result) => match result {
                 Ok(m) => {
                     let me = chat.me.id.clone();
+                    let dropped = m.dropped_pictures.clone();
                     let mark = chat.threads.on_message(m, &me, false);
                     let read = self.run_effects(
                         mark.into_iter()
@@ -773,6 +814,7 @@ impl App {
                             })
                             .collect(),
                     );
+                    self.note_dropped(&dropped);
                     return Task::batch([read, self.fetch_previews()]);
                 }
                 Err(e) => self.toast(e.0),
@@ -982,7 +1024,9 @@ mod tests {
     }
 
     fn msg(id: &str, thread: &str, who: &str, at: Millis) -> Message {
-        Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: MessageId::new(id),
             channel: ch(),
             author: UserId::new(who),
@@ -1189,10 +1233,16 @@ mod tests {
         assert!(set.apply_reaction(&m1, "x", &ada, true));
         // Idempotent, as in the timeline.
         assert!(!set.apply_reaction(&m1, "x", &ada, true));
-        assert_eq!(set.toggle_reaction(&m1, "x", &me), Some(true));
+        assert_eq!(
+            set.toggle_reaction(&m1, "x", &me).map(|t| t.added),
+            Some(true)
+        );
         let reactions = &set.message(&m1).unwrap().reactions;
         assert_eq!(reactions[0].users, [ada.clone(), me.clone()]);
-        assert_eq!(set.toggle_reaction(&m1, "x", &me), Some(false));
+        assert_eq!(
+            set.toggle_reaction(&m1, "x", &me).map(|t| t.added),
+            Some(false)
+        );
         assert!(set.apply_reaction(&m1, "x", &ada, false));
         assert!(set.message(&m1).unwrap().reactions.is_empty());
         assert_eq!(set.toggle_reaction(&MessageId::new("nope"), "x", &me), None);
@@ -1759,6 +1809,7 @@ mod tests {
             edit_last: ThreadMsg::EditLast.into(),
             empty: false,
             selected: false,
+            blocked: false,
         }
     }
 

@@ -692,7 +692,9 @@ mod tests {
         cht.set_detail(det);
         let tid = crate::backend::ThreadId::new("t1");
         cht.threads.open(&ChannelId::new("c1"), &tid);
-        let msg = crate::backend::Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let msg = crate::backend::Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: MessageId::new("m9"),
             channel: ChannelId::new("c1"),
             author: UserId::new("ada"),

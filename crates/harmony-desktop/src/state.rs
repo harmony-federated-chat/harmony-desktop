@@ -17,7 +17,10 @@ use crate::backend::{
     Message, MessageId, MessagePage, Millis, ModPerms, OutgoingMessage, Presence, Reaction,
     ReadReceipt, ReceiptSettings, ReplyRef, Role, RoleId, User, UserId, is_placeholder,
 };
-use crate::backend::{BotCommandInfo, CommandUseInfo, CustomEmoji, Pin, Sticker};
+use crate::backend::{
+    BotCommandInfo, CommandUseInfo, CustomEmoji, EmojiGroup, Expression, Picture, Pin, Sticker,
+};
+use crate::expressions::EmojiRef;
 use crate::rail::Rail;
 use crate::receipts::{Reader, Receipts};
 use crate::richtext::{self, Mentionable};
@@ -495,6 +498,7 @@ impl Timeline {
     }
 
     /// Applies a reaction change; idempotent. Returns whether anything changed.
+    #[cfg(test)]
     pub fn apply_reaction(
         &mut self,
         id: &MessageId,
@@ -502,18 +506,29 @@ impl Timeline {
         user: &UserId,
         added: bool,
     ) -> bool {
+        self.apply_tagged(id, emoji, None, &[], user, added)
+    }
+
+    /// The same for the reaction `tag`, with the pictures that came with the change.
+    pub fn apply_tagged(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        tag: Option<&str>,
+        pictures: &[Picture],
+        user: &UserId,
+        added: bool,
+    ) -> bool {
         let shown = self.messages.iter().any(|m| &m.id == id);
         if let Some(r) = &mut self.refresh {
             r.reacted(id, shown);
         }
-        self.messages
-            .iter_mut()
-            .find(|m| &m.id == id)
-            .is_some_and(|m| apply_reaction_to(m, emoji, user, added))
+        (self.messages.iter_mut().find(|m| &m.id == id))
+            .is_some_and(|m| apply_reaction_to(m, emoji, tag, pictures, user, added))
     }
 
     /// Replaces a reaction's users with the full list fetched from the host.
-    pub fn set_reactors(&mut self, id: &MessageId, emoji: &str, users: Vec<UserId>) {
+    pub fn set_reactors(&mut self, id: &MessageId, key: &str, users: Vec<UserId>) {
         if users.is_empty() {
             return;
         }
@@ -521,27 +536,77 @@ impl Timeline {
             .messages
             .iter_mut()
             .find(|m| &m.id == id)
-            .and_then(|m| m.reactions.iter_mut().find(|r| r.emoji == emoji))
+            .and_then(|m| {
+                m.reactions
+                    .iter_mut()
+                    .find(|r| r.key() == key || r.emoji == key)
+            })
         {
             r.users = users;
         }
     }
 
     /// Toggles `user`'s reaction. Returns the new state (`true` = now reacted).
-    pub fn toggle_reaction(&mut self, id: &MessageId, emoji: &str, user: &UserId) -> Option<bool> {
-        let m = self.get(id)?;
-        let has = m
-            .reactions
-            .iter()
-            .any(|r| r.emoji == emoji && r.users.contains(user));
-        self.apply_reaction(id, emoji, user, !has);
-        Some(!has)
+    pub fn toggle_reaction(
+        &mut self,
+        id: &MessageId,
+        emoji: &str,
+        user: &UserId,
+    ) -> Option<Toggled> {
+        let done = toggled(self.get(id)?, emoji, user);
+        self.apply_tagged(id, &done.emoji, done.tag.as_deref(), &[], user, done.added);
+        Some(done)
+    }
+}
+
+/// What pressing a reaction did: the reaction's emoji and tag, and whether it is added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toggled {
+    pub emoji: String,
+    pub tag: Option<String>,
+    pub added: bool,
+}
+
+/// What pressing `key` does: a reaction's tag or emoji (this account's own first), else an emoji
+/// nobody has reacted with yet.
+pub(crate) fn toggled(m: &Message, key: &str, user: &UserId) -> Toggled {
+    let mine = |r: &&Reaction| r.users.contains(user);
+    let found = (m.reactions.iter().find(|r| r.tag.as_deref() == Some(key)))
+        .or_else(|| m.reactions.iter().filter(|r| r.emoji == key).find(mine))
+        .or_else(|| m.reactions.iter().find(|r| r.emoji == key));
+    Toggled {
+        emoji: found.map_or_else(|| key.to_owned(), |r| r.emoji.clone()),
+        tag: found.and_then(|r| r.tag.clone()),
+        added: !found.is_some_and(|r| mine(&r)),
     }
 }
 
 /// Applies a reaction change to one message; idempotent. Returns whether anything changed.
-pub(crate) fn apply_reaction_to(m: &mut Message, emoji: &str, user: &UserId, added: bool) -> bool {
-    let pos = m.reactions.iter().position(|r| r.emoji == emoji);
+/// Without a `tag` it is the reaction of `emoji`.
+pub(crate) fn apply_reaction_to(
+    m: &mut Message,
+    emoji: &str,
+    tag: Option<&str>,
+    pictures: &[Picture],
+    user: &UserId,
+    added: bool,
+) -> bool {
+    let all = &m.reactions;
+    let pos = match tag {
+        Some(t) => (all.iter().position(|r| r.tag.as_deref() == Some(t)))
+            // An own new one has no tag until the server says it.
+            .or_else(|| (all.iter()).position(|r| r.tag.is_none() && r.emoji == emoji)),
+        None => (all.iter())
+            .position(|r| r.emoji == emoji && !added && r.users.contains(user))
+            .or_else(|| all.iter().position(|r| r.emoji == emoji)),
+    };
+    if let Some(i) = pos {
+        let r = &mut m.reactions[i];
+        if r.tag.is_none() {
+            r.tag = tag.map(str::to_owned);
+        }
+        r.add_pictures(pictures);
+    }
     match (pos, added) {
         (Some(i), true) if !m.reactions[i].users.contains(user) => {
             // A reactor we could not name yet is now known: it was one of the unnamed.
@@ -552,7 +617,9 @@ pub(crate) fn apply_reaction_to(m: &mut Message, emoji: &str, user: &UserId, add
             true
         }
         (None, true) => {
-            m.reactions.push(Reaction { pictures: vec![], tag: None,
+            m.reactions.push(Reaction {
+                tag: tag.map(str::to_owned),
+                pictures: pictures.to_vec(),
                 emoji: emoji.to_owned(),
                 users: vec![user.clone()],
             });
@@ -761,6 +828,9 @@ pub struct Chat {
     /// Who of a new group has had no request, by conversation, as long as the app runs.
     pub not_asked: HashMap<ChannelId, Vec<UserId>>,
     timelines: HashMap<ChannelId, Timeline>,
+    /// The emoji usable in each conversation that was asked about.
+    usable: HashMap<ChannelId, Vec<EmojiGroup>>,
+    usable_asked: HashSet<ChannelId>,
     pub nav: Nav,
     history: crate::navhistory::NavHistory<Place>,
     /// Where the user went last, for the empty quick search; saved per profile.
@@ -826,6 +896,8 @@ impl Chat {
             dms: vec![],
             not_asked: HashMap::new(),
             timelines: HashMap::new(),
+            usable: HashMap::new(),
+            usable_asked: HashSet::new(),
             nav: Nav::Home,
             history: crate::navhistory::NavHistory::default(),
             recent: crate::prefs::load_recent_channels(),
@@ -1327,14 +1399,32 @@ impl Chat {
             .collect()
     }
 
-    /// The emoji offered for `:query` in the conversation `nav`: its community's custom emoji
-    /// first (none in a DM), then Unicode ones.
+    /// The emoji offered for `:query` in the conversation `nav`: custom emoji of all communities,
+    /// those that can be sent there first, then Unicode ones.
     pub fn emoji_candidates_in(&self, nav: &Nav, query: &str) -> Vec<crate::expressions::Pick> {
-        let custom: &[crate::backend::CustomEmoji] = match nav {
-            Nav::Channel(g, _) => self.details.get(g).map_or(&[], |d| &d.expressions.emoji),
-            _ => &[],
-        };
-        let mut picks = crate::expressions::search_emoji(query, custom);
+        use crate::expressions::{Pick, search_emoji};
+        let (mut picks, mut blocked) = (Vec::new(), Vec::new());
+        for group in self.emoji_groups(nav) {
+            let origin = crate::expressions::Origin {
+                community: group.community,
+                name: group.name,
+                sendable: group.sendable,
+            };
+            let found = search_emoji(query, &group.emoji)
+                .into_iter()
+                .filter_map(|p| match p {
+                    Pick::Custom(e) if group.own => Some(Pick::Custom(e)),
+                    Pick::Custom(e) => Some(Pick::Foreign(e, origin.clone())),
+                    _ => None,
+                });
+            if group.sendable {
+                picks.extend(found);
+            } else {
+                blocked.extend(found);
+            }
+        }
+        picks.append(&mut blocked);
+        picks.extend(search_emoji(query, &[]));
         picks.truncate(EMOJI_SUGGESTIONS);
         picks
     }
@@ -2368,7 +2458,7 @@ impl Chat {
         };
         let content = match &command {
             Some(c) => c.text(),
-            None => self.expand_shortcodes(&resolved.text),
+            None => self.expand_shortcodes_in(&nav, &resolved.text),
         };
         if content.is_empty() && attachments.is_empty() {
             return None;
@@ -2385,7 +2475,9 @@ impl Chat {
                 webhook: m.webhook.is_some(),
             })
         });
-        let local = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let local = Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: client_id.clone(),
             channel: channel.clone(),
             author: self.me.id.clone(),
@@ -2435,7 +2527,7 @@ impl Chat {
         };
         let content = match &command {
             Some(c) => c.text(),
-            None => self.expand_shortcodes(&resolved.text),
+            None => self.expand_shortcodes_in(&self.nav_of(channel), &resolved.text),
         };
         if content.is_empty() && attachments.is_empty() {
             return None;
@@ -2532,6 +2624,15 @@ impl Chat {
         }
     }
 
+    fn set_pictures(&mut self, channel: &ChannelId, id: &MessageId, pictures: Vec<Expression>) {
+        self.threads.set_pictures(id, &pictures);
+        if let Some(m) = (self.timelines.get_mut(channel))
+            .and_then(|t| t.messages.iter_mut().find(|m| &m.id == id))
+        {
+            m.emoji_pictures = pictures;
+        }
+    }
+
     /// What to say about the device of a message. A mark may have come before the page or the pin
     /// that shows the message, so the views ask for it here.
     pub fn device_mark(&self, m: &Message) -> Option<DeviceMark> {
@@ -2598,10 +2699,10 @@ impl Chat {
         channel: &ChannelId,
         id: &MessageId,
         emoji: &str,
-    ) -> Option<bool> {
+    ) -> Option<Toggled> {
         let me = self.me.id.clone();
-        if let Some(r) = self.threads.toggle_reaction(id, emoji, &me) {
-            return Some(r);
+        if let Some(added) = self.threads.toggle_reaction(id, emoji, &me) {
+            return Some(added);
         }
         self.timelines
             .get_mut(channel)?
@@ -2718,13 +2819,14 @@ impl Chat {
                 author,
                 content,
                 device,
-                ..
+                pictures,
             } => {
                 let shown = (self.timelines.get(&channel).and_then(|t| t.get(&id)))
                     .or_else(|| self.threads.message(&id));
                 if shown.is_none_or(|m| m.author == author) {
                     let before = shown.and_then(|m| m.device);
                     self.edit_local(&channel, &id, content);
+                    self.set_pictures(&channel, &id, pictures);
                     if device.is_some() && before != Some(DeviceMark::Unapproved) {
                         self.check_local(&channel, &id, device);
                     }
@@ -2747,14 +2849,17 @@ impl Chat {
                 channel,
                 id,
                 emoji,
+                tag,
+                pictures,
                 user,
                 added,
-                ..
             } => {
+                let tag = tag.as_deref();
                 if let Some(t) = self.timelines.get_mut(&channel) {
-                    t.apply_reaction(&id, &emoji, &user, added);
+                    t.apply_tagged(&id, &emoji, tag, &pictures, &user, added);
                 }
-                self.threads.apply_reaction(&id, &emoji, &user, added);
+                self.threads
+                    .apply_tagged(&id, &emoji, tag, &pictures, &user, added);
                 vec![]
             }
             Event::Typing { channel, user } => {
@@ -3482,14 +3587,149 @@ impl Chat {
         self.current_expressions().map_or(&[], |e| &e.stickers)
     }
 
-    /// Turns `:name:` of the open community's emoji into `<:name:id>` (what is sent). Anything
+    /// Keeps what can be used in `channel`, as last asked.
+    pub fn set_usable(&mut self, channel: ChannelId, groups: Vec<EmojiGroup>) {
+        self.usable.insert(channel, groups);
+    }
+
+    pub fn note_asked(&mut self, channel: ChannelId) {
+        self.usable_asked.insert(channel);
+    }
+
+    pub fn was_asked(&self, channel: &ChannelId) -> bool {
+        self.usable_asked.contains(channel)
+    }
+
+    pub fn has_usable(&self, channel: &ChannelId) -> bool {
+        self.usable.contains_key(channel)
+    }
+
+    /// The custom emoji of all communities, as offered in the conversation `nav`: those of its
+    /// own community first (as they are now), then the others as last asked.
+    pub fn emoji_groups(&self, nav: &Nav) -> Vec<EmojiGroup> {
+        let (own, channel) = match nav {
+            Nav::Channel(g, c) => (Some(g), c),
+            Nav::Dm(c) => (None, c),
+            Nav::Home => return vec![],
+        };
+        // A DM that is not started takes no pictures with its first message.
+        let draft = (self.dm(channel)).is_some_and(|d| d.status == crate::backend::DmStatus::Draft);
+        let mine = own.and_then(|g| self.details.get(g));
+        let mut ids: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        if let (Some(g), Some(d)) = (own, mine)
+            && !d.expressions.emoji.is_empty()
+        {
+            ids.extend(d.expressions.emoji.iter().map(|e| e.id.as_str()));
+            out.push(EmojiGroup {
+                community: g.clone(),
+                name: d.community.name.clone(),
+                own: true,
+                sendable: true,
+                emoji: d.expressions.emoji.clone(),
+            });
+        }
+        for group in self.usable.get(channel).into_iter().flatten() {
+            if group.own || Some(&group.community) == own {
+                continue;
+            }
+            let emoji: Vec<_> = (group.emoji.iter())
+                .filter(|e| !ids.contains(e.id.as_str()))
+                .cloned()
+                .collect();
+            if !emoji.is_empty() {
+                out.push(EmojiGroup {
+                    sendable: group.sendable && !draft,
+                    emoji,
+                    ..group.clone()
+                });
+            }
+        }
+        out
+    }
+
+    /// The custom emoji that can be used in `nav`, its own community's first.
+    pub fn sendable_emoji(&self, nav: &Nav) -> Vec<CustomEmoji> {
+        self.emoji_groups(nav)
+            .into_iter()
+            .filter(|g| g.sendable)
+            .flat_map(|g| g.emoji)
+            .collect()
+    }
+
+    /// Turns `:name:` of the emoji usable in `nav` into `<:name:id>` (what is sent). Anything
     /// else, including a token already there, stays as it is.
-    pub fn expand_shortcodes(&self, text: &str) -> String {
-        let emoji = self.picker_emoji();
-        if emoji.is_empty() || !text.contains(':') {
+    pub fn expand_shortcodes_in(&self, nav: &Nav, text: &str) -> String {
+        if !text.contains(':') {
             return text.to_owned();
         }
-        crate::expressions::expand_shortcodes(text, emoji)
+        crate::expressions::expand_shortcodes(text, &self.sendable_emoji(nav))
+    }
+
+    /// Whether `text` names an emoji that may be one of another community, and the list for
+    /// `channel` was not asked for yet.
+    pub fn needs_usable(&self, channel: &ChannelId, text: &str) -> bool {
+        !self.has_usable(channel)
+            && crate::expressions::has_shortcode(
+                &self.expand_shortcodes_in(&self.nav_of(channel), text),
+            )
+    }
+
+    /// Where the picture of the emoji `id` in a message or reaction of `nav` comes from: its
+    /// community, else what came with it, never another community. `mine`: not confirmed by the
+    /// server yet, or one of this account's own choices, so any of its communities will do.
+    /// `None`: it shows as `:name:`.
+    pub fn emoji_ref(
+        &self,
+        nav: &Nav,
+        id: &str,
+        pictures: &[Picture],
+        mine: bool,
+    ) -> Option<EmojiRef> {
+        let has = |d: &CommunityDetail| d.expressions.emoji.iter().any(|e| e.id == id);
+        let (own, channel) = match nav {
+            Nav::Channel(g, c) => (Some(g), c),
+            Nav::Dm(c) => (None, c),
+            Nav::Home => return None,
+        };
+        if let Some(g) = own
+            && self.details.get(g).is_some_and(has)
+        {
+            return Some(EmojiRef::Community(g.clone(), id.to_owned()));
+        }
+        if !pictures.is_empty() {
+            let mut kept: Vec<Picture> = Vec::new();
+            for p in pictures {
+                if !kept.iter().any(|k| k.digest == p.digest) {
+                    kept.push(p.clone());
+                }
+            }
+            return Some(EmojiRef::Sent {
+                channel: channel.clone(),
+                id: id.to_owned(),
+                pictures: kept,
+            });
+        }
+        if !mine {
+            return None;
+        }
+        let asked = (self.usable.get(channel).into_iter().flatten())
+            .find(|g| g.emoji.iter().any(|e| e.id == id))
+            .map(|g| g.community.clone());
+        let loaded = || {
+            (self.details.iter())
+                .find(|(_, d)| has(d))
+                .map(|(g, _)| g.clone())
+        };
+        asked
+            .or_else(loaded)
+            .map(|g| EmojiRef::Community(g, id.to_owned()))
+    }
+
+    /// [`Chat::expand_shortcodes_in`] for the open conversation.
+    #[cfg(test)]
+    pub fn expand_shortcodes(&self, text: &str) -> String {
+        self.expand_shortcodes_in(&self.nav, text)
     }
 
     /// Adds a sticker message to the open channel, waiting to be sent. `None` if the open
@@ -3498,7 +3738,9 @@ impl Chat {
         self.sticker(sticker)?;
         let channel = self.current_channel()?.clone();
         let client_id = local_id();
-        let local = Message { dropped_pictures: vec![], emoji_pictures: vec![],
+        let local = Message {
+            dropped_pictures: vec![],
+            emoji_pictures: vec![],
             id: client_id.clone(),
             channel: channel.clone(),
             author: self.me.id.clone(),
