@@ -1293,6 +1293,7 @@ impl App {
         self.sync_readers();
         self.sync_community_menu();
         self.sync_message_menu();
+        self.sync_thread_files();
         let add = self.sync_add_device();
         let screen = self.sync_moderation();
         let extras = self.sync_extras();

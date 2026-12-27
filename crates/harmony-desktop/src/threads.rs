@@ -392,6 +392,10 @@ pub struct ThreadUi {
     pub arrived: Option<MessageId>,
     /// Files still being read for the thread composer.
     pub uploading: usize,
+    /// The thread the files are for, once one was attached.
+    pub files_of: Option<ThreadId>,
+    /// Counts the times the files were dropped: an upload begun before is for nobody.
+    pub files_run: u64,
     /// The pointer is over the panel, so a dropped file belongs to the thread.
     pub hover: bool,
 }
@@ -448,8 +452,13 @@ pub enum ThreadMsg {
     Hover(bool),
     /// The paperclip in the thread composer.
     Pick,
-    Picked(Result<crate::picker::Picked, crate::picker::PickError>),
-    Uploaded(Res<crate::backend::Attachment>),
+    /// Files chosen in the dialog that was opened from this thread.
+    Picked(
+        ThreadId,
+        Result<crate::picker::Picked, crate::picker::PickError>,
+    ),
+    /// A file has been read, for the box as it was in this [`ThreadUi::files_run`].
+    Uploaded(u64, Res<crate::backend::Attachment>),
     RemoveFile(usize),
     /// The header's "Threads" button: opens, expands or closes the thread lane.
     ToggleList,
@@ -478,6 +487,16 @@ impl From<ThreadMsg> for Msg {
 impl App {
     pub(crate) fn update_thread(&mut self, msg: ThreadMsg) -> Task<Msg> {
         use ThreadMsg as T;
+        let msg = match msg {
+            // For a box that was left, also by signing out.
+            T::Uploaded(run, r) if run != self.thread_ui.files_run => {
+                if let Ok(a) = r {
+                    self.backend.forget_upload(&a);
+                }
+                return Task::none();
+            }
+            msg => msg,
+        };
         let Some(chat) = &mut self.chat else {
             return Task::none();
         };
@@ -692,6 +711,7 @@ impl App {
                     let text = chat.edit_text_in(&nav, &out.content);
                     self.thread_ui.draft = iced::widget::text_editor::Content::with_text(&text);
                     self.thread_ui.attachments.clone_from(&out.attachments);
+                    self.thread_ui.files_of = Some(thread.clone());
                 }
                 self.thread_ui.failed = Some((thread, *out));
                 self.toast(why);
@@ -701,6 +721,9 @@ impl App {
                 let picker = std::sync::Arc::clone(&self.picker);
                 let (attached, uploading) =
                     (self.thread_ui.attachments.len(), self.thread_ui.uploading);
+                let Some(id) = chat.threads.open.as_ref().map(|o| o.id.clone()) else {
+                    return Task::none();
+                };
                 let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
                     return Task::none();
                 };
@@ -709,10 +732,12 @@ impl App {
                         crate::picker::choose_attachments(&*picker, attached, uploading, limits)
                             .await
                     },
-                    |r| T::Picked(r).into(),
+                    move |r| T::Picked(id.clone(), r).into(),
                 );
             }
-            T::Picked(result) => match result {
+            // Another thread was opened while the dialog was up.
+            T::Picked(id, _) if chat.threads.open.as_ref().is_none_or(|o| o.id != id) => {}
+            T::Picked(_, result) => match result {
                 Ok(picked) => {
                     for problem in picked.problems {
                         self.toast(problem);
@@ -721,7 +746,7 @@ impl App {
                 }
                 Err(e) => self.toast(e.to_string()),
             },
-            T::Uploaded(r) => {
+            T::Uploaded(_, r) => {
                 self.thread_ui.uploading = self.thread_ui.uploading.saturating_sub(1);
                 match r {
                     Ok(a) => self.thread_ui.attachments.push(a),
@@ -822,10 +847,33 @@ impl App {
         Task::none()
     }
 
+    /// Empties the box of the files that wait in it, and of those on their way.
+    fn drop_thread_files(&mut self) {
+        for dropped in std::mem::take(&mut self.thread_ui.attachments) {
+            self.backend.forget_upload(&dropped);
+        }
+        self.thread_ui.uploading = 0;
+        self.thread_ui.files_of = None;
+        self.thread_ui.files_run += 1;
+    }
+
+    /// After every message: files wait only as long as their thread is open.
+    pub(crate) fn sync_thread_files(&mut self) {
+        let ui = &self.thread_ui;
+        if ui.attachments.is_empty() && ui.uploading == 0 {
+            return;
+        }
+        let open = self.chat.as_ref().and_then(|c| c.threads.open.as_ref());
+        if open.is_none_or(|o| ui.files_of.as_ref().is_some_and(|id| *id != o.id)) {
+            self.drop_thread_files();
+        }
+    }
+
     /// Resets the panel's inputs and loads the open thread's messages and read positions.
     fn show_thread(&mut self, channel: ChannelId, id: ThreadId) -> Task<Msg> {
         use ThreadMsg as T;
         self.thread_ui.rename = None;
+        self.drop_thread_files();
         self.thread_ui.draft = iced::widget::text_editor::Content::new();
         self.thread_ui.mention = None;
         self.thread_ui.edit = None;
@@ -1375,8 +1423,8 @@ mod tests {
     fn uploaded_files_wait_in_the_thread_not_the_channel_and_can_be_removed() {
         let mut app = app_in_main();
         app.thread_ui.uploading = 2;
-        let _ = app.update(ThreadMsg::Uploaded(Ok(file("a.png"))).into());
-        let _ = app.update(ThreadMsg::Uploaded(Ok(file("b.png"))).into());
+        let _ = app.update(ThreadMsg::Uploaded(0, Ok(file("a.png"))).into());
+        let _ = app.update(ThreadMsg::Uploaded(0, Ok(file("b.png"))).into());
         assert_eq!(app.thread_ui.uploading, 0);
         assert_eq!(app.thread_ui.attachments.len(), 2);
         assert!(app.attachments.is_empty());
@@ -1384,9 +1432,80 @@ mod tests {
         assert_eq!(app.thread_ui.attachments[0].name, "b.png");
         // A failed upload shows a toast and adds nothing.
         app.thread_ui.uploading = 1;
-        let _ =
-            app.update(ThreadMsg::Uploaded(Err(crate::backend::BackendError("big".into()))).into());
+        let _ = app
+            .update(ThreadMsg::Uploaded(0, Err(crate::backend::BackendError("big".into()))).into());
         assert_eq!(app.thread_ui.attachments.len(), 1);
+    }
+
+    fn path(name: &str) -> std::path::PathBuf {
+        std::path::Path::new("/tmp").join(name)
+    }
+
+    /// An open thread with a file, and another on its way.
+    fn app_with_files() -> App {
+        let mut app = app_in_main();
+        let _ = app.attach_thread_paths(vec![path("a"), path("b")]);
+        let _ = app.update(ThreadMsg::Uploaded(0, Ok(file("a.png"))).into());
+        let ui = &app.thread_ui;
+        assert_eq!((ui.attachments.len(), ui.uploading), (1, 1));
+        app
+    }
+
+    fn files(app: &App) -> (usize, usize) {
+        (app.thread_ui.attachments.len(), app.thread_ui.uploading)
+    }
+
+    fn late(app: &mut App) {
+        let _ = app.update(ThreadMsg::Uploaded(0, Ok(file("b.png"))).into());
+    }
+
+    #[test]
+    fn files_do_not_follow_to_another_thread() {
+        let mut app = app_with_files();
+        let _ = app.update(ThreadMsg::Open(ch(), ThreadId::new("other")).into());
+        assert_eq!(files(&app), (0, 0));
+        // One of the new thread waits while the old one's upload comes in.
+        let _ = app.attach_thread_paths(vec![path("c")]);
+        late(&mut app);
+        assert_eq!(files(&app), (0, 1));
+        let picked = |name: &str| crate::picker::Picked {
+            accepted: vec![name.into()],
+            problems: vec![],
+        };
+        let old = open_with_two().open.unwrap().id;
+        let _ = app.update(ThreadMsg::Picked(old, Ok(picked("/tmp/d"))).into());
+        assert_eq!(files(&app), (0, 1), "chosen for the thread before");
+        let _ = app.update(ThreadMsg::Picked("other".into(), Ok(picked("/tmp/d"))).into());
+        assert_eq!(files(&app), (0, 2));
+    }
+
+    #[test]
+    fn files_go_when_the_thread_is_left_in_any_way() {
+        let leave: [fn(&mut App); 4] = [
+            |app| {
+                let _ = app.update(ThreadMsg::ShowList.into());
+            },
+            // Back or forward opens the other thread before the panel hears of it.
+            |app| {
+                let threads = &mut app.chat.as_mut().unwrap().threads;
+                threads.open(&ch(), &ThreadId::new("other"));
+                let _ = app.update(Msg::Tick);
+            },
+            |app| {
+                let _ = app.update(Msg::SignedOut);
+            },
+            |app| {
+                let me = app.chat.as_ref().unwrap().me.clone();
+                let _ = app.update(Msg::LoggedIn(Ok(me)));
+            },
+        ];
+        for (i, leave) in leave.into_iter().enumerate() {
+            let mut app = app_with_files();
+            leave(&mut app);
+            assert_eq!(files(&app), (0, 0), "way {i}");
+            late(&mut app);
+            assert_eq!(files(&app), (0, 0), "late, way {i}");
+        }
     }
 
     #[test]

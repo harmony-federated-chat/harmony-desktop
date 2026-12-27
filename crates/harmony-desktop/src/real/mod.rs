@@ -3897,6 +3897,16 @@ mod fault_tests {
         assert!(lock(&backend.uploads).get(&first).is_none());
         let sent = lock(&backend.uploads).get(&second).map(|u| u.bytes);
         assert_eq!(sent.as_deref().map(Vec::as_slice), Some(&b"public"[..]));
+
+        // Those of a thread that is left, and one that comes in after it.
+        let kept = |a| lock(&backend.uploads).get(a).is_some();
+        let third = backend.upload_bytes("c".into(), vec![3], Limits::default());
+        let third = third.await.unwrap();
+        app.thread_ui.attachments = vec![second.clone()];
+        let _ = app.update(Msg::Tick);
+        assert!(!kept(&second) && kept(&third));
+        let _ = app.update(crate::threads::ThreadMsg::Uploaded(0, Ok(third.clone())).into());
+        assert!(!kept(&third));
     }
 
     #[tokio::test]

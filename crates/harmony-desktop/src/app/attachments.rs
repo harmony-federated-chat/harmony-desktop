@@ -181,7 +181,10 @@ impl App {
     pub(crate) fn attach_thread_paths(&mut self, files: Vec<impl Into<Attachable>>) -> Task<Msg> {
         let mut tasks = vec![];
         // A thread is on the server of the channel it is open beside.
-        let Some(limits) = self.chat.as_ref().map(|c| self.limits_at(&c.nav)) else {
+        let Some((limits, id)) = self.chat.as_ref().and_then(|c| {
+            let open = c.threads.open.as_ref()?;
+            Some((self.limits_at(&c.nav), open.id.clone()))
+        }) else {
             return Task::none();
         };
         for file in files {
@@ -192,9 +195,11 @@ impl App {
                 break;
             }
             self.thread_ui.uploading += 1;
+            self.thread_ui.files_of = Some(id.clone());
+            let run = self.thread_ui.files_run;
             tasks.push(self.call(
                 move |b| Box::pin(file.upload(b, limits)),
-                |r| crate::threads::ThreadMsg::Uploaded(r).into(),
+                move |r| crate::threads::ThreadMsg::Uploaded(run, r).into(),
             ));
         }
         Task::batch(tasks)
