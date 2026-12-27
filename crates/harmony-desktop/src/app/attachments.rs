@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::Task;
+use iced::widget::image::Handle;
 
 use crate::backend::{Attachment, BackendError};
-use crate::files::{self, Work};
+use crate::files::{self, Preview, Work};
 use crate::images::{self};
 use crate::picker::{self, PickError};
 use crate::state::Effect;
+use crate::zoom::{Full, Look, ViewerMsg};
 
 use super::*;
 use crate::refresh::Part;
@@ -30,6 +32,32 @@ fn decode_preview(id: String, bytes: Vec<u8>, opened: bool) -> Task<Msg> {
 }
 
 impl App {
+    /// Decodes the open picture at its full size, once its file is here.
+    fn open_full(&mut self) -> Task<Msg> {
+        let Some(Dialog::Image(a, look)) = &mut self.dialog else {
+            return Task::none();
+        };
+        if !matches!(look.full, Full::Waiting) {
+            return Task::none();
+        }
+        let Some(Handle::Bytes(_, bytes)) = self.files.preview(&a.id).and_then(Preview::full)
+        else {
+            return Task::none();
+        };
+        look.full = Full::Decoding;
+        let (id, bytes) = (a.id.clone(), bytes.clone());
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    images::decode_limited(&bytes, u32::MAX, images::MAX_OPENED_PIXELS)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            move |r| Msg::Viewer(ViewerMsg::Decoded(id.clone(), r)),
+        )
+    }
+
     /// Notes that `part` could not be loaded, to try it again; says so the first time.
     pub(crate) fn load_failed(&mut self, part: Part, what: Option<String>) {
         if self.retries.failed(part, crate::backend::now_ms())
@@ -410,6 +438,7 @@ impl App {
 
             Msg::PreviewLoaded(id, result) => {
                 self.files.preview_done(&id, result.map_err(|e| e.0));
+                return self.open_full();
             }
             Msg::PreviewShown(id) => {
                 if let Work::Decode(bytes, opened) = self.files.show(&id) {
@@ -423,8 +452,16 @@ impl App {
             Msg::ViewImage(a) => {
                 let work = self.files.start_one(&a);
                 let task = self.preview_work(&a, work);
-                self.dialog = Some(Dialog::Image(a));
-                return task;
+                self.dialog = Some(Dialog::Image(a, Look::default()));
+                return Task::batch([task, self.open_full()]);
+            }
+            Msg::Viewer(msg) => {
+                if let Some(Dialog::Image(a, look)) = &mut self.dialog {
+                    match msg {
+                        ViewerMsg::Decoded(id, result) if id == a.id => look.decoded(result),
+                        msg => look.update(&msg),
+                    }
+                }
             }
             Msg::SaveFile(a) => {
                 if self.files.begin_save(&a.id) {
@@ -543,5 +580,66 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use std::sync::Arc;
+
+    use iced::{Point, Size};
+
+    use super::*;
+    use crate::backend::Attachment;
+    use crate::images::limit_tests::encoded;
+    use crate::mock::MockBackend;
+
+    fn look(app: &App) -> Option<&Look> {
+        match &app.dialog {
+            Some(Dialog::Image(_, look)) => Some(look),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_viewer_gets_every_pixel_zooms_and_lets_go_when_closed() {
+        let (mut app, _) = App::boot(
+            Arc::new(MockBackend::new()),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let a = Attachment {
+            id: "big".to_owned(),
+            name: "big.png".to_owned(),
+            size: 1000,
+            mime: "image/png".to_owned(),
+        };
+        let bytes = encoded(2400, 1200, image::ImageFormat::Png);
+        let _ = app.update(Msg::ViewImage(a));
+        let picture = files::picture(bytes.clone(), true).map_err(crate::backend::BackendError);
+        let _ = app.update(Msg::PreviewLoaded("big".to_owned(), picture));
+        assert!(matches!(look(&app).unwrap().full, Full::Decoding));
+
+        let full = images::decode_limited(&bytes, u32::MAX, images::MAX_OPENED_PIXELS);
+        let answer = |id: &str| Msg::Viewer(ViewerMsg::Decoded(id.to_owned(), full.clone()));
+        // Another picture's answer, late.
+        let _ = app.update(answer("other"));
+        assert!(look(&app).unwrap().view().is_none());
+        let _ = app.update(answer("big"));
+        let _ = app.update(Msg::Viewer(ViewerMsg::Room(Size::new(632.0, 632.0))));
+        let fitted = look(&app).unwrap().view().unwrap();
+        assert_eq!(fitted.scale, 0.25);
+        assert_eq!(look(&app).unwrap().frame().unwrap().picture.width, 2400.0);
+
+        let _ = app.update(Msg::Viewer(ViewerMsg::Zoom(2.0, Point::ORIGIN)));
+        assert_eq!(look(&app).unwrap().view().unwrap().scale, 0.5);
+        let _ = app.update(Msg::Viewer(ViewerMsg::Zoom(0.1, Point::ORIGIN)));
+        assert_eq!(look(&app).unwrap().zoom, None);
+        let _ = app.update(Msg::Viewer(ViewerMsg::Toggle(Point::ORIGIN)));
+        assert_eq!(look(&app).unwrap().view().unwrap().scale, 1.0);
+        let _ = app.update(Msg::Viewer(ViewerMsg::Fit));
+        assert_eq!(look(&app).unwrap().view(), Some(fitted));
+
+        let _ = app.update(Msg::Escape);
+        assert!(app.dialog.is_none());
     }
 }

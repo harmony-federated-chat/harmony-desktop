@@ -111,6 +111,7 @@ mod wayout;
 #[cfg(any(windows, test))]
 mod winshell;
 mod write;
+mod zoom;
 
 use std::sync::Arc;
 

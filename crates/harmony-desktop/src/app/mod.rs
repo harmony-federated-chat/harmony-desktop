@@ -295,6 +295,7 @@ pub enum Msg {
     PreviewHidden(String),
     PreviewDecoded(String, Res<crate::images::Decoded>),
     ViewImage(Attachment),
+    Viewer(crate::zoom::ViewerMsg),
     SaveFile(Attachment),
     /// Where the save dialog put the file (`Ok(None)`: cancelled).
     SavePathChosen(Attachment, Result<Option<PathBuf>, PickError>),
@@ -544,8 +545,8 @@ pub enum Dialog {
     },
     /// "Write to somebody".
     Write(crate::write::WriteForm),
-    /// An image at full size.
-    Image(Attachment),
+    /// An image over the dimmed window, with zoom.
+    Image(Attachment, crate::zoom::Look),
     /// Choose the account's avatar (`a` is the image's path, `preview` the picture).
     Avatar(Form),
     /// Asks before a community is deleted: its ID and name. `a` is what was typed; the name has
@@ -1347,6 +1348,7 @@ impl App {
             | Msg::PreviewHidden(..)
             | Msg::PreviewDecoded(..)
             | Msg::ViewImage(..)
+            | Msg::Viewer(..)
             | Msg::SaveFile(..)
             | Msg::SavePathChosen(..)
             | Msg::Saved(..)

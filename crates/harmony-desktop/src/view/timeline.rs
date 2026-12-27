@@ -347,7 +347,7 @@ fn show_as(
 }
 
 /// `content` with its tooltip below it.
-fn tip<'a>(content: impl Into<El<'a>>, words: &'a str) -> El<'a> {
+pub(crate) fn tip<'a>(content: impl Into<El<'a>>, words: &'a str) -> El<'a> {
     iced::widget::tooltip(
         content,
         container(text(words).size(12))

@@ -252,6 +252,26 @@ impl App {
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
+                    // The picture viewer: `image-viewer` fitted, `image-zoomed` at real size.
+                    Ok(v @ ("image-viewer" | "image-zoomed")) => {
+                        let a = crate::backend::Attachment {
+                            id: "large".to_owned(),
+                            name: "large-board.png".to_owned(),
+                            size: 400_000,
+                            mime: "image/png".to_owned(),
+                        };
+                        hook = self.update(Msg::ViewImage(a));
+                        if v == "image-zoomed" {
+                            let at = iced::Point::new(120.0, 80.0);
+                            hook = Task::batch([
+                                hook,
+                                Task::perform(
+                                    tokio::time::sleep(Duration::from_secs(4)),
+                                    move |()| Msg::Viewer(crate::zoom::ViewerMsg::Toggle(at)),
+                                ),
+                            ]);
+                        }
+                    }
                     // A drag in the rail: `rail-drag-between`, `-top`, `-folder` or `-inside`.
                     Ok(h) if h.starts_with("rail-drag-") => self.rail_mock_drag(h),
                     // An account without conversations and communities.

@@ -14,6 +14,7 @@ mod account;
 mod community;
 mod dm;
 mod persona;
+mod stage;
 mod thread;
 mod viewer;
 mod write;

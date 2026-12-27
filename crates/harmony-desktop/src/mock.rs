@@ -2495,7 +2495,9 @@ impl Backend for MockBackend {
                 .id
                 .bytes()
                 .fold(7u32, |a, b| a.wrapping_mul(31) ^ u32::from(b));
-            Ok(if attachment.mime.starts_with("image/") {
+            Ok(if attachment.name.starts_with("large-") {
+                demo_png(2000, 1250, seed)
+            } else if attachment.mime.starts_with("image/") {
                 demo_png(240, 150, seed)
             } else {
                 format!("Demo content of {}\n", attachment.name).into_bytes()
