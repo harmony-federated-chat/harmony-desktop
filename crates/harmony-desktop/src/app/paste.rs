@@ -12,7 +12,7 @@ use super::drops::Files;
 use super::*;
 use crate::backend::ThreadId;
 use crate::extras::ExtraMsg;
-use crate::files::{Attachable, MAX_ATTACHMENT_BYTES};
+use crate::files::Attachable;
 use crate::threads::ThreadMsg;
 
 /// The box that was pasted into, wherever it stands when the clipboard has answered.
@@ -59,6 +59,7 @@ impl From<PasteMsg> for Msg {
     }
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 const NO_ANSWER: &str = "Could not paste: the program it was copied in does not answer.";
 
 /// The files and pictures of any system but Wayland. Waits, so it has a thread of its own.
@@ -123,7 +124,7 @@ impl App {
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(listener) = &self.drop_listener {
             let (tx, rx) = oneshot::channel();
-            let max = usize::try_from(MAX_ATTACHMENT_BYTES).unwrap_or(usize::MAX);
+            let max = usize::try_from(crate::files::MAX_ATTACHMENT_BYTES).unwrap_or(usize::MAX);
             listener.paste(max, move |pasted| {
                 let _ = tx.send(pasted);
             });
@@ -300,7 +301,7 @@ mod tests {
     #[test]
     fn a_program_that_does_not_answer_is_said() {
         let (mut app, id) = app();
-        let failed = Pasted::Failed(NO_ANSWER.into());
+        let failed = Pasted::Failed("No answer.".into());
         let _ = app.update(PasteMsg::Got(Place::Chat(nav("a")), failed).into());
         assert_eq!(uploading(&app, id), (0, 0));
         assert!(app.toast.is_some());

@@ -31,6 +31,7 @@ pub struct DropUi {
 }
 
 /// What a drop under Wayland gives.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum Dropped {
     Paths(Vec<PathBuf>),
@@ -53,6 +54,7 @@ pub enum DropMsg {
     At(DropTarget),
     Left,
     /// They were let go (Wayland; winit's drops are [`Msg::FileDropped`]).
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     Let(Point, Dropped),
     /// They can be read now.
     Ready(DropTarget, Result<Files, String>),
