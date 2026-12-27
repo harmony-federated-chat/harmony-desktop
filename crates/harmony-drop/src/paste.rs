@@ -85,7 +85,7 @@ fn found(step: Step, data: Vec<u8>) -> Option<Pasted> {
     match step {
         Step::Files(Kind::UriList) => {
             let files = offer::files(&data);
-            (!files.is_empty()).then(|| Pasted::Files(Dropped::Files(files)))
+            (!files.is_empty()).then_some(Pasted::Files(Dropped::Files(files)))
         }
         Step::Files(Kind::Portal) => {
             offer::key(&data).map(|key| Pasted::Files(Dropped::Portal(key)))

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// The files as addresses (RFC 2483), offered by every file manager.
 pub const URI_LIST: &str = "text/uri-list";
-/// A key for the FileTransfer portal, which makes the files readable inside a sandbox.
+/// A key for the `FileTransfer` portal, which makes the files readable inside a sandbox.
 pub const PORTAL: &str = "application/vnd.portal.filetransfer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,7 @@ fn unescape(s: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::assert_is_empty)] // `assert!(x.is_empty())` reads better
 mod tests {
     use super::*;
 

@@ -30,7 +30,7 @@ use crate::paste::{Paste, Request};
 use crate::{Dropped, Event};
 
 /// The clipboard's data device must exist before ours. Some compositors (Mutter, Weston) tell
-/// only the newest of a client about a drag, and in KWin the last one asked decides whether the
+/// only the newest of a client about a drag, and in `KWin` the last one asked decides whether the
 /// drop is taken. The clipboard starts together with this thread and needs two round trips.
 const BIND_AFTER: Duration = Duration::from_millis(500);
 /// At most one position per this long: each one makes the app look where the pointer is.
@@ -177,7 +177,7 @@ struct State {
 
 struct Seat {
     name: u32,
-    seat: WlSeat,
+    wl: WlSeat,
     device: Option<WlDataDevice>,
 }
 
@@ -188,8 +188,8 @@ impl Seat {
         {
             device.release();
         }
-        if self.seat.version() >= wl_seat::REQ_RELEASE_SINCE {
-            self.seat.release();
+        if self.wl.version() >= wl_seat::REQ_RELEASE_SINCE {
+            self.wl.release();
         }
     }
 }
@@ -245,7 +245,7 @@ impl Reading {
 
     /// Takes in what was written. Called when the pipe has something, so it does not wait.
     pub fn read(&mut self) -> Progress {
-        let mut buf = [0; 64 * 1024];
+        let mut buf = [0; 16 * 1024];
         match self.pipe.read(&mut buf) {
             Ok(0) => Progress::Done(mem::take(&mut self.data)),
             Ok(n) if self.data.len() + n > self.max => Progress::TooLarge,
@@ -313,7 +313,7 @@ impl State {
     fn bind(&mut self) {
         if let (None, Some(manager)) = (self.bind_at, &self.manager) {
             for s in self.seats.iter_mut().filter(|s| s.device.is_none()) {
-                s.device = Some(manager.get_data_device(&s.seat, &self.handle, ()));
+                s.device = Some(manager.get_data_device(&s.wl, &self.handle, ()));
             }
         }
     }
@@ -336,7 +336,7 @@ impl State {
         while self.paste.is_none()
             && let Ok(request) = self.requests.try_recv()
         {
-            let types = self.selection.as_ref().map(types_of).unwrap_or_default();
+            let types = self.selection.as_ref().map_or_default(types_of);
             let steps = offer::steps(&types, self.sandboxed);
             self.paste = Paste::start(request, steps, self.selection.as_ref());
         }
@@ -501,7 +501,7 @@ impl Dispatch<WlRegistry, ()> for State {
                 if interface == WlSeat::interface().name {
                     state.seats.push(Seat {
                         name,
-                        seat: registry.bind(name, version.min(5), handle, ()),
+                        wl: registry.bind(name, version.min(5), handle, ()),
                         device: None,
                     });
                 } else if interface == WlDataDeviceManager::interface().name {

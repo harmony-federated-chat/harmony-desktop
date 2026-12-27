@@ -36,7 +36,7 @@ pub enum Event {
 pub enum Dropped {
     /// Files and folders; other addresses in the drag are left out. Never empty.
     Files(Vec<PathBuf>),
-    /// The key to ask the FileTransfer portal for the files with.
+    /// The key to ask the `FileTransfer` portal for the files with.
     Portal(String),
 }
 

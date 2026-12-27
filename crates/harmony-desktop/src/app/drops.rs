@@ -34,7 +34,7 @@ pub struct DropUi {
 #[derive(Debug, Clone)]
 pub enum Dropped {
     Paths(Vec<PathBuf>),
-    /// The key of a transfer by the FileTransfer portal.
+    /// The key of a transfer by the `FileTransfer` portal.
     Portal(String),
 }
 
