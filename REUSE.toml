@@ -11,6 +11,7 @@ path = [
     ".gitignore",
     "crates/harmony-desktop/assets/fonts/README.md",
     "crates/harmony-desktop/assets/icons/*.rgba",
+    "crates/harmony-desktop/windows/harmony.ico",
     "crates/harmony-desktop/src/tokens_gen.rs",
 ]
 SPDX-FileCopyrightText = "2026 Harmony contributors"

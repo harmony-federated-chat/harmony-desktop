@@ -46,7 +46,9 @@ test-windows:
 windows:
 	$(RUN_WIN) sh -ec 'RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-static -C link-arg=-lssp" \
 		cargo build --release --target x86_64-pc-windows-gnu -p harmony-desktop; \
-		mkdir -p dist; cp /cache/target/x86_64-pc-windows-gnu/release/harmony-desktop.exe dist/'
+		mkdir -p dist; cp /cache/target/x86_64-pc-windows-gnu/release/harmony-desktop.exe dist/; \
+		python3 scripts/check-windows-exe.py dist/harmony-desktop.exe \
+			"$$(cargo pkgid -p harmony-desktop | sed "s/.*[#@]//")"'
 
 dev-image:
 	$(PODMAN) build -t $(IMAGE) -f containers/dev.Containerfile containers

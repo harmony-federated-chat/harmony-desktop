@@ -57,6 +57,11 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_UI_Shell"] }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
+# The .exe's icon, version details and manifest (build.rs): compiles a resource script with the
+# target's own tool (windres for mingw, rc.exe for MSVC). Does nothing for other targets.
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 harmony-core = { workspace = true, features = ["test-utils"] }
 harmony-server = { workspace = true }
