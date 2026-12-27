@@ -846,7 +846,7 @@ pub(super) fn message<'a>(
     let mut layered = stack![base];
     if hovered && m.delivery != Delivery::Sending {
         layered = layered.push(
-            container(toolbar(app, chat, m, extra))
+            container(toolbar(app, chat, m, extra, extra.map(Lane::Extra)))
                 .width(Length::Fill)
                 .align_x(Alignment::End)
                 .padding(Padding {
@@ -942,8 +942,21 @@ pub(crate) fn reactions_row<'a>(app: &App, chat: &Chat, m: &Message, accent: Col
 }
 
 /// The buttons that appear over a hovered message. `extra` is the extra lane it is in: its replies
-/// and edits go to that lane's composer.
-pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32>) -> El<'a> {
+/// and edits go to that lane's composer. `lane` is the lane it is drawn in, if any: a narrow one has
+/// no room for all the favourites, which are in the picker too.
+pub(crate) fn toolbar<'a>(
+    app: &App,
+    chat: &Chat,
+    m: &Message,
+    extra: Option<u32>,
+    lane: Option<Lane>,
+) -> El<'a> {
+    let offered = msgactions::actions(caps(chat, m));
+    // "Add reaction", the actions themselves, and "More" when there is a menu.
+    let others = 1
+        + offered.iter().filter(|a| !a.in_menu()).count()
+        + usize::from(offered.iter().any(|a| a.in_menu()));
+    let favourites = lane.map_or(usize::MAX, |l| favourites_in(app.lanes.width(l), others));
     let tip = |label: String, msg: Msg, bytes: &'static [u8], look: Look| {
         icon_button(
             bytes,
@@ -961,7 +974,7 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
     let quick = app.emoji_usage.quick(app.now, |e| {
         crate::expressions::parse_token(e).is_none_or(|(_, id)| usable.iter().any(|c| c.id == id))
     });
-    for e in quick {
+    for e in quick.into_iter().take(favourites) {
         let side = Size::Small.sides().0;
         r = r.push(crate::icons::tip(
             button(
@@ -992,7 +1005,6 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
         icons::SMILE,
         Look::Plain,
     ));
-    let offered = msgactions::actions(caps(chat, m));
     for a in offered.iter().filter(|a| !a.in_menu()) {
         let (bytes, look) = match a {
             Action::Reply => (icons::REPLY, Look::Plain),
@@ -1032,6 +1044,20 @@ pub(crate) fn toolbar<'a>(app: &App, chat: &Chat, m: &Message, extra: Option<u32
             ..container::Style::default()
         })
         .into()
+}
+
+/// How many favourite reactions fit in the toolbar of a message in a lane `width` wide, beside
+/// `others` buttons.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)] // a handful of buttons
+fn favourites_in(width: f32, others: usize) -> usize {
+    // A button and the gap after it; the space right of the toolbar, its padding and its border.
+    let button = Size::Small.sides().0 + 2.0;
+    let room = width - 32.0 - others as f32 * button;
+    (room / button).floor().max(0.0) as usize
 }
 
 fn caps(chat: &Chat, m: &Message) -> msgactions::Caps {
@@ -1177,5 +1203,20 @@ mod show_as_tests {
         assert_eq!(said(Some("p2"), &[nameless], true), "Show as: A persona");
         // The list has not come, or did not come: no name.
         assert_eq!(said(Some("p1"), &[], false), "Show as");
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::favourites_in;
+
+    #[test]
+    fn a_narrow_lane_has_fewer_favourites_in_the_toolbar() {
+        // As wide as a lane is at first: the three favourites beside six buttons.
+        assert!(favourites_in(crate::lanes::EXTRA_WIDTH, 6) >= 3);
+        assert_eq!(favourites_in(260.0, 6), 2);
+        assert_eq!(favourites_in(crate::lanes::MIN_WIDTH, 6), 0);
+        // What is always there fits in the narrowest lane.
+        const { assert!(6.0 * 28.0 + 32.0 <= crate::lanes::MIN_WIDTH) };
     }
 }

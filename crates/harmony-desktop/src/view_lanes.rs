@@ -73,20 +73,6 @@ pub(crate) fn head_button<'a>(bytes: &'static [u8], label: String, m: LaneMsg) -
     )
 }
 
-/// A lane header button: one fixed height with the label centred, so a row of them lines up
-/// whatever their text size.
-pub(crate) fn head_button_with<'a>(label: iced::widget::Text<'a>, m: Msg) -> El<'a> {
-    button(
-        container(label.line_height(iced::widget::text::LineHeight::Relative(1.0)))
-            .center_y(Length::Fill),
-    )
-    .height(24)
-    .padding([0, 8])
-    .on_press(m)
-    .style(theme::flat(false, 6.0))
-    .into()
-}
-
 /// A lane: header (icon, `title`, `extra` tools, collapse, close), a rule, then `body`.
 pub fn frame<'a>(lane: Lane, title: El<'a>, extra: Option<El<'a>>, body: El<'a>) -> El<'a> {
     let mut head = row![

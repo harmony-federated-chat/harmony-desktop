@@ -402,9 +402,15 @@ fn thread_panel<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         let mut layered = stack![base];
         if hovered && editing.is_none() && m.delivery == crate::backend::Delivery::Sent {
             layered = layered.push(
-                container(crate::view::timeline::toolbar(app, chat, m, None))
-                    .width(Length::Fill)
-                    .align_x(Alignment::End),
+                container(crate::view::timeline::toolbar(
+                    app,
+                    chat,
+                    m,
+                    None,
+                    Some(Lane::Threads),
+                ))
+                .width(Length::Fill)
+                .align_x(Alignment::End),
             );
         }
         let row = mouse_area(layered)
