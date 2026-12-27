@@ -3,10 +3,10 @@
 
 //! The sign-in screen: server, invite and code flows.
 
-use iced::widget::{button, center, column, container, space, svg, text, text_input};
+use iced::widget::{button, center, column, container, row, space, svg, text, text_input};
 use iced::{Alignment, Color, Length};
 
-use crate::app::{CodeStep, Login, Msg};
+use crate::app::{App, CodeStep, Login, Msg};
 use crate::theme::{self, ThemeMode};
 
 use super::*;
@@ -44,7 +44,7 @@ pub(super) fn already_running<'a>(accent: Color) -> El<'a> {
     .into()
 }
 
-pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
+pub(super) fn login<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     let mut form = column![
         lockup(),
         text("Chat with your communities and friends.").color(theme::t().text_muted),
@@ -103,7 +103,7 @@ pub(super) fn login(l: &Login, accent: Color) -> El<'_> {
         ));
     }
     form = form.push(crate::view_automation::other_device_button(l.busy));
-    form = form.push(login_invite(l, accent));
+    form = form.push(login_invite(app, l, accent));
     form = form.push(login_code(l, accent));
     center(
         container(form.spacing(12).width(340))
@@ -184,7 +184,7 @@ pub(super) fn login_code(l: &Login, accent: Color) -> El<'_> {
 
 /// "Join with an invite" below the sign-in button: paste a link, see what it is for, then
 /// sign in (and join), or create an account first where the server allows it.
-pub(super) fn login_invite(l: &Login, accent: Color) -> El<'_> {
+pub(super) fn login_invite<'a>(app: &'a App, l: &'a Login, accent: Color) -> El<'a> {
     let toggle = button(
         text(if l.invite_open {
             "Hide the invite"
@@ -224,20 +224,24 @@ pub(super) fn login_invite(l: &Login, accent: Color) -> El<'_> {
         }
         return col.push(check).into();
     };
+    let words = column![
+        text(if info.dm { "Chat with" } else { "Join" })
+            .size(12)
+            .color(theme::t().text_muted),
+        text(info.title.as_str()).size(18).font(BOLD),
+        muted(info.detail.as_str()),
+    ]
+    .spacing(2);
+    let mut card = row![].spacing(12).align_y(Alignment::Center);
+    if !info.dm {
+        let pic = app.images.at(&info.page_url, 48.0, 48.0);
+        card = card.push(avatar(pic, &info.title, &info.page_url, 48.0, None));
+    }
     col = col.push(
-        container(
-            column![
-                text(if info.dm { "Chat with" } else { "Join" })
-                    .size(12)
-                    .color(theme::t().text_muted),
-                text(info.title.as_str()).size(18).font(BOLD),
-                muted(info.detail.as_str()),
-            ]
-            .spacing(2),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::chip),
+        container(card.push(words))
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::chip),
     );
     if info.signup_available {
         col = col

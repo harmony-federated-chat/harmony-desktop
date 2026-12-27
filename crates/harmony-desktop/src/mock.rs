@@ -2988,6 +2988,7 @@ impl Backend for MockBackend {
                 signup_available: true,
                 server: "https://chat.example.org".to_owned(),
                 page_url: format!("https://chat.example.org/invite/{input}"),
+                icon: None,
             })
         })
     }

@@ -941,6 +941,8 @@ pub struct InviteInfo {
     pub server: String,
     /// The invite's page in the browser, which starts the signup.
     pub page_url: String,
+    /// The community's picture, decoded, when it has one that could be fetched.
+    pub icon: Option<Vec<crate::images::Decoded>>,
 }
 
 /// What joining with an invite led to.

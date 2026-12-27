@@ -404,6 +404,22 @@ async fn fetch_preview(server_url: &str, code: &str) -> Result<sdk::InvitePrevie
     }
 }
 
+/// A public image of `server_url`, asked for without any session and decoded. The preview
+/// stands without it, so a failure is no error.
+async fn fetch_picture(server_url: &str, id: &str) -> Option<Vec<crate::images::Decoded>> {
+    let http = harmony_client::tls::http_client().ok()?;
+    let url = format!(
+        "{}/.p2/harmony-chat/v0/images/{id}",
+        server_url.trim_end_matches('/')
+    );
+    let response = http.get(&url).timeout(Duration::from_secs(15)).send();
+    let bytes = response.await.ok()?.error_for_status().ok()?.bytes().await;
+    let bytes = bytes.ok()?;
+    tokio::task::spawn_blocking(move || crate::images::decode_picture(&bytes).ok())
+        .await
+        .ok()?
+}
+
 fn invite_info(preview: &sdk::InvitePreview, server_url: &str, code: &str) -> InviteInfo {
     let who = preview.inviter["display_name"]
         .as_str()
@@ -425,6 +441,7 @@ fn invite_info(preview: &sdk::InvitePreview, server_url: &str, code: &str) -> In
         signup_available: preview.signup_available,
         server: server_url.to_owned(),
         page_url: format!("{}/invite/{code}", server_url.trim_end_matches('/')),
+        icon: None,
     }
 }
 
@@ -3562,7 +3579,11 @@ impl Backend for RealBackend {
         Box::pin(async move {
             let (server_url, code) = self.invite_server(&input, server)?;
             let preview = fetch_preview(&server_url, &code).await?;
-            Ok(invite_info(&preview, &server_url, &code))
+            let mut info = invite_info(&preview, &server_url, &code);
+            if let Some(id) = preview.community["icon"].as_str() {
+                info.icon = fetch_picture(&server_url, id).await;
+            }
+            Ok(info)
         })
     }
 

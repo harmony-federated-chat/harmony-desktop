@@ -183,6 +183,9 @@ impl App {
                                 forget_opened_code(l);
                                 l.server.clone_from(&info.server);
                             }
+                            if let Some(icon) = &info.icon {
+                                self.images.loaded(&info.page_url, Ok(icon.clone()));
+                            }
                             l.invite = Some(info);
                         }
                         Err(e) => {
@@ -402,6 +405,7 @@ mod invite_tests {
             signup_available: signup,
             server: "https://chat.example.org".into(),
             page_url: "https://chat.example.org/invite/abc".into(),
+            icon: None,
         }
     }
 
@@ -488,6 +492,21 @@ mod invite_tests {
                 .as_deref()
                 .is_some_and(|n| n.contains("browser"))
         );
+    }
+
+    #[test]
+    fn the_picture_of_the_community_invited_to_is_ready_to_draw() {
+        let mut app = signed_out();
+        let mut with_icon = info(false);
+        with_icon.icon = Some(vec![crate::images::Decoded {
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        }]);
+        let _ = app.update(Msg::LoginInviteToggle);
+        let _ = app.update(Msg::LoginInviteChecked(Ok(with_icon)));
+        let url = login(&app).invite.as_ref().unwrap().page_url.clone();
+        assert!(app.images.at(&url, 48.0, 48.0).is_some());
     }
 
     #[test]
@@ -863,6 +882,7 @@ mod one_sign_in_tests {
             signup_available: false,
             server: B.into(),
             page_url: format!("{B}/invite/x"),
+            icon: None,
         }
     }
 

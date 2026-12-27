@@ -68,7 +68,9 @@ pub fn view(app: &App) -> El<'_> {
         Screen::AlreadyRunning => already_running(accent),
         Screen::Login(l) => match &app.automation.device {
             Some(d) => crate::view_automation::device_sign_in(d, accent),
-            None => crate::view_devices::signed_out(app, l).unwrap_or_else(|| login(l, accent)),
+            None => {
+                crate::view_devices::signed_out(app, l).unwrap_or_else(|| login(app, l, accent))
+            }
         },
         Screen::Main => match &app.chat {
             Some(chat) if app.settings.is_some() => settings(app, chat),
