@@ -80,10 +80,7 @@ impl App {
                 if let Some(s) = &mut self.settings {
                     s.tab = tab;
                     if tab == SettingsTab::Admin {
-                        return self.load_admin();
-                    }
-                    if tab == SettingsTab::Servers {
-                        return self.open_servers();
+                        return self.open_admin();
                     }
                     if tab == SettingsTab::Account {
                         return self.load_account();

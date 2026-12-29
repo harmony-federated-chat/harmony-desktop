@@ -12,6 +12,7 @@ use iced::Task;
 
 use crate::app::{App, Dialog, DialogOk, Form, Msg, Res};
 use crate::backend::{Backend, ChannelId, CommunityId, MemberAction, MessageId, ModPerms, UserId};
+use crate::operator::OperatorMsg;
 use crate::state::{Chat, Nav};
 use crate::wayout::BlockMsg;
 
@@ -31,6 +32,8 @@ pub enum Item {
     Mention,
     Block,
     Unblock,
+    /// "Report this server", on somebody from another one.
+    ReportServer,
     Roles,
     Timeout(u64),
     Kick,
@@ -52,6 +55,8 @@ pub struct Subject {
     pub their_owner: bool,
     /// The signed-in user has blocked the person.
     pub blocked: bool,
+    /// The person is from another server.
+    pub foreign: bool,
 }
 
 impl Subject {
@@ -78,6 +83,9 @@ pub fn items(s: &Subject) -> Vec<Item> {
         } else {
             Item::Block
         });
+        if s.foreign {
+            out.push(Item::ReportServer);
+        }
     }
     if s.may_act() {
         if s.perms.manage_roles {
@@ -195,6 +203,12 @@ impl Chat {
     }
 
     /// As [`Chat::menu_subject`], for the conversation `nav`.
+    /// The server of somebody from another one.
+    pub fn server_of_user(&self, nav: &Nav, user: &UserId) -> Option<String> {
+        let handle = &self.user_in(nav, user)?.handle;
+        crate::operator::other_server(handle, &self.me.handle)
+    }
+
     pub fn menu_subject_in(&self, nav: &Nav, user: &UserId) -> Subject {
         let Nav::Channel(g, _) = nav else {
             return Subject {
@@ -205,6 +219,7 @@ impl Chat {
                 their_rank: 0,
                 their_owner: false,
                 blocked: self.is_blocked(user),
+                foreign: self.server_of_user(nav, user).is_some(),
             };
         };
         let d = self.detail(g);
@@ -220,6 +235,7 @@ impl Chat {
             .unwrap_or(0)
         };
         Subject {
+            foreign: self.server_of_user(nav, user).is_some(),
             is_me: *user == self.me.id,
             in_community: d.is_some(),
             perms: d.map(|d| d.perms).unwrap_or_default(),
@@ -302,6 +318,15 @@ impl App {
                     Item::Mention => return self.insert_mention(&nav, &name),
                     Item::Block => return self.update(BlockMsg::Ask(user, nav).into()),
                     Item::Unblock => return self.update(BlockMsg::Unblock(user).into()),
+                    Item::ReportServer => {
+                        let Some(chat) = &self.chat else {
+                            return Task::none();
+                        };
+                        let Some(domain) = chat.server_of_user(&nav, &user) else {
+                            return Task::none();
+                        };
+                        return self.update(OperatorMsg::ReportServer(domain).into());
+                    }
                     Item::Roles => {
                         // The checklist opens once the profile has loaded (see `Msg::Tick`).
                         self.demo_member_roles = Some(user.clone());
@@ -366,6 +391,7 @@ mod tests {
             their_rank,
             their_owner: false,
             blocked: false,
+            foreign: false,
         }
     }
 

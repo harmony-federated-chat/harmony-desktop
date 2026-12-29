@@ -1124,6 +1124,108 @@ pub struct ServerInfo {
     pub note: Option<String>,
 }
 
+/// What a report is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    Message,
+    /// A reported message request.
+    Request,
+    Server,
+}
+
+/// The administrator's status of a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportStatus {
+    Open,
+    Resolved,
+    Dismissed,
+}
+
+/// The community a reported message is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedIn {
+    pub id: CommunityId,
+    pub name: String,
+    /// The community is gone.
+    pub deleted: bool,
+}
+
+/// A report in the administrator's inbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportInfo {
+    pub id: String,
+    pub kind: ReportKind,
+    /// A reported request has none.
+    pub reason: Option<String>,
+    pub created: Millis,
+    pub reporter: String,
+    /// A reported server has none.
+    pub author: Option<String>,
+    /// The server of the author, or the reported one.
+    pub domain: Option<String>,
+    pub community: Option<ReportedIn>,
+    pub status: ReportStatus,
+}
+
+/// A reported message as its author signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedText {
+    pub author: Option<String>,
+    pub at: Option<Millis>,
+    pub text: String,
+    pub attachments: u64,
+}
+
+/// An opened report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportDetail {
+    pub report: ReportInfo,
+    /// The reporter's.
+    pub comment: Option<String>,
+    /// The administrator's, with who set the status.
+    pub note: Option<String>,
+    pub by: Option<String>,
+    pub messages: Vec<ReportedText>,
+    /// Sealed to its recipient: there is nothing to read.
+    pub sealed: bool,
+}
+
+/// One page of reports; `open` counts all open ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportPage {
+    pub reports: Vec<ReportInfo>,
+    pub open: u64,
+    pub pages: u64,
+}
+
+/// Who closed a community, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedInfo {
+    pub by: String,
+    pub at: Millis,
+    pub note: Option<String>,
+}
+
+/// A community as the administration lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminCommunityInfo {
+    pub id: CommunityId,
+    pub name: String,
+    /// Empty when nobody owns it.
+    pub owner: String,
+    pub members: u64,
+    pub reports: u64,
+    pub created: Millis,
+    pub closed: Option<ClosedInfo>,
+}
+
+/// One page of communities.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminCommunityPage {
+    pub communities: Vec<AdminCommunityInfo>,
+    pub pages: u64,
+}
+
 /// One page of servers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerList {
@@ -2397,6 +2499,44 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Lifts the block on this domain. A sensitive action.
     fn admin_unblock_server(&self, _domain: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// A page of the report inbox, the open ones or the `closed` ones, newest first.
+    fn admin_reports(&self, _closed: bool, _page: u64) -> Fut<'_, ReportPage> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_report(&self, _kind: ReportKind, _id: String) -> Fut<'_, ReportDetail> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_set_report_status(
+        &self,
+        _kind: ReportKind,
+        _id: String,
+        _status: ReportStatus,
+    ) -> Fut<'_, ReportDetail> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// A page of the server's communities whose name holds `search`, most reported first.
+    fn admin_communities(&self, _search: String, _page: u64) -> Fut<'_, AdminCommunityPage> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Closes a community. A sensitive action, as opening and deleting it.
+    fn admin_close_community(
+        &self,
+        _community: CommunityId,
+        _note: String,
+    ) -> Fut<'_, AdminCommunityInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    fn admin_open_community(&self, _community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Deletes a closed community for good.
+    fn admin_delete_community(&self, _community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Tells the administrator of one's own server about another one.
+    fn report_server(&self, _domain: String, _reason: String, _comment: String) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Which servers' people may take part in the community.

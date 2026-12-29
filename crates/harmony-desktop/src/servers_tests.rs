@@ -46,7 +46,9 @@ fn community(app: &mut App, m: C) {
 async fn opened() -> (App, Arc<MockBackend>) {
     let (mut app, backend) = signed_in().await;
     let _ = app.update(Msg::OpenSettings);
-    let _ = app.update(Msg::SettingsTab(SettingsTab::Servers));
+    let _ = app.update(Msg::SettingsTab(SettingsTab::Admin));
+    let _ =
+        app.update(crate::operator::OperatorMsg::Tab(crate::operator::AdminTab::Servers).into());
     answer_list(&mut app, &backend).await;
     (app, backend)
 }

@@ -137,6 +137,7 @@ pub fn removed_text(reason: &str, name: &str) -> Option<String> {
     match reason {
         "kicked" => Some(format!("You were removed from {name}")),
         "banned" => Some(format!("You were banned from {name}")),
+        "closed" => Some(format!("{name} was closed by the server's administrator.")),
         _ => None,
     }
 }

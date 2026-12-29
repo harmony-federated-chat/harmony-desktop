@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Blocking other servers (Settings → Servers, server administrators) and a community's own
+//! Blocking other servers (Settings → Administration → Servers, server administrators) and a community's own
 //! choice of servers (community settings → Servers). The state, the messages and what they
 //! do; the pages are in `view_servers`.
 
@@ -317,6 +317,10 @@ impl App {
                 s.busy = false;
                 match r {
                     Ok(server) => {
+                        if self.account.operator.tab == crate::operator::AdminTab::Reports {
+                            let done = format!("Blocked {}.", server.domain);
+                            self.account.operator.reports.done = Some(done);
+                        }
                         s.selected = Some(server);
                         s.notice = None;
                         if matches!(self.dialog, Some(Dialog::BlockServer(_))) {

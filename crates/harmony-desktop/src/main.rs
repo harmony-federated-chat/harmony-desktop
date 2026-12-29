@@ -68,6 +68,9 @@ mod moderation;
 mod msgactions;
 mod navhistory;
 mod notif;
+mod operator;
+#[cfg(test)]
+mod operator_tests;
 mod own_profile;
 mod passkey_gate;
 mod picker;
@@ -109,6 +112,7 @@ mod view_invite;
 mod view_lanes;
 mod view_moderation;
 mod view_notif;
+mod view_operator;
 mod view_own;
 mod view_profile;
 mod view_readers;

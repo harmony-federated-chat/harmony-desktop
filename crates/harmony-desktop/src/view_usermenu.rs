@@ -25,6 +25,7 @@ fn label(item: Item) -> String {
         Item::Mention => "Mention".into(),
         Item::Block => "Block".into(),
         Item::Unblock => "Unblock".into(),
+        Item::ReportServer => "Report this server".into(),
         Item::Roles => "Roles...".into(),
         Item::Timeout(secs) => format!(
             "Time out {}",

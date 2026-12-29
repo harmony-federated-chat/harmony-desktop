@@ -521,8 +521,6 @@ pub enum SettingsTab {
     Approve,
     /// Server administrators only.
     Admin,
-    /// Server administrators only: the other servers.
-    Servers,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -554,6 +552,10 @@ pub enum Dialog {
     AddDevice,
     /// "Block a server" of the administration.
     BlockServer(crate::servers::BlockForm),
+    /// "Close community" and "Delete for good" of the administration.
+    CloseCommunity(crate::operator::CloseForm),
+    DeleteForGood(crate::operator::DeleteForm),
+    ReportServer(crate::operator::ServerReportForm),
     /// Whether to block somebody.
     Block(UserId, Form, crate::state::Nav),
     /// Whether to leave a community.

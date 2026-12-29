@@ -13,7 +13,7 @@ use crate::app::{App, Msg};
 use crate::backend::{AdminUser, Millis};
 use crate::state::format_ago;
 use crate::theme;
-use crate::view::{BOLD, El, SEMI, SERIF, avatar, muted};
+use crate::view::{BOLD, El, SEMI, avatar, muted};
 
 fn field<'a>(
     label: &'a str,
@@ -332,11 +332,7 @@ fn user_row<'a>(app: &'a App, u: &'a AdminUser, selected: bool) -> El<'a> {
 pub fn admin_page(app: &App) -> El<'_> {
     let accent = theme::accent(app.accent);
     let ad = &app.account.admin;
-    let mut col = column![
-        text("Administration").size(22).font(SERIF),
-        muted("People, sign-in links and server settings. Only server administrators see this."),
-    ]
-    .spacing(12);
+    let mut col = column![muted("People, sign-in links and server settings.")].spacing(12);
     // Any request may wait for the browser; until it is answered no other is taken.
     if ad.notice.is_some() || ad.busy {
         let n = ad.notice.as_deref().unwrap_or("Working...");

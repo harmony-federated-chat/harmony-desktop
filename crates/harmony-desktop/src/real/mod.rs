@@ -53,12 +53,13 @@ use tokio::sync::mpsc;
 
 use crate::backend::Page;
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, AroundPage, Attachment,
-    AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
-    ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite,
-    EmojiGroup, Event, FederationPolicy, Fut, INVITE_GONE, Invite, InviteInfo, Joined, KeyCreated,
-    LoginStatus, Message, MessageId, MessagePage, NewGroup, OutgoingMessage, Picture, Presence,
-    RailEntry, ReportAction, ReportItem, Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec,
+    AccessLink, AccountInfo, AdminCommunityInfo, AdminCommunityPage, AdminSettings, AdminUser,
+    AdminUserDetail, AroundPage, Attachment, AuditPage, Backend, BackendError, BotCreated, BotInfo,
+    Category, CategoryId, Channel, ChannelId, Community, CommunityDetail, CommunityId,
+    CreationCheck, DmChannel, DmInvite, EmojiGroup, Event, FederationPolicy, Fut, INVITE_GONE,
+    Invite, InviteInfo, Joined, KeyCreated, LoginStatus, Message, MessageId, MessagePage, NewGroup,
+    OutgoingMessage, Picture, Presence, RailEntry, ReportAction, ReportDetail, ReportItem,
+    ReportKind, ReportPage, ReportStatus, Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec,
     SecurityInfo, ServerInfo, ServerList, SessionId, SessionInfo, SignInCode, SignInRequest,
     SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
 };
@@ -2120,6 +2121,112 @@ impl Backend for RealBackend {
                 .unblock_server(&self.cancellable_step_up(Page::Admin), &domain)
                 .await
                 .map_err(account::bad)
+        })
+    }
+
+    fn admin_reports(&self, closed: bool, page: u64) -> Fut<'_, ReportPage> {
+        Box::pin(async move {
+            let status = if closed { "closed" } else { "open" };
+            let list = self
+                .account()?
+                .reports(Some(status), None, None, page)
+                .await
+                .map_err(account::bad)?;
+            Ok(ReportPage {
+                reports: list.reports.into_iter().map(account::report).collect(),
+                open: list.open,
+                pages: list.pages,
+            })
+        })
+    }
+
+    fn admin_report(&self, kind: ReportKind, id: String) -> Fut<'_, ReportDetail> {
+        Box::pin(async move {
+            self.account()?
+                .report(account::report_kind(kind), &id)
+                .await
+                .map(account::report_detail)
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_set_report_status(
+        &self,
+        kind: ReportKind,
+        id: String,
+        status: ReportStatus,
+    ) -> Fut<'_, ReportDetail> {
+        Box::pin(async move {
+            self.account()?
+                .set_report_status(
+                    account::report_kind(kind),
+                    &id,
+                    account::report_status(status),
+                    None,
+                )
+                .await
+                .map(account::report_detail)
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_communities(&self, search: String, page: u64) -> Fut<'_, AdminCommunityPage> {
+        Box::pin(async move {
+            let list = self
+                .account()?
+                .communities(search.trim(), page)
+                .await
+                .map_err(account::bad)?;
+            Ok(AdminCommunityPage {
+                communities: list
+                    .communities
+                    .into_iter()
+                    .map(account::community)
+                    .collect(),
+                pages: list.pages,
+            })
+        })
+    }
+
+    fn admin_close_community(
+        &self,
+        community: CommunityId,
+        note: String,
+    ) -> Fut<'_, AdminCommunityInfo> {
+        Box::pin(async move {
+            let note = Some(note.trim()).filter(|n| !n.is_empty());
+            self.account()?
+                .close_community(&self.cancellable_step_up(Page::Admin), &community.0, note)
+                .await
+                .map(account::community)
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_open_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .open_community(&self.cancellable_step_up(Page::Admin), &community.0)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_delete_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .delete_community(&self.cancellable_step_up(Page::Admin), &community.0)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn report_server(&self, domain: String, reason: String, comment: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let comment = Some(comment.as_str()).filter(|c| !c.is_empty());
+            sdk(live.client.report_server(&domain, &reason, comment).await)?;
+            Ok(())
         })
     }
 

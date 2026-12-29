@@ -9,6 +9,9 @@
 use harmony_e2ee::B64;
 use harmony_e2ee::attachment::FileKey;
 
+use crate::backend::{
+    AdminCommunityInfo, AdminCommunityPage, ReportDetail, ReportKind, ReportPage, ReportStatus,
+};
 use crate::backend::{EmojiGroup, Expression, FederationPolicy, Picture, ServerInfo, ServerList};
 use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
 use crate::own_profile::{DOUBT_NOTE, INVALID_NOTE, SIGNED_BEFORE_NOTE, UNCHECKED_NOTE, some};
@@ -806,6 +809,30 @@ fn mock_sign_ins(now: Millis) -> Vec<crate::backend::SignInNotice> {
         Ok("prompt") => vec![notice("s-admin", "Firefox on Linux", "admin_link", false)],
         Ok("notice") => vec![notice("s-phone", "Harmony on Pixel 9", "device_flow", true)],
         _ => vec![],
+    }
+}
+
+impl MockBackend {
+    /// The mock's own communities, as the administration lists them.
+    fn own_communities(&self) -> Vec<AdminCommunityInfo> {
+        let s = self.lock();
+        let now = crate::backend::now_ms();
+        s.communities
+            .iter()
+            .zip((0..).map(|i| now - (100 - i) * 86_400_000))
+            .map(|(d, created)| AdminCommunityInfo {
+                id: d.community.id.clone(),
+                name: d.community.name.clone(),
+                owner: d
+                    .owner
+                    .as_ref()
+                    .map_or_else(String::new, |o| format!("{}@harmony.example", o.0)),
+                members: d.members.len() as u64,
+                reports: 0,
+                created,
+                closed: None,
+            })
+            .collect()
     }
 }
 
@@ -1703,6 +1730,63 @@ impl Backend for MockBackend {
 
     fn admin_unblock_server(&self, domain: String) -> Fut<'_, ()> {
         Box::pin(async move { self.admin.unblock_server(&domain) })
+    }
+
+    fn admin_reports(&self, closed: bool, page: u64) -> Fut<'_, ReportPage> {
+        Box::pin(async move { Ok(self.admin.reports(closed, page)) })
+    }
+
+    fn admin_report(&self, kind: ReportKind, id: String) -> Fut<'_, ReportDetail> {
+        Box::pin(async move { self.admin.report(kind, &id) })
+    }
+
+    fn admin_set_report_status(
+        &self,
+        kind: ReportKind,
+        id: String,
+        status: ReportStatus,
+    ) -> Fut<'_, ReportDetail> {
+        Box::pin(async move { self.admin.set_report_status(kind, &id, status) })
+    }
+
+    fn admin_communities(&self, search: String, page: u64) -> Fut<'_, AdminCommunityPage> {
+        Box::pin(async move {
+            let own = self.own_communities();
+            Ok(self.admin.communities(own, &search, page))
+        })
+    }
+
+    fn admin_close_community(
+        &self,
+        community: CommunityId,
+        note: String,
+    ) -> Fut<'_, AdminCommunityInfo> {
+        Box::pin(async move {
+            let own = self.own_communities();
+            self.admin.close_community(own, &community, &note)
+        })
+    }
+
+    fn admin_open_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let own = self.own_communities();
+            self.admin.open_community(own, &community)
+        })
+    }
+
+    fn admin_delete_community(&self, community: CommunityId) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let own = self.own_communities();
+            self.admin.delete_community(own, &community)
+        })
+    }
+
+    fn report_server(&self, domain: String, reason: String, comment: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.latency().await;
+            self.admin.report_server(&domain, &reason, &comment);
+            Ok(())
+        })
     }
 
     fn federation_policy(&self, community: CommunityId) -> Fut<'_, FederationPolicy> {

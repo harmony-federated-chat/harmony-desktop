@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Harmony contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The two "Servers" pages: the administration's, with its "Block a server" dialog, and the
+//! The two "Servers" pages: the administration's tab, with its "Block a server" dialog, and the
 //! community settings tab. State and messages are in `servers`.
 
 use iced::widget::{
@@ -76,7 +76,7 @@ fn error<'a>(message: &'a str) -> iced::widget::Text<'a> {
 
 pub fn admin_page(app: &App) -> El<'_> {
     let s = &app.account.servers;
-    let mut col = column![text("Servers").size(22).font(SERIF)].spacing(12);
+    let mut col = Column::new().spacing(12);
     if s.unblocking {
         col = col.push(
             row![

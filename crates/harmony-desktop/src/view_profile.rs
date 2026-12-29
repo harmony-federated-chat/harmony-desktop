@@ -90,16 +90,20 @@ pub enum MainAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuKind {
     Status,
+    ReportServer,
     Block,
 }
 
 /// The rules of the card are the web app's (`logic/profile-card.ts`): the button, and what is
 /// behind "…" with its words, dangerous ones last.
+#[expect(clippy::fn_params_excessive_bools)]
 pub fn card_actions(
     mine: bool,
     blocked: bool,
     has_status: bool,
+    foreign: bool,
 ) -> (MainAction, Vec<(MenuKind, &'static str)>) {
+    let report = foreign.then_some((MenuKind::ReportServer, "Report this server"));
     if mine {
         let words = if has_status {
             "Change status"
@@ -108,9 +112,11 @@ pub fn card_actions(
         };
         (MainAction::EditProfile, vec![(MenuKind::Status, words)])
     } else if blocked {
-        (MainAction::Unblock, vec![])
+        (MainAction::Unblock, report.into_iter().collect())
     } else {
-        (MainAction::Message, vec![(MenuKind::Block, "Block")])
+        let mut menu: Vec<_> = report.into_iter().collect();
+        menu.push((MenuKind::Block, "Block"));
+        (MainAction::Message, menu)
     }
 }
 
@@ -213,7 +219,12 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
         !mine && (user.persona.is_some() || gone.as_ref().is_some_and(|(_, masked)| *masked));
     let blocked = chat.is_blocked(&page.user);
     let custom = user.status.custom_at(app.now);
-    let (main, menu) = card_actions(mine, blocked, custom.is_some());
+    let (main, menu) = card_actions(
+        mine,
+        blocked,
+        custom.is_some(),
+        crate::operator::other_server(&user.handle, &chat.me.handle).is_some(),
+    );
 
     let banner_id = v.and_then(|v| v.banner.as_ref());
     let picture = banner_id.and_then(|id| app.images.at(id, CARD_WIDTH, BANNER_HEIGHT));
@@ -487,6 +498,14 @@ pub fn profile<'a>(app: &'a App, chat: &'a Chat, page: &'a ProfilePage) -> El<'a
             list = list.push(match kind {
                 MenuKind::Status => item
                     .on_press(Msg::OpenStatus)
+                    .style(theme::flat(false, 6.0)),
+                MenuKind::ReportServer => item
+                    .on_press(
+                        crate::operator::OperatorMsg::ReportServer(crate::operator::domain_of(
+                            &user.handle,
+                        ))
+                        .into(),
+                    )
                     .style(theme::flat(false, 6.0)),
                 MenuKind::Block => item
                     .on_press(
@@ -860,18 +879,27 @@ mod tests {
 
     #[test]
     fn the_button_and_the_menu_by_whose_card_it_is() {
-        let (main, menu) = card_actions(true, false, false);
+        let (main, menu) = card_actions(true, false, false, false);
         assert_eq!(main, MainAction::EditProfile);
         assert_eq!(menu, [(MenuKind::Status, "Set status")]);
-        assert_eq!(card_actions(true, false, true).1[0].1, "Change status");
         assert_eq!(
-            card_actions(false, false, true),
+            card_actions(true, false, true, false).1[0].1,
+            "Change status"
+        );
+        assert_eq!(
+            card_actions(false, false, true, false),
             (MainAction::Message, vec![(MenuKind::Block, "Block")])
         );
         assert_eq!(
-            card_actions(false, true, false),
+            card_actions(false, true, false, false),
             (MainAction::Unblock, vec![])
         );
+        let report = (MenuKind::ReportServer, "Report this server");
+        assert_eq!(
+            card_actions(false, false, false, true).1,
+            [report, (MenuKind::Block, "Block")]
+        );
+        assert_eq!(card_actions(false, true, false, true).1, [report]);
     }
 
     fn view_of() -> ProfileView {

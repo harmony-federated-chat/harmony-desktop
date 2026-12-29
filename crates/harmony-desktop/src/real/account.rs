@@ -9,11 +9,13 @@ use harmony_client::login::{
     AccessLink as SdkLink, AccountClient, AccountUser, Hsat, LoginError, Passkey, ServerRecord,
     ServerSettings, SignupLink,
 };
+use harmony_client::login::{AdminCommunity, OperatorReport, OperatorReportDetail};
 
 use super::{Live, RealBackend, map};
 use crate::backend::{
-    AccessLink, AdminSettings, AdminUser, BackendError, Blocked, Millis, PasskeyInfo, ServerInfo,
-    SignupLinkInfo,
+    AccessLink, AdminCommunityInfo, AdminSettings, AdminUser, BackendError, Blocked, ClosedInfo,
+    CommunityId, Millis, PasskeyInfo, ReportDetail, ReportInfo, ReportKind, ReportStatus,
+    ReportedIn, ReportedText, ServerInfo, SignupLinkInfo,
 };
 
 pub fn bad(err: impl std::fmt::Display + 'static) -> BackendError {
@@ -66,6 +68,88 @@ pub fn server(s: ServerRecord) -> ServerInfo {
         },
         covered_by: s.covered_by,
         note: s.note.filter(|n| !n.is_empty()),
+    }
+}
+
+fn millis(seconds: u64) -> Millis {
+    Millis::try_from(seconds.saturating_mul(1000)).unwrap_or_default()
+}
+
+pub fn report_kind(kind: ReportKind) -> &'static str {
+    match kind {
+        ReportKind::Message => "message",
+        ReportKind::Request => "request",
+        ReportKind::Server => "server",
+    }
+}
+
+pub fn report_status(status: ReportStatus) -> &'static str {
+    match status {
+        ReportStatus::Open => "open",
+        ReportStatus::Resolved => "resolved",
+        ReportStatus::Dismissed => "dismissed",
+    }
+}
+
+pub fn report(r: OperatorReport) -> ReportInfo {
+    ReportInfo {
+        id: r.id,
+        kind: match r.kind.as_str() {
+            "message" => ReportKind::Message,
+            "request" => ReportKind::Request,
+            _ => ReportKind::Server,
+        },
+        reason: r.reason,
+        created: millis(r.created_at),
+        reporter: r.reporter,
+        author: r.author,
+        domain: r.domain,
+        community: r.community.map(|c| ReportedIn {
+            id: CommunityId::new(c.id),
+            name: c.name,
+            deleted: c.deleted,
+        }),
+        status: match r.status.as_str() {
+            "resolved" => ReportStatus::Resolved,
+            "dismissed" => ReportStatus::Dismissed,
+            _ => ReportStatus::Open,
+        },
+    }
+}
+
+pub fn report_detail(d: OperatorReportDetail) -> ReportDetail {
+    ReportDetail {
+        report: report(d.report),
+        comment: d.comment.filter(|c| !c.is_empty()),
+        note: d.note.filter(|n| !n.is_empty()),
+        by: d.by,
+        messages: d
+            .messages
+            .into_iter()
+            .map(|m| ReportedText {
+                author: m.author,
+                at: m.at.map(millis),
+                text: m.text,
+                attachments: m.attachments,
+            })
+            .collect(),
+        sealed: d.sealed,
+    }
+}
+
+pub fn community(c: AdminCommunity) -> AdminCommunityInfo {
+    AdminCommunityInfo {
+        id: CommunityId::new(c.id),
+        name: c.name,
+        owner: c.owner,
+        members: c.members,
+        reports: c.reports,
+        created: millis(c.created_at),
+        closed: c.closed.map(|x| ClosedInfo {
+            by: x.by,
+            at: millis(x.at),
+            note: x.note.filter(|n| !n.is_empty()),
+        }),
     }
 }
 

@@ -55,6 +55,9 @@ pub(super) fn dialog<'a>(app: &'a App, chat: &'a Chat, d: &'a Dialog) -> El<'a> 
         }
         Dialog::AddDevice => crate::view_add_device::dialog(app),
         Dialog::BlockServer(f) => crate::view_servers::block_dialog(app, f),
+        Dialog::CloseCommunity(f) => crate::view_operator::close_dialog(app, f),
+        Dialog::DeleteForGood(f) => crate::view_operator::delete_dialog(app, f),
+        Dialog::ReportServer(f) => crate::view_operator::report_server_dialog(app, f),
         Dialog::SignOutDevice => crate::view_devices::sign_out(app),
         Dialog::SignOutRisk(risk) => crate::view_devices::sign_out_risk(app, *risk),
         Dialog::NewWay => crate::view_devices::new_way(app),

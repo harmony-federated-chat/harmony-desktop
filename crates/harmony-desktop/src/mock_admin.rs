@@ -6,8 +6,10 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, Blocked,
-    Millis, PasskeyInfo, ServerInfo, ServerList, SignupLinkInfo, now_ms,
+    AccessLink, AccountInfo, AdminCommunityInfo, AdminCommunityPage, AdminSettings, AdminUser,
+    AdminUserDetail, BackendError, Blocked, ClosedInfo, CommunityId, Millis, PasskeyInfo,
+    ReportDetail, ReportInfo, ReportKind, ReportPage, ReportStatus, ReportedIn, ReportedText,
+    ServerInfo, ServerList, SignupLinkInfo, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -26,6 +28,21 @@ struct Inner {
     links: Vec<SignupLinkInfo>,
     settings: AdminSettings,
     servers: Vec<ServerInfo>,
+    reports: Vec<ReportDetail>,
+    /// Filled when first asked for, with the mock's own communities.
+    communities: Option<Vec<AdminCommunityInfo>>,
+}
+
+/// The items of a page (from 1) of twenty, and how many pages there are.
+fn page_of<T>(found: Vec<T>, page: u64) -> (Vec<T>, u64) {
+    let pages = found.len().div_ceil(20).max(1) as u64;
+    let skip = usize::try_from(page.saturating_sub(1)).unwrap_or(usize::MAX);
+    let items = found
+        .into_iter()
+        .skip(skip.saturating_mul(20))
+        .take(20)
+        .collect();
+    (items, pages)
 }
 
 pub struct MockAdmin(Mutex<Inner>);
@@ -62,6 +79,119 @@ fn demo_servers(now: Millis) -> Vec<ServerInfo> {
         ),
         fixed,
     ]
+}
+
+/// The administrator's inbox, as the web app's mock has it: a few of each kind, one closed.
+fn demo_reports(now: Millis) -> Vec<ReportDetail> {
+    let report = |id: &str, kind, hours: Millis, about: (Option<&str>, &str)| ReportDetail {
+        report: ReportInfo {
+            id: id.into(),
+            kind,
+            reason: None,
+            created: now - hours * HOUR,
+            reporter: "bo@harmony.example".into(),
+            author: about.0.map(Into::into),
+            domain: Some(about.1.into()),
+            community: None,
+            status: ReportStatus::Open,
+        },
+        comment: None,
+        note: None,
+        by: None,
+        messages: vec![],
+        sealed: false,
+    };
+    let said = |r: &mut ReportDetail, hours: Millis, text: &str, attachments| {
+        r.messages.push(ReportedText {
+            author: r.report.author.clone(),
+            at: Some(now - hours * HOUR),
+            text: text.into(),
+            attachments,
+        });
+    };
+    let within = |r: &mut ReportDetail, id: &str, name: &str| {
+        r.report.community = Some(ReportedIn {
+            id: CommunityId::new(id),
+            name: name.into(),
+            deleted: false,
+        });
+    };
+    let gus = (Some("gus@elsewhere.example"), "elsewhere.example");
+    let mut spam = report("or-1", ReportKind::Message, 1, gus);
+    spam.report.reason = Some("spam".into());
+    spam.comment = Some("He posts this in every channel.".into());
+    within(&mut spam, "co-cafe", "Fediverse Café");
+    said(
+        &mut spam,
+        2,
+        "Free prizes for everyone, sign in with your passkey at https://prizes-for-you.example/claim",
+        1,
+    );
+    let ada = (Some("ada@harmony.example"), "harmony.example");
+    let mut rude = report("or-2", ReportKind::Message, 5, ada);
+    rude.report.reason = Some("harassment".into());
+    rude.report.reporter = "fay@harmony.example".into();
+    within(&mut rude, "co-hw", "Open Hardware Club");
+    said(&mut rude, 6, "Nobody wants you here. Leave.", 0);
+    let eli = (Some("eli@chat.example.net"), "chat.example.net");
+    let mut request = report("or-3", ReportKind::Request, 9, eli);
+    request.sealed = true;
+    let mut server = report("or-4", ReportKind::Server, 26, (None, "elsewhere.example"));
+    server.report.reason = Some("spam".into());
+    server.comment = Some("Many new accounts from there send the same advertisement.".into());
+    let hana = (Some("hana@elsewhere.example"), "elsewhere.example");
+    let mut old = report("or-5", ReportKind::Message, 80, hana);
+    old.report.reason = Some("other".into());
+    old.report.status = ReportStatus::Dismissed;
+    old.by = Some("sam@harmony.example".into());
+    said(&mut old, 81, "Meet me at the workshop.", 0);
+    vec![spam, rude, request, server, old]
+}
+
+/// The mock's own communities and three more, two of them closed.
+fn demo_communities(mut list: Vec<AdminCommunityInfo>) -> Vec<AdminCommunityInfo> {
+    let now = now_ms();
+    let more =
+        |id: &str, name: &str, owner: &str, members, reports, days: Millis| AdminCommunityInfo {
+            id: CommunityId::new(id),
+            name: name.into(),
+            owner: owner.into(),
+            members,
+            reports,
+            created: now - days * DAY,
+            closed: None,
+        };
+    let closed = |mut c: AdminCommunityInfo, days: Millis, note: Option<&str>| {
+        c.closed = Some(ClosedInfo {
+            by: "sam@harmony.example".into(),
+            at: now - days * DAY,
+            note: note.map(Into::into),
+        });
+        c
+    };
+    list.push(more(
+        "co-prizes",
+        "Free Prizes and Giveaways Every Single Day",
+        "winner@spam.example",
+        41,
+        7,
+        4,
+    ));
+    let coin = more(
+        "co-old",
+        "Coin Doubling",
+        "rich@elsewhere.example",
+        3,
+        2,
+        20,
+    );
+    list.push(closed(coin, 1, Some("Fraud")));
+    list.push(closed(
+        more("co-empty", "Left Behind", "", 0, 1, 30),
+        3,
+        None,
+    ));
+    list
 }
 
 fn pk(id: &str, name: &str) -> PasskeyInfo {
@@ -111,6 +241,8 @@ impl MockAdmin {
         let is_admin = !std::env::var("HARMONY_MOCK_ADMIN").is_ok_and(|v| v == "0");
         Self(Mutex::new(Inner {
             servers: demo_servers(now),
+            reports: demo_reports(now),
+            communities: None,
             me: AccountInfo {
                 username: "sam".into(),
                 name: "Sam Rivera".into(),
@@ -315,6 +447,161 @@ impl MockAdmin {
                 .collect(),
             pages,
         }
+    }
+
+    pub fn reports(&self, closed: bool, page: u64) -> ReportPage {
+        let s = self.lock();
+        let mut found: Vec<ReportInfo> = s
+            .reports
+            .iter()
+            .map(|d| d.report.clone())
+            .filter(|r| (r.status != ReportStatus::Open) == closed)
+            .collect();
+        found.sort_by_key(|r| std::cmp::Reverse(r.created));
+        let open = s
+            .reports
+            .iter()
+            .filter(|d| d.report.status == ReportStatus::Open)
+            .count() as u64;
+        let (reports, pages) = page_of(found, page);
+        ReportPage {
+            reports,
+            open,
+            pages,
+        }
+    }
+
+    pub fn report(&self, kind: ReportKind, id: &str) -> Res<ReportDetail> {
+        self.lock()
+            .reports
+            .iter()
+            .find(|d| d.report.kind == kind && d.report.id == id)
+            .cloned()
+            .ok_or_else(|| BackendError("That report is gone.".into()))
+    }
+
+    pub fn set_report_status(
+        &self,
+        kind: ReportKind,
+        id: &str,
+        status: ReportStatus,
+    ) -> Res<ReportDetail> {
+        let mut s = self.lock();
+        let by = format!("{}@harmony.example", s.me.username);
+        let d = s
+            .reports
+            .iter_mut()
+            .find(|d| d.report.kind == kind && d.report.id == id)
+            .ok_or_else(|| BackendError("That report is gone.".into()))?;
+        d.report.status = status;
+        d.by = Some(by);
+        Ok(d.clone())
+    }
+
+    pub fn report_server(&self, domain: &str, reason: &str, comment: &str) {
+        let name = domain.split(':').next().unwrap_or_default().to_owned();
+        let mut s = self.lock();
+        let id = format!("or-{}", s.reports.len() + 1);
+        let reporter = format!("{}@harmony.example", s.me.username);
+        s.reports.push(ReportDetail {
+            report: ReportInfo {
+                id,
+                kind: ReportKind::Server,
+                reason: Some(reason.into()),
+                created: now_ms(),
+                reporter,
+                author: None,
+                domain: Some(name.clone()),
+                community: None,
+                status: ReportStatus::Open,
+            },
+            comment: (!comment.is_empty()).then(|| comment.into()),
+            note: None,
+            by: None,
+            messages: vec![],
+            sealed: false,
+        });
+        if let Some(server) = s.servers.iter_mut().find(|x| x.domain == name) {
+            server.reports += 1;
+        }
+    }
+
+    pub fn communities(
+        &self,
+        own: Vec<AdminCommunityInfo>,
+        search: &str,
+        page: u64,
+    ) -> AdminCommunityPage {
+        let q = search.trim().to_lowercase();
+        let mut s = self.lock();
+        let mut found: Vec<AdminCommunityInfo> = s
+            .communities
+            .get_or_insert_with(|| demo_communities(own))
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        found.sort_by_key(|c| (std::cmp::Reverse(c.reports), std::cmp::Reverse(c.members)));
+        let (communities, pages) = page_of(found, page);
+        AdminCommunityPage { communities, pages }
+    }
+
+    /// Does `change` to the community of this ID.
+    fn with_community<T>(
+        &self,
+        own: Vec<AdminCommunityInfo>,
+        id: &CommunityId,
+        change: impl FnOnce(&mut AdminCommunityInfo) -> Res<T>,
+    ) -> Res<T> {
+        let mut s = self.lock();
+        let c = s
+            .communities
+            .get_or_insert_with(|| demo_communities(own))
+            .iter_mut()
+            .find(|c| c.id == *id)
+            .ok_or_else(|| BackendError("That community is gone.".into()))?;
+        change(c)
+    }
+
+    pub fn close_community(
+        &self,
+        own: Vec<AdminCommunityInfo>,
+        id: &CommunityId,
+        note: &str,
+    ) -> Res<AdminCommunityInfo> {
+        let by = format!("{}@harmony.example", self.lock().me.username);
+        self.with_community(own, id, |c| {
+            let note = note.trim();
+            c.closed = Some(ClosedInfo {
+                by,
+                at: now_ms(),
+                note: (!note.is_empty()).then(|| note.to_owned()),
+            });
+            Ok(c.clone())
+        })
+    }
+
+    pub fn open_community(&self, own: Vec<AdminCommunityInfo>, id: &CommunityId) -> Res<()> {
+        self.with_community(own, id, |c| {
+            if c.owner.is_empty() {
+                return Err(BackendError("Nobody is left in it.".into()));
+            }
+            c.closed = None;
+            Ok(())
+        })
+    }
+
+    pub fn delete_community(&self, own: Vec<AdminCommunityInfo>, id: &CommunityId) -> Res<()> {
+        self.with_community(own, id, |c| {
+            if c.closed.is_none() {
+                return Err(BackendError("Close it first.".into()));
+            }
+            Ok(())
+        })?;
+        if let Some(list) = &mut self.lock().communities {
+            list.retain(|c| c.id != *id);
+        }
+        Ok(())
     }
 
     pub fn block_server(&self, domain: &str, subdomains: bool, note: &str) -> Res<ServerInfo> {

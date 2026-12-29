@@ -826,12 +826,17 @@ impl App {
                     }
                     Ok(name @ ("admin-servers" | "admin-block" | "admin-detail")) => {
                         self.settings = Some(Settings {
-                            tab: SettingsTab::Servers,
+                            tab: SettingsTab::Admin,
                             sessions: None,
                             security: None,
                         });
                         // The entry in the list shows to administrators.
-                        let page = Task::batch([self.load_account(), self.open_servers()]);
+                        let page = Task::batch([
+                            self.load_account(),
+                            self.update_operator(crate::operator::OperatorMsg::Tab(
+                                crate::operator::AdminTab::Servers,
+                            )),
+                        ]);
                         hook = match name {
                             "admin-block" => {
                                 page.chain(Task::done(crate::servers::ServersMsg::Ask(None).into()))
@@ -849,6 +854,37 @@ impl App {
                             )),
                             _ => page,
                         };
+                    }
+                    Ok(
+                        name @ ("admin-reports" | "admin-report" | "admin-communities"
+                        | "report-server"),
+                    ) => {
+                        use crate::operator::{AdminTab, OperatorMsg as O};
+                        if name == "report-server" {
+                            hook =
+                                self.update_operator(O::ReportServer("elsewhere.example".into()));
+                        } else {
+                            self.settings = Some(Settings {
+                                tab: SettingsTab::Admin,
+                                sessions: None,
+                                security: None,
+                            });
+                            let tab = if name == "admin-communities" {
+                                AdminTab::Communities
+                            } else {
+                                AdminTab::Reports
+                            };
+                            let page = Task::batch([
+                                self.load_account(),
+                                self.update_operator(O::Tab(tab)),
+                            ]);
+                            hook = if name == "admin-report" {
+                                let kind = crate::backend::ReportKind::Message;
+                                page.chain(Task::done(O::Show(kind, "or-1".into()).into()))
+                            } else {
+                                page
+                            };
+                        }
                     }
                     Ok("community-servers") => {
                         self.demo_moderation = Some(crate::moderation::ModTab::Servers);
