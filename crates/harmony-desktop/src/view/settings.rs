@@ -49,6 +49,11 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
             .is_admin()
             .then(|| Element::from(tab("Administration", SettingsTab::Admin))),
     )
+    .extend(
+        app.account
+            .is_admin()
+            .then(|| Element::from(tab("Servers", SettingsTab::Servers))),
+    )
     .push(space::vertical().height(Length::Fill))
     .push(super::update::about(app))
     .push(
@@ -331,6 +336,7 @@ pub(super) fn settings<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         }
         SettingsTab::Admin => crate::view_account::admin_page(app),
         SettingsTab::Bots => crate::view_automation::bots_page(app),
+        SettingsTab::Servers => crate::view_servers::admin_page(app),
         SettingsTab::Approve => crate::view_automation::approve_page(app),
         SettingsTab::Appearance => {
             let mut sw = Row::new().spacing(10);

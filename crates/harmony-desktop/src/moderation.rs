@@ -34,6 +34,8 @@ pub enum ModTab {
     Expressions,
     /// Webhooks (harmony-chat §2.20.1).
     Webhooks,
+    /// Which servers' people may take part.
+    Servers,
 }
 
 impl ModTab {
@@ -41,7 +43,7 @@ impl ModTab {
     pub fn is_settings(self) -> bool {
         matches!(
             self,
-            Self::Overview | Self::Roles | Self::Expressions | Self::Webhooks
+            Self::Overview | Self::Roles | Self::Expressions | Self::Webhooks | Self::Servers
         )
     }
 
@@ -55,6 +57,7 @@ impl ModTab {
             Self::Roles => "Roles",
             Self::Expressions => "Emoji & stickers",
             Self::Webhooks => "Webhooks",
+            Self::Servers => "Servers",
         }
     }
 }
@@ -83,6 +86,8 @@ pub struct ModState {
     pub roles: Option<crate::roles::RolesTab>,
     /// The Emoji & stickers tab.
     pub expr: crate::expressions::ExprTab,
+    /// The Servers tab.
+    pub servers: crate::servers::CommunityServers,
     /// The Webhooks tab.
     pub hooks: crate::integrations::HooksTab,
     pub busy: bool,
@@ -108,6 +113,7 @@ impl ModState {
             roles: None,
             expr: crate::expressions::ExprTab::default(),
             hooks: crate::integrations::HooksTab::default(),
+            servers: crate::servers::CommunityServers::default(),
             busy: false,
             notice: None,
         }
@@ -130,6 +136,8 @@ impl ModState {
 
 #[derive(Debug, Clone)]
 pub enum ModMsg {
+    /// The Servers tab.
+    Servers(crate::servers::CommunityServersMsg),
     /// Opens moderation, on the first of its tabs.
     Open(CommunityId),
     /// Opens community settings, on name and pictures.
@@ -190,6 +198,7 @@ pub fn settings_tabs(p: ModPerms) -> Vec<ModTab> {
         (ModTab::Roles, p.manage_roles),
         (ModTab::Expressions, p.manage_expressions),
         (ModTab::Webhooks, p.manage_webhooks),
+        (ModTab::Servers, p.manage_community),
     ]
     .into_iter()
     .filter_map(|(t, shown)| shown.then_some(t))
@@ -306,6 +315,7 @@ impl App {
             ),
             ModTab::Overview | ModTab::Channels => Task::none(),
             ModTab::Roles => self.load_roles(c),
+            ModTab::Servers => self.load_community_servers(),
             // The lists come with the community.
             ModTab::Expressions | ModTab::Webhooks => {
                 self.run_effects(vec![crate::state::Effect::LoadCommunity(c)])
@@ -361,12 +371,20 @@ impl App {
         if let M::Hooks(h) = msg {
             return self.update_hooks(h);
         }
+        if let M::Servers(s) = msg {
+            return self.update_community_servers(s);
+        }
         let Some(m) = &mut self.moderation else {
             return Task::none();
         };
         match msg {
-            M::Open(_) | M::OpenSettings(_) | M::Save | M::Saved(_) | M::Roles(_) | M::Hooks(_) => {
-            }
+            M::Open(_)
+            | M::OpenSettings(_)
+            | M::Save
+            | M::Saved(_)
+            | M::Roles(_)
+            | M::Hooks(_)
+            | M::Servers(_) => {}
             M::Close => self.moderation = None,
             M::Tab(t) => {
                 m.tab = t;
@@ -666,7 +684,13 @@ mod tests {
         assert_eq!(mod_tabs(all), [T::Reports, T::Audit, T::Rules, T::Channels]);
         assert_eq!(
             settings_tabs(all),
-            [T::Overview, T::Roles, T::Expressions, T::Webhooks]
+            [
+                T::Overview,
+                T::Roles,
+                T::Expressions,
+                T::Webhooks,
+                T::Servers
+            ]
         );
         assert!(mod_tabs(ModPerms::default()).is_empty());
         // Name and pictures is everybody's: it says who may change them.

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Server administrators can block other servers: Settings, Servers lists them with their people and reports.
+- Community settings have a "Servers" page: everyone, everyone except some servers, or only some servers can take part.
 - "Start Harmony when I sign in to this computer" in the settings (under Appearance), on Linux and Windows. Such a start (`--minimized`) comes up minimised.
 - A server that does not answer at the start is tried again until it does, and a locked key store can be tried again, without signing in anew.
 - Voice channels can be dragged into another order (with "manage channels").

@@ -86,6 +86,9 @@ mod ringer;
 mod roles;
 mod search;
 mod select;
+mod servers;
+#[cfg(test)]
+mod servers_tests;
 mod state;
 mod status;
 mod theme;
@@ -111,6 +114,7 @@ mod view_profile;
 mod view_readers;
 mod view_receipts;
 mod view_roles;
+mod view_servers;
 mod view_status;
 mod view_threads;
 mod view_usermenu;

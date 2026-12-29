@@ -137,6 +137,8 @@ pub struct AccountState {
     pub create_check: Option<(String, CreationCheck)>,
     pub armed: Option<String>,
     pub admin: AdminState,
+    /// Settings, Servers.
+    pub servers: crate::servers::ServersState,
     /// Settings, Security: restoring the key backup with a recovery code.
     pub restore: RestoreState,
 }
@@ -253,6 +255,7 @@ pub enum AccountMsg {
     UserLink(String),
     /// The user's ID and name as they were when the link was asked for.
     UserLinkMade(String, String, Res<AccessLink>),
+    Servers(crate::servers::ServersMsg),
     /// The answer of an administration request: the next one may be sent.
     AdminDone(Box<AccountMsg>),
     /// The answer to a request, with the sign-in it was asked in: a later one drops it.
@@ -300,7 +303,7 @@ impl From<AccountMsg> for Msg {
 
 impl App {
     /// A request of the account pages: its answer is dropped after a sign-out.
-    fn account_call<T: Send + 'static>(
+    pub(crate) fn account_call<T: Send + 'static>(
         &self,
         request: impl FnOnce(
             std::sync::Arc<dyn crate::backend::Backend>,
@@ -420,6 +423,7 @@ impl App {
                     return self.update_account(*answer);
                 }
             }
+            M::Servers(m) => return self.update_servers(m),
             M::CancelConfirmation(page) => self.backend.cancel_confirmation(Some(page)),
             M::DetailFailed(id, e) => {
                 let ad = &mut self.account.admin;

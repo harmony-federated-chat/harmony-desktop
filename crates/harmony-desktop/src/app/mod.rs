@@ -521,6 +521,8 @@ pub enum SettingsTab {
     Approve,
     /// Server administrators only.
     Admin,
+    /// Server administrators only: the other servers.
+    Servers,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -550,6 +552,8 @@ pub enum Dialog {
     Add,
     /// The stepper of "Add a device"; its state is `App::add_device`.
     AddDevice,
+    /// "Block a server" of the administration.
+    BlockServer(crate::servers::BlockForm),
     /// Whether to block somebody.
     Block(UserId, Form, crate::state::Nav),
     /// Whether to leave a community.

@@ -82,6 +82,9 @@ impl App {
                     if tab == SettingsTab::Admin {
                         return self.load_admin();
                     }
+                    if tab == SettingsTab::Servers {
+                        return self.open_servers();
+                    }
                     if tab == SettingsTab::Account {
                         return self.load_account();
                     }

@@ -480,11 +480,32 @@ impl App {
                     if let Some(g) = first {
                         self.demo_moderation = None;
                         let open = self.update_moderation(if tab.is_settings() {
-                            crate::moderation::ModMsg::OpenSettings(g)
+                            crate::moderation::ModMsg::OpenSettings(g.clone())
                         } else {
-                            crate::moderation::ModMsg::Open(g)
+                            crate::moderation::ModMsg::Open(g.clone())
                         });
                         let shown = self.update_moderation(crate::moderation::ModMsg::Tab(tab));
+                        // `HARMONY_MOCK_OPEN=community-servers` shows a list not yet saved.
+                        let shown = if tab == crate::moderation::ModTab::Servers {
+                            // Two members from elsewhere, whom that list would shut out.
+                            if let Some(chat) = &mut self.chat
+                                && let Some(mut d) = chat.detail(&g).cloned()
+                            {
+                                for u in d.users.iter_mut().skip(1).take(2) {
+                                    u.handle = format!("{}@chat.example.net", u.id.0);
+                                }
+                                chat.set_detail(d);
+                            }
+                            use crate::servers::CommunityServersMsg as C;
+                            shown
+                                .chain(Task::done(
+                                    C::Choose(crate::backend::FederationMode::Allowlist).into(),
+                                ))
+                                .chain(Task::done(C::Type("elsewhere.example".into()).into()))
+                                .chain(Task::done(C::Add.into()))
+                        } else {
+                            shown
+                        };
                         let mut tasks = vec![open, shown];
                         // `HARMONY_MOCK_OPEN=webhooks` shows a link just made.
                         if tab == crate::moderation::ModTab::Webhooks

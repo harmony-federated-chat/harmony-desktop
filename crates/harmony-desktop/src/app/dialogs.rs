@@ -612,6 +612,11 @@ impl App {
             // Cancel while the browser is waited for: the answer closes the dialog, or shows
             // what was done if the request was sent already.
             Msg::CloseDialog if self.waits_for_browser() => self.cancel_confirmation(),
+            // The same for blocking a server.
+            Msg::CloseDialog if matches!(&self.dialog, Some(Dialog::BlockServer(f)) if f.busy) => {
+                self.backend
+                    .cancel_confirmation(Some(crate::backend::Page::Admin));
+            }
             Msg::OpenDialog(d) => {
                 if self.chat.is_none() {
                     return Task::none();
@@ -621,6 +626,7 @@ impl App {
                     Dialog::Switcher { .. }
                         | Dialog::Write(_)
                         | Dialog::Create(_)
+                        | Dialog::BlockServer(_)
                         | Dialog::Join(_)
                         | Dialog::NewChannel(..)
                         | Dialog::StartThread(..)

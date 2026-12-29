@@ -166,6 +166,7 @@ pub fn screen<'a>(app: &'a App, chat: &'a Chat) -> El<'a> {
         ModTab::Roles => crate::view_roles::tab(app, m),
         ModTab::Expressions => crate::view_expressions::tab(app, chat, m),
         ModTab::Webhooks => crate::view_integrations::tab(app, chat, m),
+        ModTab::Servers => crate::view_servers::community_tab(app, chat, m),
     };
     let mut content = Column::new().spacing(14);
     if let Some(n) = &m.notice {

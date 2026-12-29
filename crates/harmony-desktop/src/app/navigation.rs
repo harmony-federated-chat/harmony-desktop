@@ -824,6 +824,35 @@ impl App {
                             crate::account::AccountMsg::Select("u1".into()),
                         )));
                     }
+                    Ok(name @ ("admin-servers" | "admin-block" | "admin-detail")) => {
+                        self.settings = Some(Settings {
+                            tab: SettingsTab::Servers,
+                            sessions: None,
+                            security: None,
+                        });
+                        // The entry in the list shows to administrators.
+                        let page = Task::batch([self.load_account(), self.open_servers()]);
+                        hook = match name {
+                            "admin-block" => {
+                                page.chain(Task::done(crate::servers::ServersMsg::Ask(None).into()))
+                            }
+                            "admin-detail" => page.chain(self.call(
+                                |b| {
+                                    Box::pin(
+                                        async move { b.admin_servers("cdn.spam".into(), 1).await },
+                                    )
+                                },
+                                |r| {
+                                    let server = r.ok().and_then(|l| l.servers.into_iter().next());
+                                    crate::servers::ServersMsg::Open(server).into()
+                                },
+                            )),
+                            _ => page,
+                        };
+                    }
+                    Ok("community-servers") => {
+                        self.demo_moderation = Some(crate::moderation::ModTab::Servers);
+                    }
                     Ok(
                         name @ ("update" | "update-busy" | "update-progress" | "update-failed"
                         | "update-page"),
