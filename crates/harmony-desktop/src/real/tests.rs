@@ -10,22 +10,32 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::extract::{Form, Path};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use harmony_client::login::Hsat;
 use harmony_core::certs::{IdCert, IdCsr, Serial, ValidityPeriod};
 use harmony_core::fid::Fid;
+use harmony_core::keys::Ed25519Key;
 use harmony_core::keys::SigningKey;
 use harmony_core::session_id::SessionId as CoreSessionId;
 use harmony_e2ee::signing::serial_to_uint64s;
 use harmony_e2ee::{CertResolver, Lookup, SessionCerts};
+use harmony_server::auth::{ActorLookup, IdpSettings, new_hsat};
 use harmony_server::chat::{CertLookup, ChatServices, StaticCerts, testing::StaticTokens};
+use harmony_server::gateway::BoxFuture;
 use harmony_server::gateway::{GatewayState, StaticServices};
-use harmony_server::{AppState, Config};
+use harmony_server::idp::pocket_id::OidcEndpoints;
+use harmony_server::repo::sessions::{NewCode, NewSession, SessionRepo};
+use harmony_server::{ApiError, AppState, Config};
 use iced::futures::StreamExt as _;
 use iced::futures::stream::BoxStream;
 
 use super::follow::follow;
 use super::*;
-use crate::backend::ProfileValues;
+use crate::backend::{Blocked, ProfileValues};
 use crate::backend::{Delivery, Event};
 use crate::state::{Chat, Nav};
 
@@ -92,6 +102,25 @@ impl CertResolver for Directory {
     }
 }
 
+/// Every account of the test is an active one.
+struct AllActors;
+
+impl ActorLookup for AllActors {
+    fn find_by_external_id<'a>(
+        &'a self,
+        external_id: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<Option<Fid>, ApiError>> {
+        Box::pin(async move { Ok(Some(format!("{external_id}@{DOMAIN}").parse().unwrap())) })
+    }
+
+    fn is_active<'a>(
+        &'a self,
+        _fid: &'a Fid,
+    ) -> BoxFuture<'a, std::result::Result<bool, ApiError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
 struct World {
     url: String,
     home_key: SigningKey,
@@ -101,21 +130,28 @@ struct World {
     certs: Arc<StaticCerts>,
     directory: Directory,
     pool: sqlx::PgPool,
+    /// The identity provider of a world with accounts.
+    idp: String,
     _attachments: tempfile::TempDir,
 }
 
 impl World {
     async fn new() -> Option<Self> {
-        Self::build(false).await
+        Self::build(false, false).await
     }
 
     /// A world whose server also runs voice (harmony-voice) with the real str0m SFU on
     /// 127.0.0.1.
     async fn with_voice() -> Option<Self> {
-        Self::build(true).await
+        Self::build(true, false).await
     }
 
-    async fn build(voice: bool) -> Option<Self> {
+    /// A world whose server also has accounts: an identity provider and its user directory.
+    async fn with_accounts() -> Option<Self> {
+        Self::build(false, true).await
+    }
+
+    async fn build(voice: bool, accounts: bool) -> Option<Self> {
         let Ok(db) = std::env::var("HARMONY_TEST_DATABASE_URL") else {
             eprintln!("skipped: HARMONY_TEST_DATABASE_URL not set");
             return None;
@@ -135,6 +171,23 @@ impl World {
             let urls = format!("turn:{host}:3478?transport=tcp,turns:{host}:5349?transport=tcp");
             vars.push(("HARMONY_VOICE_TURN_URLS", urls));
             vars.push(("HARMONY_VOICE_TURN_SECRET", secret));
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+        let idp = if accounts {
+            Some(identity_provider().await)
+        } else {
+            None
+        };
+        if let Some(idp) = &idp {
+            let discovery = format!("{idp}/.well-known/openid-configuration");
+            vars.extend([
+                ("HARMONY_PUBLIC_URL", url.clone()),
+                ("HARMONY_OIDC_DISCOVERY_URL", discovery),
+                ("HARMONY_POCKET_ID_URL", idp.clone()),
+                ("HARMONY_POCKET_ID_PUBLIC_URL", idp.clone()),
+                ("HARMONY_POCKET_ID_API_KEY", "test-key".to_owned()),
+            ]);
         }
         let config = Config::from_sources(None, |name| {
             vars.iter()
@@ -184,9 +237,24 @@ impl World {
             voice.install(&state.gateway);
             extensions.push(extension);
         }
+        let issuer = idp.clone().unwrap_or_default();
+        if let Some(idp) = idp {
+            extensions.push(harmony_server::admin::extension());
+            state.auth.set_actor_lookup(Arc::new(AllActors));
+            assert!(state.auth.set_idp(IdpSettings {
+                endpoints: OidcEndpoints {
+                    issuer: idp.clone(),
+                    authorization: format!("{idp}/authorize"),
+                    token: format!("{idp}/token"),
+                    userinfo: String::new(),
+                    jwks: format!("{idp}/jwks"),
+                    end_session: String::new(),
+                },
+                client_id: "harmony".into(),
+                client_secret: "secret".into(),
+            }));
+        }
         let app = harmony_server::router_with(state, extensions);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let home_key = SigningKey::generate(&mut rand::rngs::OsRng);
         let csr = IdCsr::home_server(DOMAIN, &home_key).unwrap();
@@ -211,6 +279,7 @@ impl World {
             certs,
             directory,
             pool,
+            idp: issuer,
             _attachments: attachments,
         })
     }
@@ -229,6 +298,41 @@ impl World {
 
     /// Another device of the account `fid`: a session of its own.
     fn device(&mut self, fid: &str, name: &str) -> Desktop {
+        self.device_with_token(fid, name, format!("tok-{}", hex(16)))
+    }
+
+    /// The desktop of a server administrator, whose session the account pages know too.
+    async fn administrator(&mut self) -> Desktop {
+        let name = format!("boss{}", hex(6));
+        let fid = format!("{name}@{DOMAIN}");
+        let (token, hash) = new_hsat();
+        let repo = SessionRepo::new(self.pool.clone());
+        let session = repo
+            .create_pending_session(
+                &NewSession {
+                    actor_fid: &fid,
+                    iss: &self.idp,
+                    sub: &name,
+                    sid: None,
+                    scopes: "openid",
+                    client_hint: Some("test"),
+                },
+                &NewCode {
+                    code_hash: hex(32).as_bytes(),
+                    redirect_uri: "http://127.0.0.1:1/callback",
+                    code_challenge: &"c".repeat(43),
+                    ttl_secs: 60,
+                },
+            )
+            .await
+            .unwrap();
+        repo.set_token(session, &hash).await.unwrap().unwrap();
+        let mut desktop = self.device_with_token(&fid, &name, token);
+        desktop.name = name;
+        desktop
+    }
+
+    fn device_with_token(&mut self, fid: &str, name: &str, token: String) -> Desktop {
         let fid = fid.to_owned();
         let session = format!("s{}", hex(6));
         let key = SigningKey::generate(&mut rand::rngs::OsRng);
@@ -251,7 +355,6 @@ impl World {
             now_s(),
         )
         .unwrap();
-        let token = format!("tok-{}", hex(16));
         self.tokens.insert(&token, &fid, &session);
         self.certs.insert(
             &fid,
@@ -279,6 +382,7 @@ impl World {
             Arc::new(self.directory.clone()),
         );
         Desktop {
+            name: String::new(),
             backend,
             saved,
             events: None,
@@ -288,6 +392,8 @@ impl World {
 }
 
 struct Desktop {
+    /// The account's name, for the administrator.
+    name: String,
     backend: RealBackend,
     saved: SavedSession,
     events: Option<BoxStream<'static, Event>>,
@@ -4392,4 +4498,99 @@ async fn a_voice_order_is_saved_and_leaves_categories_and_text_alone() {
     assert_eq!(voice, [two, one]);
     assert_eq!(after.categories, before.categories);
     assert_eq!(parents().await, parents_before);
+}
+
+/// The identity provider and its user directory, as far as a confirmation and the
+/// administration need them: whoever it is asked about is an administrator.
+async fn identity_provider() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let key = Arc::new(Ed25519Key::from_seed(rand::random()));
+    let jwks = serde_json::json!({ "keys": [{
+        "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k",
+        "x": URL_SAFE_NO_PAD.encode(key.public_bytes()),
+    }] });
+    let issuer = url.clone();
+    // The browser of the test puts the nonce in the code, and who signs in before it.
+    let token = move |Form(form): Form<HashMap<String, String>>| {
+        let (sub, nonce) = form["code"].split_once('.').unwrap();
+        let now = now_s();
+        let part = |v: serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let signed = format!(
+            "{}.{}",
+            part(serde_json::json!({ "alg": "EdDSA", "typ": "JWT", "kid": "k" })),
+            part(serde_json::json!({
+                "iss": issuer, "aud": "harmony", "sub": sub, "nonce": nonce,
+                "iat": now, "exp": now + 300, "auth_time": now,
+            })),
+        );
+        let signature = URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()));
+        let id_token = format!("{signed}.{signature}");
+        async move {
+            Json(serde_json::json!({
+                "id_token": id_token, "access_token": "a", "token_type": "Bearer",
+            }))
+        }
+    };
+    let user = |Path(id): Path<String>| async move {
+        Json(serde_json::json!({
+            "id": id, "username": id, "email": format!("{id}@{DOMAIN}"), "emailVerified": true,
+            "firstName": id, "lastName": "", "displayName": id,
+            "isAdmin": true, "disabled": false, "customClaims": [], "userGroups": [],
+        }))
+    };
+    let app = Router::new()
+        .route("/jwks", get(move || async move { Json(jwks) }))
+        .route("/token", post(token))
+        .route("/api/users/{id}", get(user));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// Who signs in at the next confirmation.
+static CONFIRMS_AS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The browser of a confirmation: signs in at once and comes back to the server's callback,
+/// which sends it on to the app.
+fn confirm_at_once(authorize_url: &str) {
+    let url = reqwest::Url::parse(authorize_url).unwrap();
+    let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    let mut back = reqwest::Url::parse(&query["redirect_uri"]).unwrap();
+    let code = format!("{}.{}", CONFIRMS_AS.lock().unwrap(), query["nonce"]);
+    back.query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &query["state"]);
+    tokio::spawn(async move { reqwest::get(back).await.unwrap() });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_administrator_blocks_a_server_sees_it_and_unblocks_it() {
+    let Some(mut world) = World::with_accounts().await else {
+        return;
+    };
+    let mut boss = world.administrator().await;
+    boss.sign_in().await;
+    let name = boss.name.clone();
+    CONFIRMS_AS.lock().unwrap().clone_from(&name);
+    boss.backend.test_browser.set(confirm_at_once).unwrap();
+
+    let domain = format!("bad{}.test", hex(8));
+    let listed = |search: String| boss.backend.admin_servers(search, 1);
+    assert!(listed(domain.clone()).await.unwrap().servers.is_empty());
+
+    let blocked = (boss.backend)
+        .admin_block_server(domain.clone(), true, " Spam ".into())
+        .await
+        .unwrap();
+    assert_eq!(blocked.blocked, Blocked::Admin);
+    assert_eq!(blocked.covered_by.as_deref(), Some(domain.as_str()));
+    assert_eq!(blocked.note.as_deref(), Some("Spam"));
+    let list = listed(domain.clone()).await.unwrap();
+    assert_eq!(list.servers, [blocked]);
+
+    boss.backend
+        .admin_unblock_server(domain.clone())
+        .await
+        .unwrap();
+    assert!(listed(domain).await.unwrap().servers.is_empty());
 }
