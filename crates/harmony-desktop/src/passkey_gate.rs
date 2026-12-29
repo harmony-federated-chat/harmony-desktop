@@ -89,8 +89,9 @@ impl PasskeyGate {
     }
 }
 
-const FOR_ADMIN: &str = "Administrators can't add their first passkey here. Ask another \
-    administrator for a sign-in link, or get one on the server (see the README).";
+/// An administrator gets no link, only the ordinary page: enough while they are signed in there.
+const FOR_ADMIN: &str = "If the page asks you to sign in, get a sign-in link from another \
+    administrator, or on the server (see the README).";
 const TOO_MANY: &str = "Wait a minute and try again.";
 
 /// What the button does, out of the server's answer to the request for a one-time link.
@@ -100,8 +101,8 @@ pub(crate) enum PasskeyPage {
     Once(String),
     /// No page would help: what to do instead.
     Refused(&'static str),
-    /// The identity provider's ordinary page.
-    Ordinary,
+    /// The identity provider's ordinary page, and what to do if that is not enough.
+    Ordinary(Option<&'static str>),
 }
 
 pub(crate) fn passkey_page(answer: Result<String, LoginError>) -> PasskeyPage {
@@ -111,9 +112,9 @@ pub(crate) fn passkey_page(answer: Result<String, LoginError>) -> PasskeyPage {
         }
         Err(LoginError::Server {
             status: 403, code, ..
-        }) if code == "forbidden" => PasskeyPage::Refused(FOR_ADMIN),
+        }) if code == "forbidden" => PasskeyPage::Ordinary(Some(FOR_ADMIN)),
         Err(LoginError::Server { status: 429, .. }) => PasskeyPage::Refused(TOO_MANY),
-        _ => PasskeyPage::Ordinary,
+        _ => PasskeyPage::Ordinary(None),
     }
 }
 
@@ -311,7 +312,7 @@ mod tests {
         assert_eq!(passkey_page(Ok(link.clone())), PasskeyPage::Once(link));
         for other in ["file:///etc/passwd", "javascript:alert(1)", ""] {
             let page = passkey_page(Ok(other.to_owned()));
-            assert_eq!(page, PasskeyPage::Ordinary, "{other}");
+            assert_eq!(page, PasskeyPage::Ordinary(None), "{other}");
         }
     }
 
@@ -319,7 +320,7 @@ mod tests {
     fn an_administrator_and_too_many_presses_are_told_what_to_do() {
         assert_eq!(
             passkey_page(refused(403, "forbidden")),
-            PasskeyPage::Refused(FOR_ADMIN)
+            PasskeyPage::Ordinary(Some(FOR_ADMIN))
         );
         assert_eq!(
             passkey_page(refused(429, "rate_limited")),
@@ -332,7 +333,7 @@ mod tests {
             refused(403, ""),
             Err(LoginError::Http("offline".into())),
         ] {
-            assert_eq!(passkey_page(answer), PasskeyPage::Ordinary);
+            assert_eq!(passkey_page(answer), PasskeyPage::Ordinary(None));
         }
     }
 

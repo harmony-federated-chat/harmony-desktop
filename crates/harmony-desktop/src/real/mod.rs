@@ -1946,7 +1946,7 @@ impl Backend for RealBackend {
                     Err(_) => fail("Your browser did not open."),
                 },
                 PasskeyPage::Refused(what) => Ok(Some(what)),
-                PasskeyPage::Ordinary => self.manage_passkeys().await.map(|()| None),
+                PasskeyPage::Ordinary(note) => self.manage_passkeys().await.map(|()| note),
             }
         })
     }
