@@ -912,6 +912,8 @@ pub struct App {
     pub notifier: Arc<dyn crate::callnotify::Notifier>,
     /// Whether the window has the focus.
     pub focused: bool,
+    /// What to mark read once the window has the focus: the newest message of each conversation.
+    unseen: std::cell::RefCell<Vec<crate::state::Effect>>,
     /// The message notifications on screen.
     pub(crate) notices: msgnotify::Notices,
     /// The thread panel: list, open thread and composer.
@@ -1118,6 +1120,7 @@ impl App {
             },
             notifier: Arc::new(crate::callnotify::Silent),
             focused: true,
+            unseen: std::cell::RefCell::default(),
             notices: msgnotify::Notices::default(),
         };
         let task = app.sign_in_status();

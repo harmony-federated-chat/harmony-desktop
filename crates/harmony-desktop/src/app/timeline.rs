@@ -387,7 +387,13 @@ impl App {
                     return Task::batch([self.run_effects(fx), self.fetch_previews(), extra]);
                 }
             }
-            Msg::WindowFocus(focused) => self.focused = focused,
+            Msg::WindowFocus(focused) => {
+                self.focused = focused;
+                if focused {
+                    let seen = self.unseen.take();
+                    return self.run_effects(seen);
+                }
+            }
             Msg::NotificationClicked(id) => return self.open_notified(&id),
             Msg::CaughtUp { channel, result } => {
                 let Some(chat) = &mut self.chat else {

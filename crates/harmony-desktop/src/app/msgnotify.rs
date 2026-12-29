@@ -16,12 +16,11 @@ use crate::backend::{
     Attachment, ChannelId, Delivery, Event, LOCKED_TEXT, Message, MessageId, ThreadId,
 };
 use crate::notif::{Arrival, should_notify};
-use crate::state::{Chat, Nav};
+use crate::state::{Chat, Effect, Nav};
 
 /// A conversation sounds at most once in this time.
 const SOUND_GAP: Duration = Duration::from_secs(2);
-/// How many messages are kept that wait for their conversation or their keys, and how many own
-/// readings of a conversation are remembered.
+/// How many messages are kept that wait for their conversation or their keys.
 const WAITING: usize = 32;
 /// The longest title and body, and the longest name of a writer (characters).
 const TITLE: usize = 80;
@@ -38,9 +37,6 @@ pub(crate) struct Notices {
     waiting: Vec<Message>,
     /// Live messages that could not be read when they came and have not been seen since.
     locked: Vec<Locked>,
-    /// Per notification: what this app marks read itself (a conversation that is open without
-    /// the focus). News of that says nothing about the user having seen it.
-    own_reads: HashMap<String, Vec<MessageId>>,
 }
 
 /// One notification on screen: where it leads.
@@ -215,13 +211,6 @@ impl App {
         };
         let id = key(conversation_of(&m.channel, thread));
         let notify = should_notify(arrival);
-        if open && !self.focused {
-            let marks = self.notices.own_reads.entry(id.clone()).or_default();
-            if marks.len() == WAITING {
-                marks.remove(0);
-            }
-            marks.push(m.id.clone());
-        }
         if is_locked(m) && !own && !arrival.watching {
             if self.notices.locked.len() == WAITING {
                 self.notices.locked.remove(0);
@@ -310,13 +299,6 @@ impl App {
 
     fn read_elsewhere(&mut self, conversation: &str, up_to: &MessageId) {
         let id = key(conversation);
-        // The answer to a reading of this app's own, once.
-        if let Some(marks) = self.notices.own_reads.get_mut(&id)
-            && let Some(at) = marks.iter().position(|x| x == up_to)
-        {
-            marks.remove(at);
-            return;
-        }
         self.notices.locked.retain(|l| {
             let (Nav::Dm(channel) | Nav::Channel(_, channel)) = &l.nav else {
                 return false;
@@ -381,8 +363,32 @@ impl App {
         self.withdraw_notice(&key(&thread.0));
     }
 
+    /// Whether `effect` marks something read that nobody has looked at: the conversation is open,
+    /// but the window does not have the focus. It is kept until it does. Told too early, the
+    /// user's other devices would have nothing new to notify of.
+    pub(super) fn wait_for_eyes(&self, effect: &Effect) -> bool {
+        fn place(effect: &Effect) -> Option<(&ChannelId, Option<&ThreadId>)> {
+            match effect {
+                Effect::MarkRead { channel, .. } => Some((channel, None)),
+                Effect::MarkThreadRead {
+                    channel, thread, ..
+                } => Some((channel, Some(thread))),
+                _ => None,
+            }
+        }
+        let read = place(effect);
+        if self.focused || read.is_none() {
+            return false;
+        }
+        let mut unseen = self.unseen.borrow_mut();
+        unseen.retain(|kept| place(kept) != read);
+        unseen.push(effect.clone());
+        true
+    }
+
     /// The session is over: its notifications go.
     pub(super) fn drop_notices(&mut self) {
+        self.unseen.take();
         for id in std::mem::take(&mut self.notices).shown.into_keys() {
             self.notifier.withdraw(&id);
         }
@@ -517,14 +523,32 @@ mod tests {
         let _ = app.update(Msg::WindowFocus(false));
         from_ada(&mut app, "m901", "two");
         assert_eq!(take(&rec), [shown("two", false)]);
-        // Our own reading of it says nothing about the user having seen it.
-        let _ = app.update(Msg::Event(Event::ReadElsewhere {
-            channel: ChannelId::new(DM),
-            up_to: Some(MessageId::new("m901")),
-        }));
-        assert_eq!(take(&rec), []);
         let _ = app.update(Msg::WindowFocus(true));
         assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
+    }
+
+    #[tokio::test]
+    async fn the_open_conversation_is_read_when_the_window_has_the_focus() {
+        let (mut app, _) = signed_in().await;
+        open_dm(&mut app);
+        app.unseen.take();
+        from_ada(&mut app, "m900", "one");
+        assert_eq!(app.unseen.borrow().len(), 0);
+        let _ = app.update(Msg::WindowFocus(false));
+        from_ada(&mut app, "m901", "two");
+        from_ada(&mut app, "m902", "three");
+        let newest = Effect::MarkRead {
+            channel: ChannelId::new(DM),
+            up_to: MessageId::new("m902"),
+        };
+        assert_eq!(*app.unseen.borrow(), [newest]);
+        assert!(app.update(Msg::WindowFocus(true)).units() > 0);
+        assert_eq!(app.unseen.borrow().len(), 0);
+        // Nothing of one session is told in the next.
+        let _ = app.update(Msg::WindowFocus(false));
+        from_ada(&mut app, "m903", "four");
+        app.drop_notices();
+        assert_eq!(app.unseen.borrow().len(), 0);
     }
 
     #[tokio::test]
@@ -552,11 +576,8 @@ mod tests {
         from_ada(&mut app, "m900", "one");
         from_ada(&mut app, "m901", "two");
         take(&rec);
-        // The answers to what this app marked itself.
         read(&mut app, "m900");
-        read(&mut app, "m901");
         assert_eq!(take(&rec), []);
-        // The same position again: that is another device.
         read(&mut app, "m901");
         assert_eq!(take(&rec), [Seen::Withdraw(KEY.into())]);
     }

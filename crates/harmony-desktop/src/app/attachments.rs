@@ -233,7 +233,9 @@ impl App {
 
     /// Turns state-machine effects into backend calls.
     pub(crate) fn run_effects(&self, effects: Vec<Effect>) -> Task<Msg> {
-        let held = |fx: &Effect| self.chat.as_ref().is_some_and(|c| c.holds_back(fx));
+        let held = |fx: &Effect| {
+            self.chat.as_ref().is_some_and(|c| c.holds_back(fx)) || self.wait_for_eyes(fx)
+        };
         Task::batch(
             effects
                 .into_iter()
