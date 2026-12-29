@@ -20,11 +20,11 @@ pedantic = { level = "warn", priority = -1 }
 # The harmony crates come from the harmony repository, pinned to a commit. Local builds in the dev
 # container replace them with the sibling ../harmony checkout (containers/cargo-local.toml).
 [workspace.dependencies]
-harmony-client = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "f1242adda0a61b157993234da2b8bbe45101c0d5" }
-harmony-core = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "f1242adda0a61b157993234da2b8bbe45101c0d5" }
-harmony-e2ee = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "f1242adda0a61b157993234da2b8bbe45101c0d5" }
-harmony-markdown = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "f1242adda0a61b157993234da2b8bbe45101c0d5" }
-harmony-server = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "f1242adda0a61b157993234da2b8bbe45101c0d5" }
+harmony-client = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "70b13ff7f87c607d595b2c44f59ad40d83f792e6" }
+harmony-core = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "70b13ff7f87c607d595b2c44f59ad40d83f792e6" }
+harmony-e2ee = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "70b13ff7f87c607d595b2c44f59ad40d83f792e6" }
+harmony-markdown = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "70b13ff7f87c607d595b2c44f59ad40d83f792e6" }
+harmony-server = { git = "https://github.com/harmony-federated-chat/harmony.git", rev = "70b13ff7f87c607d595b2c44f59ad40d83f792e6" }
 
 # shiguredo_libvpx builds libvpx for Windows with MSVC only. This copy adds a mingw-w64 cross
 # build (x86_64-pc-windows-gnu, vendor/shiguredo_libvpx/build.rs, marked "HARMONY PATCH"); other
