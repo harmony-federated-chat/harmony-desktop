@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Mounted as the container's cargo config by the Makefile: builds use the sibling ../harmony
-# checkout (mounted at /harmony) instead of fetching the pinned commit over ssh.
-[patch."ssh://git@github.com/harmony-federated-chat/harmony.git"]
+# checkout (mounted at /harmony) instead of fetching the pinned commit.
+[patch."https://github.com/harmony-federated-chat/harmony.git"]
 harmony-core = { path = "/harmony/crates/harmony-core" }
 harmony-e2ee = { path = "/harmony/crates/harmony-e2ee" }
 harmony-markdown = { path = "/harmony/crates/harmony-markdown" }

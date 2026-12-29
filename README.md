@@ -8,6 +8,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 The Harmony desktop chat client (Rust, [iced](https://iced.rs)), for Linux and Windows (voice, camera and screen share included: see `packaging/windows/README.md`); the code is kept portable to macOS. Harmony is end-to-end encrypted, federated community chat.
 Part of the [harmony-federated-chat](https://github.com/harmony-federated-chat) organisation.
 
+> **Early test version.** Harmony has had no outside security audit, and its protocols may still change.
+> Please don't use it for anything sensitive yet. Found a security problem? Report it privately with
+> "Report a vulnerability" on this repository's Security tab.
+
 ## Layout and dependencies
 
 The app is one crate, `crates/harmony-desktop`. It depends on the libraries and (for tests) the server of the
@@ -17,8 +21,8 @@ The app is one crate, `crates/harmony-desktop`. It depends on the libraries and 
 Local builds use a sibling checkout instead, so `cargo test` works offline:
 
 ```sh
-git clone git@github.com:harmony-federated-chat/harmony.git      # next to this repository
-git clone git@github.com:harmony-federated-chat/harmony-desktop.git
+git clone https://github.com/harmony-federated-chat/harmony.git      # next to this repository
+git clone https://github.com/harmony-federated-chat/harmony-desktop.git
 cd harmony-desktop
 make dev-image          # the dev container (Rust, mingw, reuse, the iced system libraries)
 make lint               # fmt, clippy -D warnings, reuse lint
@@ -29,7 +33,7 @@ make desktop            # release build into dist/
 The Makefile mounts `../harmony` (override with `CORE_DIR=`) at `/harmony` in the container and mounts
 `containers/cargo-local.toml` as the container's cargo config; it patches the git dependencies to that checkout.
 `Cargo.lock` therefore records path sources for the harmony crates when built this way; outside the container
-(for example in CI) cargo fetches the pinned commit over ssh. The cargo target cache is one volume for all checkouts, which the core's
+(for example in CI) cargo fetches the pinned commit. The cargo target cache is one volume for all checkouts, which the core's
 `scripts/cargo-cache.sh` keeps under `CACHE_MAX_GB` (30).
 
 `make test-db-only T="-p harmony-desktop real::tests::roles"` runs the backend tests against a throwaway PostgreSQL.
@@ -53,22 +57,22 @@ Release builds (`make desktop appimage windows`, in one call so that they share 
 ## Design assets
 
 The app has its own committed copies of what it needs from
-[harmony-design](https://github.com/harmony-federated-chat/harmony-design): `crates/harmony-desktop/assets/design/tokens.json`,
+harmony-design (a repository that is not public): `crates/harmony-desktop/assets/design/tokens.json`,
 `assets/brand/*.svg`, `assets/fonts/` and `assets/icons/`. The Rust colour tokens (`src/tokens_gen.rs`) are generated:
 in harmony-design run `python3 scripts/gen-desktop-tokens.py --desktop ../harmony-desktop` (also copies tokens.json),
 then `cargo fmt --all` here. A test fails if `tokens_gen.rs` and `tokens.json` disagree. Fonts and icons are
 rebuilt with `scripts/build-fonts.py` and `scripts/build-app-icon.py` there; see its README.
 
-## Feature parity with the web client
+## The same features in both apps
 
-The desktop client (`harmony-desktop`) and the web client (`harmony-web`) have the same features. Until the web client catches up (task F2), the desktop client is the reference it ports from. After that, a feature added, changed or removed in one client goes into the other in the same change. The only exceptions are features the other platform can't support, and those are listed with the reason in the parity checklist.
+The desktop app and the web app have the same features. A feature added, changed or removed in one goes into the
+other in the same change, except where the platform can't support it.
 
 ## Other repositories
 
 [harmony](https://github.com/harmony-federated-chat/harmony) (libraries, server),
 [harmony-spec](https://github.com/harmony-federated-chat/harmony-spec),
 [harmony-web](https://github.com/harmony-federated-chat/harmony-web),
-[harmony-deploy](https://github.com/harmony-federated-chat/harmony-deploy),
-[harmony-design](https://github.com/harmony-federated-chat/harmony-design).
+[harmony-deploy](https://github.com/harmony-federated-chat/harmony-deploy).
 
 Licence: Apache-2.0 OR MIT; bundled fonts have their own licences (see `REUSE.toml`).
