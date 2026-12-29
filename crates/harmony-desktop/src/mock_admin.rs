@@ -6,8 +6,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, Millis,
-    PasskeyInfo, SignupLinkInfo, now_ms,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, Blocked,
+    Millis, PasskeyInfo, ServerInfo, ServerList, SignupLinkInfo, now_ms,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -25,9 +25,44 @@ struct Inner {
     sessions: Vec<(String, Vec<Session>)>,
     links: Vec<SignupLinkInfo>,
     settings: AdminSettings,
+    servers: Vec<ServerInfo>,
 }
 
 pub struct MockAdmin(Mutex<Inner>);
+
+fn demo_servers(now: Millis) -> Vec<ServerInfo> {
+    let server = |domain: &str, people, members, reports, seen: Option<Millis>| ServerInfo {
+        domain: domain.into(),
+        people,
+        members,
+        reports,
+        last_seen: seen.map(|ago| now - ago),
+        ..ServerInfo::default()
+    };
+    let blocked = |mut s: ServerInfo, covered_by: &str, note: Option<&str>| {
+        s.blocked = Blocked::Admin;
+        s.covered_by = Some(covered_by.into());
+        s.note = note.map(Into::into);
+        s
+    };
+    let mut fixed = server("bad.example", 0, 0, 0, None);
+    fixed.blocked = Blocked::Config;
+    vec![
+        blocked(
+            server("spam.example", 12, 0, 5, Some(3 * DAY)),
+            "spam.example",
+            Some("Advertising"),
+        ),
+        server("elsewhere.example", 2, 2, 2, Some(5 * HOUR)),
+        server("chat.example.net", 2, 2, 0, Some(60_000)),
+        blocked(
+            server("cdn.spam.example", 1, 0, 0, None),
+            "spam.example",
+            None,
+        ),
+        fixed,
+    ]
+}
 
 fn pk(id: &str, name: &str) -> PasskeyInfo {
     PasskeyInfo {
@@ -75,6 +110,7 @@ impl MockAdmin {
         ada.admin_by_config = true;
         let is_admin = !std::env::var("HARMONY_MOCK_ADMIN").is_ok_and(|v| v == "0");
         Self(Mutex::new(Inner {
+            servers: demo_servers(now),
             me: AccountInfo {
                 username: "sam".into(),
                 name: "Sam Rivera".into(),
@@ -257,6 +293,78 @@ impl MockAdmin {
             s.sessions.retain(|(user, _)| user != id);
         }
         Ok(u)
+    }
+
+    pub fn servers(&self, search: &str, page: u64) -> ServerList {
+        let q = search.trim().to_lowercase();
+        let mut found: Vec<ServerInfo> = self
+            .lock()
+            .servers
+            .iter()
+            .filter(|s| s.domain.contains(&q))
+            .cloned()
+            .collect();
+        found.sort_by_key(|s| (std::cmp::Reverse(s.reports), std::cmp::Reverse(s.people)));
+        let pages = found.len().div_ceil(20).max(1) as u64;
+        let skip = usize::try_from(page.saturating_sub(1)).unwrap_or(usize::MAX);
+        ServerList {
+            servers: found
+                .into_iter()
+                .skip(skip.saturating_mul(20))
+                .take(20)
+                .collect(),
+            pages,
+        }
+    }
+
+    pub fn block_server(&self, domain: &str, subdomains: bool, note: &str) -> Res<ServerInfo> {
+        let name = domain.split(':').next().unwrap_or_default().to_owned();
+        if name == "harmony.example" {
+            return Err(BackendError("This server cannot block itself.".into()));
+        }
+        let mut s = self.lock();
+        if !s.servers.iter().any(|x| x.domain == name) {
+            s.servers.push(ServerInfo {
+                domain: name.clone(),
+                ..ServerInfo::default()
+            });
+        }
+        let below = format!(".{name}");
+        let note = (!note.is_empty()).then(|| note.to_owned());
+        for x in &mut s.servers {
+            if x.domain == name
+                || (subdomains && x.blocked == Blocked::No && x.domain.ends_with(&below))
+            {
+                x.blocked = Blocked::Admin;
+                x.covered_by = Some(name.clone());
+                x.note.clone_from(&note);
+            }
+        }
+        s.servers
+            .iter()
+            .find(|x| x.domain == name)
+            .cloned()
+            .ok_or_else(|| BackendError("No such server.".into()))
+    }
+
+    pub fn unblock_server(&self, domain: &str) -> Res<()> {
+        let mut s = self.lock();
+        let covered =
+            |x: &ServerInfo| x.blocked == Blocked::Admin && x.covered_by.as_deref() == Some(domain);
+        if !s.servers.iter().any(covered) {
+            return Err(BackendError("That server is not blocked.".into()));
+        }
+        for x in &mut s.servers {
+            if covered(x) {
+                x.blocked = Blocked::No;
+                x.covered_by = None;
+                x.note = None;
+            }
+        }
+        // One that was never seen was only listed for its block.
+        s.servers
+            .retain(|x| x.blocked != Blocked::No || x.people > 0 || x.last_seen.is_some());
+        Ok(())
     }
 
     pub fn set_admin(&self, id: &str, admin: bool) -> Res<AdminUser> {

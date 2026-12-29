@@ -6,13 +6,14 @@
 
 use harmony_client::chat::CreationPolicy;
 use harmony_client::login::{
-    AccessLink as SdkLink, AccountClient, AccountUser, Hsat, LoginError, Passkey, ServerSettings,
-    SignupLink,
+    AccessLink as SdkLink, AccountClient, AccountUser, Hsat, LoginError, Passkey, ServerRecord,
+    ServerSettings, SignupLink,
 };
 
 use super::{Live, RealBackend, map};
 use crate::backend::{
-    AccessLink, AdminSettings, AdminUser, BackendError, Millis, PasskeyInfo, SignupLinkInfo,
+    AccessLink, AdminSettings, AdminUser, BackendError, Blocked, Millis, PasskeyInfo, ServerInfo,
+    SignupLinkInfo,
 };
 
 pub fn bad(err: impl std::fmt::Display + 'static) -> BackendError {
@@ -46,6 +47,25 @@ impl RealBackend {
             Hsat::new(live.saved.hsat.clone()),
         )
         .map_err(bad)
+    }
+}
+
+pub fn server(s: ServerRecord) -> ServerInfo {
+    ServerInfo {
+        domain: s.domain,
+        people: s.people,
+        members: s.members,
+        reports: s.reports,
+        last_seen: s
+            .last_seen_at
+            .and_then(|t| Millis::try_from(t.saturating_mul(1000)).ok()),
+        blocked: match s.blocked.as_str() {
+            "no" => Blocked::No,
+            "config" => Blocked::Config,
+            _ => Blocked::Admin,
+        },
+        covered_by: s.covered_by,
+        note: s.note.filter(|n| !n.is_empty()),
     }
 }
 

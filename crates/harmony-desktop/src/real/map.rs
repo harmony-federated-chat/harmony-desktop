@@ -11,9 +11,9 @@ use harmony_e2ee::Verification;
 use crate::backend::{
     Attachment, BotCommandInfo, Category, CategoryId, Channel, ChannelId, ChannelKind,
     CommandOptionInfo, CommandOptionKind, CommandUseInfo, CommandValue, Community, CommunityDetail,
-    CommunityId, Delivery, DeviceMark, DmChannel, Member, Message, MessageId, Millis, ModPerms,
-    NO_CATEGORY, PersonaMark, Presence, Reaction, ReplyRef, Role, RoleId, ThreadId, ThreadInfo,
-    User, UserId, WebhookInfo, WebhookSource,
+    CommunityId, Delivery, DeviceMark, DmChannel, FederationMode, FederationPolicy, Member,
+    Message, MessageId, Millis, ModPerms, NO_CATEGORY, PersonaMark, Presence, Reaction, ReplyRef,
+    Role, RoleId, ThreadId, ThreadInfo, User, UserId, WebhookInfo, WebhookSource,
 };
 use crate::chanperms::{Kind, Overwrite};
 use crate::status::{Activity, ActivityKind, CustomStatus, StatusEmoji, UserStatus};
@@ -250,6 +250,30 @@ pub fn community(c: &sdk::Community) -> Community {
         banner: c.banner.clone(),
         description: c.description.clone().unwrap_or_default(),
         host: c.host.clone(),
+    }
+}
+
+/// A server that says nothing has no policy: everyone.
+pub fn federation_policy(p: Option<&sdk::FederationPolicy>) -> FederationPolicy {
+    p.map_or_else(FederationPolicy::default, |p| FederationPolicy {
+        mode: match p.mode.as_str() {
+            "blocklist" => FederationMode::Blocklist,
+            "allowlist" => FederationMode::Allowlist,
+            _ => FederationMode::Open,
+        },
+        domains: p.domains.clone(),
+    })
+}
+
+pub fn sdk_federation_policy(p: &FederationPolicy) -> sdk::FederationPolicy {
+    sdk::FederationPolicy {
+        mode: match p.mode {
+            FederationMode::Open => "open",
+            FederationMode::Blocklist => "blocklist",
+            FederationMode::Allowlist => "allowlist",
+        }
+        .to_owned(),
+        domains: p.domains.clone(),
     }
 }
 

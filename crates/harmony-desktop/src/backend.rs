@@ -1098,6 +1098,54 @@ pub struct ApprovedDevice {
     pub current: bool,
 }
 
+/// Whether and how another server is blocked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Blocked {
+    #[default]
+    No,
+    /// Set in the server's configuration: fixed.
+    Config,
+    /// By a server administrator.
+    Admin,
+}
+
+/// Another server, as the administration lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub domain: String,
+    /// Its people the home server has seen, and how many are members of communities there.
+    pub people: u64,
+    pub members: u64,
+    pub reports: u64,
+    pub last_seen: Option<Millis>,
+    pub blocked: Blocked,
+    /// The domain of the administrator's block that covers this server: the one to unblock.
+    pub covered_by: Option<String>,
+    pub note: Option<String>,
+}
+
+/// One page of servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerList {
+    pub servers: Vec<ServerInfo>,
+    pub pages: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FederationMode {
+    #[default]
+    Open,
+    Blocklist,
+    Allowlist,
+}
+
+/// A community's own choice of servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FederationPolicy {
+    pub mode: FederationMode,
+    pub domains: Vec<String>,
+}
+
 /// Where a confirmation was asked for: each "Cancel" ends those of its own page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -2332,6 +2380,35 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     fn admin_delete_signup_link(&self, _id: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// A page of the other servers this one has dealt with, filtered by `search`.
+    fn admin_servers(&self, _search: String, _page: u64) -> Fut<'_, ServerList> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Blocks a server, `subdomains`: everything under it too. A sensitive action.
+    fn admin_block_server(
+        &self,
+        _domain: String,
+        _subdomains: bool,
+        _note: String,
+    ) -> Fut<'_, ServerInfo> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Lifts the block on this domain. A sensitive action.
+    fn admin_unblock_server(&self, _domain: String) -> Fut<'_, ()> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Which servers' people may take part in the community.
+    fn federation_policy(&self, _community: CommunityId) -> Fut<'_, FederationPolicy> {
+        Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// Changes it (needs `manage_community`).
+    fn set_federation_policy(
+        &self,
+        _community: CommunityId,
+        _policy: FederationPolicy,
+    ) -> Fut<'_, ()> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     fn admin_settings(&self) -> Fut<'_, AdminSettings> {

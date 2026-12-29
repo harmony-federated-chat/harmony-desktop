@@ -9,7 +9,7 @@
 use harmony_e2ee::B64;
 use harmony_e2ee::attachment::FileKey;
 
-use crate::backend::{EmojiGroup, Expression, Picture};
+use crate::backend::{EmojiGroup, Expression, FederationPolicy, Picture, ServerInfo, ServerList};
 use crate::backend::{OwnProfile, ProfileValues, UploadedPicture};
 use crate::own_profile::{DOUBT_NOTE, INVALID_NOTE, SIGNED_BEFORE_NOTE, UNCHECKED_NOTE, some};
 use harmony_client::chat::Limits;
@@ -112,6 +112,8 @@ struct State {
     cancelled: usize,
     /// The page of the last of those.
     cancelled_page: Option<crate::backend::Page>,
+    /// The communities' own choice of servers.
+    policies: HashMap<CommunityId, FederationPolicy>,
     sign_in_ends: Vec<&'static str>,
     personas: Vec<PersonaInfo>,
     /// Device approval (harmony-chat §4.2.7): this device's state and the other sign-ins.
@@ -1684,6 +1686,45 @@ impl Backend for MockBackend {
 
     fn admin_create_signup_link(&self, hours: u64, uses: u64) -> Fut<'_, SignupLinkInfo> {
         Box::pin(async move { Ok(self.admin.create_link(hours, uses)) })
+    }
+
+    fn admin_servers(&self, search: String, page: u64) -> Fut<'_, ServerList> {
+        Box::pin(async move { Ok(self.admin.servers(&search, page)) })
+    }
+
+    fn admin_block_server(
+        &self,
+        domain: String,
+        subdomains: bool,
+        note: String,
+    ) -> Fut<'_, ServerInfo> {
+        Box::pin(async move { self.admin.block_server(&domain, subdomains, &note) })
+    }
+
+    fn admin_unblock_server(&self, domain: String) -> Fut<'_, ()> {
+        Box::pin(async move { self.admin.unblock_server(&domain) })
+    }
+
+    fn federation_policy(&self, community: CommunityId) -> Fut<'_, FederationPolicy> {
+        Box::pin(async move {
+            Ok(self
+                .lock()
+                .policies
+                .get(&community)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+
+    fn set_federation_policy(
+        &self,
+        community: CommunityId,
+        policy: FederationPolicy,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.lock().policies.insert(community, policy);
+            Ok(())
+        })
     }
 
     fn admin_delete_signup_link(&self, id: String) -> Fut<'_, ()> {
@@ -3794,6 +3835,7 @@ fn seed(now: Millis) -> State {
         at_risk: false,
         cancelled: 0,
         cancelled_page: None,
+        policies: HashMap::new(),
         sign_in_ends: Vec::new(),
         personas: vec![],
         approval: mock_approval(),

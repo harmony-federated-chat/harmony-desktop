@@ -56,11 +56,11 @@ use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, AroundPage, Attachment,
     AuditPage, Backend, BackendError, BotCreated, BotInfo, Category, CategoryId, Channel,
     ChannelId, Community, CommunityDetail, CommunityId, CreationCheck, DmChannel, DmInvite,
-    EmojiGroup, Event, Fut, INVITE_GONE, Invite, InviteInfo, Joined, KeyCreated, LoginStatus,
-    Message, MessageId, MessagePage, NewGroup, OutgoingMessage, Picture, Presence, RailEntry,
-    ReportAction, ReportItem, Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec, SecurityInfo,
-    SessionId, SessionInfo, SignInCode, SignInRequest, SignupLinkInfo, THEY_ASKED, User, UserId,
-    unreachable_server,
+    EmojiGroup, Event, FederationPolicy, Fut, INVITE_GONE, Invite, InviteInfo, Joined, KeyCreated,
+    LoginStatus, Message, MessageId, MessagePage, NewGroup, OutgoingMessage, Picture, Presence,
+    RailEntry, ReportAction, ReportItem, Restored, Result, RoleId, RolePatch, RoleSet, RuleSpec,
+    SecurityInfo, ServerInfo, ServerList, SessionId, SessionInfo, SignInCode, SignInRequest,
+    SignupLinkInfo, THEY_ASKED, User, UserId, unreachable_server,
 };
 use crate::backend::{
     ApprovedDevice, BackupInfo, KeyRemoval, LostBackup, LostReport, OldWay, SignedOutBy,
@@ -308,6 +308,9 @@ pub struct RealBackend {
     voice: voice::VoiceHost,
     /// `true` once the user cancelled the confirmation that is waited for.
     confirm_stops: stops::Stops,
+    /// A test stands in for the browser of a confirmation.
+    #[cfg(test)]
+    test_browser: std::sync::OnceLock<fn(&str)>,
 }
 
 /// The fragment parameter of a new-device link that carries its secret.
@@ -546,6 +549,8 @@ impl RealBackend {
             signing_in: Mutex::new(None),
             voice: voice::VoiceHost::default(),
             confirm_stops: stops::Stops::default(),
+            #[cfg(test)]
+            test_browser: std::sync::OnceLock::new(),
         }
     }
 
@@ -814,6 +819,10 @@ impl RealBackend {
 
     /// The same, but [`Backend::cancel_confirmation`] ends the wait.
     fn cancellable_step_up(&self, page: Page) -> StepUpPrompt {
+        #[cfg(test)]
+        if let Some(browser) = self.test_browser.get().copied() {
+            return StepUpPrompt::new(browser, LOGIN_WAIT).stopped_by(self.confirm_stops.add(page));
+        }
         Self::step_up().stopped_by(self.confirm_stops.add(page))
     }
 
@@ -2067,6 +2076,76 @@ impl Backend for RealBackend {
                 .remove_user_passkey(&self.cancellable_step_up(Page::Admin), &id, &passkey)
                 .await
                 .map_err(account::bad)
+        })
+    }
+
+    fn admin_servers(&self, search: String, page: u64) -> Fut<'_, ServerList> {
+        Box::pin(async move {
+            let list = self
+                .account()?
+                .servers(search.trim(), page)
+                .await
+                .map_err(account::bad)?;
+            Ok(ServerList {
+                servers: list.servers.into_iter().map(account::server).collect(),
+                pages: list.pages,
+            })
+        })
+    }
+
+    fn admin_block_server(
+        &self,
+        domain: String,
+        subdomains: bool,
+        note: String,
+    ) -> Fut<'_, ServerInfo> {
+        Box::pin(async move {
+            let note = Some(note.trim()).filter(|n| !n.is_empty());
+            self.account()?
+                .block_server(
+                    &self.cancellable_step_up(Page::Admin),
+                    &domain,
+                    subdomains,
+                    note,
+                )
+                .await
+                .map(account::server)
+                .map_err(account::bad)
+        })
+    }
+
+    fn admin_unblock_server(&self, domain: String) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.account()?
+                .unblock_server(&self.cancellable_step_up(Page::Admin), &domain)
+                .await
+                .map_err(account::bad)
+        })
+    }
+
+    fn federation_policy(&self, community: CommunityId) -> Fut<'_, FederationPolicy> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let view = sdk(live.client.get_community(&community.0).await)?;
+            Ok(map::federation_policy(
+                view.community.federation_policy.as_ref(),
+            ))
+        })
+    }
+
+    fn set_federation_policy(
+        &self,
+        community: CommunityId,
+        policy: FederationPolicy,
+    ) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let live = self.live()?;
+            let policy = map::sdk_federation_policy(&policy);
+            sdk(live
+                .client
+                .set_community_federation_policy(&community.0, &policy)
+                .await)?;
+            Ok(())
         })
     }
 
