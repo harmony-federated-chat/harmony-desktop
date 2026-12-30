@@ -14,19 +14,21 @@ RUN dpkg --add-architecture i386 \
     && update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix \
     && update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix \
     && rm -rf /var/lib/apt/lists/*
+# Only the static mingw runtime: a crate that asks for "stdc++" as a DLL overrides `-static`, and
+# the program would then need DLLs that no Windows has. Without the import libraries (and the DLLs,
+# which would hide it under Wine) the linker takes the static ones.
+RUN cd /usr/lib/gcc/x86_64-w64-mingw32/12-posix && rm libstdc++.dll.a libssp.dll.a libstdc++-6.dll libssp-0.dll \
+    && cd /usr/x86_64-w64-mingw32/lib && rm libpthread.dll.a libwinpthread.dll.a libwinpthread-1.dll
 COPY mingw /opt/mingw
 RUN ln -sf /opt/mingw/meson /usr/local/bin/meson
 # CXXFLAGS: the flags the webrtc-audio-processing meson build gives its own objects for Windows;
 # the sys crate's wrapper (built by the cc crate) must see the same macros or the C++ ABIs differ
 # (rtc::ArrayView's size type). -lssp: Debian's mingw gcc enables stack protection and fortify.
-# The mingw runtime DLLs that test binaries need under Wine (the release build links them
-# statically, see Makefile windows).
-ENV WINEPATH=/usr/lib/gcc/x86_64-w64-mingw32/12-posix;/usr/x86_64-w64-mingw32/lib \
-    WINEDEBUG=-all \
+ENV WINEDEBUG=-all \
     WINEPREFIX=/opt/wine \
     BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="--target=x86_64-w64-mingw32 -isystem /usr/lib/gcc/x86_64-w64-mingw32/12-posix/include/c++ -isystem /usr/lib/gcc/x86_64-w64-mingw32/12-posix/include/c++/x86_64-w64-mingw32 -isystem /usr/lib/gcc/x86_64-w64-mingw32/12-posix/include/c++/backward -isystem /usr/x86_64-w64-mingw32/include" \
     CXXFLAGS_x86_64_pc_windows_gnu="-DWEBRTC_WIN -D_WIN32 -D__STDC_FORMAT_MACROS=1 -DNOMINMAX -D_USE_MATH_DEFINES -DWEBRTC_ARCH_X86_FAMILY" \
-    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-lssp" \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-lssp -C link-arg=-ladvapi32 -C link-arg=-lmsvcrt" \
     CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
     CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine
 # regsvr32: the prefix made at build time lacks the audio device enumerator class.
