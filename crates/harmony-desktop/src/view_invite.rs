@@ -15,8 +15,10 @@ use crate::state::Chat;
 use crate::theme::{self};
 use crate::view::{El, avatar, muted};
 
-/// Of one height in every state, so that the messages do not move when the preview arrives.
-const HEIGHT: f32 = 168.0;
+/// Until the preview arrives and without a description, so that the messages seldom move.
+const HEIGHT: f32 = 114.0;
+/// Two lines of description.
+const DESCRIPTION: f32 = 36.0;
 
 /// A name or description from a server, cut so that it cannot fill the card.
 fn clip(text: &str, max: usize) -> String {
@@ -112,11 +114,13 @@ fn preview<'a>(app: &App, chat: &Chat, own: &str, invite: &InviteRef, info: &Inv
     } else {
         press("Join", join, Some(accent))
     };
+    // Without a description this is only the space between the two.
     let description = container(muted(clip(&info.description, 200)).size(13))
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding([8, 0])
         .clip(true);
-    column![head, description, action].spacing(8).into()
+    column![head, description, action].into()
 }
 
 pub(crate) fn card<'a>(app: &App, chat: &Chat, m: &Message, invite: &InviteRef) -> El<'a> {
@@ -146,10 +150,14 @@ pub(crate) fn card<'a>(app: &App, chat: &Chat, m: &Message, invite: &InviteRef) 
         ]
         .into(),
     };
+    let height = match state {
+        Some(CardState::Ok(info)) if !info.description.trim().is_empty() => HEIGHT + DESCRIPTION,
+        _ => HEIGHT,
+    };
     let boxed = container(inside)
         .max_width(380)
         .width(Length::Fill)
-        .height(HEIGHT)
+        .height(height)
         .padding(12)
         .clip(true)
         .style(theme::inline_card);
