@@ -303,7 +303,12 @@ impl World {
 
     /// The desktop of a server administrator, whose session the account pages know too.
     async fn administrator(&mut self) -> Desktop {
-        let name = format!("boss{}", hex(6));
+        self.known_to_accounts("boss").await
+    }
+
+    /// A desktop whose session the account pages know. Only a `boss` is an administrator.
+    async fn known_to_accounts(&mut self, who: &str) -> Desktop {
+        let name = format!("{who}{}", hex(6));
         let fid = format!("{name}@{DOMAIN}");
         let (token, hash) = new_hsat();
         let repo = SessionRepo::new(self.pool.clone());
@@ -4501,7 +4506,7 @@ async fn a_voice_order_is_saved_and_leaves_categories_and_text_alone() {
 }
 
 /// The identity provider and its user directory, as far as a confirmation and the
-/// administration need them: whoever it is asked about is an administrator.
+/// administration need them: whoever it is asked about is an administrator, except a `plain` one.
 async fn identity_provider() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
@@ -4536,7 +4541,7 @@ async fn identity_provider() -> String {
         Json(serde_json::json!({
             "id": id, "username": id, "email": format!("{id}@{DOMAIN}"), "emailVerified": true,
             "firstName": id, "lastName": "", "displayName": id,
-            "isAdmin": true, "disabled": false, "customClaims": [], "userGroups": [],
+            "isAdmin": !id.starts_with("plain"), "disabled": false, "customClaims": [], "userGroups": [],
         }))
     };
     let app = Router::new()
@@ -4593,4 +4598,170 @@ async fn an_administrator_blocks_a_server_sees_it_and_unblocks_it() {
         .await
         .unwrap();
     assert!(listed(domain).await.unwrap().servers.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_administrator_handles_reports_and_closes_opens_and_deletes_a_community() {
+    use crate::backend::{ReportKind, ReportStatus};
+    let Some(mut world) = World::with_accounts().await else {
+        return;
+    };
+    let mut boss = world.administrator().await;
+    let mut plain = world.known_to_accounts("plain").await;
+    let (mut alice, alice_fid) = world.desktop("alice").await;
+    let (mut bob, bob_fid) = world.desktop("bob").await;
+    boss.sign_in().await;
+    plain.sign_in().await;
+    alice.sign_in().await;
+    bob.sign_in().await;
+    CONFIRMS_AS.lock().unwrap().clone_from(&boss.name);
+    boss.backend.test_browser.set(confirm_at_once).unwrap();
+
+    let name = format!("Club {}", hex(8));
+    let club = alice.backend.create_community(name.clone()).await.unwrap();
+    let detail = alice.backend.community_detail(club.id.clone()).await;
+    let channel = general(&detail.unwrap());
+    let link = alice.backend.create_invite(club.id.clone()).await.unwrap();
+    bob.backend.accept_invite(link.code).await.unwrap();
+    bob.backend.community_detail(club.id.clone()).await.unwrap();
+
+    let msg = bob
+        .backend
+        .send_message(outgoing(&channel, "buy my stuff", 1))
+        .await
+        .unwrap();
+    alice.expect_message("buy my stuff").await;
+    alice
+        .backend
+        .report_message(
+            channel.clone(),
+            msg.id.clone(),
+            "spam".into(),
+            "an advert".into(),
+        )
+        .await
+        .unwrap();
+    let domain = format!("bad{}.test", hex(8));
+    alice
+        .backend
+        .report_server(domain.clone(), "spam".into(), String::new())
+        .await
+        .unwrap();
+
+    // An ordinary person is refused all of it.
+    let p = &plain.backend;
+    assert!(p.admin_reports(false, 1).await.is_err());
+    assert!(p.admin_communities(name.clone(), 1).await.is_err());
+    assert!(
+        p.admin_close_community(club.id.clone(), String::new())
+            .await
+            .is_err()
+    );
+    assert!(p.admin_open_community(club.id.clone()).await.is_err());
+    assert!(p.admin_delete_community(club.id.clone()).await.is_err());
+
+    let admin = &boss.backend;
+    let open = admin.admin_reports(false, 1).await.unwrap();
+    let of_alice = |r: &&crate::backend::ReportInfo| r.reporter == alice_fid;
+    let message = (open.reports.iter().filter(of_alice))
+        .find(|r| r.kind == ReportKind::Message)
+        .expect("the message report")
+        .clone();
+    assert_eq!(message.reason.as_deref(), Some("spam"));
+    assert_eq!(message.author.as_deref(), Some(bob_fid.as_str()));
+    assert_eq!(message.community.as_ref().unwrap().name, name);
+    let server = (open.reports.iter().filter(of_alice))
+        .find(|r| r.kind == ReportKind::Server)
+        .expect("the server report");
+    assert_eq!(server.domain.as_deref(), Some(domain.as_str()));
+    assert!(open.open >= 2);
+    assert!(
+        p.admin_report(ReportKind::Message, message.id.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        p.admin_set_report_status(
+            ReportKind::Message,
+            message.id.clone(),
+            ReportStatus::Resolved
+        )
+        .await
+        .is_err()
+    );
+
+    let read = admin
+        .admin_report(ReportKind::Message, message.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(read.comment.as_deref(), Some("an advert"));
+    assert!(!read.sealed);
+    assert_eq!(read.messages.len(), 1, "{:?}", read.messages);
+    assert_eq!(read.messages[0].text, "buy my stuff");
+    let done = admin
+        .admin_set_report_status(
+            ReportKind::Message,
+            message.id.clone(),
+            ReportStatus::Resolved,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.report.status, ReportStatus::Resolved);
+    let listed = |closed| async move {
+        let page = admin.admin_reports(closed, 1).await.unwrap();
+        page.reports.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert!(!listed(false).await.contains(&message.id));
+    assert!(listed(true).await.contains(&message.id));
+    let again = admin
+        .admin_set_report_status(ReportKind::Message, message.id.clone(), ReportStatus::Open)
+        .await
+        .unwrap();
+    assert_eq!(again.report.status, ReportStatus::Open);
+    assert!(listed(false).await.contains(&message.id));
+
+    let found = |name: String| async move {
+        let page = admin.admin_communities(name, 1).await.unwrap();
+        page.communities
+    };
+    let before = found(name.clone()).await;
+    assert_eq!(before.len(), 1);
+    assert_eq!((before[0].members, before[0].reports), (2, 1));
+    assert!(before[0].closed.is_none());
+    assert!(
+        admin.admin_delete_community(club.id.clone()).await.is_err(),
+        "an open community was deleted"
+    );
+
+    let closed = admin
+        .admin_close_community(club.id.clone(), " Spam ".into())
+        .await
+        .unwrap();
+    assert_eq!(closed.closed.unwrap().note.as_deref(), Some("Spam"));
+    let reason = bob
+        .expect("the community to go", |e| match e {
+            Event::CommunityRemoved { community, reason } if *community == club.id => {
+                Some(reason.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(reason, "closed");
+    assert!(bob.backend.community_detail(club.id.clone()).await.is_err());
+
+    admin.admin_open_community(club.id.clone()).await.unwrap();
+    bob.expect("the community to come back", |e| {
+        matches!(e, Event::CommunityChanged(c) if *c == club.id).then_some(())
+    })
+    .await;
+    bob.backend.community_detail(club.id.clone()).await.unwrap();
+    assert!(found(name.clone()).await[0].closed.is_none());
+
+    admin
+        .admin_close_community(club.id.clone(), String::new())
+        .await
+        .unwrap();
+    admin.admin_delete_community(club.id.clone()).await.unwrap();
+    assert!(found(name).await.is_empty());
 }
