@@ -9,6 +9,7 @@
 use harmony_e2ee::B64;
 use harmony_e2ee::attachment::FileKey;
 
+use crate::backend::Moved;
 use crate::backend::{
     AdminCommunityInfo, AdminCommunityPage, ReportDetail, ReportKind, ReportPage, ReportStatus,
 };
@@ -1548,16 +1549,22 @@ impl Backend for MockBackend {
         })
     }
 
-    fn start_account_move(&self, new_account: String) -> Fut<'_, String> {
-        Box::pin(async move {
-            Ok(format!(
-                "Your data is saved as ~/Downloads/export-demo.tar.gz. Now sign in as {new_account} and choose Settings, Account, Finish a move, to confirm from there."
-            ))
+    fn start_account_move(&self, _new_account: String) -> Fut<'_, Moved> {
+        Box::pin(async {
+            Ok(Moved {
+                active: false,
+                file: Some("~/Downloads/export-demo.tar.gz".into()),
+            })
         })
     }
 
-    fn finish_account_move(&self, old_account: String) -> Fut<'_, String> {
-        Box::pin(async move { Ok(format!("Done: {old_account} now points to this account.")) })
+    fn finish_account_move(&self, _old_account: String) -> Fut<'_, Moved> {
+        Box::pin(async {
+            Ok(Moved {
+                active: false,
+                file: None,
+            })
+        })
     }
 
     fn account_info(&self) -> Fut<'_, AccountInfo> {

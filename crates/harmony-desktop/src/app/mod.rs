@@ -1402,6 +1402,7 @@ impl App {
         self.sync_message_menu();
         self.sync_thread_files();
         let add = self.sync_add_device();
+        self.sync_move();
         let screen = self.sync_moderation();
         let extras = self.sync_extras();
         let records = self.records_task();

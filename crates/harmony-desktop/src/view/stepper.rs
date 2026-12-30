@@ -15,7 +15,7 @@ use crate::view::{El, SEMI};
 pub(crate) fn step<'a>(
     number: u8,
     of: u8,
-    heading: &'a str,
+    heading: impl text::IntoFragment<'a>,
     back: Option<Msg>,
     body: Vec<El<'a>>,
 ) -> El<'a> {

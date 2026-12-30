@@ -3,10 +3,12 @@
 
 //! Dialogs of the account: moving it, the passkey offer and the recovery code.
 
-use iced::widget::{Column, button, column, container, row, space, text, text_input, toggler};
-use iced::{Element, Length};
+use iced::widget::{Column, button, column, container, row, space, text, text_input, tooltip};
+use iced::{Alignment, Element, Length};
 
+use crate::account::AccountMsg;
 use crate::app::{App, Dialog, Msg};
+use crate::icons::{self, Look, Size};
 use crate::state::Chat;
 use crate::theme::{self};
 
@@ -17,81 +19,7 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
     let _input = dialog_input(accent);
     let err = dialog_err;
     match d {
-        Dialog::MoveAccount(finish) => {
-            let mv = &app.account.mv;
-            let finish = *finish;
-            let mut col = Column::new().spacing(12);
-            if finish {
-                col = col
-                    .push(text("Finish a move to this account").size(20).font(SERIF))
-                    .push(muted(
-                        "Use this when you started moving another of your accounts here. Enter that old account. Your old server then points people to this account.",
-                    ));
-            } else {
-                col = col
-                    .push(text("Move my account").size(20).font(SERIF))
-                    .push(muted(
-                        "Moving means starting over on another server with a new account, and telling this server about it. Create the new account first, then enter its address.",
-                    ))
-                    .push(muted(
-                        "What happens: your browser opens to confirm it is you; a copy of your data is saved in your Downloads folder; this server is asked to send people who look you up to the new account. Then you sign in as the new account and choose Finish a move.",
-                    ))
-                    .push(muted(
-                        "What does not happen: your old account is not deleted, and your messages stay where they are, still encrypted (they can't be moved). You can delete the old account yourself afterwards.",
-                    ));
-            }
-            col = col.push(
-                text_input(
-                    if finish {
-                        "Old account, like you@old.example"
-                    } else {
-                        "New account, like you@new.example"
-                    },
-                    &mv.input,
-                )
-                .on_input(|s| Msg::Account(crate::account::AccountMsg::MoveInput(s)))
-                .on_submit(Msg::Account(crate::account::AccountMsg::MoveSubmit))
-                .padding(10)
-                .style(theme::input(accent))
-                .id("dialog-input"),
-            );
-            if !finish {
-                col = col.push(
-                    toggler(mv.confirmed)
-                        .label("I understand and want to start the move")
-                        .on_toggle(|on| Msg::Account(crate::account::AccountMsg::MoveConfirm(on))),
-                );
-            }
-            if mv.busy {
-                col = col.push(muted("Waiting for you in the browser..."));
-            }
-            if let Some(e) = &mv.error {
-                col = col.push(text(e.as_str()).size(13).color(theme::t().danger));
-            }
-            let ready = !mv.busy && !mv.input.trim().is_empty() && (finish || mv.confirmed);
-            let label = match (mv.busy, finish) {
-                (true, _) => "Working...",
-                (false, true) => "Confirm the move",
-                (false, false) => "Continue in browser",
-            };
-            col = col.push(
-                row![
-                    space::horizontal(),
-                    button(text("Cancel"))
-                        .padding([8, 14])
-                        .on_press(Msg::CloseDialog)
-                        .style(theme::flat(false, 8.0)),
-                    button(text(label).font(SEMI))
-                        .padding([8, 18])
-                        .on_press_maybe(
-                            ready.then_some(Msg::Account(crate::account::AccountMsg::MoveSubmit))
-                        )
-                        .style(theme::primary(accent)),
-                ]
-                .spacing(8),
-            );
-            modal(col.into())
-        }
+        Dialog::MoveAccount(finish) => move_dialog(app, *finish),
         Dialog::PasskeyOffer => modal(
             column![
                 text("Add a passkey on this device").size(20).font(SERIF),
@@ -148,4 +76,151 @@ pub(super) fn dialog<'a>(app: &'a App, _chat: &'a Chat, d: &'a Dialog) -> El<'a>
         ),
         _ => unreachable!("routed by view::dialog::dialog"),
     }
+}
+
+/// A line of the confirmation, with its icon.
+fn point<'a>(icon: &'static [u8], line: &'a str) -> El<'a> {
+    row![
+        icons::icon(icon, 18.0, theme::t().text),
+        text(line).size(14).width(Length::Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn centred<'a>(line: String) -> El<'a> {
+    text(line).size(14).width(Length::Fill).center().into()
+}
+
+/// Moving the account in short steps (web `MoveDialog.svelte`).
+fn move_dialog(app: &App, finish: bool) -> El<'_> {
+    let accent = theme::accent(app.accent);
+    let mv = &app.account.mv;
+    let other = mv.input.as_str();
+    let me = app.chat.as_ref().map_or("", |c| c.me.handle.as_str());
+    let of = if finish { 2 } else { 3 };
+    let asks = mv.step == 1;
+    let heading = match (finish, mv.step, mv.active) {
+        (false, 1, _) => "What is your new account?".to_owned(),
+        (true, 1, _) => "Which account are you moving from?".to_owned(),
+        (true, _, true) => format!("You have moved: {other} now points here"),
+        (true, _, false) => format!("Almost there: start the move from {other} too"),
+        (false, 2, _) => format!("Move to {other}?"),
+        (false, _, true) => "You have moved".to_owned(),
+        (false, _, false) => "Now confirm from your new account".to_owned(),
+    };
+    let mut body: Vec<El<'_>> = Vec::new();
+    match mv.step {
+        1 => {
+            let hint = if finish {
+                "you@old.example"
+            } else {
+                "you@new.example"
+            };
+            body.push(
+                text_input(hint, other)
+                    .on_input(|s| Msg::Account(AccountMsg::MoveInput(s)))
+                    .on_submit(Msg::Account(AccountMsg::MoveSubmit))
+                    .padding(10)
+                    .style(theme::input(accent))
+                    .id("dialog-input")
+                    .into(),
+            );
+            if !finish {
+                body.push(muted("Make it on the other server first.").into());
+            }
+        }
+        _ if finish => {
+            if !mv.active {
+                body.push(centred(format!(
+                    "Sign in as {other}, open Settings, Account, Move my account."
+                )));
+            }
+        }
+        2 => body.extend([
+            point(
+                icons::PEOPLE,
+                "People who look you up find your new account",
+            ),
+            point(icons::CLIP, "You get a file with a copy of your data"),
+            point(icons::LOCK, "Your messages stay here: they can't be moved"),
+        ]),
+        _ if mv.active => {
+            body.push(centred(format!("People who look you up now find {other}.")));
+        }
+        _ => body.push(
+            column![
+                text(format!("1. Sign in as {other}")).size(14),
+                text("2. Open Settings, Account, Finish a move").size(14),
+                text(format!("3. Enter {me}")).size(14),
+                button(text(app.copy_label(me)).size(13))
+                    .padding([4, 12])
+                    .on_press(Msg::CopyText(me.to_owned()))
+                    .style(theme::secondary),
+            ]
+            .spacing(8)
+            .width(Length::Fill)
+            .into(),
+        ),
+    }
+    if mv.busy && !finish {
+        body.push(muted("Confirm it is you in the browser…").into());
+    }
+    if let Some(e) = &mv.error {
+        body.push(
+            text(e.as_str())
+                .size(13)
+                .color(theme::t().danger)
+                .width(Length::Fill)
+                .center()
+                .into(),
+        );
+    }
+    // A wrong address is put right in the field; only a refusal is tried again.
+    let refused = mv.error.is_some() && (!asks || other.parse::<harmony_core::fid::Fid>().is_ok());
+    let label = match mv.step {
+        step if step == of => "Done",
+        _ if mv.busy && finish => "Working...",
+        _ if refused => "Try again",
+        _ if finish => "Confirm the move",
+        1 => "Continue",
+        _ => "Continue in browser",
+    };
+    let ready = !mv.busy && (!asks || !other.trim().is_empty());
+    body.push(
+        button(text(label).font(SEMI).width(Length::Fill).center())
+            .width(Length::Fill)
+            .padding([9, 14])
+            .on_press_maybe(ready.then_some(Msg::Account(AccountMsg::MoveSubmit)))
+            .style(theme::primary(accent))
+            .into(),
+    );
+    let back = (!finish && mv.step == 2 && !mv.busy).then_some(Msg::Account(AccountMsg::MoveBack));
+    let title = row![
+        text(if finish {
+            "Finish a move"
+        } else {
+            "Move my account"
+        })
+        .size(20)
+        .font(SERIF),
+        space::horizontal(),
+        icons::icon_button(
+            icons::CLOSE,
+            "Close",
+            Some(Msg::CloseDialog),
+            Look::Plain,
+            Size::Normal,
+            tooltip::Position::Bottom,
+        ),
+    ]
+    .align_y(Alignment::Center);
+    modal(
+        Column::new()
+            .push(title)
+            .push(crate::view::stepper::step(mv.step, of, heading, back, body))
+            .spacing(10)
+            .into(),
+    )
 }

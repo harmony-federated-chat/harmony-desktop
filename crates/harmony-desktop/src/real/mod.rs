@@ -51,6 +51,7 @@ use iced::futures::StreamExt as _;
 use iced::futures::stream::{self, BoxStream};
 use tokio::sync::mpsc;
 
+use crate::backend::Moved;
 use crate::backend::Page;
 use crate::backend::{
     AccessLink, AccountInfo, AdminCommunityInfo, AdminCommunityPage, AdminSettings, AdminUser,
@@ -1834,7 +1835,7 @@ impl Backend for RealBackend {
         })
     }
 
-    fn start_account_move(&self, new_account: String) -> Fut<'_, String> {
+    fn start_account_move(&self, new_account: String) -> Fut<'_, Moved> {
         Box::pin(async move {
             let live = self.live()?;
             let target: harmony_core::fid::Fid = new_account
@@ -1864,21 +1865,14 @@ impl Backend for RealBackend {
                 .request_redirect(&me, &target, &[(creds.cert.serial().clone(), &creds.key)])
                 .await
                 .map_err(account::bad)?;
-            Ok(if status == "active" {
-                format!(
-                    "Moved: {target} is now confirmed. Your data is saved as {}.",
-                    path.display()
-                )
-            } else {
-                format!(
-                    "Your data is saved as {}. Now sign in as {target} and choose Settings, Account, Finish a move, to confirm from there.",
-                    path.display()
-                )
+            Ok(Moved {
+                active: status == "active",
+                file: Some(path.display().to_string()),
             })
         })
     }
 
-    fn finish_account_move(&self, old_account: String) -> Fut<'_, String> {
+    fn finish_account_move(&self, old_account: String) -> Fut<'_, Moved> {
         Box::pin(async move {
             let live = self.live()?;
             let source: harmony_core::fid::Fid = old_account
@@ -1917,10 +1911,9 @@ impl Backend for RealBackend {
                 .await
             }
             .map_err(account::bad)?;
-            Ok(if status == "active" {
-                format!("Done: {source} now points to this account.")
-            } else {
-                format!("Confirmed. {source} still has to start the move from its side.")
+            Ok(Moved {
+                active: status == "active",
+                file: None,
             })
         })
     }

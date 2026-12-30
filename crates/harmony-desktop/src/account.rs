@@ -13,7 +13,7 @@ use iced::{Task, widget::image::Handle};
 use crate::app::{App, Dialog, Msg};
 use crate::backend::{
     AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, CommunityId,
-    CreationCheck, Restored, SignupLinkInfo,
+    CreationCheck, Moved, Restored, SignupLinkInfo,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -111,13 +111,42 @@ impl AdminState {
     }
 }
 
-/// The "Move my account" dialogs (`Dialog::MoveAccount`): the address typed, the tick.
+/// Moving the account in short steps (`Dialog::MoveAccount`, web `logic/move.ts`): three to
+/// start a move, two to finish one.
 #[derive(Default)]
 pub struct MoveState {
+    /// Counts the dialogs opened: a late answer belongs to the one that asked.
+    pub run: u64,
+    /// The dialog of this run finishes a move; else it starts one.
+    pub finish: bool,
+    /// From 1.
+    pub step: u8,
+    /// The other account's address; kept when going back.
     pub input: String,
-    pub confirmed: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Both sides have confirmed.
+    pub active: bool,
+}
+
+/// An old server wants proof from the key of every device.
+pub const OTHER_DEVICES: &str = "This server needs your other devices signed out first. Sign them out in Settings, then try again.";
+
+/// Why a move failed, without codes, statuses or certificate numbers.
+pub fn move_error(raw: &str) -> String {
+    if raw.contains("key trial for certificate") {
+        return OTHER_DEVICES.into();
+    }
+    let detail = raw
+        .strip_prefix("the server answered ")
+        .and_then(|rest| rest.split_once(": "))
+        .map(|(_, detail)| detail.trim_end_matches('.'));
+    let Some(detail) = detail else {
+        return raw.to_owned();
+    };
+    let mut chars = detail.chars();
+    let first = chars.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(chars).chain(['.']).collect()
 }
 
 /// The state of the account pages.
@@ -235,9 +264,11 @@ pub enum AccountMsg {
     /// Opens the move dialog: `false` to move this account away, `true` to finish a move to it.
     OpenMove(bool),
     MoveInput(String),
-    MoveConfirm(bool),
+    /// The step's button, also Enter.
     MoveSubmit,
-    MoveDone(Res<String>),
+    MoveBack,
+    /// The answer for the dialog of this run.
+    MoveDone(u64, Res<Moved>),
     // administration
     Search(String),
     UsersLoaded(Res<Vec<AdminUser>>),
@@ -320,6 +351,87 @@ impl App {
             Msg::Account(m) => AccountMsg::Answer(epoch, Box::new(m)).into(),
             other => other,
         })
+    }
+
+    fn move_submit(&mut self) -> Task<Msg> {
+        let Some(Dialog::MoveAccount(finish)) = self.dialog else {
+            return Task::none();
+        };
+        let mv = &mut self.account.mv;
+        if mv.busy {
+            return Task::none();
+        }
+        if mv.step == if finish { 2 } else { 3 } {
+            self.dialog = None;
+            return Task::none();
+        }
+        let address = mv.input.trim().to_owned();
+        if mv.step == 1 {
+            if address.is_empty() {
+                return Task::none();
+            }
+            if address.parse::<harmony_core::fid::Fid>().is_err() {
+                mv.error = Some("Enter an address like name@server.example.".into());
+                return Task::none();
+            }
+            mv.input.clone_from(&address);
+            if !finish {
+                mv.step = 2;
+                return Task::none();
+            }
+        }
+        mv.busy = true;
+        mv.error = None;
+        let run = mv.run;
+        self.account_call(
+            move |b| {
+                Box::pin(async move {
+                    if finish {
+                        b.finish_account_move(address).await
+                    } else {
+                        b.start_account_move(address).await
+                    }
+                })
+            },
+            move |r| AccountMsg::MoveDone(run, r).into(),
+        )
+    }
+
+    fn move_done(&mut self, run: u64, r: Res<Moved>) -> Task<Msg> {
+        if let Ok(Moved {
+            file: Some(file), ..
+        }) = &r
+        {
+            self.account.notice = Some(format!("Your data is saved as {file}."));
+        }
+        let mv = &mut self.account.mv;
+        if run != mv.run {
+            return Task::none();
+        }
+        mv.busy = false;
+        let open = matches!(self.dialog, Some(Dialog::MoveAccount(_)));
+        match r {
+            // Closed while waiting: it has happened all the same, so say what is left.
+            Ok(moved) if open || self.dialog.is_none() => {
+                let finish = mv.finish;
+                (mv.step, mv.active) = (if finish { 2 } else { 3 }, moved.active);
+                mv.error = None;
+                self.dialog = Some(Dialog::MoveAccount(finish));
+            }
+            Err(e) if open => mv.error = Some(move_error(&e.to_string())),
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// After every message: a closed dialog stops waiting for the browser.
+    pub(crate) fn sync_move(&mut self) {
+        if !matches!(self.dialog, Some(Dialog::MoveAccount(_)))
+            && std::mem::take(&mut self.account.mv.busy)
+        {
+            self.backend
+                .cancel_confirmation(Some(crate::backend::Page::Account));
+        }
     }
 
     /// Loads what the account pages need when settings open.
@@ -626,7 +738,12 @@ impl App {
                 }
             }
             M::OpenMove(finish) => {
-                self.account.mv = MoveState::default();
+                self.account.mv = MoveState {
+                    run: self.account.mv.run + 1,
+                    finish,
+                    step: 1,
+                    ..MoveState::default()
+                };
                 self.dialog = Some(Dialog::MoveAccount(finish));
                 return iced::widget::operation::focus("dialog-input");
             }
@@ -634,45 +751,15 @@ impl App {
                 self.account.mv.input = v;
                 self.account.mv.error = None;
             }
-            M::MoveConfirm(on) => self.account.mv.confirmed = on,
-            M::MoveSubmit => {
-                let Some(Dialog::MoveAccount(finish)) = self.dialog else {
-                    return Task::none();
-                };
+            M::MoveBack => {
                 let mv = &mut self.account.mv;
-                if mv.busy || (!finish && !mv.confirmed) {
-                    return Task::none();
-                }
-                let address = mv.input.trim().to_owned();
-                if address.parse::<harmony_core::fid::Fid>().is_err() {
-                    mv.error = Some("Enter an address like name@server.example.".into());
-                    return Task::none();
-                }
-                mv.busy = true;
-                mv.error = None;
-                return self.account_call(
-                    move |b| {
-                        Box::pin(async move {
-                            if finish {
-                                b.finish_account_move(address).await
-                            } else {
-                                b.start_account_move(address).await
-                            }
-                        })
-                    },
-                    |r| AccountMsg::MoveDone(r).into(),
-                );
-            }
-            M::MoveDone(r) => {
-                self.account.mv.busy = false;
-                match r {
-                    Ok(text) => {
-                        self.dialog = None;
-                        self.account.notice = Some(text);
-                    }
-                    Err(e) => self.account.mv.error = Some(e.to_string()),
+                if mv.step == 2 && !mv.busy {
+                    (mv.step, mv.error) = (1, None);
+                    return iced::widget::operation::focus("dialog-input");
                 }
             }
+            M::MoveSubmit => return self.move_submit(),
+            M::MoveDone(run, r) => return self.move_done(run, r),
             M::OwnDone(r) => {
                 self.account.notice = match r {
                     Ok(()) => None,
@@ -1221,39 +1308,106 @@ mod new_device_tests {
         );
     }
 
-    #[test]
-    fn moving_the_account_needs_an_address_and_the_confirmation() {
-        let mut app = app();
+    fn moved(active: bool) -> Moved {
+        Moved { active, file: None }
+    }
+
+    fn start_a_move(app: &mut App) -> u64 {
         let _ = app.update_account(AccountMsg::OpenMove(false));
-        assert!(matches!(app.dialog, Some(Dialog::MoveAccount(false))));
-        // Nothing is sent without an address or without ticking the box.
-        let _ = app.update_account(AccountMsg::MoveSubmit);
-        assert!(!app.account.mv.busy);
-        let _ = app.update_account(AccountMsg::MoveInput("alice".into()));
-        let _ = app.update_account(AccountMsg::MoveConfirm(true));
-        let _ = app.update_account(AccountMsg::MoveSubmit);
-        assert!(!app.account.mv.busy, "not an address");
-        assert!(app.account.mv.error.is_some());
         let _ = app.update_account(AccountMsg::MoveInput("alice@new.example".into()));
-        assert!(app.account.mv.error.is_none());
-        let _ = app.update_account(AccountMsg::MoveConfirm(false));
         let _ = app.update_account(AccountMsg::MoveSubmit);
-        assert!(!app.account.mv.busy, "not confirmed");
-        let _ = app.update_account(AccountMsg::MoveConfirm(true));
-        let _ = app.update_account(AccountMsg::MoveSubmit);
-        assert!(app.account.mv.busy);
-        // A failure keeps the dialog open and says why; a success closes it with the result.
-        let _ = app.update_account(AccountMsg::MoveDone(Err(BackendError("no".into()))));
-        assert!(!app.account.mv.busy && app.account.mv.error.as_deref() == Some("no"));
-        assert!(app.dialog.is_some());
-        let _ = app.update_account(AccountMsg::MoveSubmit);
-        let _ = app.update_account(AccountMsg::MoveDone(Ok("saved as /x".into())));
-        assert!(app.dialog.is_none());
-        assert_eq!(app.account.notice.as_deref(), Some("saved as /x"));
+        app.account.mv.run
     }
 
     #[test]
-    fn finishing_a_move_needs_no_tick_but_an_address() {
+    fn a_move_goes_from_the_address_to_the_confirmation_to_what_is_left() {
+        let mut app = app();
+        let _ = app.update_account(AccountMsg::OpenMove(false));
+        assert!(matches!(app.dialog, Some(Dialog::MoveAccount(false))));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let _ = app.update_account(AccountMsg::MoveInput("alice".into()));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert_eq!(app.account.mv.step, 1, "not an address");
+        assert!(app.account.mv.error.is_some());
+        let _ = app.update_account(AccountMsg::MoveInput(" alice@new.example ".into()));
+        assert!(app.account.mv.error.is_none());
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.account.mv.step == 2 && !app.account.mv.busy);
+        // Enter goes on from a step without a field.
+        let _ = app.update(Msg::AddDevice(crate::add_device::AddMsg::Enter));
+        assert!(app.account.mv.busy);
+        let run = app.account.mv.run;
+        let file = Some("/x".to_owned());
+        let answer = Ok(Moved {
+            active: false,
+            file,
+        });
+        let _ = app.update_account(AccountMsg::MoveDone(run, answer));
+        let mv = &app.account.mv;
+        assert!(mv.step == 3 && !mv.busy && !mv.active);
+        assert_eq!(
+            app.account.notice.as_deref(),
+            Some("Your data is saved as /x.")
+        );
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn back_in_a_move_keeps_the_address() {
+        let mut app = app();
+        start_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveBack);
+        assert_eq!(app.account.mv.step, 1);
+        assert_eq!(app.account.mv.input, "alice@new.example");
+    }
+
+    #[test]
+    fn a_move_the_new_account_had_confirmed_is_done() {
+        let mut app = app();
+        let run = start_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(moved(true))));
+        assert!(app.account.mv.step == 3 && app.account.mv.active);
+    }
+
+    #[test]
+    fn a_failed_move_stays_in_its_step_and_can_be_tried_again() {
+        let mut app = app();
+        let run = start_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let no = Err(BackendError("no".into()));
+        let _ = app.update_account(AccountMsg::MoveDone(run, no));
+        let mv = &app.account.mv;
+        assert!(mv.step == 2 && !mv.busy && mv.error.as_deref() == Some("no"));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.account.mv.busy && app.account.mv.error.is_none());
+    }
+
+    #[test]
+    fn closing_while_a_move_waits_for_the_browser_leaves_nothing_busy() {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, _) = App::boot(
+            backend.clone(),
+            Arc::new(crate::picker::FixedPicker::default()),
+        );
+        let run = start_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let _ = app.update(Msg::CloseDialog);
+        assert_eq!(backend.cancelled(), 1);
+        assert!(!app.account.mv.busy);
+        // It went through all the same: what is left is said.
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(moved(false))));
+        assert!(matches!(app.dialog, Some(Dialog::MoveAccount(false))));
+        assert_eq!(app.account.mv.step, 3);
+        // An answer to an earlier dialog leaves a new one alone.
+        let _ = app.update_account(AccountMsg::OpenMove(false));
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(moved(false))));
+        assert!(app.account.mv.step == 1 && app.account.mv.input.is_empty());
+    }
+
+    #[test]
+    fn finishing_a_move_is_one_question_and_its_answer() {
         let mut app = app();
         let _ = app.update_account(AccountMsg::OpenMove(true));
         let _ = app.update_account(AccountMsg::MoveSubmit);
@@ -1261,6 +1415,26 @@ mod new_device_tests {
         let _ = app.update_account(AccountMsg::MoveInput("alice@old.example".into()));
         let _ = app.update_account(AccountMsg::MoveSubmit);
         assert!(app.account.mv.busy);
+        let run = app.account.mv.run;
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(moved(false))));
+        assert!(app.account.mv.step == 2 && !app.account.mv.active);
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn why_a_move_was_refused_is_said_in_plain_words() {
+        for refusal in [
+            "the server answered 403: the key trial for certificate 9 is missing or does not verify",
+            "Forbidden (403): the key trial for certificate 12 is missing or does not verify",
+        ] {
+            assert_eq!(move_error(refusal), OTHER_DEVICES);
+        }
+        assert_eq!(
+            move_error("the server answered 409: the source confirmed another target"),
+            "The source confirmed another target."
+        );
+        assert_eq!(move_error("cancelled"), "cancelled");
     }
 
     #[test]

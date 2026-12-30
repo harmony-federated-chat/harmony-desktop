@@ -173,6 +173,10 @@ impl App {
                 }
             }
             M::Enter if open => return self.add_device_enter(),
+            // The other stepper: Enter goes on there too.
+            M::Enter if matches!(self.dialog, Some(Dialog::MoveAccount(_))) => {
+                return self.update_account(crate::account::AccountMsg::MoveSubmit);
+            }
             M::Move if open && self.add_device.step == Step::Choose => {
                 self.add_device.computer = !self.add_device.computer;
             }

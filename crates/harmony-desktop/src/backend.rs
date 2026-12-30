@@ -1506,6 +1506,15 @@ pub struct PasskeyInfo {
     pub created: String,
 }
 
+/// Where a move of the account stands after one side's step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// Both sides have confirmed.
+    pub active: bool,
+    /// Where the data file of a started move was saved.
+    pub file: Option<String>,
+}
+
 /// The signed-in user's own account at the identity provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountInfo {
@@ -2414,13 +2423,13 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Starts moving this account to `new_account` (an address like `alice@new.example`, an
     /// account that already exists): saves a data export (the step-up confirmation in the
-    /// browser, core §6.6) and asks the home server for a redirect (core §12.2.1). Returns what
-    /// to tell the user. The new account must still confirm ([`Backend::finish_account_move`]).
-    fn start_account_move(&self, _new_account: String) -> Fut<'_, String> {
+    /// browser, core §6.6) and asks the home server for a redirect (core §12.2.1). The new
+    /// account must still confirm ([`Backend::finish_account_move`]).
+    fn start_account_move(&self, _new_account: String) -> Fut<'_, Moved> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Run as the new account: confirms the redirect from `old_account` (core §12.2.1).
-    fn finish_account_move(&self, _old_account: String) -> Fut<'_, String> {
+    fn finish_account_move(&self, _old_account: String) -> Fut<'_, Moved> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
     /// Whether the server requires a passkey and the account has none; `false` with an older
