@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- A message that waits for its keys shows a quiet loading line for the first few seconds, and says what it waits for only if that takes longer.
+- A message that waits for its keys shows "Harmonizing..." for the first few seconds, and says what it waits for only if that takes longer.
 - An account without a passkey is asked to add one before anything else: without one it could not sign in again.
 - "Add a passkey" works also when the sign-in page of your server has forgotten you: it opens a one-time link that lets you in. The browser has 15 minutes to complete a sign-in.
 - A call without video shows everybody as a round profile picture with the name below, in the middle of the view; the tiles beside video show the picture too.

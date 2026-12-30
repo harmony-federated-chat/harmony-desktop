@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
-use crate::backend::{ChannelId, Delivery, DeviceMark, LOCKED_TEXT, Message, MessageId};
+use crate::backend::{ChannelId, Delivery, DeviceMark, LOCKED_TEXT, Message};
 use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::Lane;
 use crate::msgactions::{self, Action};
@@ -19,19 +19,8 @@ use crate::theme::{self};
 
 use super::*;
 
-/// Where a text is about to be: a quiet bar, as high as a line, so that nothing moves.
-fn waiting_line<'a>(id: &MessageId) -> El<'a> {
-    let bar = container(space())
-        .width(Length::Fixed(crate::waiting::line_width(id)))
-        .height(Length::Fixed(10.0))
-        .style(|_| container::Style {
-            background: Some(theme::t().bg_hover.into()),
-            border: iced::border::rounded(5),
-            ..container::Style::default()
-        });
-    // The space gives the line the height of the text.
-    row![text(" "), bar].align_y(Alignment::Center).into()
-}
+/// What stands where something is loading, and where a text is about to be.
+const LOADING: &str = "Harmonizing...";
 
 /// What an account without conversations and communities can do first.
 fn first_screen(app: &App) -> El<'_> {
@@ -422,7 +411,7 @@ pub(crate) fn timeline_in<'a>(
     extra: Option<u32>,
 ) -> El<'a> {
     let Some(tl) = chat.timeline(channel).filter(|t| t.loaded) else {
-        return container(center(muted("Loading messages...")))
+        return container(center(muted(LOADING)))
             .height(Length::Fill)
             .into();
     };
@@ -623,14 +612,15 @@ pub(super) fn message<'a>(
                         .size(12)
                         .font(BOLD)
                         .color(theme::t().text_muted),
-                    if r.snippet == LOCKED_TEXT && app.waiting.quiet(&r.id, app.now) {
-                        waiting_line(&r.id)
-                    } else {
-                        text(chat.name_links(&r.snippet))
-                            .size(12)
-                            .color(theme::t().text_faint)
-                            .into()
-                    },
+                    text(
+                        if r.snippet == LOCKED_TEXT && app.waiting.quiet(&r.id, app.now) {
+                            LOADING.to_string()
+                        } else {
+                            chat.name_links(&r.snippet)
+                        }
+                    )
+                    .size(12)
+                    .color(theme::t().text_faint),
                 ]
                 .spacing(6),
             )
@@ -721,7 +711,7 @@ pub(super) fn message<'a>(
     }
     match &m.delivery {
         Delivery::Problem(_) if locked && app.waiting.quiet(&m.id, app.now) => {
-            body = body.push(waiting_line(&m.id));
+            body = body.push(text(LOADING).color(theme::t().text_faint));
         }
         Delivery::Problem(reason) => {
             body = body.push(
