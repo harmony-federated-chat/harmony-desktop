@@ -57,7 +57,7 @@ struct Locked {
 }
 
 /// Whether the message cannot be read yet on this device.
-fn is_locked(m: &Message) -> bool {
+pub(crate) fn is_locked(m: &Message) -> bool {
     matches!(m.delivery, Delivery::Problem(_)) && m.content == LOCKED_TEXT
 }
 

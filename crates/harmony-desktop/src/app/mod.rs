@@ -44,6 +44,7 @@ mod lanes;
 pub(crate) use lanes::LaneMsg;
 mod login;
 mod msgnotify;
+pub(crate) use msgnotify::is_locked;
 mod navigation;
 mod notif;
 mod paste;
@@ -834,6 +835,8 @@ pub struct App {
     pub screen: Screen,
     pub chat: Option<Chat>,
     pub now: Millis,
+    /// Since when messages that wait for their keys are shown.
+    pub(crate) waiting: crate::waiting::Waiting,
     pub tz_offset_min: i32,
     pub composer: text_editor::Content,
     /// The text of the bio dialog (several lines).
@@ -1030,6 +1033,7 @@ impl App {
             screen: Screen::Boot,
             chat: None,
             now: now_ms(),
+            waiting: crate::waiting::Waiting::default(),
             tz_offset_min: local_offset_minutes(),
             composer: text_editor::Content::new(),
             bio_editor: text_editor::Content::new(),

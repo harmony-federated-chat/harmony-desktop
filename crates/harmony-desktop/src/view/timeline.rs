@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Length, Padding};
 
 use crate::app::{App, Dialog, Form, Msg, TIMELINE};
-use crate::backend::{ChannelId, Delivery, DeviceMark, Message};
+use crate::backend::{ChannelId, Delivery, DeviceMark, LOCKED_TEXT, Message, MessageId};
 use crate::icons::{self, Look, Size, icon_button};
 use crate::lanes::Lane;
 use crate::msgactions::{self, Action};
@@ -18,6 +18,20 @@ use crate::state::{Chat, Item, Nav, format_day, format_time};
 use crate::theme::{self};
 
 use super::*;
+
+/// Where a text is about to be: a quiet bar, as high as a line, so that nothing moves.
+fn waiting_line<'a>(id: &MessageId) -> El<'a> {
+    let bar = container(space())
+        .width(Length::Fixed(crate::waiting::line_width(id)))
+        .height(Length::Fixed(10.0))
+        .style(|_| container::Style {
+            background: Some(theme::t().bg_hover.into()),
+            border: iced::border::rounded(5),
+            ..container::Style::default()
+        });
+    // The space gives the line the height of the text.
+    row![text(" "), bar].align_y(Alignment::Center).into()
+}
 
 /// What an account without conversations and communities can do first.
 fn first_screen(app: &App) -> El<'_> {
@@ -609,9 +623,14 @@ pub(super) fn message<'a>(
                         .size(12)
                         .font(BOLD)
                         .color(theme::t().text_muted),
-                    text(chat.name_links(&r.snippet))
-                        .size(12)
-                        .color(theme::t().text_faint),
+                    if r.snippet == LOCKED_TEXT && app.waiting.quiet(&r.id, app.now) {
+                        waiting_line(&r.id)
+                    } else {
+                        text(chat.name_links(&r.snippet))
+                            .size(12)
+                            .color(theme::t().text_faint)
+                            .into()
+                    },
                 ]
                 .spacing(6),
             )
@@ -696,7 +715,14 @@ pub(super) fn message<'a>(
             .color(theme::t().text_muted),
         );
     }
+    let locked = crate::app::is_locked(m);
+    if !locked {
+        app.waiting.readable(&m.id);
+    }
     match &m.delivery {
+        Delivery::Problem(_) if locked && app.waiting.quiet(&m.id, app.now) => {
+            body = body.push(waiting_line(&m.id));
+        }
         Delivery::Problem(reason) => {
             body = body.push(
                 text(format!("[!] {reason}"))

@@ -124,6 +124,7 @@ mod view_threads;
 mod view_usermenu;
 mod view_voice;
 mod voice;
+mod waiting;
 mod wayout;
 #[cfg(any(windows, test))]
 mod winshell;
