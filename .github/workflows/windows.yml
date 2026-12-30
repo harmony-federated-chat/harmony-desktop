@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 Harmony contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Windows program, built from this commit and the harmony commit that Cargo.toml pins, with
+# the same `make windows` a developer runs. With SignPath set up (the repository variable
+# SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN), it is then sent there to be signed;
+# a person approves each request (CODE_SIGNING.md). On a tag it is attached to the release.
+name: windows
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    # On main only when the build itself changes: it takes long.
+    paths: [".github/workflows/windows.yml", "containers/**", "Makefile", "scripts/check-windows-exe.py"]
+  workflow_dispatch:
+    inputs:
+      build_time:
+        description: Build time in UTC seconds, the same for all systems of one release (empty for now)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@v4
+        with:
+          path: harmony-desktop
+      - name: Check out the pinned harmony commit
+        run: |
+          rev=$(sed -n 's/^harmony-client = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' harmony-desktop/Cargo.toml)
+          test -n "$rev"
+          git init -q harmony
+          git -C harmony fetch -q --depth 1 https://github.com/harmony-federated-chat/harmony.git "$rev"
+          git -C harmony checkout -q FETCH_HEAD
+      - name: Build
+        env:
+          BUILD_TIME_INPUT: ${{ inputs.build_time }}
+        run: |
+          case "$BUILD_TIME_INPUT" in *[!0-9]*) echo "build_time must be digits" >&2; exit 1 ;; esac
+          make -C harmony-desktop dev-image windows-image
+          make -C harmony-desktop windows ${BUILD_TIME_INPUT:+BUILD_TIME="$BUILD_TIME_INPUT"}
+          cd harmony-desktop/dist && sha256sum harmony-desktop.exe && cat harmony-desktop.exe.build-time
+      - name: Keep the unsigned program
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-desktop-windows-unsigned
+          path: harmony-desktop/dist/harmony-desktop.exe
+          if-no-files-found: error
+      - name: Keep the build time (it is signed with the update)
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-desktop-windows-build-time
+          path: harmony-desktop/dist/harmony-desktop.exe.build-time
+      - name: Have it signed
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag')
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: harmony-desktop
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          # A person has to approve it.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Keep the signed program
+        if: hashFiles('signed/harmony-desktop.exe') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-desktop-windows
+          path: signed/harmony-desktop.exe
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file=artifacts/harmony-desktop-windows/harmony-desktop.exe
+          [ -f "$file" ] || file=artifacts/harmony-desktop-windows-unsigned/harmony-desktop.exe
+          gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag "$file" \
+            || gh release upload "$GITHUB_REF_NAME" --clobber "$file"

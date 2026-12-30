@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The Windows program is built on GitHub, ready to be signed there. A code signing policy and a privacy page.
 - Server administrators can block other servers: Settings, Servers lists them with their people and reports.
 - Community settings have a "Servers" page: everyone, everyone except some servers, or only some servers can take part.
 - "Start Harmony when I sign in to this computer" in the settings (under Appearance), on Linux and Windows. Such a start (`--minimized`) comes up minimised.

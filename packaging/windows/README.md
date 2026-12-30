@@ -39,6 +39,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 ## Not done yet
 
-- An installer and code signing.
+- An installer.
+- Code signing: `.github/workflows/windows.yml` builds the .exe on GitHub and sends it to SignPath once that is set up
+  (see `CODE_SIGNING.md`). The signature changes the file, so `make sign-update` must run on the signed one.
 - Toast notifications show under the AppUserModelID `Harmony.Desktop`; an unpackaged app may need a Start menu
   shortcut carrying that ID before Windows displays them. An installer should create it.

@@ -44,6 +44,18 @@ build its server image with the web client from `WEB_DIR` (default `../harmony-w
 The screen sharing run (`FED_SMOKE_MIXED_WEB=screen make desktop-fed-smoke`) is short by default; before a release
 add `FED_SMOKE_MIXED_FULL=1` for the full length.
 
+## Windows
+
+The program is one file, `harmony-desktop.exe`: nothing is installed, and it needs no administrator rights. Get it from
+your server's download page (`https://<server>/download`) or from this repository's
+[releases](https://github.com/harmony-federated-chat/harmony-desktop/releases). It is not signed yet, so Windows may warn
+about it, and Smart App Control in Windows 11 refuses it; the web app on your server works there too.
+
+To remove it: turn off starting with Windows in Settings if you turned it on, sign out, then delete the file and the
+folder `%APPDATA%\harmony-desktop`.
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy](PRIVACY.md)
+
 ## Install (beta packages)
 
 `make flatpak` and `make appimage` build the packages in containers into `dist/` (CI builds both on `v*` tags and attaches them to the GitHub release).
