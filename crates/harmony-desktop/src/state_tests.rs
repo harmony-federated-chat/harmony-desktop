@@ -4325,3 +4325,63 @@ fn suggestions_tell_same_named_channels_apart() {
     assert_eq!(hint("c2"), (false, None));
     assert_eq!(hint("room"), (true, None));
 }
+
+fn read_elsewhere(c: &mut Chat, up_to: &str, mentions: u32, newest: Option<&str>) {
+    let event = Event::ReadElsewhere {
+        channel: ChannelId::new("c3"),
+        up_to: Some(MessageId::new(up_to)),
+        mentions,
+        newest: newest.map(MessageId::new),
+    };
+    c.on_event(event, T0);
+}
+
+fn c3(c: &Chat) -> (u32, u32) {
+    let ch = c.channel(&ChannelId::new("c3")).unwrap();
+    (ch.unread, ch.mentions)
+}
+
+#[test]
+fn read_elsewhere_up_to_the_newest_clears_a_channel_never_opened() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m1");
+    incoming(&mut c, "c3", "ada", "hey <@me> look", "m2");
+    read_elsewhere(&mut c, "m2", 0, None);
+    assert_eq!(c3(&c), (0, 0));
+}
+
+#[test]
+fn read_elsewhere_behind_the_newest_keeps_the_badge() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hey <@me> look", "m1");
+    incoming(&mut c, "c3", "ada", "hello", "m2");
+    read_elsewhere(&mut c, "m1", 0, None);
+    assert_eq!(c3(&c), (2, 0));
+}
+
+#[test]
+fn read_elsewhere_knows_the_newest_from_the_start() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    c.channel_mut(&ChannelId::new("c3")).unwrap().unread = 1;
+    read_elsewhere(&mut c, "m4", 0, Some("m5"));
+    assert_eq!(c3(&c), (1, 0));
+    read_elsewhere(&mut c, "m5", 0, Some("m5"));
+    assert_eq!(c3(&c), (0, 0));
+}
+
+#[test]
+fn read_elsewhere_then_a_new_message_counts_and_an_older_read_changes_nothing() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m2");
+    read_elsewhere(&mut c, "m2", 0, None);
+    incoming(&mut c, "c3", "ada", "read before it got here", "m1");
+    assert_eq!(c3(&c), (0, 0));
+    incoming(&mut c, "c3", "ada", "hey <@me>", "m3");
+    assert_eq!(c3(&c), (1, 1));
+    read_elsewhere(&mut c, "m1", 0, None);
+    assert_eq!(c3(&c), (1, 1));
+}

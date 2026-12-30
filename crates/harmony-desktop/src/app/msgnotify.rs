@@ -172,6 +172,7 @@ impl App {
             Event::ReadElsewhere {
                 channel,
                 up_to: Some(up_to),
+                ..
             } => self.read_elsewhere(&channel.0, up_to),
             Event::ThreadRead {
                 thread,
@@ -565,6 +566,8 @@ mod tests {
         let _ = app.update(Msg::Event(Event::ReadElsewhere {
             channel: ChannelId::new(DM),
             up_to: Some(MessageId::new(up_to)),
+            mentions: 0,
+            newest: None,
         }));
     }
 
@@ -682,6 +685,8 @@ mod tests {
             Msg::Event(Event::ReadElsewhere {
                 channel: ChannelId::new(DM),
                 up_to: Some(MessageId::new(up_to)),
+                mentions: 0,
+                newest: None,
             })
         };
         let _ = app.update(read("m899"));

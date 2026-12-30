@@ -1873,6 +1873,10 @@ pub enum Event {
     ReadElsewhere {
         channel: ChannelId,
         up_to: Option<MessageId>,
+        /// The mentions that are left after this read.
+        mentions: u32,
+        /// The newest message of the conversation that the server told of.
+        newest: Option<MessageId>,
     },
     /// A thread was started or changed (renamed, archived, locked, new message).
     ThreadChanged(ThreadInfo),

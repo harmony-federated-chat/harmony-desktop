@@ -863,6 +863,10 @@ pub struct Chat {
     /// Who of a new group has had no request, by conversation, as long as the app runs.
     pub not_asked: HashMap<ChannelId, Vec<UserId>>,
     timelines: HashMap<ChannelId, Timeline>,
+    /// The newest message that came in for a conversation, threads aside.
+    newest: HashMap<ChannelId, MessageId>,
+    /// How far each conversation was read on another device.
+    read_up_to: HashMap<ChannelId, MessageId>,
     /// The emoji usable in each conversation that was asked about.
     usable: HashMap<ChannelId, Vec<EmojiGroup>>,
     usable_asked: HashSet<ChannelId>,
@@ -935,6 +939,8 @@ impl Chat {
             dms: vec![],
             not_asked: HashMap::new(),
             timelines: HashMap::new(),
+            newest: HashMap::new(),
+            read_up_to: HashMap::new(),
             usable: HashMap::new(),
             usable_asked: HashSet::new(),
             usable_answered: false,
@@ -2908,6 +2914,17 @@ impl Chat {
 
     pub fn on_event(&mut self, event: Event, now: Millis) -> Vec<Effect> {
         match event {
+            Event::ReadElsewhere {
+                channel,
+                up_to,
+                mentions,
+                newest,
+            } => {
+                if let Some(up_to) = up_to {
+                    self.read_elsewhere(channel, up_to, mentions, newest.as_ref());
+                }
+                vec![]
+            }
             Event::MessageNew(m) => {
                 let again = self.request_texts_again(&m.channel);
                 let mut fx = self.incoming(m);
@@ -3123,8 +3140,6 @@ impl Chat {
             | Event::SignInApproved(_)
             | Event::OwnVerificationCode(_)
             | Event::ReportsChanged(_)
-            // Only the notifications care (`app/msgnotify.rs`).
-            | Event::ReadElsewhere { .. }
             | Event::VoiceChanged
             | Event::ApprovalChanged(_) => vec![],
         }
@@ -3403,6 +3418,38 @@ impl Chat {
         vec![]
     }
 
+    /// Another device of this account has read `channel` up to `up_to`: the badge goes when that
+    /// is the newest message.
+    fn read_elsewhere(
+        &mut self,
+        channel: ChannelId,
+        up_to: MessageId,
+        mentions: u32,
+        newest: Option<&MessageId>,
+    ) {
+        // A late, older position changes nothing.
+        if self.read_up_to.get(&channel).is_some_and(|r| r.0 > up_to.0) {
+            return;
+        }
+        let newest = [newest, self.newest.get(&channel)]
+            .into_iter()
+            .flatten()
+            .map(|id| &id.0)
+            .max();
+        let all = newest.is_none_or(|n| up_to.0 >= *n);
+        if let Some(ch) = self.channel_mut(&channel) {
+            ch.mentions = mentions;
+            if all {
+                ch.unread = 0;
+            }
+        } else if let Some(d) = self.dms.iter_mut().find(|d| d.id == channel)
+            && all
+        {
+            d.unread = 0;
+        }
+        self.read_up_to.insert(channel, up_to);
+    }
+
     fn incoming(&mut self, m: Message) -> Vec<Effect> {
         if let Some(d) = self.dms.iter_mut().find(|d| d.id == m.channel)
             && d.last_activity < m.timestamp
@@ -3432,6 +3479,10 @@ impl Chat {
         let viewing = self.is_viewing(&channel);
         let mention = !mine && self.mentions_me(&m);
         let id = m.id.clone();
+        if self.newest.get(&channel).is_none_or(|n| n.0 < id.0) {
+            self.newest.insert(channel.clone(), id.clone());
+        }
+        let read = self.read_up_to.get(&channel).is_some_and(|r| r.0 >= id.0);
         if let Some(tl) = self.timelines.get_mut(&channel) {
             if !tl.push_incoming(m) {
                 return vec![];
@@ -3440,7 +3491,7 @@ impl Chat {
         if viewing {
             return vec![Effect::MarkRead { channel, up_to: id }];
         }
-        if mine || quiet {
+        if mine || quiet || read {
             return vec![];
         }
         if let Some(ch) = self.channel_mut(&channel) {

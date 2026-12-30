@@ -508,6 +508,24 @@ impl Live {
         first
     }
 
+    /// Keeps the counts for what is loaded later in step with a read on another device, and
+    /// gives the newest message of the conversation as last listed.
+    fn note_read(&self, r: &sdk::ReadState) -> Option<String> {
+        let mut c = lock(&self.cache);
+        let newest = c
+            .home
+            .iter()
+            .chain(c.foreign.iter())
+            .flat_map(|v| v.channels.iter())
+            .chain(c.dms.iter())
+            .find(|ch| ch.id == r.channel_id)
+            .and_then(|ch| ch.last_message_id.clone());
+        if r.last_read_id >= newest {
+            c.counts.remove(&r.channel_id);
+        }
+        newest
+    }
+
     pub fn remember_view(&self, view: sdk::CommunityView) {
         let mut c = lock(&self.cache);
         let list = if view.community.host.is_empty() || view.community.host == self.domain {
@@ -1372,10 +1390,15 @@ impl Live {
                 channel: ChannelId::new(channel_id),
                 thread: crate::backend::ThreadId::new(thread_id),
             }],
-            E::ReadStateUpdated(r) => vec![Event::ReadElsewhere {
-                channel: ChannelId::new(r.channel_id),
-                up_to: r.last_read_id.map(MessageId::new),
-            }],
+            E::ReadStateUpdated(r) => {
+                let newest = self.note_read(&r);
+                vec![Event::ReadElsewhere {
+                    channel: ChannelId::new(r.channel_id),
+                    up_to: r.last_read_id.map(MessageId::new),
+                    mentions: u32::try_from(r.mention_count).unwrap_or(u32::MAX),
+                    newest: newest.map(MessageId::new),
+                }]
+            }
             E::ThreadReadStateUpdated(r) => vec![Event::ThreadRead {
                 channel: ChannelId::new(r.channel_id),
                 thread: crate::backend::ThreadId::new(r.thread_id),
