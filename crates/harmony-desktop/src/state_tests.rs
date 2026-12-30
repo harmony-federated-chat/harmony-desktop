@@ -2331,7 +2331,10 @@ fn the_texts_of_a_request_are_asked_for_until_they_are_gone() {
     };
     c.request_texts.insert(dm.clone(), vec![text]);
     // A message that becomes readable may be the one the text stands for.
-    assert!(c.on_event(Event::MessageReplaced(m.clone()), T0).contains(&load));
+    assert!(
+        c.on_event(Event::MessageReplaced(m.clone()), T0)
+            .contains(&load)
+    );
     m.id = MessageId::new("m2");
     assert!(c.on_event(Event::MessageNew(m), T0).contains(&load));
 }
