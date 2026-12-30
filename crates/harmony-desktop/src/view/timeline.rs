@@ -441,6 +441,9 @@ pub(crate) fn timeline_in<'a>(
             .padding([16, 20]),
         );
     }
+    for t in chat.request_texts.get(channel).into_iter().flatten() {
+        col = col.push(request_text(app, chat, channel, t));
+    }
     let today = crate::state::day_number(app.now, app.tz_offset_min);
     let readers = chat.readers_under(channel);
     let call_lines = crate::view_voice::call_lines_of(app, chat, channel);
@@ -517,6 +520,46 @@ pub(crate) fn timeline_in<'a>(
         |id| tl.get(id).map(|m| chat.author_name(m)),
         list,
     )
+}
+
+/// The text of an accepted message request, in the place of a message that cannot be read yet:
+/// plain, with no menu, reactions or reply.
+fn request_text<'a>(
+    app: &'a App,
+    chat: &'a Chat,
+    channel: &ChannelId,
+    t: &'a crate::backend::RequestText,
+) -> El<'a> {
+    let nav = chat.nav_of(channel);
+    let name = chat.user_name_in(&nav, &t.from);
+    let picture = container(face_in(app, chat, &nav, &t.from, &name, 40.0, None))
+        .width(68.0)
+        .padding(Padding {
+            left: 16.0,
+            ..Padding::ZERO
+        });
+    let head = row![
+        text(name).font(BOLD),
+        text(format_time(t.sent_at, app.tz_offset_min))
+            .size(11)
+            .color(theme::t().text_faint),
+        text("From the message request")
+            .size(11)
+            .color(theme::t().text_faint),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let body = column![head, text(t.text.as_str())]
+        .spacing(3)
+        .width(Length::Fill);
+    container(row![picture, body])
+        .padding(Padding {
+            top: 14.0,
+            bottom: 1.0,
+            right: 20.0,
+            left: 0.0,
+        })
+        .into()
 }
 
 /// The line in the place of hidden messages of one chat, with "Show".

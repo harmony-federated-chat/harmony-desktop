@@ -699,6 +699,15 @@ pub struct RuleSpec {
     pub flag: bool,
 }
 
+/// The text of an accepted message request (harmony-chat §3.3.1), shown until the message itself
+/// can be read. Unverified: plain text, nothing is loaded from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestText {
+    pub from: UserId,
+    pub text: String,
+    pub sent_at: i64,
+}
+
 /// A direct or group conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DmChannel {
@@ -2149,6 +2158,10 @@ pub trait Backend: Send + Sync + 'static {
         _sticker: String,
     ) -> Fut<'_, Message> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
+    }
+    /// The texts of accepted message requests whose messages cannot be read yet.
+    fn request_texts(&self, _channel: ChannelId) -> Fut<'_, Vec<RequestText>> {
+        Box::pin(async { Ok(vec![]) })
     }
     /// How the people of a group DM changed, the oldest first.
     fn people_changes(&self, _channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {

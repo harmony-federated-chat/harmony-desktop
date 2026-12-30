@@ -270,6 +270,7 @@ pub enum Msg {
     ReceiptsLoaded(ChannelId, Res<Vec<crate::backend::ReadReceipt>>),
     PeopleChangesLoaded(ChannelId, Res<Vec<crate::calls::PeopleChange>>),
     HeldLoaded(ChannelId, Res<Option<String>>),
+    RequestTextsLoaded(ChannelId, Res<Vec<crate::backend::RequestText>>),
     ReceiptSettingsLoaded(Res<crate::backend::ReceiptSettings>),
     SetReceipts(bool),
     /// The DM's own choice: `None` follows the setting.
@@ -1558,6 +1559,7 @@ impl App {
             Msg::Page { .. }
             | Msg::ReceiptsLoaded(..)
             | Msg::PeopleChangesLoaded(..)
+            | Msg::RequestTextsLoaded(..)
             | Msg::HeldLoaded(..)
             | Msg::ReceiptSettingsLoaded(..)
             | Msg::SetReceipts(..)

@@ -3342,6 +3342,20 @@ impl Backend for RealBackend {
         Box::pin(async move { Ok(held_line(&self.live()?.clone(), &channel.0).await) })
     }
 
+    fn request_texts(&self, channel: ChannelId) -> Fut<'_, Vec<crate::backend::RequestText>> {
+        Box::pin(async move {
+            let texts = sdk(self.live()?.client.request_texts(&channel.0).await)?;
+            Ok(texts
+                .into_iter()
+                .map(|t| crate::backend::RequestText {
+                    from: UserId::new(&t.from),
+                    text: t.text,
+                    sent_at: t.sent_at.cast_signed(),
+                })
+                .collect())
+        })
+    }
+
     fn people_changes(&self, channel: ChannelId) -> Fut<'_, Vec<crate::calls::PeopleChange>> {
         Box::pin(async move {
             let changes = sdk(self.live()?.client.participant_changes(&channel.0).await)?;

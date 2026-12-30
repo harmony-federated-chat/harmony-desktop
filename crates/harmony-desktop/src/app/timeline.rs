@@ -204,6 +204,12 @@ impl App {
                 }
             }
             Msg::PeopleChangesLoaded(_, Err(e)) => eprintln!("changes not loaded: {}", e.0),
+            Msg::RequestTextsLoaded(channel, Ok(texts)) => {
+                if let Some(chat) = &mut self.chat {
+                    chat.request_texts.insert(channel, texts);
+                }
+            }
+            Msg::RequestTextsLoaded(_, Err(e)) => eprintln!("request texts not loaded: {}", e.0),
             Msg::HeldLoaded(channel, Ok(line)) => {
                 if let Some(chat) = &mut self.chat {
                     chat.note_held(channel, line);

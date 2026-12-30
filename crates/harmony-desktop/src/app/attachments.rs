@@ -321,6 +321,13 @@ impl App {
                             move |r| Msg::PeopleChangesLoaded(channel.clone(), r),
                         )
                     }
+                    Effect::LoadRequestTexts(channel) => {
+                        let ch = channel.clone();
+                        self.call(
+                            move |b| Box::pin(async move { b.request_texts(ch).await }),
+                            move |r| Msg::RequestTextsLoaded(channel.clone(), r),
+                        )
+                    }
                     Effect::LoadHeld(channel) => self.load_held(channel),
                     Effect::LoadPins(channel) => {
                         let ch = channel.clone();

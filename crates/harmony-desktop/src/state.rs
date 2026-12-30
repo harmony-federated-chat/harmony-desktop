@@ -747,6 +747,8 @@ pub enum Effect {
     },
     /// List how the people of a DM changed.
     LoadPeople(ChannelId),
+    /// The kept texts of a DM's accepted requests.
+    LoadRequestTexts(ChannelId),
     LoadHeld(ChannelId),
     /// List the pinned messages of a channel (spec §2.17).
     LoadPins(ChannelId),
@@ -893,6 +895,8 @@ pub struct Chat {
     slow_until: HashMap<ChannelId, Millis>,
     /// How the people of the DMs looked at changed, the oldest first.
     pub people_changes: HashMap<ChannelId, Vec<crate::calls::PeopleChange>>,
+    /// Shown at the start of a DM until the messages themselves can be read.
+    pub request_texts: HashMap<ChannelId, Vec<crate::backend::RequestText>>,
     /// The chats in which nothing can be sent, with the line that says why.
     pub held: HashMap<ChannelId, String>,
     /// The pinned messages of the channels looked at, newest pin first.
@@ -951,6 +955,7 @@ impl Chat {
             down: std::collections::BTreeSet::new(),
             slow_until: HashMap::new(),
             people_changes: HashMap::new(),
+            request_texts: HashMap::new(),
             held: HashMap::new(),
             pins: HashMap::new(),
             marks: HashMap::new(),
@@ -2353,6 +2358,10 @@ impl Chat {
                 fx.push(Effect::LoadPeople(channel.clone()));
             }
         }
+        if self.dm(channel).is_some() {
+            // Read from this device: nothing is shared by it.
+            fx.push(Effect::LoadRequestTexts(channel.clone()));
+        }
         if self.channel(channel).is_some() {
             fx.push(Effect::LoadThreads(channel.clone()));
         }
@@ -2890,9 +2899,21 @@ impl Chat {
 
     // -- events --
 
+    /// A message of a DM with kept request texts may be one of theirs: they are read again.
+    fn request_texts_again(&self, channel: &ChannelId) -> Option<Effect> {
+        (self.request_texts.get(channel))
+            .is_some_and(|t| !t.is_empty())
+            .then(|| Effect::LoadRequestTexts(channel.clone()))
+    }
+
     pub fn on_event(&mut self, event: Event, now: Millis) -> Vec<Effect> {
         match event {
-            Event::MessageNew(m) => self.incoming(m),
+            Event::MessageNew(m) => {
+                let again = self.request_texts_again(&m.channel);
+                let mut fx = self.incoming(m);
+                fx.extend(again);
+                fx
+            }
             Event::MessageEcho { channel, client_id } => {
                 if let Some(t) = self.timelines.get_mut(&channel) {
                     t.messages
@@ -2901,10 +2922,11 @@ impl Chat {
                 vec![]
             }
             Event::MessageReplaced(m) => {
+                let again = self.request_texts_again(&m.channel);
                 if let Some(t) = self.timelines.get_mut(&m.channel) {
                     t.replace(m);
                 }
-                vec![]
+                again.into_iter().collect()
             }
             Event::MessageEdited {
                 channel,

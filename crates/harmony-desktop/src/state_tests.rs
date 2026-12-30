@@ -2316,6 +2316,27 @@ fn a_dm_asks_who_came_and_left_when_opened_and_when_it_changes() {
 }
 
 #[test]
+fn the_texts_of_a_request_are_asked_for_until_they_are_gone() {
+    let mut c = chat();
+    let dm = c.dms[0].id.clone();
+    let load = Effect::LoadRequestTexts(dm.clone());
+    assert!(c.select_dm(&dm).contains(&load));
+    let mut m = msg("m1", "hi", 1);
+    m.channel = dm.clone();
+    assert!(!c.on_event(Event::MessageNew(m.clone()), T0).contains(&load));
+    let text = crate::backend::RequestText {
+        from: c.dms[0].participants[0].id.clone(),
+        text: "are you there".into(),
+        sent_at: 1,
+    };
+    c.request_texts.insert(dm.clone(), vec![text]);
+    // A message that becomes readable may be the one the text stands for.
+    assert!(c.on_event(Event::MessageReplaced(m.clone()), T0).contains(&load));
+    m.id = MessageId::new("m2");
+    assert!(c.on_event(Event::MessageNew(m), T0).contains(&load));
+}
+
+#[test]
 fn a_persona_shows_in_the_dm_that_presents_it() {
     let mut chat = chat();
     let dm = DmChannel {
