@@ -1767,7 +1767,8 @@ async fn a_page_and_a_sticker_keep_the_names_of_waiting_copies() {
     let echoed = bob
         .expect("the message", |e| match e {
             Event::MessageEcho { .. } => Some(true),
-            Event::MessageNew(m) if m.content == "after" => Some(false),
+            // It may come before the certificate of its author, and is readable a moment later.
+            Event::MessageNew(m) | Event::MessageReplaced(m) if m.content == "after" => Some(false),
             _ => None,
         })
         .await;
