@@ -8,6 +8,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  # A newer push makes the older run needless.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Full debug info makes the test binaries too big for the runner's disk.
   CARGO_PROFILE_DEV_DEBUG: 0
