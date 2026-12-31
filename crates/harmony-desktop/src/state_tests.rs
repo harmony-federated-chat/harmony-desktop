@@ -4352,6 +4352,17 @@ fn read_elsewhere_up_to_the_newest_clears_a_channel_never_opened() {
 }
 
 #[test]
+fn read_elsewhere_never_raises_the_mentions() {
+    let mut c = chat();
+    open(&mut c, "g1", "c1");
+    incoming(&mut c, "c3", "ada", "hello", "m1");
+    // The server counts the mention that has not come in here.
+    read_elsewhere(&mut c, "m1", 1, None);
+    incoming(&mut c, "c3", "ada", "hey <@me> look", "m2");
+    assert_eq!(c3(&c), (1, 1));
+}
+
+#[test]
 fn read_elsewhere_behind_the_newest_keeps_the_badge() {
     let mut c = chat();
     open(&mut c, "g1", "c1");

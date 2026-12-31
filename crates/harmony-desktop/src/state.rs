@@ -3438,7 +3438,8 @@ impl Chat {
             .max();
         let all = newest.is_none_or(|n| up_to.0 >= *n);
         if let Some(ch) = self.channel_mut(&channel) {
-            ch.mentions = mentions;
+            // The server may count a mention that has yet to come in here, and is counted then.
+            ch.mentions = ch.mentions.min(mentions);
             if all {
                 ch.unread = 0;
             }
