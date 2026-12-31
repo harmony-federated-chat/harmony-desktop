@@ -1511,6 +1511,9 @@ pub struct PasskeyInfo {
 pub struct Moved {
     /// Both sides have confirmed.
     pub active: bool,
+    /// Where the new account finishes a started move, in its server's web app; `None` when that
+    /// server could not be looked up.
+    pub link: Option<String>,
     /// Where the data file of a started move was saved.
     pub file: Option<String>,
 }

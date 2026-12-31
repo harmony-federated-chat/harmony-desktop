@@ -149,6 +149,11 @@ fn move_dialog(app: &App, finish: bool) -> El<'_> {
         _ if mv.active => {
             body.push(centred(format!("People who look you up now find {other}.")));
         }
+        _ if !finish && mv.link.is_some() => {
+            body.push(centred(
+                "Nothing changes until you confirm there.".to_owned(),
+            ));
+        }
         _ => body.push(
             column![
                 text(format!("1. Sign in as {other}")).size(14),
@@ -188,14 +193,34 @@ fn move_dialog(app: &App, finish: bool) -> El<'_> {
         _ => "Continue in browser",
     };
     let ready = !mv.busy && (!asks || !other.trim().is_empty());
-    body.push(
-        button(text(label).font(SEMI).width(Length::Fill).center())
+    // The link to the new server comes first; "Done" is then the quiet one.
+    let link = mv
+        .link
+        .as_deref()
+        .filter(|_| !finish && mv.step == of && !mv.active);
+    if let Some(link) = link {
+        body.push(
+            button(
+                text(format!("Open {}", crate::account::link_host(link)))
+                    .font(SEMI)
+                    .width(Length::Fill)
+                    .center(),
+            )
             .width(Length::Fill)
             .padding([9, 14])
-            .on_press_maybe(ready.then_some(Msg::Account(AccountMsg::MoveSubmit)))
+            .on_press(Msg::Account(AccountMsg::MoveOpenLink))
             .style(theme::primary(accent))
             .into(),
-    );
+        );
+    }
+    let next = button(text(label).font(SEMI).width(Length::Fill).center())
+        .width(Length::Fill)
+        .padding([9, 14])
+        .on_press_maybe(ready.then_some(Msg::Account(AccountMsg::MoveSubmit)));
+    body.push(match link {
+        Some(_) => next.style(theme::flat(false, 6.0)).into(),
+        None => next.style(theme::primary(accent)).into(),
+    });
     let back = (!finish && mv.step == 2 && !mv.busy).then_some(Msg::Account(AccountMsg::MoveBack));
     let title = row![
         text(if finish {

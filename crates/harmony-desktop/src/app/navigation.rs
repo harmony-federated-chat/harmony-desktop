@@ -271,7 +271,7 @@ impl App {
                 }
                 // Test hooks for screenshots of the mock: `HARMONY_MOCK_OPEN=requests`, `mention`, `thread`, `forum`, `lane-add`, `chat-lanes`,
                 // `create-community`, `security`, `settings`, `channel-menu`, `category-menu`, `community-menu`, `status`,
-                // `first-screen` or `write`.
+                // `first-screen`, `write` or `move-3`.
                 let mut hook = Task::none();
                 match std::env::var("HARMONY_MOCK_OPEN").as_deref() {
                     Ok("requests") => self.dialog = Some(Dialog::DmRequests),
@@ -305,6 +305,16 @@ impl App {
                             chat.set_dms(vec![]);
                             let _ = chat.navigate(&Nav::Home);
                         }
+                    }
+                    // What is left after starting a move, with the link to the new server.
+                    Ok("move-3") => {
+                        self.account.mv = crate::account::MoveState {
+                            step: 3,
+                            input: "mira@new.example".into(),
+                            link: Some("https://chat.new.example/settings".into()),
+                            ..Default::default()
+                        };
+                        self.dialog = Some(Dialog::MoveAccount(false));
                     }
                     Ok("write") => {
                         let mut form = crate::write::WriteForm::new("zed@harmony.example");

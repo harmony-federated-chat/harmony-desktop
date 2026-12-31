@@ -1549,9 +1549,11 @@ impl Backend for MockBackend {
         })
     }
 
-    fn start_account_move(&self, _new_account: String) -> Fut<'_, Moved> {
-        Box::pin(async {
+    fn start_account_move(&self, new_account: String) -> Fut<'_, Moved> {
+        Box::pin(async move {
+            let host = new_account.split_once('@').map_or("", |(_, host)| host);
             Ok(Moved {
+                link: Some(format!("https://chat.{host}/settings")),
                 active: false,
                 file: Some("~/Downloads/export-demo.tar.gz".into()),
             })
@@ -1563,6 +1565,7 @@ impl Backend for MockBackend {
             Ok(Moved {
                 active: false,
                 file: None,
+                link: None,
             })
         })
     }

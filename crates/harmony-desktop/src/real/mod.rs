@@ -1865,9 +1865,17 @@ impl Backend for RealBackend {
                 .request_redirect(&me, &target, &[(creds.cert.serial().clone(), &creds.key)])
                 .await
                 .map_err(account::bad)?;
+            let active = status == "active";
+            // Without the link the steps are written out: the move has gone through either way.
+            let link = if active {
+                None
+            } else {
+                live.client.finish_move_link(&me, &target).await
+            };
             Ok(Moved {
-                active: status == "active",
+                active,
                 file: Some(path.display().to_string()),
+                link,
             })
         })
     }
@@ -1914,6 +1922,7 @@ impl Backend for RealBackend {
             Ok(Moved {
                 active: status == "active",
                 file: None,
+                link: None,
             })
         })
     }

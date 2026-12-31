@@ -127,6 +127,14 @@ pub struct MoveState {
     pub error: Option<String>,
     /// Both sides have confirmed.
     pub active: bool,
+    /// Where the new account finishes a started move ([`Moved::link`]).
+    pub link: Option<String>,
+}
+
+/// The server a link leads to, for its button.
+pub fn link_host(link: &str) -> &str {
+    let rest = link.split_once("://").map_or(link, |(_, rest)| rest);
+    rest.split_once('/').map_or(rest, |(host, _)| host)
 }
 
 /// An old server wants proof from the key of every device.
@@ -266,6 +274,8 @@ pub enum AccountMsg {
     MoveInput(String),
     /// The step's button, also Enter.
     MoveSubmit,
+    /// Opens the new server's web app at "Finish a move".
+    MoveOpenLink,
     MoveBack,
     /// The answer for the dialog of this run.
     MoveDone(u64, Res<Moved>),
@@ -415,6 +425,7 @@ impl App {
             Ok(moved) if open || self.dialog.is_none() => {
                 let finish = mv.finish;
                 (mv.step, mv.active) = (if finish { 2 } else { 3 }, moved.active);
+                mv.link = moved.link;
                 mv.error = None;
                 self.dialog = Some(Dialog::MoveAccount(finish));
             }
@@ -759,6 +770,11 @@ impl App {
                 }
             }
             M::MoveSubmit => return self.move_submit(),
+            M::MoveOpenLink => {
+                if let Some(link) = &self.account.mv.link {
+                    self.backend.open_url(link.clone());
+                }
+            }
             M::MoveDone(run, r) => return self.move_done(run, r),
             M::OwnDone(r) => {
                 self.account.notice = match r {
@@ -1309,7 +1325,32 @@ mod new_device_tests {
     }
 
     fn moved(active: bool) -> Moved {
-        Moved { active, file: None }
+        Moved {
+            active,
+            file: None,
+            link: None,
+        }
+    }
+
+    #[test]
+    fn what_is_left_has_the_link_to_the_new_server() {
+        let link = "https://chat.new.example/settings?finish-move=alice%40old.example";
+        let mut app = app();
+        let run = start_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        let answer = Ok(Moved {
+            link: Some(link.into()),
+            ..moved(false)
+        });
+        let _ = app.update_account(AccountMsg::MoveDone(run, answer));
+        assert_eq!(app.account.mv.link.as_deref(), Some(link));
+        assert_eq!(link_host(link), "chat.new.example");
+        // Opening it leaves the dialog as it is, to come back to.
+        let _ = app.update_account(AccountMsg::MoveOpenLink);
+        assert!(matches!(app.dialog, Some(Dialog::MoveAccount(false))));
+        // Another run starts without it.
+        let _ = app.update_account(AccountMsg::OpenMove(false));
+        assert!(app.account.mv.link.is_none());
     }
 
     fn start_a_move(app: &mut App) -> u64 {
@@ -1341,6 +1382,7 @@ mod new_device_tests {
         let answer = Ok(Moved {
             active: false,
             file,
+            link: None,
         });
         let _ = app.update_account(AccountMsg::MoveDone(run, answer));
         let mv = &app.account.mv;
