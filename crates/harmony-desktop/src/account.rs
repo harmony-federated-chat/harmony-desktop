@@ -131,6 +131,8 @@ pub struct MoveState {
     pub link: Option<String>,
     /// What came along, once a move is finished.
     pub brought: Option<Brought>,
+    /// The last "Try again" did not reach everything either.
+    pub still_failed: bool,
 }
 
 /// The server a link leads to, for its button.
@@ -153,6 +155,9 @@ pub async fn start_move(
     }
     backend.start_account_move(new_account).await
 }
+
+/// After a "Try again" that changed nothing for the better.
+pub const STILL_NO_ANSWER: &str = "Still no answer. Try again later.";
 
 /// What to say about the communities of a finished move; only what applies.
 pub fn brought_lines(brought: &Brought) -> Vec<String> {
@@ -451,7 +456,7 @@ impl App {
         if mv.busy || mv.brought.is_none() {
             return Task::none();
         }
-        mv.busy = true;
+        (mv.busy, mv.still_failed) = (true, false);
         let (run, address) = (mv.run, mv.input.clone());
         self.account_call(
             move |b| Box::pin(async move { b.finish_account_move(address).await }),
@@ -480,6 +485,7 @@ impl App {
                 mv.link = moved.link;
                 // A try again adds to what had come already.
                 if let Some(mut now) = moved.brought {
+                    mv.still_failed = mv.brought.is_some() && !now.failed.is_empty();
                     now.moved += mv.brought.as_ref().map_or(0, |b| b.moved);
                     mv.brought = Some(now);
                 }
@@ -490,6 +496,7 @@ impl App {
             Err(e) if open && mv.brought.is_none() => {
                 mv.error = Some(move_error(&e.to_string()));
             }
+            Err(_) if open => mv.still_failed = true,
             _ => {}
         }
         Task::none()
@@ -1440,6 +1447,29 @@ mod new_device_tests {
         let mv = &app.account.mv;
         assert!(!mv.busy && mv.active && mv.error.is_none());
         assert_eq!(mv.brought.as_ref().unwrap().failed, ["old.example"]);
+    }
+
+    #[test]
+    fn a_try_again_that_fails_says_so_and_one_that_works_does_not() {
+        let mut app = app();
+        let run = finish_a_move(&mut app);
+        let first = Ok(finished(0, &["b.example"]));
+        let _ = app.update_account(AccountMsg::MoveDone(run, first));
+        assert!(!app.account.mv.still_failed);
+        // Some server still does not answer, then nor does the old one.
+        for answer in [
+            Ok(finished(0, &["b.example"])),
+            Err(BackendError("offline".into())),
+        ] {
+            let _ = app.update_account(AccountMsg::MoveRetry);
+            assert!(!app.account.mv.still_failed, "not while it tries");
+            let _ = app.update_account(AccountMsg::MoveDone(run, answer));
+            let mv = &app.account.mv;
+            assert!(mv.still_failed && mv.active && mv.error.is_none());
+        }
+        let _ = app.update_account(AccountMsg::MoveRetry);
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(finished(1, &[]))));
+        assert!(!app.account.mv.still_failed);
     }
 
     #[test]

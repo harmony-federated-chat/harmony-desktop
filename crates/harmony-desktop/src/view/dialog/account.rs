@@ -143,6 +143,9 @@ fn move_dialog(app: &App, finish: bool) -> El<'_> {
                         .into_iter()
                         .map(centred),
                 );
+                if mv.still_failed {
+                    body.push(centred(crate::account::STILL_NO_ANSWER.to_owned()));
+                }
                 if !brought.failed.is_empty() {
                     let label = if mv.busy { "Working..." } else { "Try again" };
                     body.push(
