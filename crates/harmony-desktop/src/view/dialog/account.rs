@@ -168,10 +168,7 @@ fn move_dialog(app: &App, finish: bool) -> El<'_> {
             ),
             point(icons::THREAD, "Your communities and roles move to it"),
             point(icons::CLIP, "You get a file with a copy of your data"),
-            point(
-                icons::LOCK,
-                "Older messages can't be read from the new account yet",
-            ),
+            point(icons::LOCK, "Some older messages may not be readable"),
         ]),
         _ if mv.active => {
             body.push(centred(format!("People who look you up now find {other}.")));
