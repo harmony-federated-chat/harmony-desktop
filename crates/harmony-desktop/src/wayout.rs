@@ -137,6 +137,7 @@ pub fn removed_text(reason: &str, name: &str) -> Option<String> {
     match reason {
         "kicked" => Some(format!("You were removed from {name}")),
         "banned" => Some(format!("You were banned from {name}")),
+        "moved" => Some("Moved to your new account".into()),
         "closed" => Some(format!("{name} was closed by the server's administrator.")),
         _ => None,
     }
@@ -380,6 +381,14 @@ mod tests {
     fn the_owner_has_no_button_to_leave() {
         assert_eq!(leave_words("One", true).2, None);
         assert_eq!(leave_words("One", false).2, Some("Leave community"));
+    }
+
+    #[test]
+    fn a_membership_that_moved_is_not_said_as_a_removal() {
+        assert_eq!(
+            removed_text("moved", "One").unwrap(),
+            "Moved to your new account"
+        );
     }
 
     #[test]

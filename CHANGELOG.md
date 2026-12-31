@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Communities and roles come along when an account moves: "Finish a move" brings them, says what did not come and can try again. A device that waits for approval cannot start a move.
+
 - The Windows program is built on GitHub, ready to be signed there. A code signing policy and a privacy page.
 - Server administrators can block other servers: Settings, Administration, Servers lists them with their people and reports.
 - Settings, Administration has tabs: People, Reports (the reports of messages and servers, with the reported messages), Communities (close, open again, delete for good) and Servers.

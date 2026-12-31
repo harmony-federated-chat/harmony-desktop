@@ -544,6 +544,12 @@ pub struct MockBackend {
 const MOCK_RESTORED_KEYS: usize = 12;
 
 impl MockBackend {
+    /// This device waits for approval from here on.
+    #[cfg(test)]
+    pub fn wait_for_approval(&self) {
+        self.lock().approval = crate::backend::Approval::Waiting;
+    }
+
     #[cfg(test)]
     pub fn abandoned(&self) -> bool {
         self.lock().abandoned
@@ -1556,16 +1562,23 @@ impl Backend for MockBackend {
                 link: Some(format!("https://chat.{host}/settings")),
                 active: false,
                 file: Some("~/Downloads/export-demo.tar.gz".into()),
+                brought: None,
             })
         })
     }
 
-    fn finish_account_move(&self, _old_account: String) -> Fut<'_, Moved> {
-        Box::pin(async {
+    fn finish_account_move(&self, old_account: String) -> Fut<'_, Moved> {
+        Box::pin(async move {
+            let host = old_account.split_once('@').map_or("", |(_, host)| host);
             Ok(Moved {
-                active: false,
+                active: true,
                 file: None,
                 link: None,
+                brought: Some(crate::backend::Brought {
+                    moved: 3,
+                    failed: vec![host.to_owned()],
+                    ..Default::default()
+                }),
             })
         })
     }

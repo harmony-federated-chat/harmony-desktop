@@ -622,6 +622,20 @@ impl Live {
         Ok(out)
     }
 
+    /// A move brought communities along: loads those the cache lacks, then has them listed.
+    pub(super) async fn load_brought(&self) {
+        if let Ok(list) = self.client.list_communities().await {
+            for c in list {
+                if self.view(&c.id).is_none()
+                    && let Ok(view) = self.client.get_community(&c.id).await
+                {
+                    self.remember_view(view);
+                }
+            }
+        }
+        self.emit(Event::CommunitiesChanged);
+    }
+
     /// Another server answers again: loads what is missing of it, then has it listed again.
     async fn after_host_back(&self, host: String) {
         for event in self.load_foreign(Some(&host)).await.unwrap_or_default() {

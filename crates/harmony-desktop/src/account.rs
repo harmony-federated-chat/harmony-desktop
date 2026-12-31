@@ -12,8 +12,8 @@ use iced::{Task, widget::image::Handle};
 
 use crate::app::{App, Dialog, Msg};
 use crate::backend::{
-    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, BackendError, CommunityId,
-    CreationCheck, Moved, Restored, SignupLinkInfo,
+    AccessLink, AccountInfo, AdminSettings, AdminUser, AdminUserDetail, Approval, BackendError,
+    Brought, CommunityId, CreationCheck, Moved, Restored, SignupLinkInfo,
 };
 
 type Res<T> = Result<T, BackendError>;
@@ -129,12 +129,49 @@ pub struct MoveState {
     pub active: bool,
     /// Where the new account finishes a started move ([`Moved::link`]).
     pub link: Option<String>,
+    /// What came along, once a move is finished.
+    pub brought: Option<Brought>,
 }
 
 /// The server a link leads to, for its button.
 pub fn link_host(link: &str) -> &str {
     let rest = link.split_once("://").map_or(link, |(_, rest)| rest);
     rest.split_once('/').map_or(rest, |(host, _)| host)
+}
+
+/// No community takes a move that a device which is not approved started.
+pub const NOT_APPROVED: &str = "Approve this device first, or start the move from another device.";
+
+/// Starts a move, unless this device still waits for approval.
+pub async fn start_move(
+    backend: std::sync::Arc<dyn crate::backend::Backend>,
+    new_account: String,
+) -> Res<Moved> {
+    // A server that cannot say does not stop the move: starting it then says why.
+    if matches!(backend.approval().await, Ok(Approval::Waiting)) {
+        return Err(BackendError(NOT_APPROVED.into()));
+    }
+    backend.start_account_move(new_account).await
+}
+
+/// What to say about the communities of a finished move; only what applies.
+pub fn brought_lines(brought: &Brought) -> Vec<String> {
+    let mut lines = Vec::new();
+    match brought.moved {
+        0 => {}
+        1 => lines.push("1 community came along".into()),
+        n => lines.push(format!("{n} communities came along")),
+    }
+    if !brought.failed.is_empty() {
+        lines.push(format!("Could not reach: {}", brought.failed.join(", ")));
+    }
+    if brought.refused > 0 {
+        lines.push("Some communities don't let your new server in".into());
+    }
+    if brought.restart {
+        lines.push("Start the move again from your old account, then finish it here.".into());
+    }
+    lines
 }
 
 /// An old server wants proof from the key of every device.
@@ -279,6 +316,7 @@ pub enum AccountMsg {
     MoveBack,
     /// The answer for the dialog of this run.
     MoveDone(u64, Res<Moved>),
+    MoveRetry,
     // administration
     Search(String),
     UsersLoaded(Res<Vec<AdminUser>>),
@@ -399,10 +437,24 @@ impl App {
                     if finish {
                         b.finish_account_move(address).await
                     } else {
-                        b.start_account_move(address).await
+                        start_move(b, address).await
                     }
                 })
             },
+            move |r| AccountMsg::MoveDone(run, r).into(),
+        )
+    }
+
+    /// Runs "Finish a move" again, for what could not be brought the first time.
+    fn move_retry(&mut self) -> Task<Msg> {
+        let mv = &mut self.account.mv;
+        if mv.busy || mv.brought.is_none() {
+            return Task::none();
+        }
+        mv.busy = true;
+        let (run, address) = (mv.run, mv.input.clone());
+        self.account_call(
+            move |b| Box::pin(async move { b.finish_account_move(address).await }),
             move |r| AccountMsg::MoveDone(run, r).into(),
         )
     }
@@ -426,10 +478,18 @@ impl App {
                 let finish = mv.finish;
                 (mv.step, mv.active) = (if finish { 2 } else { 3 }, moved.active);
                 mv.link = moved.link;
+                // A try again adds to what had come already.
+                if let Some(mut now) = moved.brought {
+                    now.moved += mv.brought.as_ref().map_or(0, |b| b.moved);
+                    mv.brought = Some(now);
+                }
                 mv.error = None;
                 self.dialog = Some(Dialog::MoveAccount(finish));
             }
-            Err(e) if open => mv.error = Some(move_error(&e.to_string())),
+            // The move is done: a failed try again leaves what was said.
+            Err(e) if open && mv.brought.is_none() => {
+                mv.error = Some(move_error(&e.to_string()));
+            }
             _ => {}
         }
         Task::none()
@@ -770,6 +830,7 @@ impl App {
                 }
             }
             M::MoveSubmit => return self.move_submit(),
+            M::MoveRetry => return self.move_retry(),
             M::MoveOpenLink => {
                 if let Some(link) = &self.account.mv.link {
                     self.backend.open_url(link.clone());
@@ -1329,7 +1390,91 @@ mod new_device_tests {
             active,
             file: None,
             link: None,
+            brought: None,
         }
+    }
+
+    /// An answer to "Finish a move" that was confirmed.
+    fn finished(moved_: usize, failed: &[&str]) -> Moved {
+        Moved {
+            brought: Some(Brought {
+                moved: moved_,
+                failed: failed.iter().map(|h| (*h).to_owned()).collect(),
+                ..Brought::default()
+            }),
+            ..moved(true)
+        }
+    }
+
+    fn finish_a_move(app: &mut App) -> u64 {
+        let _ = app.update_account(AccountMsg::OpenMove(true));
+        let _ = app.update_account(AccountMsg::MoveInput("alice@old.example".into()));
+        let _ = app.update_account(AccountMsg::MoveSubmit);
+        app.account.mv.run
+    }
+
+    #[test]
+    fn try_again_after_a_finished_move_adds_what_came() {
+        let mut app = app();
+        let run = finish_a_move(&mut app);
+        // Nothing to try again before there is an answer.
+        let _ = app.update_account(AccountMsg::MoveRetry);
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(finished(1, &["b.example"]))));
+        let _ = app.update_account(AccountMsg::MoveRetry);
+        assert!(app.account.mv.busy);
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(finished(2, &[]))));
+        let mv = &app.account.mv;
+        assert!(mv.step == 2 && !mv.busy && mv.active);
+        let brought = mv.brought.as_ref().unwrap();
+        assert!(brought.moved == 3 && brought.failed.is_empty());
+    }
+
+    #[test]
+    fn a_try_again_that_fails_never_makes_the_move_look_failed() {
+        let mut app = app();
+        let run = finish_a_move(&mut app);
+        let _ = app.update_account(AccountMsg::MoveDone(run, Ok(finished(1, &["old.example"]))));
+        let _ = app.update_account(AccountMsg::MoveRetry);
+        let offline = Err(BackendError("offline".into()));
+        let _ = app.update_account(AccountMsg::MoveDone(run, offline));
+        let mv = &app.account.mv;
+        assert!(!mv.busy && mv.active && mv.error.is_none());
+        assert_eq!(mv.brought.as_ref().unwrap().failed, ["old.example"]);
+    }
+
+    #[test]
+    fn only_what_applies_is_said_about_the_communities() {
+        assert!(brought_lines(&Brought::default()).is_empty());
+        let one = Brought {
+            moved: 1,
+            ..Brought::default()
+        };
+        assert_eq!(brought_lines(&one), ["1 community came along"]);
+        let all = Brought {
+            moved: 3,
+            failed: vec!["a.example".into(), "b.example".into()],
+            refused: 2,
+            restart: true,
+        };
+        assert_eq!(
+            brought_lines(&all),
+            [
+                "3 communities came along",
+                "Could not reach: a.example, b.example",
+                "Some communities don't let your new server in",
+                "Start the move again from your old account, then finish it here.",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_that_is_not_approved_does_not_start_a_move() {
+        let backend = Arc::new(MockBackend::new());
+        let started = start_move(backend.clone(), "alice@new.example".into()).await;
+        assert!(started.is_ok());
+        backend.wait_for_approval();
+        let refused = start_move(backend, "alice@new.example".into()).await;
+        assert_eq!(refused, Err(BackendError(NOT_APPROVED.into())));
     }
 
     #[test]
@@ -1383,6 +1528,7 @@ mod new_device_tests {
             active: false,
             file,
             link: None,
+            brought: None,
         });
         let _ = app.update_account(AccountMsg::MoveDone(run, answer));
         let mv = &app.account.mv;

@@ -137,14 +137,38 @@ fn move_dialog(app: &App, finish: bool) -> El<'_> {
                     "Sign in as {other}, open Settings, Account, Move my account."
                 )));
             }
+            if let Some(brought) = &mv.brought {
+                body.extend(
+                    crate::account::brought_lines(brought)
+                        .into_iter()
+                        .map(centred),
+                );
+                if !brought.failed.is_empty() {
+                    let label = if mv.busy { "Working..." } else { "Try again" };
+                    body.push(
+                        button(text(label).font(SEMI).width(Length::Fill).center())
+                            .width(Length::Fill)
+                            .padding([9, 14])
+                            .on_press_maybe(
+                                (!mv.busy).then_some(Msg::Account(AccountMsg::MoveRetry)),
+                            )
+                            .style(theme::secondary)
+                            .into(),
+                    );
+                }
+            }
         }
         2 => body.extend([
             point(
                 icons::PEOPLE,
                 "People who look you up find your new account",
             ),
+            point(icons::THREAD, "Your communities and roles move to it"),
             point(icons::CLIP, "You get a file with a copy of your data"),
-            point(icons::LOCK, "Your messages stay here: they can't be moved"),
+            point(
+                icons::LOCK,
+                "Older messages can't be read from the new account yet",
+            ),
         ]),
         _ if mv.active => {
             body.push(centred(format!("People who look you up now find {other}.")));

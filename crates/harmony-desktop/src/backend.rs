@@ -1506,6 +1506,8 @@ pub struct PasskeyInfo {
     pub created: String,
 }
 
+pub use harmony_client::chat::Brought;
+
 /// Where a move of the account stands after one side's step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
@@ -1516,6 +1518,8 @@ pub struct Moved {
     pub link: Option<String>,
     /// Where the data file of a started move was saved.
     pub file: Option<String>,
+    /// What came along with a finished move.
+    pub brought: Option<Brought>,
 }
 
 /// The signed-in user's own account at the identity provider.
@@ -1796,7 +1800,7 @@ pub enum Event {
     /// This account is no longer in the community (left, kicked or banned).
     CommunityRemoved {
         community: CommunityId,
-        /// `left`, `kicked` or `banned`.
+        /// `left`, `kicked`, `banned`, `closed` or `moved` (to the new account).
         reason: String,
     },
     /// A connection came back, or a new one is up: messages may have been missed, so what
@@ -2435,7 +2439,9 @@ pub trait Backend: Send + Sync + 'static {
     fn start_account_move(&self, _new_account: String) -> Fut<'_, Moved> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }
-    /// Run as the new account: confirms the redirect from `old_account` (core §12.2.1).
+    /// Run as the new account: confirms the redirect from `old_account` (core §12.2.1) and,
+    /// once it is active, brings the communities and roles along (chat §8.4). Calling it again
+    /// tries what failed.
     fn finish_account_move(&self, _old_account: String) -> Fut<'_, Moved> {
         Box::pin(async { Err(BackendError("Not available here.".into())) })
     }

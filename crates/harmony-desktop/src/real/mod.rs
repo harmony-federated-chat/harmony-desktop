@@ -1884,6 +1884,7 @@ impl Backend for RealBackend {
                 active,
                 file: Some(path.display().to_string()),
                 link,
+                brought: None,
             })
         })
     }
@@ -1932,10 +1933,21 @@ impl Backend for RealBackend {
                 .await
             }
             .map_err(account::bad)?;
+            let active = status == "active";
+            // The move is confirmed by now: what does not come along is said, not an error.
+            let brought = if active {
+                let brought = live.client.bring_communities(&source).await;
+                let live = Arc::clone(&live);
+                tokio::spawn(async move { live.load_brought().await });
+                Some(brought)
+            } else {
+                None
+            };
             Ok(Moved {
-                active: status == "active",
+                active,
                 file: None,
                 link: None,
+                brought,
             })
         })
     }

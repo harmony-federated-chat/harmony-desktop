@@ -316,6 +316,22 @@ impl App {
                         };
                         self.dialog = Some(Dialog::MoveAccount(false));
                     }
+                    // A finished move, with what came along.
+                    Ok("move-done") => {
+                        self.account.mv = crate::account::MoveState {
+                            finish: true,
+                            step: 2,
+                            input: "mira@old.example".into(),
+                            active: true,
+                            brought: Some(crate::backend::Brought {
+                                moved: 3,
+                                failed: vec!["old.example".into()],
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        };
+                        self.dialog = Some(Dialog::MoveAccount(true));
+                    }
                     Ok("write") => {
                         let mut form = crate::write::WriteForm::new("zed@harmony.example");
                         form.chosen = vec![UserId::new("u-farid")];
