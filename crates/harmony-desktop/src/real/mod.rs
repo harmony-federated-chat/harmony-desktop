@@ -1899,9 +1899,14 @@ impl Backend for RealBackend {
                     .await
             } else {
                 // The old server knows this account only as a guest: prove the key (core §6.8).
-                // Reached at its host, `domain` or `domain:port` (core §3.1).
+                // Named by its host, `domain` or `domain:port` (core §3.1), and reached where
+                // discovery says.
                 let host = source.host();
-                let url = format!("https://{host}");
+                let url = live
+                    .client
+                    .old_server_url(&source)
+                    .await
+                    .map_err(BackendError)?;
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
