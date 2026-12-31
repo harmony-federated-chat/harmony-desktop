@@ -1862,7 +1862,15 @@ impl Backend for RealBackend {
                 .await
                 .map_err(BackendError)?;
             let status = client
-                .request_redirect(&me, &target, &[(creds.cert.serial().clone(), &creds.key)])
+                .request_redirect(
+                    &me,
+                    &target,
+                    creds
+                        .cert
+                        .session_id()
+                        .ok_or_else(|| account::bad("no session"))?,
+                    &[(creds.cert.serial().clone(), &creds.key)],
+                )
                 .await
                 .map_err(account::bad)?;
             let active = status == "active";
