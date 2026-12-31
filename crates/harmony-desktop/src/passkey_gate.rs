@@ -215,6 +215,7 @@ impl App {
                     | Msg::SwitcherMove(..)
                     | Msg::AddDevice(AddMsg::Move)
                     | Msg::Composer(..)
+                    | Msg::TypedOutside(..)
                     | Msg::Submit
                     | Msg::EditLast
                     | Msg::FileDropped(..)

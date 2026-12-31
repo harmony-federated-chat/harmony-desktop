@@ -58,6 +58,7 @@ pub(crate) mod resume;
 mod settings;
 mod status;
 mod timeline;
+mod typing;
 mod update;
 pub use timeline::JumpMsg;
 pub(crate) use update::build_time;
@@ -465,6 +466,10 @@ pub enum Msg {
     /// "Add a device" (`add_device.rs`).
     AddDevice(crate::add_device::AddMsg),
     Escape,
+    /// A letter typed while no text field has the focus.
+    TypedOutside(String),
+    /// The mouse was pressed: the pane under it is the one to write in.
+    PressedPane,
     DismissToast,
     Ignored(Res<()>),
     /// A reaction was set; the emoji that went without their picture.
@@ -910,6 +915,8 @@ pub struct App {
     pub lane_drag: Option<crate::lanes::LaneDrag>,
     /// The "+" menu at the end of the lane row is showing.
     pub lane_menu: bool,
+    /// Where the mouse was pressed last, for [`Msg::TypedOutside`].
+    write_in: Option<paste::Place>,
     /// The account's personas, as last asked for.
     pub personas: Vec<crate::backend::PersonaInfo>,
     /// The list has come (an empty one too).
@@ -1072,6 +1079,7 @@ impl App {
             lanes: crate::lanes::Lanes::with_widths(crate::prefs::load_lanes().widths),
             lane_drag: None,
             lane_menu: false,
+            write_in: None,
             personas: Vec::new(),
             personas_listed: false,
             conv_menu: None,
@@ -1165,6 +1173,7 @@ impl App {
                     key,
                     modifiers,
                     repeat,
+                    text,
                     ..
                 }) => {
                     // A shortcut is not where the last press was.
@@ -1202,6 +1211,9 @@ impl App {
                                 selected: 0,
                             }))
                         }
+                        _ if status == event::Status::Ignored => {
+                            typing::starts(text.as_deref(), modifiers).map(Msg::TypedOutside)
+                        }
                         _ => None,
                     }
                 }
@@ -1224,7 +1236,7 @@ impl App {
                 // Where a small dialog then opens.
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
                     crate::pointer::pressed();
-                    None
+                    Some(Msg::PressedPane)
                 }
                 // Remembered without a message, so moving the pointer redraws nothing.
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
@@ -1643,6 +1655,11 @@ impl App {
             | Msg::SetPresence(..)
             | Msg::SetAccent(..)
             | Msg::SetThemeMode(..) => self.update_settings(msg),
+            Msg::TypedOutside(text) => self.typed_outside(text),
+            Msg::PressedPane => {
+                self.pressed_pane();
+                Task::none()
+            }
             Msg::Update(m) => self.update_update(m),
             Msg::Autostart(m) => self.update_autostart(m),
             Msg::Resume(m) => self.update_resume(m),
